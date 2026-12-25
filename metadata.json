@@ -1,0 +1,6 @@
+{
+  "name": "ALCALÁ: EL PODER DEL PUEBLO",
+  "description": "Juego multijugador ambientado en Alcalá de los Gazules con mapa interactivo, negocios, objetos pasivos, clanes, apuestas ficticias en GazulCoins y rankings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

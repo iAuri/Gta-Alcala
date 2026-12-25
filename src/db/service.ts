@@ -1,0 +1,1263 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { db } from './index.ts';
+import {
+  churchDonations,
+  clanBattles,
+  clans,
+  events,
+  gameConfig,
+  gameHistory,
+  inventory,
+  messages,
+  missionProgress,
+  missions,
+  passiveItems,
+  platformerProgress,
+  playerChests,
+  playerClanChest,
+  playerClanCosmetics,
+  playerFish,
+  playerHunt,
+  playerPassiveItems,
+  predictionBets,
+  predictions,
+  privateRooms,
+  profiles,
+  properties,
+  shopItems,
+  transactions,
+  users,
+  wallets,
+} from './schema.ts';
+import {
+  CHEST_COUNT,
+  CHEST_LOOT_TABLE,
+  CHEST_RESPAWN_HOURS,
+  CHEST_SPAWN_SPOTS,
+  HOURLY_CHEST_RESPAWN_HOURS,
+  isHourlyChestSlot,
+  CLAN_COSMETICS_TABLE,
+  DEFAULT_GAME_CONFIG,
+  FISH_SPECIES,
+  HUMOR_QUOTES,
+  INITIAL_ADMIN_EMAIL,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  computeChurchBasePerHour,
+  computeChurchRankBonusPerHour,
+  computeLevelFromXp,
+  computeTitleFromPrestige,
+  getChurchRankTitle,
+  getPropertyMaxLevel,
+  propertyIncomeAtLevel,
+  propertyUpgradeCost,
+  type ChestLootTier,
+  type ClanCosmeticTier,
+} from '../shared/constants.ts';
+import { PLATFORMER_LEVELS } from '../shared/platformer.ts';
+import type {
+  BootstrapResponse,
+  ChestInfo,
+  ChurchDevoteeEntry,
+  ClanChestInfo,
+  ClanInfo,
+  FishSpeciesDef,
+  GameConfig,
+  MissionInfo,
+  PassiveItemInfo,
+  PlatformerLevelProgressInfo,
+  PlayerClanCosmeticInfo,
+  PlayerFishEntry,
+  PlayerHuntEntry,
+  PropertyInfo,
+  ShopItemInfo,
+  WalletInfo,
+} from '../shared/types.ts';
+import { ensureSeedData } from './seed.ts';
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function weekKey(): string {
+  const now = new Date();
+  const jan1 = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+  const diffDays = Math.floor((now.getTime() - jan1.getTime()) / 86400000);
+  const week = Math.ceil((diffDays + jan1.getUTCDay() + 1) / 7);
+  return `${now.getUTCFullYear()}-W${week}`;
+}
+
+export async function getGameConfig(): Promise<GameConfig> {
+  try {
+    const rows = await db
+      .select()
+      .from(gameConfig)
+      .where(eq(gameConfig.key, 'economy'))
+      .limit(1);
+    if (rows[0]) {
+      const parsed = JSON.parse(rows[0].value) as Partial<GameConfig>;
+      return { ...DEFAULT_GAME_CONFIG, ...parsed };
+    }
+    return DEFAULT_GAME_CONFIG;
+  } catch (error) {
+    console.error('Failed to read game config:', error);
+    return DEFAULT_GAME_CONFIG;
+  }
+}
+
+export async function getOrCreateUserAccount(uid: string, email: string, displayName?: string) {
+  await ensureSeedData();
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  const isInitialAdmin = normalizedEmail === INITIAL_ADMIN_EMAIL;
+
+  try {
+    const [user] = await db
+      .insert(users)
+      .values({
+        uid,
+        email: normalizedEmail || `${uid}@alcala.local`,
+        isAdmin: isInitialAdmin,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: isInitialAdmin
+          ? { email: normalizedEmail || `${uid}@alcala.local`, isAdmin: true }
+          : { email: normalizedEmail || `${uid}@alcala.local` },
+      })
+      .returning();
+
+    const defaultName =
+      (displayName && displayName.trim().slice(0, 24)) ||
+      (normalizedEmail.split('@')[0]?.slice(0, 20) || 'Vecino');
+
+    await db
+      .insert(profiles)
+      .values({
+        userId: user.id,
+        username: defaultName,
+        nickname: defaultName,
+        avatarStyle: 'vecino',
+        shirtColor: '#C2522C',
+        hatStyle: 'ninguno',
+        accessory: 'ninguno',
+        favoriteColor: '#C2522C',
+        posX: 930,
+        posY: 620,
+      })
+      .onConflictDoNothing({ target: profiles.userId });
+
+    const insertedWallet = await db
+      .insert(wallets)
+      .values({
+        userId: user.id,
+        balance: 1000,
+        totalEarned: 1000,
+        totalSpent: 0,
+      })
+      .onConflictDoNothing({ target: wallets.userId })
+      .returning();
+
+    if (insertedWallet.length > 0) {
+      await db.insert(transactions).values({
+        userId: user.id,
+        type: 'initial',
+        amount: 1000,
+        balanceAfter: 1000,
+        description: 'Bienvenida a Alcalá de los Gazules (+1.000 GZC)',
+      });
+    }
+
+    return user;
+  } catch (error) {
+    console.error('Database account bootstrap failed:', error);
+    throw new Error('No se pudo cargar tu cuenta en la base de datos.', { cause: error });
+  }
+}
+
+export async function advanceMissionProgress(
+  userId: number,
+  metric: string,
+  incrementBy: number,
+  absoluteValue?: number,
+) {
+  const allMissions = await db
+    .select()
+    .from(missions)
+    .where(and(eq(missions.metric, metric), eq(missions.active, true)));
+
+  for (const m of allMissions) {
+    const rDate =
+      m.period === 'daily' ? todayKey() : m.period === 'weekly' ? weekKey() : 'permanent';
+    const existing = await db
+      .select()
+      .from(missionProgress)
+      .where(and(eq(missionProgress.userId, userId), eq(missionProgress.missionId, m.id)))
+      .limit(1);
+
+    if (!existing[0] || (m.period !== 'legendary' && existing[0].resetDate !== rDate)) {
+      const nextProgress = Math.min(m.target, absoluteValue ?? incrementBy);
+      await db
+        .insert(missionProgress)
+        .values({
+          userId,
+          missionId: m.id,
+          progress: nextProgress,
+          completed: nextProgress >= m.target,
+          claimed: false,
+          resetDate: rDate,
+        })
+        .onConflictDoUpdate({
+          target: [missionProgress.userId, missionProgress.missionId],
+          set: {
+            progress: nextProgress,
+            completed: nextProgress >= m.target,
+            claimed: false,
+            resetDate: rDate,
+            updatedAt: new Date(),
+          },
+        });
+    } else if (!existing[0].claimed) {
+      const nextProgress = Math.min(
+        m.target,
+        absoluteValue !== undefined
+          ? Math.max(existing[0].progress, absoluteValue)
+          : existing[0].progress + incrementBy,
+      );
+      await db
+        .update(missionProgress)
+        .set({
+          progress: nextProgress,
+          completed: nextProgress >= m.target,
+          updatedAt: new Date(),
+        })
+        .where(eq(missionProgress.id, existing[0].id));
+    }
+  }
+}
+
+export async function addXpAndPrestige(userId: number, xpGain: number, prestigeGain: number) {
+  const [profile] = await db
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, userId))
+    .limit(1);
+  if (!profile) return null;
+
+  let actualXp = xpGain;
+  if (profile.clanId) {
+    const [clan] = await db
+      .select()
+      .from(clans)
+      .where(eq(clans.id, profile.clanId))
+      .limit(1);
+    if (clan && clan.bonusType === 'xp') {
+      actualXp = Math.round(xpGain * (1 + clan.bonusPct / 100));
+    }
+  }
+
+  const nextXp = profile.xp + Math.max(0, actualXp);
+  const nextPrestige = profile.prestige + Math.max(0, prestigeGain);
+  const nextLevel = computeLevelFromXp(nextXp);
+  const nextTitle =
+    profile.title === 'Leyenda del pueblo'
+      ? 'Leyenda del pueblo'
+      : computeTitleFromPrestige(nextPrestige);
+
+  const [updated] = await db
+    .update(profiles)
+    .set({
+      xp: nextXp,
+      level: nextLevel,
+      prestige: nextPrestige,
+      title: nextTitle,
+      lastSeenAt: new Date(),
+    })
+    .where(eq(profiles.userId, userId))
+    .returning();
+
+  return updated;
+}
+
+export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
+  const clanRows = await db.select().from(clans).orderBy(desc(clans.xp), desc(clans.winsCount));
+  const memberCounts = await db
+    .select({
+      clanId: profiles.clanId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(profiles)
+    .groupBy(profiles.clanId);
+
+  const territoryCounts = await db
+    .select({
+      clanId: profiles.clanId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(properties)
+    .innerJoin(profiles, eq(properties.ownerUserId, profiles.userId))
+    .groupBy(profiles.clanId);
+
+  const mMap = new Map<number, number>();
+  for (const row of memberCounts) {
+    if (row.clanId !== null) mMap.set(row.clanId, row.count);
+  }
+  const tMap = new Map<number, number>();
+  for (const row of territoryCounts) {
+    if (row.clanId !== null) tMap.set(row.clanId, row.count);
+  }
+
+  return clanRows.map((c) => ({
+    id: c.id,
+    slug: c.slug,
+    name: c.name,
+    description: c.description,
+    specialty: c.specialty,
+    color: c.color,
+    secondaryColor: c.secondaryColor,
+    shieldIcon: c.shieldIcon,
+    bonusType: c.bonusType,
+    bonusPct: c.bonusPct,
+    level: c.level,
+    xp: c.xp,
+    resistance: c.resistance,
+    maxResistance: c.maxResistance,
+    isRecovering: c.isRecovering,
+    recoverUntil: c.recoverUntil ? c.recoverUntil.toISOString() : null,
+    winsCount: c.winsCount,
+    lossesCount: c.lossesCount,
+    memberCount: mMap.get(c.id) ?? 0,
+    territoriesCount: tMap.get(c.id) ?? 0,
+  }));
+}
+
+export interface ChurchDevotionSummary {
+  rank: number;
+  userId: number;
+  totalDonated: number;
+  donationsCount: number;
+  basePerHour: number;
+  rankBonusPerHour: number;
+  totalPerHour: number;
+  title: string;
+  lastDonatedAt: Date;
+}
+
+export async function computeAllChurchDevotion(): Promise<{
+  byUserId: Map<number, ChurchDevotionSummary>;
+  entries: ChurchDevoteeEntry[];
+}> {
+  const rows = await db
+    .select({
+      userId: churchDonations.userId,
+      totalDonated: churchDonations.totalDonated,
+      donationsCount: churchDonations.donationsCount,
+      lastDonatedAt: churchDonations.lastDonatedAt,
+      name: profiles.nickname,
+      clanId: profiles.clanId,
+    })
+    .from(churchDonations)
+    .innerJoin(profiles, eq(churchDonations.userId, profiles.userId))
+    .where(sql`${churchDonations.totalDonated} > 0`)
+    .orderBy(desc(churchDonations.totalDonated), churchDonations.lastDonatedAt);
+
+  const allClans = await db.select().from(clans);
+  const clanMap = new Map(allClans.map((c) => [c.id, c]));
+
+  const byUserId = new Map<number, ChurchDevotionSummary>();
+  const entries: ChurchDevoteeEntry[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const rank = i + 1;
+    const totalDonated = Number(r.totalDonated);
+    const basePerHour = computeChurchBasePerHour(totalDonated);
+    const rankBonusPerHour = computeChurchRankBonusPerHour(rank, totalDonated);
+    const totalPerHour = Number((basePerHour + rankBonusPerHour).toFixed(2));
+    const title = getChurchRankTitle(rank, totalDonated);
+    const c = r.clanId ? clanMap.get(r.clanId) : undefined;
+
+    byUserId.set(r.userId, {
+      rank,
+      userId: r.userId,
+      totalDonated,
+      donationsCount: r.donationsCount,
+      basePerHour,
+      rankBonusPerHour,
+      totalPerHour,
+      title,
+      lastDonatedAt: r.lastDonatedAt,
+    });
+
+    entries.push({
+      rank,
+      userId: r.userId,
+      name: r.name,
+      clanSlug: c?.slug ?? null,
+      clanColor: c?.color ?? null,
+      totalDonated,
+      donationsCount: r.donationsCount,
+      basePerHour,
+      rankBonusPerHour,
+      totalPerHour,
+      title,
+      lastDonatedAt: r.lastDonatedAt.toISOString(),
+    });
+  }
+
+  return { byUserId, entries };
+}
+
+export async function computeWalletInfo(
+  userId: number,
+  userClan: ClanInfo | null,
+): Promise<WalletInfo> {
+  const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
+  if (!wallet) {
+    throw new Error('Cartera no encontrada.');
+  }
+
+  const ownedProps = await db
+    .select()
+    .from(properties)
+    .where(eq(properties.ownerUserId, userId));
+
+  const propertiesIncomePerHour = ownedProps.reduce(
+    (sum, p) => sum + propertyIncomeAtLevel(p.baseIncomePerHour, p.level),
+    0,
+  );
+
+  const ownedPassives = await db
+    .select({
+      qty: playerPassiveItems.quantity,
+      incomePerHour: passiveItems.incomePerHour,
+    })
+    .from(playerPassiveItems)
+    .innerJoin(passiveItems, eq(playerPassiveItems.itemId, passiveItems.id))
+    .where(eq(playerPassiveItems.userId, userId));
+
+  const passiveItemsIncomePerHour = ownedPassives.reduce(
+    (sum, row) => sum + row.qty * row.incomePerHour,
+    0,
+  );
+
+  // Add passive income from Clan Chest cosmetics
+  const ownedCosmetics = await db
+    .select()
+    .from(playerClanCosmetics)
+    .where(eq(playerClanCosmetics.userId, userId));
+  const cosmeticLookup = new Map(CLAN_COSMETICS_TABLE.map((c) => [c.slug, c]));
+  const clanCosmeticsIncomePerHour = ownedCosmetics.reduce((sum, row) => {
+    const def = cosmeticLookup.get(row.itemSlug);
+    return sum + (def ? def.incomePerHour * row.quantity : 0);
+  }, 0);
+
+  // Add passive income from La Parroquia de San Jorge devotion (not multiplied by clan/events)
+  const { byUserId: churchMap } = await computeAllChurchDevotion();
+  const myChurch = churchMap.get(userId);
+  const churchIncomePerHour = myChurch?.totalPerHour ?? 0;
+  const churchTotalDonated = myChurch?.totalDonated ?? 0;
+  const churchRank = myChurch?.rank ?? null;
+
+  // Check active passive_income events
+  const activeEvents = await db
+    .select()
+    .from(events)
+    .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
+  const eventPassivePct = activeEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
+
+  const clanIncomeBonusPct = userClan && userClan.bonusType === 'income' ? userClan.bonusPct : 0;
+
+  const propsEffective =
+    propertiesIncomePerHour * ((wallet.incomeMultiplierPct + clanIncomeBonusPct) / 100);
+  const passivesEffective =
+    (passiveItemsIncomePerHour + clanCosmeticsIncomePerHour) * ((100 + eventPassivePct) / 100);
+  const rawTotalPerHour = propsEffective + passivesEffective + churchIncomePerHour;
+  const effectiveTotalIncomePerHour = Number(rawTotalPerHour.toFixed(2));
+
+  const nowMs = Date.now();
+  const lastMs = wallet.lastIncomeCollectedAt.getTime();
+  const rawElapsedHours = Math.max(0, (nowMs - lastMs) / 3600000);
+  const elapsedHours = Math.min(wallet.incomeCapHours, rawElapsedHours);
+  const pendingIncome = Math.floor(elapsedHours * rawTotalPerHour);
+
+  return {
+    balance: wallet.balance,
+    lastIncomeCollectedAt: wallet.lastIncomeCollectedAt.toISOString(),
+    incomeCapHours: wallet.incomeCapHours,
+    incomeMultiplierPct: wallet.incomeMultiplierPct,
+    missionBonusPct: wallet.missionBonusPct,
+    totalEarned: wallet.totalEarned,
+    totalSpent: wallet.totalSpent,
+    propertiesIncomePerHour,
+    passiveItemsIncomePerHour,
+    clanCosmeticsIncomePerHour,
+    churchIncomePerHour,
+    churchTotalDonated,
+    churchRank,
+    clanIncomeBonusPct,
+    effectiveTotalIncomePerHour,
+    pendingIncome,
+    elapsedHours: Number(elapsedHours.toFixed(2)),
+  };
+}
+
+export async function fetchEnrichedProperties(
+  cfg: GameConfig,
+  userClan: ClanInfo | null,
+): Promise<PropertyInfo[]> {
+  const rows = await db
+    .select({
+      prop: properties,
+      ownerName: profiles.nickname,
+      ownerClanId: profiles.clanId,
+    })
+    .from(properties)
+    .leftJoin(profiles, eq(properties.ownerUserId, profiles.userId))
+    .orderBy(properties.basePrice);
+
+  const allClans = await db.select().from(clans);
+  const clanMap = new Map(allClans.map((c) => [c.id, c]));
+  const discountPct = userClan && userClan.bonusType === 'trade' ? userClan.bonusPct : 0;
+
+  return rows.map(({ prop, ownerName, ownerClanId }) => {
+    const ownerClan = ownerClanId ? clanMap.get(ownerClanId) : undefined;
+    const inflated = Math.round(prop.basePrice * cfg.inflationMultiplier);
+    const effectivePrice = Math.round(inflated * (1 - discountPct / 100));
+    const currentIncomePerHour = propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
+    const maxLevel = getPropertyMaxLevel(prop);
+    const upgradeCost =
+      prop.level < maxLevel ? propertyUpgradeCost(inflated, prop.level) : null;
+
+    return {
+      id: prop.id,
+      slug: prop.slug,
+      name: prop.name,
+      zone: prop.zone,
+      description: prop.description,
+      humorTag: prop.humorTag,
+      category: prop.category,
+      basePrice: prop.basePrice,
+      effectivePrice,
+      baseIncomePerHour: prop.baseIncomePerHour,
+      currentIncomePerHour,
+      upgradeCost,
+      prestigeReward: prop.prestigeReward,
+      unlockLevel: prop.unlockLevel,
+      mapX: prop.mapX,
+      mapY: prop.mapY,
+      width: prop.width,
+      height: prop.height,
+      imageKey: prop.imageKey,
+      ownerUserId: prop.ownerUserId,
+      ownerName: ownerName ?? null,
+      ownerClanSlug: ownerClan?.slug ?? null,
+      ownerClanColor: ownerClan?.color ?? null,
+      level: prop.level,
+      totalInvested: prop.totalInvested,
+    };
+  });
+}
+
+export async function fetchEnrichedPassiveItems(
+  userId: number,
+  cfg: GameConfig,
+  userClan: ClanInfo | null,
+): Promise<PassiveItemInfo[]> {
+  const catalog = await db.select().from(passiveItems).orderBy(passiveItems.price);
+  const owned = await db
+    .select()
+    .from(playerPassiveItems)
+    .where(eq(playerPassiveItems.userId, userId));
+  const qtyMap = new Map(owned.map((o) => [o.itemId, o.quantity]));
+  const discountPct = userClan && userClan.bonusType === 'trade' ? userClan.bonusPct : 0;
+
+  return catalog.map((item) => {
+    const effectivePrice = Math.round(
+      item.price * cfg.inflationMultiplier * (1 - discountPct / 100),
+    );
+    return {
+      id: item.id,
+      slug: item.slug,
+      name: item.name,
+      description: item.description,
+      humorTag: item.humorTag,
+      category: item.category,
+      price: item.price,
+      effectivePrice,
+      incomePerHour: item.incomePerHour,
+      maxOwned: item.maxOwned,
+      ownedQty: qtyMap.get(item.id) ?? 0,
+      prestigeBonus: item.prestigeBonus,
+      iconName: item.iconName,
+      unlockLevel: item.unlockLevel,
+    };
+  });
+}
+
+export async function fetchEnrichedShopItems(userId: number): Promise<ShopItemInfo[]> {
+  const catalog = await db.select().from(shopItems).orderBy(shopItems.category, shopItems.price);
+  const owned = await db.select().from(inventory).where(eq(inventory.userId, userId));
+  const invMap = new Map(owned.map((o) => [o.shopItemId, o]));
+
+  return catalog.map((s) => ({
+    id: s.id,
+    slug: s.slug,
+    name: s.name,
+    description: s.description,
+    category: s.category,
+    price: s.price,
+    effectType: s.effectType,
+    effectValue: s.effectValue,
+    iconName: s.iconName,
+    clanSlug: s.clanSlug,
+    color: s.color,
+    owned: invMap.has(s.id),
+    equipped: invMap.get(s.id)?.equipped ?? false,
+  }));
+}
+
+export async function fetchEnrichedMissions(userId: number): Promise<MissionInfo[]> {
+  const allMissions = await db
+    .select()
+    .from(missions)
+    .where(eq(missions.active, true))
+    .orderBy(missions.period, missions.rewardGzc);
+  const progressRows = await db
+    .select()
+    .from(missionProgress)
+    .where(eq(missionProgress.userId, userId));
+  const pMap = new Map(progressRows.map((p) => [p.missionId, p]));
+
+  return allMissions.map((m) => {
+    const rDate =
+      m.period === 'daily' ? todayKey() : m.period === 'weekly' ? weekKey() : 'permanent';
+    const row = pMap.get(m.id);
+    const valid = row && (m.period === 'legendary' || row.resetDate === rDate);
+    return {
+      id: m.id,
+      slug: m.slug,
+      title: m.title,
+      description: m.description,
+      period: m.period,
+      metric: m.metric,
+      target: m.target,
+      progress: valid ? row.progress : 0,
+      completed: valid ? row.completed : false,
+      claimed: valid ? row.claimed : false,
+      rewardGzc: m.rewardGzc,
+      rewardPrestige: m.rewardPrestige,
+      rewardTitle: m.rewardTitle,
+    };
+  });
+}
+
+export function pickRandomChestSpot(usedCoords: Set<string>): { x: number; y: number; zone: string } {
+  const available = CHEST_SPAWN_SPOTS.filter((s) => !usedCoords.has(`${s.x},${s.y}`));
+  const pool = available.length > 0 ? available : CHEST_SPAWN_SPOTS;
+  const idx = crypto.randomInt(0, pool.length);
+  return pool[idx];
+}
+
+export function rollChestLoot(): ChestLootTier {
+  const totalWeight = CHEST_LOOT_TABLE.reduce((sum, t) => sum + t.weight, 0);
+  let r = crypto.randomInt(0, totalWeight);
+  for (const tier of CHEST_LOOT_TABLE) {
+    if (r < tier.weight) return tier;
+    r -= tier.weight;
+  }
+  return CHEST_LOOT_TABLE[0];
+}
+
+export async function fetchPlayerChests(userId: number): Promise<ChestInfo[]> {
+  let rows = await db
+    .select()
+    .from(playerChests)
+    .where(eq(playerChests.userId, userId))
+    .orderBy(playerChests.slotIndex);
+
+  if (rows.length < CHEST_COUNT) {
+    const existingSlots = new Set(rows.map((r) => r.slotIndex));
+    const usedCoords = new Set(rows.map((r) => `${r.mapX},${r.mapY}`));
+    const toInsert: {
+      userId: number;
+      slotIndex: number;
+      mapX: number;
+      mapY: number;
+      zone: string;
+    }[] = [];
+
+    for (let slot = 0; slot < CHEST_COUNT; slot++) {
+      if (existingSlots.has(slot)) continue;
+      const spot = pickRandomChestSpot(usedCoords);
+      usedCoords.add(`${spot.x},${spot.y}`);
+      toInsert.push({
+        userId,
+        slotIndex: slot,
+        mapX: spot.x,
+        mapY: spot.y,
+        zone: spot.zone,
+      });
+    }
+
+    if (toInsert.length > 0) {
+      await db
+        .insert(playerChests)
+        .values(toInsert)
+        .onConflictDoNothing({ target: [playerChests.userId, playerChests.slotIndex] });
+      rows = await db
+        .select()
+        .from(playerChests)
+        .where(eq(playerChests.userId, userId))
+        .orderBy(playerChests.slotIndex);
+    }
+  }
+
+  const nowMs = Date.now();
+  return rows.map((r) => {
+    const hourly = isHourlyChestSlot(r.slotIndex);
+    return {
+      id: r.id,
+      slotIndex: r.slotIndex,
+      mapX: r.mapX,
+      mapY: r.mapY,
+      zone: r.zone,
+      available: !r.respawnAt || r.respawnAt.getTime() <= nowMs,
+      respawnAt: r.respawnAt ? r.respawnAt.toISOString() : null,
+      lastReward: r.lastReward,
+      lastRarity: r.lastRarity,
+      kind: hourly ? 'hourly' : 'daily',
+      respawnHours: hourly ? HOURLY_CHEST_RESPAWN_HOURS : CHEST_RESPAWN_HOURS,
+    };
+  });
+}
+
+export function rollClanCosmetic(): ClanCosmeticTier {
+  const totalWeight = CLAN_COSMETICS_TABLE.reduce((sum, t) => sum + t.weight, 0);
+  let r = crypto.randomInt(0, totalWeight);
+  for (const tier of CLAN_COSMETICS_TABLE) {
+    if (r < tier.weight) return tier;
+    r -= tier.weight;
+  }
+  return CLAN_COSMETICS_TABLE[0];
+}
+
+export async function fetchPlayerClanChest(userId: number, usedCoords: Set<string>): Promise<ClanChestInfo> {
+  const existing = await db
+    .select()
+    .from(playerClanChest)
+    .where(eq(playerClanChest.userId, userId))
+    .limit(1);
+
+  let row = existing[0];
+  if (!row) {
+    const spot = pickRandomChestSpot(usedCoords);
+    const [inserted] = await db
+      .insert(playerClanChest)
+      .values({
+        userId,
+        mapX: spot.x,
+        mapY: spot.y,
+        zone: spot.zone,
+      })
+      .onConflictDoNothing({ target: playerClanChest.userId })
+      .returning();
+    if (inserted) {
+      row = inserted;
+    } else {
+      const refetch = await db
+        .select()
+        .from(playerClanChest)
+        .where(eq(playerClanChest.userId, userId))
+        .limit(1);
+      row = refetch[0];
+    }
+  }
+
+  const nowMs = Date.now();
+  return {
+    id: row.id,
+    mapX: row.mapX,
+    mapY: row.mapY,
+    zone: row.zone,
+    available: !row.respawnAt || row.respawnAt.getTime() <= nowMs,
+    respawnAt: row.respawnAt ? row.respawnAt.toISOString() : null,
+    lastItemSlug: row.lastItemSlug,
+  };
+}
+
+export async function fetchPlayerClanCosmetics(userId: number): Promise<PlayerClanCosmeticInfo[]> {
+  const rows = await db
+    .select()
+    .from(playerClanCosmetics)
+    .where(eq(playerClanCosmetics.userId, userId));
+  const qtyMap = new Map(rows.map((r) => [r.itemSlug, r.quantity]));
+  return CLAN_COSMETICS_TABLE.map((c) => ({
+    slug: c.slug,
+    name: c.name,
+    clanSlug: c.clanSlug,
+    clanName: c.clanName,
+    clanColor: c.clanColor,
+    rarity: c.rarity,
+    rarityLabel: c.rarityLabel,
+    rarityColor: c.rarityColor,
+    chanceLabel: c.chanceLabel,
+    incomePerHour: c.incomePerHour,
+    description: c.description,
+    quantity: qtyMap.get(c.slug) ?? 0,
+  }));
+}
+
+export async function fetchPlatformerProgress(
+  userId: number,
+): Promise<PlatformerLevelProgressInfo[]> {
+  const rows = await db
+    .select()
+    .from(platformerProgress)
+    .where(eq(platformerProgress.userId, userId));
+  const byLevel = new Map(rows.map((r) => [r.levelId, r]));
+  const now = Date.now();
+
+  return PLATFORMER_LEVELS.map((lvl, idx) => {
+    const row = byLevel.get(lvl.id);
+    const prevRow = idx === 0 ? null : byLevel.get(PLATFORMER_LEVELS[idx - 1].id);
+    const isWorldStart = lvl.id === 1 || lvl.id === 5 || lvl.id === 9;
+    const unlocked = isWorldStart || Boolean(prevRow && prevRow.timesCompleted > 0);
+    const cooldownMs =
+      row?.lastRewardAt ? Math.max(0, row.lastRewardAt.getTime() + 20_000 - now) : 0;
+    return {
+      levelId: lvl.id,
+      unlocked,
+      completed: Boolean(row && row.timesCompleted > 0),
+      bestCoins: row?.bestCoins ?? 0,
+      timesCompleted: row?.timesCompleted ?? 0,
+      cooldownSec: Math.ceil(cooldownMs / 1000),
+    };
+  });
+}
+
+export function rollRandomFishCatch(): {
+  species: FishSpeciesDef;
+  weightGrams: number;
+  valueGzc: number;
+} {
+  const totalWeight = FISH_SPECIES.reduce((sum, s) => sum + s.weight, 0);
+  let r = crypto.randomInt(0, totalWeight);
+  let chosen = FISH_SPECIES[0];
+  for (const s of FISH_SPECIES) {
+    if (r < s.weight) {
+      chosen = s;
+      break;
+    }
+    r -= s.weight;
+  }
+  const span = Math.max(1, chosen.maxGrams - chosen.minGrams);
+  const weightGrams = chosen.minGrams + crypto.randomInt(0, span + 1);
+  const ratio = (weightGrams - chosen.minGrams) / span;
+  const valueGzc = Math.max(1, Math.round(chosen.basePrice * (0.88 + ratio * 0.44)));
+  return { species: chosen, weightGrams, valueGzc };
+}
+
+export async function fetchPlayerFishInventory(userId: number): Promise<PlayerFishEntry[]> {
+  const rows = await db
+    .select()
+    .from(playerFish)
+    .where(eq(playerFish.userId, userId));
+  return rows
+    .filter((r) => r.quantity > 0)
+    .map((r) => ({
+      speciesSlug: r.speciesSlug,
+      quantity: r.quantity,
+      bestWeightGrams: r.bestWeightGrams,
+      totalValueGzc: Number(r.totalValueGzc ?? 0),
+    }));
+}
+
+export async function fetchPlayerHuntInventory(userId: number): Promise<PlayerHuntEntry[]> {
+  const rows = await db
+    .select()
+    .from(playerHunt)
+    .where(eq(playerHunt.userId, userId));
+  return rows
+    .filter((r) => r.quantity > 0)
+    .map((r) => ({
+      speciesSlug: r.speciesSlug,
+      quantity: r.quantity,
+      bestWeightGrams: r.bestWeightGrams,
+      totalValueGzc: Number(r.totalValueGzc ?? 0),
+    }));
+}
+
+export async function getBootstrapState(
+  uid: string,
+  email: string,
+  displayName?: string,
+): Promise<BootstrapResponse> {
+  const user = await getOrCreateUserAccount(uid, email, displayName);
+  const [profile] = await db
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, user.id))
+    .limit(1);
+
+  const cfg = await getGameConfig();
+  const allClans = await fetchEnrichedClans();
+  const userClan = allClans.find((c) => c.id === profile.clanId) ?? null;
+  const wallet = await computeWalletInfo(user.id, userClan);
+  const props = await fetchEnrichedProperties(cfg, userClan);
+  const passives = await fetchEnrichedPassiveItems(user.id, cfg, userClan);
+  const shop = await fetchEnrichedShopItems(user.id);
+  const miss = await fetchEnrichedMissions(user.id);
+  const chests = await fetchPlayerChests(user.id);
+  const usedCoords = new Set(chests.map((c) => `${c.mapX},${c.mapY}`));
+  const clanChest = await fetchPlayerClanChest(user.id, usedCoords);
+  const clanCosmetics = await fetchPlayerClanCosmetics(user.id);
+  const fishInventory = await fetchPlayerFishInventory(user.id);
+  const huntInventory = await fetchPlayerHuntInventory(user.id);
+  const platProgress = await fetchPlatformerProgress(user.id);
+  const evRows = await db.select().from(events).where(eq(events.active, true));
+
+  let visitedZones: string[] = ['alameda'];
+  try {
+    visitedZones = JSON.parse(profile.visitedZones);
+  } catch {
+    visitedZones = ['alameda'];
+  }
+
+  const dailyAvailable =
+    !profile.lastDailyClaimAt ||
+    Date.now() - profile.lastDailyClaimAt.getTime() >= 20 * 60 * 60 * 1000;
+
+  return {
+    user: {
+      id: user.id,
+      uid: user.uid,
+      email: user.email,
+      isAdmin: user.isAdmin,
+      isSuspended: user.isSuspended,
+    },
+    profile: {
+      id: profile.id,
+      userId: profile.userId,
+      username: profile.username,
+      nickname: profile.nickname,
+      avatarStyle: profile.avatarStyle,
+      shirtColor: profile.shirtColor,
+      hatStyle: profile.hatStyle,
+      accessory: profile.accessory,
+      favoriteColor: profile.favoriteColor,
+      clanId: profile.clanId,
+      level: profile.level,
+      xp: profile.xp,
+      prestige: profile.prestige,
+      title: profile.title,
+      posX: profile.posX,
+      posY: profile.posY,
+      roomCode: profile.roomCode,
+      totalBetsWon: profile.totalBetsWon,
+      totalBetsPlayed: profile.totalBetsPlayed,
+      tournamentsWon: profile.tournamentsWon,
+      propertiesBoughtCount: profile.propertiesBoughtCount,
+      visitedZones,
+      onboardingDone: profile.onboardingDone,
+      ammo: profile.ammo ?? 75,
+      lastDailyClaimAt: profile.lastDailyClaimAt ? profile.lastDailyClaimAt.toISOString() : null,
+    },
+    wallet,
+    clan: userClan,
+    clans: allClans,
+    properties: props,
+    passiveItems: passives,
+    shopItems: shop,
+    missions: miss,
+    events: evRows.map((ev) => ({
+      id: ev.id,
+      slug: ev.slug,
+      name: ev.name,
+      description: ev.description,
+      humorQuote: ev.humorQuote,
+      zone: ev.zone,
+      bonusType: ev.bonusType,
+      bonusPct: ev.bonusPct,
+      startsAt: ev.startsAt.toISOString(),
+      endsAt: ev.endsAt.toISOString(),
+      active: ev.active,
+    })),
+    chests,
+    clanChest,
+    clanCosmetics,
+    fishInventory,
+    huntInventory,
+    platformerProgress: platProgress,
+    gameConfig: cfg,
+    humorQuotes: HUMOR_QUOTES,
+    dailyAvailable,
+  };
+}
+
+// Server-authoritative Casino / Salón de Juegos CSPRNG engine
+export function resolveSalonGame(
+  gameType: string,
+  betAmount: number,
+  choice: string,
+  cfg: GameConfig,
+): { won: boolean; multiplierPct: number; payout: number; resultText: string; detail: Record<string, unknown> } {
+  const redNumbers = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+
+  if (gameType === 'ruleta') {
+    // Always enforce European 0 pocket house edge (37 slots)
+    const rolled = crypto.randomInt(0, 37);
+    const color = rolled === 0 ? 'verde' : redNumbers.has(rolled) ? 'rojo' : 'negro';
+    let won = false;
+    let multPct = 0;
+
+    if (choice === 'rojo' || choice === 'negro') {
+      won = color === choice;
+      multPct = won ? 200 : 0;
+    } else if (choice === 'par') {
+      won = rolled !== 0 && rolled % 2 === 0;
+      multPct = won ? 200 : 0;
+    } else if (choice === 'impar') {
+      won = rolled % 2 === 1;
+      multPct = won ? 200 : 0;
+    } else if (choice === 'verde') {
+      won = rolled === 0;
+      multPct = won ? 1800 : 0;
+    } else {
+      const targetNum = Number(choice);
+      if (Number.isInteger(targetNum) && targetNum >= 0 && targetNum <= 36) {
+        won = rolled === targetNum;
+        multPct = won ? 1800 : 0;
+      }
+    }
+
+    const payout = won ? Math.floor((betAmount * multPct) / 100) : 0;
+    return {
+      won,
+      multiplierPct: multPct,
+      payout,
+      resultText: `Salió el ${rolled} (${color.toUpperCase()})`,
+      detail: { rolled, color },
+    };
+  }
+
+  if (gameType === 'moneda') {
+    const flip = crypto.randomInt(0, 2) === 0 ? 'cara' : 'cruz';
+    const won = flip === choice;
+    // 50% hit * 1.8x = 90% RTP (10% house edge)
+    const multPct = won ? 180 : 0;
+    const payout = won ? Math.floor((betAmount * multPct) / 100) : 0;
+    return {
+      won,
+      multiplierPct: multPct,
+      payout,
+      resultText: `La moneda cayó en ${flip.toUpperCase()}`,
+      detail: { flip },
+    };
+  }
+
+  if (gameType === 'tombola') {
+    const roll = crypto.randomInt(0, 1000);
+    // Hard/risky odds: 62% loss (0x), 17% 0.5x, 10% 1x, 6.5% 2x, 2.8% 5x, 1.2% 10x, 0.4% 25x, 0.1% 50x
+    // Exact RTP = 72.5% (27.5% house edge; previously was 154% RTP exploit!)
+    let multPct = 0;
+    let label = 'Sin premio';
+    if (roll >= 999) {
+      multPct = 5000;
+      label = 'Premio Legendario del Castillo (50x)';
+    } else if (roll >= 995) {
+      multPct = 2500;
+      label = 'Premio Gordo de la Plaza (25x)';
+    } else if (roll >= 983) {
+      multPct = 1000;
+      label = 'Jamón de oro ficticio (10x)';
+    } else if (roll >= 955) {
+      multPct = 500;
+      label = 'Cesta de feria (5x)';
+    } else if (roll >= 890) {
+      multPct = 200;
+      label = 'Doble GazulCoin (2x)';
+    } else if (roll >= 790) {
+      multPct = 100;
+      label = 'Reintegro (1x)';
+    } else if (roll >= 620) {
+      multPct = 50;
+      label = 'Pedrea (0,5x)';
+    }
+    const payout = Math.floor((betAmount * multPct) / 100);
+    return {
+      won: payout > betAmount,
+      multiplierPct: multPct,
+      payout,
+      resultText: label,
+      detail: { label, mult: multPct / 100 },
+    };
+  }
+
+  if (gameType === 'dados') {
+    const p1 = crypto.randomInt(1, 7);
+    const p2 = crypto.randomInt(1, 7);
+    const b1 = crypto.randomInt(1, 7);
+    const b2 = crypto.randomInt(1, 7);
+    const pSum = p1 + p2;
+    const bSum = b1 + b2;
+
+    let won = false;
+    let multPct = 0;
+    let text = `Tus dados: ${p1}+${p2}=${pSum} · Banca: ${b1}+${b2}=${bSum}`;
+
+    if (choice === 'siete') {
+      won = pSum === 7;
+      multPct = won ? 450 : 0;
+      text = `Sacaste ${p1}+${p2}=${pSum} (${won ? '¡SIETE!' : 'no es 7'})`;
+    } else if (choice === 'dobles') {
+      won = p1 === p2;
+      multPct = won ? 500 : 0;
+      text = `Sacaste ${p1} y ${p2} (${won ? '¡DOBLES!' : 'distintos'})`;
+    } else {
+      // Bank wins ties -> (575 * 2) / 1296 = 88.73% RTP (11.27% house edge)
+      if (pSum > bSum) {
+        won = true;
+        multPct = 200;
+      } else if (pSum === bSum) {
+        text = `Empate (${p1}+${p2}=${pSum} vs ${b1}+${b2}=${bSum}) — gana la banca`;
+      }
+    }
+    const payout = Math.floor((betAmount * multPct) / 100);
+    return {
+      won,
+      multiplierPct: multPct,
+      payout,
+      resultText: text,
+      detail: { playerDice: [p1, p2], bankDice: [b1, b2], pSum, bSum },
+    };
+  }
+
+  if (gameType === 'galgos') {
+    const dogs = [
+      { id: '1', name: 'Relámpago', weight: 30, multPct: 260 },
+      { id: '2', name: 'Levante', weight: 25, multPct: 320 },
+      { id: '3', name: 'Aceituna', weight: 20, multPct: 400 },
+      { id: '4', name: 'Gazulillo', weight: 15, multPct: 520 },
+      { id: '5', name: 'Alcornoque', weight: 10, multPct: 750 },
+    ];
+    const totalW = dogs.reduce((s, d) => s + d.weight, 0);
+    let r = crypto.randomInt(0, totalW);
+    let winner = dogs[0];
+    for (const d of dogs) {
+      if (r < d.weight) {
+        winner = d;
+        break;
+      }
+      r -= d.weight;
+    }
+    const won = winner.id === choice;
+    const multPct = won ? winner.multPct : 0;
+    const payout = won ? Math.floor((betAmount * multPct) / 100) : 0;
+    return {
+      won,
+      multiplierPct: multPct,
+      payout,
+      resultText: `Ganó #${winner.id} ${winner.name}`,
+      detail: { winnerId: winner.id, winnerName: winner.name },
+    };
+  }
+
+  if (gameType === 'rasca') {
+    const roll = crypto.randomInt(0, 1000);
+    // Hard/risky odds: 62% loss (0x), 17% 1x, 10.5% 1.5x, 6.5% 2.5x, 3.2% 5x, 0.8% 15x
+    // Exact RTP = 77.0% (23.0% house edge; previously was 115.5% RTP exploit!)
+    let multPct = 0;
+    let symbols = ['🪨', '🌵', '🪨'];
+    if (roll >= 992) {
+      multPct = 1500;
+      symbols = ['🏰', '🏰', '🏰'];
+    } else if (roll >= 960) {
+      multPct = 500;
+      symbols = ['👑', '👑', '👑'];
+    } else if (roll >= 895) {
+      multPct = 250;
+      symbols = ['🪙', '🪙', '🪙'];
+    } else if (roll >= 790) {
+      multPct = 150;
+      symbols = ['🍊', '🍊', '🍊'];
+    } else if (roll >= 620) {
+      multPct = 100;
+      symbols = ['🌿', '🌿', '🌿'];
+    }
+    const payout = Math.floor((betAmount * multPct) / 100);
+    return {
+      won: payout > betAmount,
+      multiplierPct: multPct,
+      payout,
+      resultText: `Rasca: ${symbols.join(' ')} (${multPct / 100}x)`,
+      detail: { symbols },
+    };
+  }
+
+  // Póquer Gazuleño (simple 5-card draw evaluation against table)
+  const suits = ['♠', '♥', '♦', '♣'];
+  const ranks = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  const deck: { r: number; s: string }[] = [];
+  for (const s of suits) {
+    for (const r of ranks) deck.push({ r, s });
+  }
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = deck[i];
+    deck[i] = deck[j];
+    deck[j] = tmp;
+  }
+  const hand = deck.slice(0, 5);
+  const rankCounts = new Map<number, number>();
+  for (const c of hand) rankCounts.set(c.r, (rankCounts.get(c.r) ?? 0) + 1);
+  const counts = [...rankCounts.values()].sort((a, b) => b - a);
+  const isFlush = hand.every((c) => c.s === hand[0].s);
+  const sortedR = [...hand].map((c) => c.r).sort((a, b) => a - b);
+  const isStraight = sortedR.every((v, idx) => idx === 0 || v === sortedR[idx - 1] + 1);
+
+  let multPct = 0;
+  let handName = 'Carta alta';
+  if (isFlush && isStraight) {
+    multPct = 2000;
+    handName = 'Escalera de color';
+  } else if (counts[0] === 4) {
+    multPct = 1200;
+    handName = 'Póquer';
+  } else if (counts[0] === 3 && counts[1] === 2) {
+    multPct = 700;
+    handName = 'Full';
+  } else if (isFlush) {
+    multPct = 500;
+    handName = 'Color';
+  } else if (isStraight) {
+    multPct = 400;
+    handName = 'Escalera';
+  } else if (counts[0] === 3) {
+    multPct = 300;
+    handName = 'Trío';
+  } else if (counts[0] === 2 && counts[1] === 2) {
+    multPct = 200;
+    handName = 'Doble pareja';
+  } else if (counts[0] === 2 && [...rankCounts.entries()].some(([r, cnt]) => cnt === 2 && r >= 11)) {
+    multPct = 120;
+    handName = 'Pareja alta (J+)';
+  }
+  const labelMap: Record<number, string> = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
+  const cardsText = hand.map((c) => `${labelMap[c.r] ?? c.r}${c.s}`);
+  const payout = Math.floor((betAmount * multPct) / 100);
+  return {
+    won: payout > betAmount,
+    multiplierPct: multPct,
+    payout,
+    resultText: `${handName}: ${cardsText.join(' ')}`,
+    detail: { handName, cards: cardsText },
+  };
+}
+
+export async function sanitizeClampPosition(posX: number, posY: number) {
+  return {
+    x: Math.max(40, Math.min(WORLD_WIDTH - 40, Math.round(posX))),
+    y: Math.max(40, Math.min(WORLD_HEIGHT - 40, Math.round(posY))),
+  };
+}

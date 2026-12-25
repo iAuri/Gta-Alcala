@@ -1,0 +1,433 @@
+import {
+  bigint,
+  boolean,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  email: text('email').notNull(),
+  isAdmin: boolean('is_admin').notNull().default(false),
+  isSuspended: boolean('is_suspended').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const clans = pgTable('clans', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  specialty: text('specialty').notNull(),
+  color: text('color').notNull(),
+  secondaryColor: text('secondary_color').notNull(),
+  shieldIcon: text('shield_icon').notNull(),
+  bonusType: text('bonus_type').notNull(),
+  bonusPct: integer('bonus_pct').notNull().default(10),
+  level: integer('level').notNull().default(1),
+  xp: integer('xp').notNull().default(0),
+  resistance: integer('resistance').notNull().default(200),
+  maxResistance: integer('max_resistance').notNull().default(200),
+  isRecovering: boolean('is_recovering').notNull().default(false),
+  recoverUntil: timestamp('recover_until'),
+  leaderUserId: integer('leader_user_id').references(() => users.id),
+  winsCount: integer('wins_count').notNull().default(0),
+  lossesCount: integer('losses_count').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const profiles = pgTable('profiles', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  username: text('username').notNull(),
+  nickname: text('nickname').notNull(),
+  avatarStyle: text('avatar_style').notNull().default('vecino'),
+  shirtColor: text('shirt_color').notNull().default('#C2522C'),
+  hatStyle: text('hat_style').notNull().default('ninguno'),
+  accessory: text('accessory').notNull().default('ninguno'),
+  favoriteColor: text('favorite_color').notNull().default('#C2522C'),
+  clanId: integer('clan_id').references(() => clans.id),
+  level: integer('level').notNull().default(1),
+  xp: integer('xp').notNull().default(0),
+  prestige: integer('prestige').notNull().default(0),
+  title: text('title').notNull().default('Forastero'),
+  posX: integer('pos_x').notNull().default(930),
+  posY: integer('pos_y').notNull().default(620),
+  roomCode: text('room_code').notNull().default('global'),
+  totalBetsWon: integer('total_bets_won').notNull().default(0),
+  totalBetsPlayed: integer('total_bets_played').notNull().default(0),
+  tournamentsWon: integer('tournaments_won').notNull().default(0),
+  propertiesBoughtCount: integer('properties_bought_count').notNull().default(0),
+  visitedZones: text('visited_zones').notNull().default('["alameda"]'),
+  onboardingDone: boolean('onboarding_done').notNull().default(false),
+  ammo: integer('ammo').notNull().default(75),
+  lastDailyClaimAt: timestamp('last_daily_claim_at'),
+  lastWalkRewardAt: timestamp('last_walk_reward_at'),
+  lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const wallets = pgTable('wallets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  balance: bigint('balance', { mode: 'number' }).notNull().default(1000),
+  lastIncomeCollectedAt: timestamp('last_income_collected_at').defaultNow().notNull(),
+  incomeCapHours: integer('income_cap_hours').notNull().default(24),
+  incomeMultiplierPct: integer('income_multiplier_pct').notNull().default(100),
+  missionBonusPct: integer('mission_bonus_pct').notNull().default(0),
+  totalEarned: bigint('total_earned', { mode: 'number' }).notNull().default(1000),
+  totalSpent: bigint('total_spent', { mode: 'number' }).notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const transactions = pgTable('transactions', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  type: text('type').notNull(),
+  amount: bigint('amount', { mode: 'number' }).notNull(),
+  balanceAfter: bigint('balance_after', { mode: 'number' }).notNull(),
+  description: text('description').notNull(),
+  refId: text('ref_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const properties = pgTable('properties', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  zone: text('zone').notNull(),
+  description: text('description').notNull(),
+  humorTag: text('humor_tag').notNull(),
+  category: text('category').notNull(),
+  basePrice: bigint('base_price', { mode: 'number' }).notNull(),
+  baseIncomePerHour: integer('base_income_per_hour').notNull(),
+  prestigeReward: integer('prestige_reward').notNull().default(25),
+  unlockLevel: integer('unlock_level').notNull().default(1),
+  mapX: integer('map_x').notNull(),
+  mapY: integer('map_y').notNull(),
+  width: integer('width').notNull().default(90),
+  height: integer('height').notNull().default(70),
+  imageKey: text('image_key').notNull().default('alameda'),
+  ownerUserId: integer('owner_user_id').references(() => users.id),
+  level: integer('level').notNull().default(1),
+  totalInvested: bigint('total_invested', { mode: 'number' }).notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const passiveItems = pgTable('passive_items', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  humorTag: text('humor_tag').notNull(),
+  category: text('category').notNull(),
+  price: integer('price').notNull(),
+  incomePerHour: integer('income_per_hour').notNull(),
+  maxOwned: integer('max_owned').notNull().default(3),
+  prestigeBonus: integer('prestige_bonus').notNull().default(5),
+  iconName: text('icon_name').notNull(),
+  unlockLevel: integer('unlock_level').notNull().default(1),
+});
+
+export const playerPassiveItems = pgTable(
+  'player_passive_items',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    itemId: integer('item_id')
+      .references(() => passiveItems.id)
+      .notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    purchasedAt: timestamp('purchased_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_passive_items_user_item_idx').on(table.userId, table.itemId)],
+);
+
+export const shopItems = pgTable('shop_items', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  category: text('category').notNull(),
+  price: integer('price').notNull(),
+  effectType: text('effect_type').notNull(),
+  effectValue: text('effect_value').notNull(),
+  iconName: text('icon_name').notNull(),
+  clanSlug: text('clan_slug'),
+  color: text('color'),
+});
+
+export const inventory = pgTable(
+  'inventory',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    shopItemId: integer('shop_item_id')
+      .references(() => shopItems.id)
+      .notNull(),
+    equipped: boolean('equipped').notNull().default(false),
+    purchasedAt: timestamp('purchased_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('inventory_user_item_idx').on(table.userId, table.shopItemId)],
+);
+
+export const clanBattles = pgTable('clan_battles', {
+  id: serial('id').primaryKey(),
+  attackerClanId: integer('attacker_clan_id')
+    .references(() => clans.id)
+    .notNull(),
+  defenderClanId: integer('defender_clan_id')
+    .references(() => clans.id)
+    .notNull(),
+  initiatedByUserId: integer('initiated_by_user_id')
+    .references(() => users.id)
+    .notNull(),
+  zoneName: text('zone_name').notNull(),
+  challengeType: text('challenge_type').notNull(),
+  damage: integer('damage').notNull(),
+  attackerWon: boolean('attacker_won').notNull(),
+  summary: text('summary').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const gameHistory = pgTable('game_history', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  gameType: text('game_type').notNull(),
+  betAmount: bigint('bet_amount', { mode: 'number' }).notNull(),
+  choice: text('choice').notNull(),
+  resultText: text('result_text').notNull(),
+  multiplierPct: integer('multiplier_pct').notNull(),
+  payout: bigint('payout', { mode: 'number' }).notNull(),
+  won: boolean('won').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const missions = pgTable('missions', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  period: text('period').notNull(),
+  metric: text('metric').notNull(),
+  target: integer('target').notNull(),
+  rewardGzc: integer('reward_gzc').notNull(),
+  rewardPrestige: integer('reward_prestige').notNull(),
+  rewardTitle: text('reward_title'),
+  active: boolean('active').notNull().default(true),
+});
+
+export const missionProgress = pgTable(
+  'mission_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    missionId: integer('mission_id')
+      .references(() => missions.id)
+      .notNull(),
+    progress: integer('progress').notNull().default(0),
+    completed: boolean('completed').notNull().default(false),
+    claimed: boolean('claimed').notNull().default(false),
+    resetDate: text('reset_date').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('mission_progress_user_mission_idx').on(table.userId, table.missionId)],
+);
+
+export const events = pgTable('events', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  humorQuote: text('humor_quote').notNull(),
+  zone: text('zone').notNull(),
+  bonusType: text('bonus_type').notNull(),
+  bonusPct: integer('bonus_pct').notNull().default(15),
+  startsAt: timestamp('starts_at').notNull(),
+  endsAt: timestamp('ends_at').notNull(),
+  active: boolean('active').notNull().default(true),
+});
+
+export const predictions = pgTable('predictions', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  optionsJson: text('options_json').notNull(),
+  status: text('status').notNull().default('open'),
+  winningOption: text('winning_option'),
+  multiplierPct: integer('multiplier_pct').notNull().default(250),
+  closesAt: timestamp('closes_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const predictionBets = pgTable('prediction_bets', {
+  id: serial('id').primaryKey(),
+  predictionId: integer('prediction_id')
+    .references(() => predictions.id)
+    .notNull(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  option: text('option').notNull(),
+  amount: bigint('amount', { mode: 'number' }).notNull(),
+  settled: boolean('settled').notNull().default(false),
+  payout: bigint('payout', { mode: 'number' }).notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const privateRooms = pgTable('private_rooms', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  hostUserId: integer('host_user_id')
+    .references(() => users.id)
+    .notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const messages = pgTable('messages', {
+  id: serial('id').primaryKey(),
+  roomCode: text('room_code').notNull().default('global'),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  senderName: text('sender_name').notNull(),
+  clanSlug: text('clan_slug'),
+  clanColor: text('clan_color'),
+  body: text('body').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const gameConfig = pgTable('game_config', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const playerChests = pgTable(
+  'player_chests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    slotIndex: integer('slot_index').notNull(),
+    mapX: integer('map_x').notNull(),
+    mapY: integer('map_y').notNull(),
+    zone: text('zone').notNull(),
+    lastReward: integer('last_reward'),
+    lastRarity: text('last_rarity'),
+    openedAt: timestamp('opened_at'),
+    respawnAt: timestamp('respawn_at'),
+  },
+  (table) => [uniqueIndex('player_chests_user_slot_idx').on(table.userId, table.slotIndex)],
+);
+
+export const playerClanChest = pgTable('player_clan_chest', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  mapX: integer('map_x').notNull(),
+  mapY: integer('map_y').notNull(),
+  zone: text('zone').notNull(),
+  lastItemSlug: text('last_item_slug'),
+  openedAt: timestamp('opened_at'),
+  respawnAt: timestamp('respawn_at'),
+});
+
+export const playerClanCosmetics = pgTable(
+  'player_clan_cosmetics',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    itemSlug: text('item_slug').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    obtainedAt: timestamp('obtained_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_clan_cosmetics_user_slug_idx').on(table.userId, table.itemSlug)],
+);
+
+export const platformerProgress = pgTable(
+  'platformer_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    levelId: integer('level_id').notNull(),
+    bestCoins: integer('best_coins').notNull().default(0),
+    timesCompleted: integer('times_completed').notNull().default(0),
+    firstCompletedAt: timestamp('first_completed_at'),
+    lastRewardAt: timestamp('last_reward_at'),
+  },
+  (table) => [uniqueIndex('platformer_progress_user_level_idx').on(table.userId, table.levelId)],
+);
+
+export const churchDonations = pgTable('church_donations', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  totalDonated: bigint('total_donated', { mode: 'number' }).notNull().default(0),
+  donationsCount: integer('donations_count').notNull().default(0),
+  lastDonatedAt: timestamp('last_donated_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const playerFish = pgTable(
+  'player_fish',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    speciesSlug: text('species_slug').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    bestWeightGrams: integer('best_weight_grams').notNull().default(0),
+    totalValueGzc: bigint('total_value_gzc', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_fish_user_species_idx').on(table.userId, table.speciesSlug)],
+);
+
+export const playerHunt = pgTable(
+  'player_hunt',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    speciesSlug: text('species_slug').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    bestWeightGrams: integer('best_weight_grams').notNull().default(0),
+    totalValueGzc: bigint('total_value_gzc', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_hunt_user_species_idx').on(table.userId, table.speciesSlug)],
+);
+

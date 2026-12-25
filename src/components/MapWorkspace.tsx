@@ -1,0 +1,1248 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Anchor,
+  Backpack,
+  Car,
+  ChevronDown,
+  Crosshair,
+  Flame,
+  Gamepad2,
+  Gift,
+  Heart,
+  Lock,
+  LogOut,
+  Minus,
+  Plus,
+  RotateCw,
+  Search,
+  Shield,
+  Target,
+  TrendingUp,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { AlcalaMapEngine, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
+import {
+  getPropertyMaxLevel,
+  LANDMARKS,
+  PROPERTY_LEVEL_NAMES,
+  ZONES,
+  type ChestLootTier,
+  type ClanCosmeticTier,
+  type ZoneId,
+} from '../shared/constants.ts';
+import { getPropertyImage } from '../lib/assets.ts';
+import { sfx } from '../lib/audio.ts';
+import type {
+  BootstrapResponse,
+  ChestInfo,
+  ClanChestInfo,
+  OnlinePlayer,
+  PassiveItemInfo,
+  PlatformerCoopRoomInfo,
+  PlatformerLevelProgressInfo,
+  PlayerClanCosmeticInfo,
+  PlayerFishEntry,
+  PlayerHuntEntry,
+  PlayerProfile,
+  PropertyInfo,
+  ShopItemInfo,
+  WalletInfo,
+} from '../shared/types.ts';
+import { VirtualJoystick } from './VirtualJoystick.tsx';
+import { ChestOpenModal } from './ChestOpenModal.tsx';
+import { ClanChestModal } from './ClanChestModal.tsx';
+import { ChurchModal } from './ChurchModal.tsx';
+import { FairgroundModal } from './FairgroundModal.tsx';
+import { FishingModal } from './FishingModal.tsx';
+import { HuntingModal } from './HuntingModal.tsx';
+import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
+import { LaCorachaModal } from './LaCorachaModal.tsx';
+import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
+
+interface Props {
+  profile: PlayerProfile;
+  wallet: WalletInfo;
+  properties: PropertyInfo[];
+  chests: ChestInfo[];
+  clanChest: ClanChestInfo;
+  clanCosmetics: PlayerClanCosmeticInfo[];
+  passiveItems: PassiveItemInfo[];
+  fishInventory: PlayerFishEntry[];
+  huntInventory?: PlayerHuntEntry[];
+  platformerProgress: PlatformerLevelProgressInfo[];
+  myUid: string;
+  coopRooms: PlatformerCoopRoomInfo[];
+  remotePlayers: OnlinePlayer[];
+  humorQuotes: string[];
+  shopItems: ShopItemInfo[];
+  busyKey: string | null;
+  focusProperty: PropertyInfo | null;
+  onFocusHandled: () => void;
+  onMoveEmit: (
+    x: number,
+    y: number,
+    zone: ZoneId,
+    extras?: {
+      yaw?: number;
+      carId?: number | null;
+      carColor?: string | null;
+      carName?: string | null;
+      carHeading?: number;
+    },
+  ) => void;
+  onWalkSecond: () => void;
+  onOpenChest: (chestId: number) => Promise<{
+    reward: number;
+    tier: ChestLootTier;
+    respawnAt: string;
+  } | null>;
+  onOpenClanChest: () => Promise<{
+    item: ClanCosmeticTier;
+    isDuplicate: boolean;
+    respawnAt: string;
+  } | null>;
+  onCompletePlatformerLevel: (
+    levelId: number,
+    coinsCollected: number,
+    coopRoomId?: string,
+  ) => Promise<{
+    isFirstClear: boolean;
+    coinsCredited: number;
+    bonusGzc: number;
+    totalEarned: number;
+    bestCoins: number;
+  } | null>;
+  onSendCoopMessage: (payload: Record<string, unknown>) => void;
+  onSubscribeCoop: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onBuyProperty: (id: number) => void;
+  onUpgradeProperty: (id: number) => void;
+  onCollectIncome: () => void;
+  onOpenSalon: () => void;
+  onPlayerDied: () => void;
+  onSendCombatMessage: (payload: Record<string, unknown>) => void;
+  onSubscribeCombat: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeRemoteMove?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onConsumeAmmo?: () => void;
+  onApplyState?: (state: BootstrapResponse) => void;
+  onRefreshState?: () => void;
+  onNotify?: (text: string) => void;
+}
+
+export const MapWorkspace: React.FC<Props> = ({
+  profile,
+  wallet,
+  properties,
+  chests,
+  clanChest,
+  clanCosmetics,
+  passiveItems,
+  fishInventory,
+  huntInventory = [],
+  platformerProgress,
+  myUid,
+  coopRooms,
+  remotePlayers,
+  humorQuotes,
+  shopItems,
+  busyKey,
+  focusProperty,
+  onFocusHandled,
+  onMoveEmit,
+  onWalkSecond,
+  onOpenChest,
+  onOpenClanChest,
+  onCompletePlatformerLevel,
+  onSendCoopMessage,
+  onSubscribeCoop,
+  onBuyProperty,
+  onUpgradeProperty,
+  onCollectIncome,
+  onOpenSalon,
+  onPlayerDied,
+  onSendCombatMessage,
+  onSubscribeCombat,
+  onSubscribeRemoteMove,
+  onConsumeAmmo,
+  onApplyState,
+  onRefreshState,
+  onNotify,
+}) => {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<AlcalaMapEngine | null>(null);
+  const walkCbRef = useRef(onWalkSecond);
+  walkCbRef.current = onWalkSecond;
+  const diedCbRef = useRef(onPlayerDied);
+  diedCbRef.current = onPlayerDied;
+  const sendCombatRef = useRef(onSendCombatMessage);
+  sendCombatRef.current = onSendCombatMessage;
+
+  const [health, setHealth] = useState({ hp: 100, maxHp: 100 });
+  const [selectedProp, setSelectedProp] = useState<PropertyInfo | null>(null);
+  const [selectedLandmark, setSelectedLandmark] = useState<(typeof LANDMARKS)[number] | null>(null);
+  const [selectedChest, setSelectedChest] = useState<ChestInfo | null>(null);
+  const [clanChestModalMode, setClanChestModalMode] = useState<'hud' | 'map' | null>(null);
+  const [platformerOpen, setPlatformerOpen] = useState(false);
+  const [fairgroundOpen, setFairgroundOpen] = useState(false);
+  const [churchOpen, setChurchOpen] = useState(false);
+  const [fishingOpen, setFishingOpen] = useState(false);
+  const [huntingOpen, setHuntingOpen] = useState(false);
+  const [laCorachaOpen, setLaCorachaOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [nearLake, setNearLake] = useState(false);
+  const [nearForest, setNearForest] = useState(false);
+  const [activeChurchName, setActiveChurchName] = useState('Iglesia de la Victoria');
+  const [, setHudClockTick] = useState(0);
+  const [activeQuote, setActiveQuote] = useState<string>(humorQuotes[0] ?? '');
+
+  const [activeWeapon, setActiveWeapon] = useState<WeaponKind>('pistola');
+  const [ammoCount, setAmmoCount] = useState<number>(profile.ammo ?? 75);
+  const [weaponMenuOpen, setWeaponMenuOpen] = useState(false);
+  const [vehicleHud, setVehicleHud] = useState<VehicleHudState>({
+    drivingCar: null,
+    nearbyCar: null,
+  });
+
+  useEffect(() => {
+    if (typeof profile.ammo === 'number') {
+      setAmmoCount(profile.ammo);
+    }
+  }, [profile.ammo]);
+
+  const ownedWeapons = shopItems.filter(
+    (i) => i.category === 'armas' && (i.owned || i.effectValue === 'pistola'),
+  );
+
+  const totalFishCount = fishInventory.reduce((sum, f) => sum + f.quantity, 0);
+  const totalHuntCount = huntInventory.reduce((sum, h) => sum + h.quantity, 0);
+  const totalInventoryBadge = totalFishCount + totalHuntCount;
+
+  const handleFire = () => {
+    if (ammoCount <= 0) {
+      sfx.lose();
+      onNotify?.('Sin balas · Compra munición en la Tienda');
+      return;
+    }
+    setAmmoCount((c) => Math.max(0, c - 1));
+    onConsumeAmmo?.();
+    sfx.tap();
+    engineRef.current?.fireWeapon(activeWeapon);
+  };
+
+  useEffect(() => {
+    const equippedWeapon = shopItems.find(
+      (i) => i.category === 'armas' && i.effectType === 'weapon' && i.equipped,
+    );
+    if (
+      equippedWeapon &&
+      (equippedWeapon.effectValue === 'pistola' ||
+        equippedWeapon.effectValue === 'escopeta' ||
+        equippedWeapon.effectValue === 'fusil' ||
+        equippedWeapon.effectValue === 'bazoca')
+    ) {
+      setActiveWeapon(equippedWeapon.effectValue);
+    }
+  }, [shopItems]);
+
+  useEffect(() => {
+    const paused =
+      platformerOpen ||
+      fairgroundOpen ||
+      churchOpen ||
+      fishingOpen ||
+      laCorachaOpen ||
+      inventoryOpen ||
+      Boolean(selectedChest) ||
+      Boolean(clanChestModalMode);
+    engineRef.current?.setInputPaused(paused);
+  }, [
+    platformerOpen,
+    fairgroundOpen,
+    churchOpen,
+    fishingOpen,
+    laCorachaOpen,
+    inventoryOpen,
+    selectedChest,
+    clanChestModalMode,
+  ]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        document.activeElement?.tagName === 'INPUT' ||
+        document.activeElement?.tagName === 'TEXTAREA' ||
+        platformerOpen ||
+        fairgroundOpen ||
+        churchOpen ||
+        fishingOpen ||
+        huntingOpen ||
+        laCorachaOpen ||
+        inventoryOpen ||
+        Boolean(selectedChest) ||
+        Boolean(clanChestModalMode) ||
+        Boolean(selectedProp)
+      ) {
+        return;
+      }
+      if (e.key === ' ' || e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        handleFire();
+      } else if (e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        if (vehicleHud.drivingCar) {
+          engineRef.current?.exitDrivenCar();
+        } else if (vehicleHud.nearbyCar) {
+          engineRef.current?.stealNearbyCar();
+        } else if (nearLake) {
+          setFishingOpen(true);
+        } else if (nearForest) {
+          setHuntingOpen(true);
+        }
+      } else if (e.key.toLowerCase() === 'h') {
+        if (vehicleHud.drivingCar) {
+          e.preventDefault();
+          engineRef.current?.honkCar();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeWeapon,
+    ammoCount,
+    vehicleHud,
+    nearLake,
+    nearForest,
+    platformerOpen,
+    fairgroundOpen,
+    churchOpen,
+    fishingOpen,
+    huntingOpen,
+    laCorachaOpen,
+    inventoryOpen,
+    selectedChest,
+    clanChestModalMode,
+    selectedProp,
+  ]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => setHudClockTick((v) => v + 1), 60000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const clanChestCooldownLabel = (() => {
+    if (clanChest.available || !clanChest.respawnAt) return null;
+    const diff = new Date(clanChest.respawnAt).getTime() - Date.now();
+    if (diff <= 0) return null;
+    const h = Math.floor(diff / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  })();
+
+  useEffect(() => {
+    if (!canvasMountRef.current) return;
+    const engine = new AlcalaMapEngine(canvasMountRef.current, {
+      onSelectProperty: (p) => {
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setSelectedProp(p);
+      },
+      onSelectLandmark: (lm) => {
+        setSelectedProp(null);
+        setSelectedChest(null);
+        if (lm.id === 'iglesia-victoria' || lm.id === 'iglesia-san-jorge') {
+          setSelectedLandmark(null);
+          setActiveChurchName(lm.name);
+          setChurchOpen(true);
+          return;
+        }
+        if (lm.id === 'la-coracha') {
+          setSelectedLandmark(null);
+          setLaCorachaOpen(true);
+          return;
+        }
+        if (lm.id === 'cabana-caza') {
+          setSelectedLandmark(null);
+          setHuntingOpen(true);
+          return;
+        }
+        setSelectedLandmark(lm);
+        if (lm.id === 'salon-juegos') {
+          onOpenSalon();
+        }
+      },
+      onSelectChest: (c) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setClanChestModalMode(null);
+        setSelectedChest(c);
+      },
+      onSelectClanChest: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode('map');
+      },
+      onOpenPlatformer: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        setFairgroundOpen(false);
+        setPlatformerOpen(true);
+      },
+      onOpenFairground: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        setPlatformerOpen(false);
+        setFairgroundOpen(true);
+      },
+      onOpenFishing: (near) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (!near) {
+          sfx.tap();
+          onNotify?.('Acércate al embarcadero del lago para pescar');
+          return;
+        }
+        setFishingOpen(true);
+      },
+      onFishingProximityChange: (near) => {
+        setNearLake(near);
+      },
+      onOpenHunting: (near) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (!near) {
+          sfx.tap();
+          onNotify?.('Acércate a la Cabaña del Pinar para cazar');
+          return;
+        }
+        setHuntingOpen(true);
+      },
+      onHuntingProximityChange: (near) => {
+        setNearForest(near);
+      },
+      onPlayerMove: (x, y, zone, extras) => {
+        onMoveEmit(x, y, zone, extras);
+      },
+      onWalkSecond: () => {
+        walkCbRef.current();
+      },
+      onHealthChange: (hp, maxHp) => {
+        setHealth({ hp, maxHp });
+        sendCombatRef.current({ type: 'combat:syncHp', hp });
+      },
+      onPlayerDied: () => {
+        diedCbRef.current();
+      },
+      onLocalShot: (payload) => {
+        sendCombatRef.current({ type: 'combat:shot', ...payload });
+      },
+      onLocalHitPlayer: (payload) => {
+        sendCombatRef.current({ type: 'combat:hit', ...payload });
+      },
+      onVehicleStateChange: (state) => {
+        setVehicleHud(state);
+      },
+    });
+    engineRef.current = engine;
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!onSubscribeRemoteMove) return;
+    return onSubscribeRemoteMove((msg) => {
+      if (msg.type === 'player:moved' && typeof msg.uid === 'string') {
+        engineRef.current?.applyRemotePlayerMove({
+          uid: msg.uid,
+          posX: Number(msg.posX),
+          posY: Number(msg.posY),
+          yaw: typeof msg.yaw === 'number' ? msg.yaw : undefined,
+          carId: typeof msg.carId === 'number' ? msg.carId : null,
+          carColor: typeof msg.carColor === 'string' ? msg.carColor : null,
+          carName: typeof msg.carName === 'string' ? msg.carName : null,
+          carHeading: typeof msg.carHeading === 'number' ? msg.carHeading : undefined,
+        });
+      }
+    });
+  }, [onSubscribeRemoteMove]);
+
+  useEffect(() => {
+    return onSubscribeCombat((msg) => {
+      if (
+        msg.type === 'combat:shot' &&
+        typeof msg.shooterUid === 'string' &&
+        typeof msg.x === 'number' &&
+        typeof msg.y === 'number' &&
+        typeof msg.angle === 'number' &&
+        typeof msg.weaponType === 'string'
+      ) {
+        engineRef.current?.spawnRemotePlayerShot(
+          msg.shooterUid,
+          msg.x,
+          msg.y,
+          msg.angle,
+          msg.weaponType,
+        );
+      } else if (
+        msg.type === 'combat:damaged' &&
+        typeof msg.targetUid === 'string' &&
+        typeof msg.hp === 'number' &&
+        typeof msg.damage === 'number'
+      ) {
+        engineRef.current?.applyRemoteDamageEvent({
+          targetUid: msg.targetUid,
+          attackerUid: typeof msg.attackerUid === 'string' ? msg.attackerUid : '',
+          attackerName: typeof msg.attackerName === 'string' ? msg.attackerName : 'Vecino',
+          hp: msg.hp,
+          damage: msg.damage,
+        });
+      } else if (
+        msg.type === 'combat:killed' &&
+        typeof msg.victimUid === 'string' &&
+        typeof msg.killerUid === 'string'
+      ) {
+        engineRef.current?.applyRemoteKillEvent({
+          victimUid: msg.victimUid,
+          victimName: typeof msg.victimName === 'string' ? msg.victimName : 'Vecino',
+          killerUid: msg.killerUid,
+          killerName: typeof msg.killerName === 'string' ? msg.killerName : 'Vecino',
+        });
+      }
+    });
+  }, [onSubscribeCombat]);
+
+  useEffect(() => {
+    engineRef.current?.updateState(
+      profile,
+      properties,
+      chests,
+      clanChest,
+      remotePlayers,
+      wallet.pendingIncome > 0,
+      myUid,
+    );
+    if (selectedProp) {
+      const fresh = properties.find((p) => p.id === selectedProp.id);
+      if (fresh) setSelectedProp(fresh);
+    }
+  }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid]);
+
+  useEffect(() => {
+    if (focusProperty && engineRef.current) {
+      engineRef.current.focusZone(focusProperty.zone as ZoneId);
+      setSelectedProp(focusProperty);
+      onFocusHandled();
+    }
+  }, [focusProperty]);
+
+  useEffect(() => {
+    engineRef.current?.setInputPaused(
+      platformerOpen ||
+        fairgroundOpen ||
+        churchOpen ||
+        Boolean(selectedChest) ||
+        Boolean(clanChestModalMode),
+    );
+  }, [platformerOpen, fairgroundOpen, churchOpen, selectedChest, clanChestModalMode]);
+
+  useEffect(() => {
+    if (humorQuotes.length === 0) return;
+    const timer = window.setInterval(() => {
+      setActiveQuote(humorQuotes[Math.floor(Math.random() * humorQuotes.length)]);
+    }, 11000);
+    return () => window.clearInterval(timer);
+  }, [humorQuotes]);
+
+  const isMine = selectedProp?.ownerUserId === profile.userId;
+  const isOtherOwned = selectedProp?.ownerUserId !== null && selectedProp && !isMine;
+  const isLocked = selectedProp ? profile.level < selectedProp.unlockLevel && !selectedProp.ownerUserId : false;
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#D9E8F2] select-none">
+      <div ref={canvasMountRef} className="block w-full h-full touch-none" />
+
+      {/* Top zone quick jump / Investigar dropdown & Player Health */}
+      <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
+        <div className="flex items-center gap-2 pointer-events-auto">
+          <div className="relative">
+            {(() => {
+              const [zonesOpen, setZonesOpen] = useState(false);
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.tap();
+                      setZonesOpen((v) => !v);
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/95 border border-[#E7E0D3] text-xs font-bold text-[#241E1A] shadow-md hover:bg-white transition whitespace-nowrap min-h-[38px]"
+                  >
+                    <Search className="w-4 h-4 text-[#C2522C]" />
+                    <span>Investigar</span>
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${zonesOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {zonesOpen && (
+                    <div className="absolute top-full left-0 mt-2 w-56 max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
+                      <div className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60">
+                        Zonas de Alcalá
+                      </div>
+                      {ZONES.map((z) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => {
+                            sfx.tap();
+                            engineRef.current?.focusZone(z.id);
+                            setZonesOpen(false);
+                          }}
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-[#241E1A] hover:bg-[#F7F3EB] transition flex items-center justify-between"
+                        >
+                          <span>{z.name}</span>
+                          <span className="text-[10px] text-[#6B5B45] font-normal">{z.shortName}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+
+          {/* Player Health Bar */}
+          <div
+            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/95 border shadow-md min-h-[38px] transition ${
+              health.hp <= 30 ? 'border-red-500 bg-red-50/95' : 'border-[#E7E0D3]'
+            }`}
+            title="Tu barra de vida. Si caes en combate perderás el 25% de tus monedas."
+          >
+            <Heart
+              className={`w-4 h-4 shrink-0 transition-transform ${
+                health.hp <= 30
+                  ? 'text-red-600 fill-red-600 animate-bounce'
+                  : 'text-rose-500 fill-rose-500'
+              }`}
+            />
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-[#241E1A] font-mono-num leading-tight">
+                <span>VIDA</span>
+                <span>
+                  {health.hp}/{health.maxHp}
+                </span>
+              </div>
+              <div className="w-16 sm:w-24 h-2 rounded-full bg-[#E5DEC7] overflow-hidden mt-0.5">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    health.hp > 50
+                      ? 'bg-emerald-500'
+                      : health.hp > 25
+                      ? 'bg-amber-500'
+                      : 'bg-red-600'
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, (health.hp / health.maxHp) * 100))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="pointer-events-auto shrink-0 flex items-center gap-1.5">
+          {(() => {
+            const waitingRooms = coopRooms.filter((r) => r.status === 'waiting' && r.hostUid !== myUid);
+            return (
+              <button
+                onClick={() => {
+                  setSelectedProp(null);
+                  setSelectedLandmark(null);
+                  setSelectedChest(null);
+                  setClanChestModalMode(null);
+                  setPlatformerOpen(true);
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold shadow-md min-h-[36px] transition whitespace-nowrap ${
+                  waitingRooms.length > 0
+                    ? 'bg-cyan-700/95 hover:bg-cyan-600 text-white border-cyan-300/80'
+                    : 'bg-emerald-700/95 hover:bg-emerald-600 text-white border-emerald-300/60'
+                }`}
+                title={
+                  waitingRooms.length > 0
+                    ? `${waitingRooms[0].hostName} espera compañero en ${waitingRooms[0].levelName}`
+                    : 'Entrar a Mundo Saltarín (Mundos 1, 2 y 3)'
+                }
+              >
+                <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Mundos</span>
+                {waitingRooms.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-300 text-[#1C1917] text-[10px] font-black leading-tight">
+                    {waitingRooms.length}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+          <button
+            onClick={() => {
+              setSelectedProp(null);
+              setSelectedLandmark(null);
+              setSelectedChest(null);
+              setClanChestModalMode('hud');
+            }}
+            className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold shadow-md min-h-[36px] transition ${
+              clanChest.available
+                ? 'bg-[#4C1D95]/95 text-amber-200 border-amber-300/60 hover:bg-[#5B21B6]'
+                : 'bg-[#2E1065]/80 text-purple-200 border-purple-400/35 hover:bg-[#3B0764]'
+            }`}
+            title={
+              clanChest.available
+                ? 'Cofre de Clanes disponible en el mapa (búscalo para abrirlo)'
+                : `Próximo Cofre de Clanes en ${clanChestCooldownLabel ?? 'breve'}`
+            }
+          >
+            <Shield className="w-3.5 h-3.5 shrink-0" />
+            {clanChest.available ? (
+              <span className="hidden sm:inline">Clan</span>
+            ) : (
+              <span className="font-mono-num whitespace-nowrap">
+                {clanChestCooldownLabel ?? '0m'}
+              </span>
+            )}
+          </button>
+          {(() => {
+            const hourlyChests = chests.filter((c) => c.kind === 'hourly');
+            const dailyChests = chests.filter((c) => c.kind !== 'hourly');
+            return (
+              <>
+                {hourlyChests.length > 0 && (
+                  <div
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#115E59]/90 text-teal-200 border border-teal-300/45 text-xs font-mono-num font-bold shadow-md min-h-[36px]"
+                    title="Cofres horarios disponibles (3 activos, reaparecen cada 1h en otro sitio)"
+                  >
+                    <Gift className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {hourlyChests.filter((c) => c.available).length}/{hourlyChests.length}
+                      <span className="hidden sm:inline ml-1 text-[10px] font-sans opacity-80">1h</span>
+                    </span>
+                  </div>
+                )}
+                <div
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#1C1917]/90 text-amber-300 border border-amber-400/40 text-xs font-mono-num font-bold shadow-md min-h-[36px]"
+                  title="Cofres diarios disponibles en el mapa (se restablecen cada 24h en otro sitio)"
+                >
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {dailyChests.filter((c) => c.available).length}/{dailyChests.length}
+                    <span className="hidden sm:inline ml-1 text-[10px] font-sans opacity-80">24h</span>
+                  </span>
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      </div>
+
+      {/* Subtle humor banner */}
+      {activeQuote && (
+        <div className="hidden sm:block absolute top-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none max-w-md px-4 py-1.5 rounded-xl bg-[#241E1A]/88 text-white text-xs text-center shadow-md">
+          «{activeQuote}»
+        </div>
+      )}
+
+      {/* Pending passive income pill CTA (mobile top-14, desktop bottom stack) */}
+      {wallet.pendingIncome > 0 && (
+        <button
+          onClick={onCollectIncome}
+          disabled={busyKey === 'collect'}
+          className={`sm:hidden absolute top-14 left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]`}
+        >
+          Recoger +{wallet.pendingIncome.toLocaleString('es-ES')} GZC
+        </button>
+      )}
+
+      {/* Vehicle Steal / Exit HUD, Fishing & Hunting Proximity CTA & Desktop Bottom-Center CTA Stack */}
+      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || nearLake || nearForest || wallet.pendingIncome > 0) && (
+        <div
+          className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !nearLake && !nearForest ? 'hidden sm:flex' : ''
+          }`}
+        >
+          {vehicleHud.drivingCar ? (
+            <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-2xl bg-[#18181B]/94 text-white border border-white/20 shadow-xl">
+              <div className="flex items-center gap-1.5 px-0.5 sm:px-1 shrink-0">
+                <span
+                  className="hidden sm:inline-block w-2.5 h-2.5 rounded-full shrink-0 border border-white/50"
+                  style={{ backgroundColor: vehicleHud.drivingCar.color }}
+                />
+                <span className="hidden sm:inline text-xs font-bold truncate max-w-[140px]">
+                  {vehicleHud.drivingCar.name}
+                </span>
+                <span className="text-[11px] sm:text-xs font-mono-num font-bold text-amber-300 bg-white/10 px-1.5 sm:px-2 py-0.5 rounded-lg whitespace-nowrap">
+                  {vehicleHud.drivingCar.speedKmh} <span className="text-[9px] opacity-80">km/h</span>
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.honkCar()}
+                className="px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-400/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
+                title="Tocar claxon (tecla H)"
+                aria-label="Tocar bocina"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Bocina</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.exitDrivenCar()}
+                className="px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
+                title="Bajar del coche (tecla E)"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Bajar</span>
+                <span className="hidden sm:inline">Bajar del coche</span>
+                <span className="hidden sm:inline text-[10px] opacity-80 font-mono-num">[E]</span>
+              </button>
+            </div>
+          ) : vehicleHud.nearbyCar ? (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.stealNearbyCar()}
+              className="pointer-events-auto px-3 sm:px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-200/50 flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
+              title="Robar / subir al coche (tecla E)"
+            >
+              <Car className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">
+                {vehicleHud.nearbyCar.isParked ? 'Subir' : 'Robar coche'}
+              </span>
+              <span className="hidden sm:inline">
+                {vehicleHud.nearbyCar.isParked ? 'Subir al coche' : 'Robar coche'} ·{' '}
+                {vehicleHud.nearbyCar.name}
+              </span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearLake ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setFishingOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0E7490] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-cyan-200/60 flex items-center gap-2 transition whitespace-nowrap"
+              title="Lanzar caña de pescar (tecla E)"
+            >
+              <Anchor className="w-4 h-4 shrink-0 text-cyan-200" />
+              <span>Pescar en el lago</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearForest ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setHuntingOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#2B5329] to-[#1E3B20] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-emerald-300/50 flex items-center gap-2 transition whitespace-nowrap"
+              title="Cazar en el pinar (tecla E)"
+            >
+              <Crosshair className="w-4 h-4 shrink-0 text-emerald-300" />
+              <span>Cazar en el Pinar</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : null}
+
+          {wallet.pendingIncome > 0 && (
+            <button
+              onClick={onCollectIncome}
+              disabled={busyKey === 'collect'}
+              className="pointer-events-auto hidden sm:inline-flex items-center px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]"
+            >
+              Recoger +{wallet.pendingIncome.toLocaleString('es-ES')} GZC
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Bottom-left Virtual Joystick */}
+      <div className="absolute bottom-5 left-4 z-20">
+        <VirtualJoystick onMove={(dx, dy) => engineRef.current?.setJoystick(dx, dy)} />
+      </div>
+
+      {/* Bottom-right map actions & compact combat icons */}
+      <div className="absolute bottom-5 right-4 z-20 flex flex-col items-end gap-2">
+        {/* Compact vertical combat icon stack (above zoom/rotate icons) */}
+        <div className="flex flex-col items-end gap-1.5">
+          {/* Shoot icon button */}
+          <button
+            type="button"
+            onClick={handleFire}
+            className="w-11 h-11 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 active:scale-95 text-white shadow-lg border border-red-400/50 flex items-center justify-center hover:brightness-110 transition select-none"
+            title={`Disparar (${activeWeapon}) · tecla Espacio o F`}
+            aria-label="Disparar"
+          >
+            <Flame className="w-5 h-5" />
+          </button>
+
+          {/* Weapon selector icon button with compact ammo badge */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setWeaponMenuOpen((v) => !v);
+              }}
+              className="relative w-11 h-11 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md text-[#C2522C] flex items-center justify-center hover:bg-white transition"
+              title={`Arma: ${activeWeapon} (${ammoCount} balas)`}
+              aria-label="Cambiar arma"
+            >
+              <Target className="w-5 h-5" />
+              <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#241E1A] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs">
+                {ammoCount}
+              </span>
+            </button>
+
+            {weaponMenuOpen && (
+              <div className="absolute bottom-0 right-full mr-2 w-48 rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
+                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60 flex items-center justify-between">
+                  <span>Armas</span>
+                  <span>{ammoCount} balas</span>
+                </div>
+                {[
+                  { id: 'pistola' as const, name: 'Pistola chispa', dmg: '1 dmg' },
+                  { id: 'escopeta' as const, name: 'Escopeta caza', dmg: 'x3 balines' },
+                  { id: 'fusil' as const, name: 'Fusil táctico', dmg: '1.5 dmg' },
+                  { id: 'bazoca' as const, name: 'Lanzacohetes', dmg: '5 dmg área' },
+                ].map((w) => {
+                  const isOwned =
+                    w.id === 'pistola' ||
+                    ownedWeapons.some((ow) => ow.effectValue === w.id);
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      disabled={!isOwned}
+                      onClick={() => {
+                        sfx.tap();
+                        setActiveWeapon(w.id);
+                        setWeaponMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
+                        activeWeapon === w.id
+                          ? 'bg-[#C2522C]/10 text-[#C2522C] font-bold'
+                          : isOwned
+                          ? 'text-[#241E1A] hover:bg-[#F7F3EB]'
+                          : 'text-[#9E9182] opacity-40 cursor-not-allowed'
+                      }`}
+                    >
+                      <span>{w.name}</span>
+                      <span className="text-[10px] font-mono-num font-normal">{isOwned ? w.dmg : 'Tienda'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5 bg-white/95 rounded-xl p-1 border border-[#E7E0D3] shadow-md">
+          <button
+            onClick={() => engineRef.current?.adjustZoom(0.2)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Acercar"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => engineRef.current?.adjustZoom(-0.2)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Alejar"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Rotar cámara 3D"
+            title="Rotar cámara 3D (Q / E)"
+          >
+            <RotateCw className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => engineRef.current?.focusPlayer()}
+            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#C2522C]"
+            aria-label="Centrar en personaje"
+          >
+            <Crosshair className="w-4 h-4" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            sfx.tap();
+            setInventoryOpen(true);
+          }}
+          className="relative w-11 h-11 rounded-xl bg-[#241E1A] border border-amber-400/50 shadow-lg flex items-center justify-center text-amber-300 hover:bg-[#342C26] active:scale-95 transition"
+          aria-label="Abrir inventario"
+          title="Inventario (armas, balas, peces y objetos)"
+        >
+          <Backpack className="w-5 h-5" />
+          {totalInventoryBadge > 0 && (
+            <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#0E7490] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs border border-cyan-200/40">
+              {totalInventoryBadge}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Property bottom sheet */}
+      {selectedProp && (
+        <div className="fixed inset-x-0 bottom-0 sm:inset-auto sm:bottom-6 sm:left-1/2 sm:-translate-x-1/2 z-40 sm:w-[440px] max-w-full bg-white rounded-t-3xl sm:rounded-2xl border border-[#E7E0D3] shadow-2xl overflow-hidden">
+          <div className="relative h-36 bg-[#E5DEC7]">
+            <img
+              src={getPropertyImage(selectedProp.imageKey)}
+              alt={selectedProp.name}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
+            <button
+              onClick={() => setSelectedProp(null)}
+              className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/50 text-white flex items-center justify-center hover:bg-black/70"
+              aria-label="Cerrar"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="absolute bottom-3 left-4 right-4 text-white">
+              <div className="text-xs text-white/85">
+                {selectedProp.category} · Nv.{selectedProp.level}/{getPropertyMaxLevel(selectedProp)}
+              </div>
+              <h3 className="font-display text-xl font-bold">{selectedProp.name}</h3>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-3">
+            <p className="text-sm text-[#4F443A] leading-relaxed">{selectedProp.description}</p>
+            <p className="text-xs italic text-[#7B6956]">«{selectedProp.humorTag}»</p>
+
+            <div className="grid grid-cols-2 gap-3 pt-2 text-xs">
+              <div className="rounded-xl bg-[#F7F3EB] p-3">
+                <div className="text-[#6B5B45]">Propietario</div>
+                <div className="font-bold text-[#241E1A] mt-0.5 truncate">
+                  {isMine
+                    ? `Tú (${PROPERTY_LEVEL_NAMES[selectedProp.level - 1] ?? `Nivel ${selectedProp.level}`})`
+                    : selectedProp.ownerName ?? 'Disponible'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#EDF3EB] p-3">
+                <div className="text-[#3F5A36]">Ingresos pasivos</div>
+                <div className="font-mono-num font-bold text-[#23361D] mt-0.5 flex items-center gap-1">
+                  <TrendingUp className="w-3.5 h-3.5" />
+                  +{selectedProp.currentIncomePerHour} GZC/h
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 flex items-center justify-between gap-3">
+              <div className="font-mono-num">
+                <div className="text-[11px] text-[#6B5B45]">
+                  {isMine ? 'Siguiente reforma' : 'Precio'}
+                </div>
+                <div className="text-lg font-bold text-[#241E1A]">
+                  {isMine
+                    ? selectedProp.upgradeCost
+                      ? `${selectedProp.upgradeCost.toLocaleString('es-ES')} GZC`
+                      : 'Máximo'
+                    : `${selectedProp.effectivePrice.toLocaleString('es-ES')} GZC`}
+                </div>
+              </div>
+
+              {isMine ? (
+                <button
+                  onClick={() => onUpgradeProperty(selectedProp.id)}
+                  disabled={
+                    !selectedProp.upgradeCost ||
+                    wallet.balance < selectedProp.upgradeCost ||
+                    busyKey === `upg-${selectedProp.id}`
+                  }
+                  className="px-5 py-3 rounded-xl bg-[#3F5A36] text-white text-sm font-bold hover:bg-[#32492B] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[44px]"
+                >
+                  {!selectedProp.upgradeCost
+                    ? `Máximo (${selectedProp.level}/${getPropertyMaxLevel(selectedProp)})`
+                    : `Mejorar a Nv.${selectedProp.level + 1}`}
+                </button>
+              ) : isOtherOwned ? (
+                <span className="text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] px-4 py-2.5 rounded-xl">
+                  Ya tiene dueño
+                </span>
+              ) : (
+                <button
+                  onClick={() => onBuyProperty(selectedProp.id)}
+                  disabled={
+                    isLocked ||
+                    wallet.balance < selectedProp.effectivePrice ||
+                    busyKey === `buy-${selectedProp.id}`
+                  }
+                  className="px-5 py-3 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition flex items-center gap-1.5 min-h-[44px]"
+                >
+                  {isLocked && <Lock className="w-4 h-4" />}
+                  <span>
+                    {isLocked ? `Nivel ${selectedProp.unlockLevel}` : 'Comprar'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Landmark info modal */}
+      {selectedLandmark && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[340px] max-w-[92vw] rounded-2xl bg-white border border-[#E7E0D3] shadow-2xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="font-display text-lg font-bold text-[#241E1A]">{selectedLandmark.name}</h4>
+              <p className="text-sm text-[#4F443A] mt-1">{selectedLandmark.humor}</p>
+            </div>
+          <button
+            onClick={() => setSelectedLandmark(null)}
+            className="p-1.5 rounded-lg hover:bg-[#F7F3EB] text-[#6B5B45]"
+            aria-label="Cerrar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        </div>
+      )}
+
+      {/* CS-style treasure chest modal */}
+      {selectedChest && (
+        <ChestOpenModal
+          chest={selectedChest}
+          onClose={() => setSelectedChest(null)}
+          onOpenChest={onOpenChest}
+        />
+      )}
+
+      {/* Daily Clan Cosmetics Chest modal */}
+      {clanChestModalMode && (
+        <ClanChestModal
+          clanChest={clanChest}
+          cosmetics={clanCosmetics}
+          openedFromMap={clanChestModalMode === 'map'}
+          onClose={() => setClanChestModalMode(null)}
+          onOpenClanChest={onOpenClanChest}
+        />
+      )}
+
+      {/* Side-scrolling Platformer World (Mundo Saltarín) */}
+      {platformerOpen && (
+        <PlatformerWorldModal
+          profile={profile}
+          myUid={myUid}
+          progress={platformerProgress}
+          coopRooms={coopRooms}
+          onClose={() => setPlatformerOpen(false)}
+          onCompleteLevel={onCompletePlatformerLevel}
+          onSendCoopMessage={onSendCoopMessage}
+          onSubscribeCoop={onSubscribeCoop}
+        />
+      )}
+
+      {/* Parque de Atracciones (Fairground dodge mini-games) */}
+      {fairgroundOpen && (
+        <FairgroundModal
+          onClose={() => setFairgroundOpen(false)}
+          onRefreshState={() => onRefreshState?.()}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
+
+      {/* Iglesias de Alcalá: Victoria y San Jorge (Devoción y ofrendas pasivas) */}
+      {churchOpen && (
+        <ChurchModal
+          churchName={activeChurchName}
+          balance={wallet.balance}
+          currentUserId={profile.userId}
+          onClose={() => setChurchOpen(false)}
+          onRefreshState={() => onRefreshState?.()}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
+
+      {/* Lago de La Coracha (Sistema de Pesca) */}
+      <FishingModal
+        open={fishingOpen}
+        nearPier={nearLake}
+        onClose={() => setFishingOpen(false)}
+        onCatchSuccess={(nextState, caught) => {
+          onApplyState?.(nextState);
+          onNotify?.(
+            `¡Pescado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
+          );
+        }}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Pinar de Alcalá (Sistema de Caza con Retícula de Precisión) */}
+      <HuntingModal
+        open={huntingOpen}
+        nearCabin={nearForest}
+        onClose={() => setHuntingOpen(false)}
+        onHuntSuccess={(nextState, caught) => {
+          onApplyState?.(nextState);
+          onNotify?.(
+            `¡Cazado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
+          );
+        }}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Lonja de La Coracha (Venta de peces y caza) */}
+      <LaCorachaModal
+        open={laCorachaOpen}
+        fishInventory={fishInventory}
+        huntInventory={huntInventory}
+        onClose={() => setLaCorachaOpen(false)}
+        onSoldSuccess={(nextState, summary) => {
+          onApplyState?.(nextState);
+          onNotify?.(
+            `Vendidos ${summary.soldCount} ${summary.soldCount === 1 ? 'ejemplar' : 'ejemplares'} en La Coracha: +${summary.totalGzc.toLocaleString('es-ES')} GZC`,
+          );
+        }}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Inventario en cuadrículas sin deslizar */}
+      <InventoryModal
+        open={inventoryOpen}
+        profile={profile}
+        ammoCount={ammoCount}
+        activeWeapon={activeWeapon}
+        shopItems={shopItems}
+        passiveItems={passiveItems}
+        clanCosmetics={clanCosmetics}
+        fishInventory={fishInventory}
+        huntInventory={huntInventory}
+        onSelectWeapon={(w) => {
+          sfx.tap();
+          setActiveWeapon(w);
+        }}
+        onClose={() => setInventoryOpen(false)}
+      />
+    </div>
+  );
+};

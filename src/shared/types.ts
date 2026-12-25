@@ -1,0 +1,471 @@
+export interface PlayerProfile {
+  id: number;
+  userId: number;
+  username: string;
+  nickname: string;
+  avatarStyle: string;
+  shirtColor: string;
+  hatStyle: string;
+  accessory: string;
+  favoriteColor: string;
+  clanId: number | null;
+  level: number;
+  xp: number;
+  prestige: number;
+  title: string;
+  posX: number;
+  posY: number;
+  roomCode: string;
+  totalBetsWon: number;
+  totalBetsPlayed: number;
+  tournamentsWon: number;
+  propertiesBoughtCount: number;
+  visitedZones: string[];
+  onboardingDone: boolean;
+  ammo: number;
+  lastDailyClaimAt: string | null;
+}
+
+export interface WalletInfo {
+  balance: number;
+  lastIncomeCollectedAt: string;
+  incomeCapHours: number;
+  incomeMultiplierPct: number;
+  missionBonusPct: number;
+  totalEarned: number;
+  totalSpent: number;
+  propertiesIncomePerHour: number;
+  passiveItemsIncomePerHour: number;
+  clanCosmeticsIncomePerHour: number;
+  churchIncomePerHour: number;
+  churchTotalDonated: number;
+  churchRank: number | null;
+  clanIncomeBonusPct: number;
+  effectiveTotalIncomePerHour: number;
+  pendingIncome: number;
+  elapsedHours: number;
+}
+
+export interface ClanInfo {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  specialty: string;
+  color: string;
+  secondaryColor: string;
+  shieldIcon: string;
+  bonusType: string;
+  bonusPct: number;
+  level: number;
+  xp: number;
+  resistance: number;
+  maxResistance: number;
+  isRecovering: boolean;
+  recoverUntil: string | null;
+  winsCount: number;
+  lossesCount: number;
+  memberCount: number;
+  territoriesCount: number;
+}
+
+export interface PropertyInfo {
+  id: number;
+  slug: string;
+  name: string;
+  zone: string;
+  description: string;
+  humorTag: string;
+  category: string;
+  basePrice: number;
+  effectivePrice: number;
+  baseIncomePerHour: number;
+  currentIncomePerHour: number;
+  upgradeCost: number | null;
+  prestigeReward: number;
+  unlockLevel: number;
+  mapX: number;
+  mapY: number;
+  width: number;
+  height: number;
+  imageKey: string;
+  ownerUserId: number | null;
+  ownerName: string | null;
+  ownerClanSlug: string | null;
+  ownerClanColor: string | null;
+  level: number;
+  totalInvested: number;
+}
+
+export interface PassiveItemInfo {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  humorTag: string;
+  category: string;
+  price: number;
+  effectivePrice: number;
+  incomePerHour: number;
+  maxOwned: number;
+  ownedQty: number;
+  prestigeBonus: number;
+  iconName: string;
+  unlockLevel: number;
+}
+
+export interface ChestInfo {
+  id: number;
+  slotIndex: number;
+  mapX: number;
+  mapY: number;
+  zone: string;
+  available: boolean;
+  respawnAt: string | null;
+  lastReward: number | null;
+  lastRarity: string | null;
+  kind?: 'daily' | 'hourly';
+  respawnHours?: number;
+}
+
+export interface ClanChestInfo {
+  id: number;
+  mapX: number;
+  mapY: number;
+  zone: string;
+  available: boolean;
+  respawnAt: string | null;
+  lastItemSlug: string | null;
+}
+
+export interface PlayerClanCosmeticInfo {
+  slug: string;
+  name: string;
+  clanSlug: string;
+  clanName: string;
+  clanColor: string;
+  rarity: string;
+  rarityLabel: string;
+  rarityColor: string;
+  chanceLabel: string;
+  incomePerHour: number;
+  description: string;
+  quantity: number;
+}
+
+export interface PlatformerLevelProgressInfo {
+  levelId: number;
+  unlocked: boolean;
+  completed: boolean;
+  bestCoins: number;
+  timesCompleted: number;
+  cooldownSec: number;
+}
+
+export interface PlatformerCoopRoomInfo {
+  roomId: string;
+  levelId: number;
+  levelName: string;
+  hostUid: string;
+  hostName: string;
+  hostShirtColor: string;
+  hostHatStyle: string;
+  guestUid: string | null;
+  guestName: string | null;
+  guestShirtColor: string | null;
+  guestHatStyle: string | null;
+  status: 'waiting' | 'playing';
+  createdAt: number;
+}
+
+export interface PlatformerCoopPartnerState {
+  px: number;
+  py: number;
+  vx: number;
+  facing: 1 | -1;
+  onGround: boolean;
+  invulnTimer: number;
+  hearts: number;
+  dead: boolean;
+}
+
+export interface ShopItemInfo {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  price: number;
+  effectType: string;
+  effectValue: string;
+  iconName: string;
+  clanSlug: string | null;
+  color: string | null;
+  owned: boolean;
+  equipped: boolean;
+}
+
+export interface MissionInfo {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  period: string;
+  metric: string;
+  target: number;
+  progress: number;
+  completed: boolean;
+  claimed: boolean;
+  rewardGzc: number;
+  rewardPrestige: number;
+  rewardTitle: string | null;
+}
+
+export interface GameEventInfo {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  humorQuote: string;
+  zone: string;
+  bonusType: string;
+  bonusPct: number;
+  startsAt: string;
+  endsAt: string;
+  active: boolean;
+}
+
+export interface GameHistoryEntry {
+  id: number;
+  gameType: string;
+  betAmount: number;
+  choice: string;
+  resultText: string;
+  multiplierPct: number;
+  payout: number;
+  won: boolean;
+  createdAt: string;
+}
+
+export interface PredictionInfo {
+  id: number;
+  title: string;
+  options: string[];
+  status: string;
+  winningOption: string | null;
+  multiplierPct: number;
+  closesAt: string;
+  myBets: { option: string; amount: number; settled: boolean; payout: number }[];
+}
+
+export interface ChatMessage {
+  id: number;
+  roomCode: string;
+  userId: number;
+  senderName: string;
+  clanSlug: string | null;
+  clanColor: string | null;
+  body: string;
+  createdAt: string;
+}
+
+export interface OnlinePlayer {
+  uid: string;
+  userId: number;
+  username: string;
+  nickname: string;
+  clanSlug: string | null;
+  clanColor: string | null;
+  avatarStyle: string;
+  shirtColor: string;
+  hatStyle: string;
+  posX: number;
+  posY: number;
+  yaw?: number;
+  hp?: number;
+  carId?: number | null;
+  carColor?: string | null;
+  carName?: string | null;
+  carHeading?: number;
+  roomCode: string;
+}
+
+export interface ClanBattleEntry {
+  id: number;
+  attackerClanName: string;
+  attackerClanColor: string;
+  defenderClanName: string;
+  defenderClanColor: string;
+  zoneName: string;
+  challengeType: string;
+  damage: number;
+  attackerWon: boolean;
+  summary: string;
+  createdAt: string;
+}
+
+export interface TransactionEntry {
+  id: number;
+  type: string;
+  amount: number;
+  balanceAfter: number;
+  description: string;
+  createdAt: string;
+}
+
+export interface IncomeBreakdown {
+  totalPerHour: number;
+  propertiesBasePerHour: number;
+  propertiesBonusPct: number;
+  passiveItemsBasePerHour: number;
+  clanCosmeticsBasePerHour: number;
+  churchBasePerHour: number;
+  churchRankBonusPerHour: number;
+  churchRank: number | null;
+  eventBonusPct: number;
+  properties: { name: string; level: number; incomePerHour: number }[];
+  passiveItems: { name: string; qty: number; incomePerHour: number }[];
+  clanCosmetics: { name: string; qty: number; incomePerHour: number }[];
+}
+
+export interface ChurchDevoteeEntry {
+  rank: number;
+  userId: number;
+  name: string;
+  clanSlug: string | null;
+  clanColor: string | null;
+  totalDonated: number;
+  donationsCount: number;
+  basePerHour: number;
+  rankBonusPerHour: number;
+  totalPerHour: number;
+  title: string;
+  lastDonatedAt: string;
+}
+
+export interface ChurchStatusResponse {
+  donatedToday: number;
+  dailyCap: number;
+  step: number;
+  minDonation: number;
+  maxSingleDonation: number;
+  rankMinDonation: number;
+  me: {
+    totalDonated: number;
+    donationsCount: number;
+    rank: number | null;
+    title: string;
+    basePerHour: number;
+    rankBonusPerHour: number;
+    totalPerHour: number;
+  };
+  devotees: ChurchDevoteeEntry[];
+}
+
+export interface RankingEntry {
+  rank: number;
+  userId: number;
+  name: string;
+  clanSlug: string | null;
+  clanColor: string | null;
+  title: string;
+  value: number;
+  extra?: string;
+  incomePerHour?: number;
+  incomeBreakdown?: IncomeBreakdown;
+}
+
+export interface GameConfig {
+  maxBet: number;
+  minBet: number;
+  inflationMultiplier: number;
+  rouletteZeroHouseEdge: boolean;
+  dailyRewardBase: number;
+}
+
+export type FishRarity = 'comun' | 'normal' | 'epico' | 'legendario';
+
+export interface FishSpeciesDef {
+  slug: string;
+  name: string;
+  rarity: FishRarity;
+  rarityLabel: string;
+  rarityColor: string;
+  rarityBg: string;
+  weight: number;
+  basePrice: number;
+  minGrams: number;
+  maxGrams: number;
+  description: string;
+  bodyColor: string;
+  bellyColor: string;
+  finColor: string;
+  pattern: 'stripe' | 'spots' | 'sleek' | 'armored' | 'crown';
+  difficulty: {
+    barHeightPct: number;
+    fishSpeed: number;
+    agility: number;
+    dartChance: number;
+    gainRate: number;
+    drainRate: number;
+  };
+}
+
+export interface PlayerFishEntry {
+  speciesSlug: string;
+  quantity: number;
+  bestWeightGrams: number;
+  totalValueGzc: number;
+}
+
+export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario';
+
+export interface HuntSpeciesDef {
+  slug: string;
+  name: string;
+  rarity: HuntRarity;
+  rarityLabel: string;
+  rarityColor: string;
+  rarityBg: string;
+  basePrice: number;
+  minGrams: number;
+  maxGrams: number;
+  description: string;
+  difficulty: {
+    reticleSpeed: number;
+    evasion: number;
+    gainRate: number;
+    drainRate: number;
+  };
+}
+
+export interface PlayerHuntEntry {
+  speciesSlug: string;
+  quantity: number;
+  bestWeightGrams: number;
+  totalValueGzc: number;
+}
+
+export interface BootstrapResponse {
+  user: { id: number; uid: string; email: string; isAdmin: boolean; isSuspended: boolean };
+  profile: PlayerProfile;
+  wallet: WalletInfo;
+  clan: ClanInfo | null;
+  clans: ClanInfo[];
+  properties: PropertyInfo[];
+  passiveItems: PassiveItemInfo[];
+  shopItems: ShopItemInfo[];
+  missions: MissionInfo[];
+  events: GameEventInfo[];
+  chests: ChestInfo[];
+  clanChest: ClanChestInfo;
+  clanCosmetics: PlayerClanCosmeticInfo[];
+  fishInventory: PlayerFishEntry[];
+  huntInventory: PlayerHuntEntry[];
+  platformerProgress: PlatformerLevelProgressInfo[];
+  gameConfig: GameConfig;
+  humorQuotes: string[];
+  dailyAvailable: boolean;
+  unreadNotice?: string;
+}
+

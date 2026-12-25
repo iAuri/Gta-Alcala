@@ -1,0 +1,1764 @@
+import * as THREE from 'three';
+
+export function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export interface StudioRendererBundle {
+  renderer: THREE.WebGLRenderer;
+  isSoftwareGl: boolean;
+  envMap: THREE.Texture;
+  maxAnisotropy: number;
+  afterDraw: (cb: () => void, setTimerId: (id: number) => void) => void;
+}
+
+/**
+ * Generates an outdoor Mediterranean sky/ground PMREM environment map so water,
+ * car clearcoat, brass, glass, eyes, and whitewashed plaster reflect natural sky
+ * azure above, warm golden sunlight on the horizon, and olive/terracotta bounce below.
+ */
+function buildAndalusianEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(40, 32, 20);
+  const sunDir = new THREE.Vector3(0.55, 0.52, 0.45).normalize();
+
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uSunDir: { value: sunDir },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      varying vec3 vDir;
+      void main() {
+        vec3 d = normalize(vDir);
+        float up = clamp(d.y, 0.0, 1.0);
+        float down = clamp(-d.y, 0.0, 1.0);
+
+        vec3 zenith = vec3(0.18, 0.42, 0.78);
+        vec3 horizon = vec3(0.88, 0.89, 0.86);
+        vec3 warmBounce = vec3(0.56, 0.47, 0.34);
+
+        vec3 col = mix(horizon, zenith, pow(up, 0.58));
+        col = mix(col, warmBounce, pow(down, 0.65));
+
+        float sunAmt = max(dot(d, uSunDir), 0.0);
+        col += vec3(1.0, 0.92, 0.74) * pow(sunAmt, 16.0) * 1.4;
+        col += vec3(1.0, 0.97, 0.88) * pow(sunAmt, 160.0) * 3.2;
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  envScene.add(skyMesh);
+
+  // Subtle sunlit warm bounce card & soft cool fill card for richer specular highlights
+  const bouncePlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(32, 32),
+    new THREE.MeshBasicMaterial({ color: 0xb7a078, side: THREE.DoubleSide }),
+  );
+  bouncePlane.rotation.x = -Math.PI / 2;
+  bouncePlane.position.y = -12;
+  envScene.add(bouncePlane);
+
+  const rt = pmrem.fromScene(envScene, 0.035);
+  skyGeo.dispose();
+  skyMat.dispose();
+  (bouncePlane.geometry as THREE.BufferGeometry).dispose();
+  (bouncePlane.material as THREE.Material).dispose();
+  pmrem.dispose();
+
+  return rt.texture;
+}
+
+/**
+ * Procedural Rayleigh sky dome with warm Mediterranean horizon haze and Mie sun disc.
+ */
+export function createSkyDome(radius = 245): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(radius, 36, 20);
+  const sunDir = new THREE.Vector3(0.55, 0.46, 0.44).normalize();
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: sunDir },
+      uZenithColor: { value: new THREE.Color('#3B7CC4') },
+      uMidSkyColor: { value: new THREE.Color('#86BBE8') },
+      uHorizonColor: { value: new THREE.Color('#DCE9F2') },
+      uGroundColor: { value: new THREE.Color('#C4C1AE') },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
+      void main() {
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uZenithColor;
+      uniform vec3 uMidSkyColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uGroundColor;
+      varying vec3 vWorldDir;
+
+      float hash2(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x),
+          mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float h = clamp(d.y, 0.0, 1.0);
+
+        vec3 sky = mix(uHorizonColor, uMidSkyColor, smoothstep(0.0, 0.28, h));
+        sky = mix(sky, uZenithColor, smoothstep(0.22, 0.85, h));
+        if (d.y < 0.0) {
+          sky = mix(uHorizonColor, uGroundColor, smoothstep(0.0, 0.25, -d.y));
+        }
+
+        // Soft wispy high Mediterranean cirrus clouds
+        if (d.y > 0.04) {
+          vec2 cuv = d.xz / (d.y + 0.18) * 1.45;
+          float c1 = vnoise(cuv * 1.3 + vec2(2.1, -0.7));
+          float c2 = vnoise(cuv * 2.9 - vec2(1.4, 3.2));
+          float cloud = smoothstep(0.56, 0.84, c1 * 0.65 + c2 * 0.35);
+          cloud *= smoothstep(0.04, 0.22, d.y) * smoothstep(0.95, 0.38, d.y);
+          sky = mix(sky, vec3(0.99, 0.98, 0.95), cloud * 0.42);
+        }
+
+        // Warm Mie sun glow + subtle sun disc
+        float sunCos = max(dot(d, uSunDir), 0.0);
+        sky += vec3(1.0, 0.91, 0.72) * pow(sunCos, 10.0) * 0.28;
+        sky += vec3(1.0, 0.96, 0.85) * pow(sunCos, 96.0) * 0.55;
+        sky += vec3(1.0, 0.99, 0.94) * smoothstep(0.9985, 0.9996, sunCos) * 1.4;
+
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = -10;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+export function createStudioRenderer(container: HTMLElement): StudioRendererBundle {
+  const isSoftwareGl = detectSoftwareGl();
+  const renderer = new THREE.WebGLRenderer({
+    antialias: !isSoftwareGl,
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = !isSoftwareGl;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.domElement.style.display = 'block';
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.style.touchAction = 'none';
+
+  const rect = container.getBoundingClientRect();
+  const w = Math.max(240, Math.floor(rect.width || container.clientWidth || 640));
+  const h = Math.max(180, Math.floor(rect.height || container.clientHeight || 400));
+  renderer.setSize(w, h, false);
+
+  container.innerHTML = '';
+  container.appendChild(renderer.domElement);
+
+  const envMap = buildAndalusianEnvMap(renderer);
+  const maxAnisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+
+  const afterDraw = (cb: () => void, setTimerId: (id: number) => void) => {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      setTimerId(window.setTimeout(cb, 80));
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.ALREADY_SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        setTimerId(window.setTimeout(poll, 5));
+      } else {
+        if (sync) gl.deleteSync(sync);
+        setTimerId(window.setTimeout(cb, 80));
+      }
+    };
+    setTimerId(window.setTimeout(poll, 5));
+  };
+
+  return {
+    renderer,
+    isSoftwareGl,
+    envMap,
+    maxAnisotropy,
+    afterDraw,
+  };
+}
+
+export interface ProceduralTextures {
+  stucco: THREE.CanvasTexture;
+  stuccoBump: THREE.CanvasTexture;
+  terracotta: THREE.CanvasTexture;
+  terracottaBump: THREE.CanvasTexture;
+  cobble: THREE.CanvasTexture;
+  meadow: THREE.CanvasTexture;
+  meadowBump: THREE.CanvasTexture;
+  townStone: THREE.CanvasTexture;
+  townStoneBump: THREE.CanvasTexture;
+  turf: THREE.CanvasTexture;
+  water: THREE.CanvasTexture;
+  waterBump: THREE.CanvasTexture;
+  questionBlock: THREE.CanvasTexture;
+  brick: THREE.CanvasTexture;
+  stone: THREE.CanvasTexture;
+  stoneBump: THREE.CanvasTexture;
+  grassTop: THREE.CanvasTexture;
+  soilSide: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+// Fast deterministic periodic hash for seamless tileable noise
+function periodicHash(ix: number, iy: number, period: number, seed: number): number {
+  const x = ((ix % period) + period) % period;
+  const y = ((iy % period) + period) % period;
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function periodicSmoothNoise(u: number, v: number, period: number, seed: number): number {
+  const fx = u * period;
+  const fy = v * period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const a = periodicHash(ix, iy, period, seed);
+  const b = periodicHash(ix + 1, iy, period, seed);
+  const c = periodicHash(ix, iy + 1, period, seed);
+  const d = periodicHash(ix + 1, iy + 1, period, seed);
+  return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+function periodicFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicSmoothNoise(u, v, p, seed + o * 31) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
+  }
+  return sum / norm;
+}
+
+function makeCanvasTex(
+  size: number,
+  draw: (ctx: CanvasRenderingContext2D, s: number) => void,
+  anisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+  isLinear = false,
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  draw(ctx, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = isLinear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createProceduralTextures(maxAnisotropy: number): ProceduralTextures {
+  // 1. Limewash Andalusian stucco (albedo + tactile micro-plaster bump)
+  const stucco = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const n = periodicFbm(u, v, 6, 4, 17);
+          const fine = periodicSmoothNoise(u, v, 48, 91);
+          const val = 0.91 + (n - 0.5) * 0.1 + (fine - 0.5) * 0.05;
+          const idx = (y * s + x) * 4;
+          data[idx] = Math.min(255, Math.max(0, Math.round(252 * val)));
+          data[idx + 1] = Math.min(255, Math.max(0, Math.round(246 * val)));
+          data[idx + 2] = Math.min(255, Math.max(0, Math.round(236 * val)));
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    1.5,
+    1.5,
+  );
+
+  const stuccoBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const n = periodicFbm(u, v, 10, 4, 29);
+          const g = Math.round(Math.min(255, Math.max(0, 128 + (n - 0.5) * 210)));
+          const idx = (y * s + x) * 4;
+          data[idx] = g;
+          data[idx + 1] = g;
+          data[idx + 2] = g;
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    1.5,
+    1.5,
+    true,
+  );
+
+  // 2. Curved Spanish barrel-tile terracotta roof (albedo + cylinder-ridge bump)
+  const terracotta = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#5A2414';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 8;
+      const cols = 10;
+      const rw = s / cols;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const jitter = periodicHash(c, r, 16, 41);
+          const baseR = Math.round(186 + (jitter - 0.5) * 34);
+          const baseG = Math.round(80 + (jitter - 0.5) * 24);
+          const baseB = Math.round(44 + (jitter - 0.5) * 18);
+          const x = c * rw;
+          const y = r * rh;
+          const grad = ctx.createLinearGradient(x, y, x + rw, y);
+          grad.addColorStop(0, `rgb(${Math.max(40, baseR - 46)},${Math.max(20, baseG - 28)},${Math.max(12, baseB - 18)})`);
+          grad.addColorStop(0.45, `rgb(${Math.min(255, baseR + 20)},${Math.min(255, baseG + 14)},${Math.min(255, baseB + 8)})`);
+          grad.addColorStop(1, `rgb(${Math.max(40, baseR - 50)},${Math.max(20, baseG - 32)},${Math.max(12, baseB - 20)})`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(x + 0.5, y + 1, rw - 1, rh - 1.5);
+          // Overlapping course shadow lip at bottom of each barrel tile
+          ctx.fillStyle = 'rgba(30,10,5,0.34)';
+          ctx.fillRect(x, y + rh - 3.5, rw, 3.5);
+          ctx.fillStyle = 'rgba(255,220,185,0.12)';
+          ctx.fillRect(x + rw * 0.3, y + 1.5, rw * 0.32, rh - 6);
+        }
+      }
+    },
+    maxAnisotropy,
+    2,
+    2,
+  );
+
+  const terracottaBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const rows = 8;
+      const cols = 10;
+      const rw = s / cols;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * rw;
+          const y = r * rh;
+          const grad = ctx.createLinearGradient(x, y, x + rw, y);
+          grad.addColorStop(0, '#181818');
+          grad.addColorStop(0.48, '#F2F2F2');
+          grad.addColorStop(1, '#181818');
+          ctx.fillStyle = grad;
+          ctx.fillRect(x, y, rw, rh);
+          ctx.fillStyle = '#080808';
+          ctx.fillRect(x, y + rh - 3, rw, 3);
+        }
+      }
+    },
+    maxAnisotropy,
+    2,
+    2,
+    true,
+  );
+
+  // 3. Cobblestone
+  const cobble = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#756C5E';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 8;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * 16;
+        for (let c = -1; c < 9; c++) {
+          const j = periodicHash(c + 2, r, 16, 73);
+          const x = c * 32 + off;
+          const y = r * rh;
+          const l = Math.round(196 + (j - 0.5) * 30);
+          ctx.fillStyle = `rgb(${l + 8},${l + 2},${l - 10})`;
+          ctx.beginPath();
+          ctx.roundRect(x + 2, y + 2, 28, rh - 4, 5);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.16)';
+          ctx.fillRect(x + 4, y + 3, 24, 3);
+        }
+      }
+    },
+    maxAnisotropy,
+    18,
+    18,
+  );
+
+  // 4. Seamless organic fBm Mediterranean meadow grass (ZERO diagonal streaks/aliasing!)
+  const meadow = makeCanvasTex(
+    512,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const macro = periodicFbm(u, v, 4, 3, 101);
+          const mid = periodicFbm(u, v, 12, 3, 211);
+          const fine = periodicSmoothNoise(u, v, 56, 307);
+          const micro = periodicHash(x, y, 512, 409);
+
+          // Gentle sunlit grass / olive-sage / warm dry earth mottling
+          const dry = Math.max(0, Math.min(1, (macro - 0.42) * 1.9));
+          let r = 216 + (mid - 0.5) * 36 + dry * 22 + (fine - 0.5) * 18 + (micro - 0.5) * 10;
+          let g = 228 + (mid - 0.5) * 28 - dry * 6 + (fine - 0.5) * 16 + (micro - 0.5) * 10;
+          let b = 198 + (mid - 0.5) * 24 - dry * 12 + (fine - 0.5) * 12 + (micro - 0.5) * 8;
+
+          const idx = (y * s + x) * 4;
+          data[idx] = Math.min(255, Math.max(0, Math.round(r)));
+          data[idx + 1] = Math.min(255, Math.max(0, Math.round(g)));
+          data[idx + 2] = Math.min(255, Math.max(0, Math.round(b)));
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    18,
+    14,
+  );
+
+  const meadowBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const n = periodicFbm(u, v, 10, 4, 511);
+          const fine = periodicHash(x, y, 256, 613);
+          const g = Math.round(Math.min(255, Math.max(0, 128 + (n - 0.5) * 160 + (fine - 0.5) * 55)));
+          const idx = (y * s + x) * 4;
+          data[idx] = g;
+          data[idx + 1] = g;
+          data[idx + 2] = g;
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    18,
+    14,
+    true,
+  );
+
+  // 5. Crisp Andalusian fitted limestone flagstones (albedo + mortar-recess bump)
+  const townStone = makeCanvasTex(
+    512,
+    (ctx, s) => {
+      ctx.fillStyle = '#6D655A';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 10;
+      const rh = s / rows;
+      const palette = ['#CEC6B6', '#C2BAA9', '#D6CEC0', '#B9B1A1', '#C8C0B0', '#CFC8BA'];
+      for (let r = 0; r < rows; r++) {
+        const rowShift = ((r * 59) % 72) - 36;
+        let xCursor = rowShift;
+        let colIdx = 0;
+        while (xCursor < s + 72) {
+          const slabW = 54 + ((r * 23 + colIdx * 37) % 38);
+          const col = palette[(r * 3 + colIdx * 5) % palette.length];
+          const drawX = xCursor;
+          const drawY = r * rh;
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.roundRect(drawX + 3, drawY + 3, slabW - 6, rh - 6, 5);
+          ctx.fill();
+          // Soft sun bevel highlight + recessed lower edge
+          ctx.fillStyle = 'rgba(255,252,244,0.22)';
+          ctx.fillRect(drawX + 5, drawY + 4, slabW - 10, 4);
+          ctx.fillStyle = 'rgba(42,36,30,0.16)';
+          ctx.fillRect(drawX + 5, drawY + rh - 8, slabW - 10, 4);
+          // Mineral weathering speckles
+          for (let k = 0; k < 5; k++) {
+            const sx = drawX + 8 + periodicHash(colIdx + k, r, 32, 811) * (slabW - 16);
+            const sy = drawY + 10 + periodicHash(r + k, colIdx, 32, 919) * (rh - 20);
+            ctx.fillStyle = k % 2 === 0 ? 'rgba(60,54,46,0.1)' : 'rgba(255,255,255,0.12)';
+            ctx.fillRect(sx, sy, 3 + (k % 3), 2 + (k % 2));
+          }
+          xCursor += slabW;
+          colIdx++;
+        }
+      }
+    },
+    maxAnisotropy,
+    4,
+    4,
+  );
+
+  const townStoneBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#1C1C1C';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 10;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        const rowShift = ((r * 29.5) % 36) - 18;
+        let xCursor = rowShift;
+        let colIdx = 0;
+        while (xCursor < s + 36) {
+          const slabW = 27 + ((r * 11.5 + colIdx * 18.5) % 19);
+          const shade = Math.round(188 + (periodicHash(colIdx, r, 16, 443) - 0.5) * 44);
+          ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+          ctx.beginPath();
+          ctx.roundRect(xCursor + 1.5, r * rh + 1.5, slabW - 3, rh - 3, 2.5);
+          ctx.fill();
+          xCursor += slabW;
+          colIdx++;
+        }
+      }
+    },
+    maxAnisotropy,
+    4,
+    4,
+    true,
+  );
+
+  const turf = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#2F7D4E';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 8; i += 2) {
+        ctx.fillStyle = '#389059';
+        ctx.fillRect((i * s) / 8, 0, s / 8, s);
+      }
+      for (let i = 0; i < 900; i++) {
+        const x = periodicHash(i, 1, 2048, 33) * s;
+        const y = periodicHash(i, 2, 2048, 77) * s;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(15,40,20,0.08)';
+        ctx.fillRect(x, y, 2, 3);
+      }
+    },
+    maxAnisotropy,
+  );
+
+  const water = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const grad = ctx.createLinearGradient(0, 0, s, s);
+      grad.addColorStop(0, '#38BDF8');
+      grad.addColorStop(0.5, '#0EA5E9');
+      grad.addColorStop(1, '#0369A1');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, s, s);
+      for (let y = 0; y < s; y += 24) {
+        ctx.strokeStyle = 'rgba(224,242,254,0.34)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(s * 0.3, y - 10, s * 0.7, y + 10, s, y);
+        ctx.stroke();
+      }
+    },
+    maxAnisotropy,
+    2,
+    2,
+  );
+
+  const waterBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const r1 = periodicFbm(u, v, 6, 3, 701);
+          const r2 = Math.sin((u * 6 + v * 3) * Math.PI * 2) * 0.14;
+          const g = Math.round(Math.min(255, Math.max(0, 128 + (r1 - 0.5 + r2) * 180)));
+          const idx = (y * s + x) * 4;
+          data[idx] = g;
+          data[idx + 1] = g;
+          data[idx + 2] = g;
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    2,
+    2,
+    true,
+  );
+
+  const questionBlock = makeCanvasTex(
+    128,
+    (ctx, s) => {
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(0, 0, s, s);
+      ctx.strokeStyle = '#92400E';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(5, 5, s - 10, s - 10);
+      ctx.fillStyle = '#78350F';
+      for (const [rx, ry] of [
+        [16, 16],
+        [s - 16, 16],
+        [16, s - 16],
+        [s - 16, s - 16],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#78350F';
+      ctx.font = '900 76px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', s / 2 + 3, s / 2 + 5);
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText('?', s / 2, s / 2 + 2);
+    },
+    maxAnisotropy,
+  );
+
+  const brick = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#6D331B';
+      ctx.fillRect(0, 0, s, s);
+      for (let r = 0; r < 6; r++) {
+        const off = (r % 2) * 32;
+        for (let c = -1; c < 5; c++) {
+          const j = periodicHash(c + 3, r, 16, 97);
+          const br = Math.round(190 + (j - 0.5) * 36);
+          const bg = Math.round(86 + (j - 0.5) * 24);
+          const bb = Math.round(50 + (j - 0.5) * 18);
+          ctx.fillStyle = `rgb(${br},${bg},${bb})`;
+          ctx.beginPath();
+          ctx.roundRect(c * 64 + off + 3, r * (s / 6) + 3, 58, s / 6 - 6, 3);
+          ctx.fill();
+        }
+      }
+    },
+    maxAnisotropy,
+    2,
+    1,
+  );
+
+  const stone = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#766E62';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 6;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * 32;
+        for (let c = -1; c < 5; c++) {
+          const j = periodicHash(c + 2, r, 16, 193);
+          const v = Math.round(176 + (j - 0.5) * 38);
+          ctx.fillStyle = `rgb(${v + 6},${v - 2},${v - 14})`;
+          ctx.beginPath();
+          ctx.roundRect(c * 64 + off + 2.5, r * rh + 2.5, 59, rh - 5, 4);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,250,240,0.14)';
+          ctx.fillRect(c * 64 + off + 5, r * rh + 4, 54, 3);
+        }
+      }
+    },
+    maxAnisotropy,
+    2,
+    1,
+  );
+
+  const stoneBump = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#181818';
+      ctx.fillRect(0, 0, s, s);
+      const rows = 6;
+      const rh = s / rows;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * 32;
+        for (let c = -1; c < 5; c++) {
+          const v = Math.round(190 + (periodicHash(c + 2, r, 16, 193) - 0.5) * 40);
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.beginPath();
+          ctx.roundRect(c * 64 + off + 3, r * rh + 3, 58, rh - 6, 4);
+          ctx.fill();
+        }
+      }
+    },
+    maxAnisotropy,
+    2,
+    1,
+    true,
+  );
+
+  const grassTop = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      const img = ctx.createImageData(s, s);
+      const data = img.data;
+      for (let y = 0; y < s; y++) {
+        const v = y / s;
+        for (let x = 0; x < s; x++) {
+          const u = x / s;
+          const n = periodicFbm(u, v, 8, 4, 881);
+          const idx = (y * s + x) * 4;
+          data[idx] = Math.round(74 + n * 44);
+          data[idx + 1] = Math.round(122 + n * 58);
+          data[idx + 2] = Math.round(38 + n * 24);
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    },
+    maxAnisotropy,
+    3,
+    1,
+  );
+
+  const soilSide = makeCanvasTex(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#8A5630';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 65; i++) {
+        const px = periodicHash(i, 1, 512, 55) * s;
+        const py = 38 + periodicHash(i, 2, 512, 88) * (s - 50);
+        const rw = 8 + periodicHash(i, 3, 512, 99) * 18;
+        const rh = 6 + periodicHash(i, 4, 512, 111) * 10;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(90,50,24,0.45)' : 'rgba(165,112,68,0.35)';
+        ctx.beginPath();
+        ctx.roundRect(px, py, rw, rh, 4);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#477228';
+      ctx.fillRect(0, 0, s, 38);
+      ctx.fillStyle = '#65A30D';
+      ctx.fillRect(0, 0, s, 14);
+    },
+    maxAnisotropy,
+    3,
+    1,
+  );
+
+  return {
+    stucco,
+    stuccoBump,
+    terracotta,
+    terracottaBump,
+    cobble,
+    meadow,
+    meadowBump,
+    townStone,
+    townStoneBump,
+    turf,
+    water,
+    waterBump,
+    questionBlock,
+    brick,
+    stone,
+    stoneBump,
+    grassTop,
+    soilSide,
+    dispose: () => {
+      stucco.dispose();
+      stuccoBump.dispose();
+      terracotta.dispose();
+      terracottaBump.dispose();
+      cobble.dispose();
+      meadow.dispose();
+      meadowBump.dispose();
+      townStone.dispose();
+      townStoneBump.dispose();
+      turf.dispose();
+      water.dispose();
+      waterBump.dispose();
+      questionBlock.dispose();
+      brick.dispose();
+      stone.dispose();
+      stoneBump.dispose();
+      grassTop.dispose();
+      soilSide.dispose();
+    },
+  };
+}
+
+export interface LabelSpriteOptions {
+  bg?: string;
+  border?: string;
+  color?: string;
+  subText?: string;
+  subColor?: string;
+  scale?: number;
+}
+
+export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const hasSub = Boolean(opts.subText);
+
+  ctx.font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
+  const w1 = ctx.measureText(text).width;
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  const w2 = hasSub ? ctx.measureText(opts.subText!).width : 0;
+
+  const padX = 22;
+  const cw = Math.max(120, Math.ceil(Math.max(w1, w2) + padX * 2));
+  const ch = hasSub ? 70 : 44;
+  canvas.width = cw;
+  canvas.height = ch;
+
+  ctx.fillStyle = opts.bg ?? 'rgba(36, 30, 26, 0.88)';
+  ctx.strokeStyle = opts.border ?? 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(3, 3, cw - 6, ch - 6, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = opts.color ?? '#FFFFFF';
+  ctx.font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(text, cw / 2, hasSub ? 24 : ch / 2);
+
+  if (hasSub && opts.subText) {
+    ctx.fillStyle = opts.subColor ?? '#FDE68A';
+    ctx.font = '600 18px "JetBrains Mono", monospace';
+    ctx.fillText(opts.subText, cw / 2, 49);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  const scale = opts.scale ?? 0.036;
+  sprite.scale.set(cw * scale, ch * scale, 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+export function disposeObject3D(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !mesh.geometry.userData?.shared) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m.userData?.shared) continue;
+        const anyMat = m as THREE.MeshStandardMaterial & { map?: THREE.Texture | null };
+        if (anyMat.map && anyMat.map.userData?.ownTexture) {
+          anyMat.map.dispose();
+        }
+        m.dispose();
+      }
+    }
+    const spr = obj as THREE.Sprite;
+    if (spr.isSprite && spr.material) {
+      spr.material.map?.dispose();
+      spr.material.dispose();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Shared cached textures & sculpted geometries for realistic human characters
+// ---------------------------------------------------------------------------
+let _cachedShadowTex: THREE.CanvasTexture | null = null;
+let _cachedFabricBump: THREE.CanvasTexture | null = null;
+let _cachedSkinBump: THREE.CanvasTexture | null = null;
+
+function getRadialShadowTexture(): THREE.CanvasTexture {
+  if (_cachedShadowTex) return _cachedShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(18, 14, 10, 0.58)');
+  grad.addColorStop(0.45, 'rgba(18, 14, 10, 0.28)');
+  grad.addColorStop(0.8, 'rgba(18, 14, 10, 0.06)');
+  grad.addColorStop(1, 'rgba(18, 14, 10, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedShadowTex = tex;
+  return tex;
+}
+
+function getFabricBumpTexture(): THREE.CanvasTexture {
+  if (_cachedFabricBump) return _cachedFabricBump;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 64, 64);
+  for (let y = 0; y < 64; y += 2) {
+    for (let x = 0; x < 64; x += 2) {
+      const diag = (x + y) % 4 === 0 ? 158 : 102;
+      ctx.fillStyle = `rgb(${diag},${diag},${diag})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.needsUpdate = true;
+  _cachedFabricBump = tex;
+  return tex;
+}
+
+function getSkinBumpTexture(): THREE.CanvasTexture {
+  if (_cachedSkinBump) return _cachedSkinBump;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(64, 64);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const n = periodicHash(x, y, 64, 777);
+      const g = Math.round(120 + n * 24);
+      const idx = (y * 64 + x) * 4;
+      img.data[idx] = g;
+      img.data[idx + 1] = g;
+      img.data[idx + 2] = g;
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.needsUpdate = true;
+  _cachedSkinBump = tex;
+  return tex;
+}
+
+function markShared<T extends THREE.BufferGeometry | THREE.Material>(obj: T): T {
+  obj.userData.shared = true;
+  return obj;
+}
+
+interface HumanGeoCache {
+  thigh: THREE.BufferGeometry;
+  calf: THREE.BufferGeometry;
+  knee: THREE.BufferGeometry;
+  shoeUpper: THREE.BufferGeometry;
+  shoeSole: THREE.BufferGeometry;
+  torso: THREE.BufferGeometry;
+  pelvis: THREE.BufferGeometry;
+  collar: THREE.BufferGeometry;
+  belt: THREE.BufferGeometry;
+  buckle: THREE.BufferGeometry;
+  shoulderCap: THREE.BufferGeometry;
+  upperSleeve: THREE.BufferGeometry;
+  upperSkinArm: THREE.BufferGeometry;
+  forearm: THREE.BufferGeometry;
+  hand: THREE.BufferGeometry;
+  thumb: THREE.BufferGeometry;
+  neck: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  ear: THREE.BufferGeometry;
+  nose: THREE.BufferGeometry;
+  brow: THREE.BufferGeometry;
+  sclera: THREE.BufferGeometry;
+  iris: THREE.BufferGeometry;
+  pupil: THREE.BufferGeometry;
+  eyelid: THREE.BufferGeometry;
+  lipUpper: THREE.BufferGeometry;
+  lipLower: THREE.BufferGeometry;
+  hairCap: THREE.BufferGeometry;
+  hairFringe: THREE.BufferGeometry;
+  sideburn: THREE.BufferGeometry;
+  sombreroGeo: THREE.BufferGeometry;
+  sombreroRibbon: THREE.BufferGeometry;
+  gorraDome: THREE.BufferGeometry;
+  gorraVisor: THREE.BufferGeometry;
+  shadowDisc: THREE.BufferGeometry;
+}
+
+let _humanGeo: HumanGeoCache | null = null;
+
+function getHumanGeometries(): HumanGeoCache {
+  if (_humanGeo) return _humanGeo;
+
+  // Tapered anatomical thigh (pivoted at hip y = 0, extends down to -0.56)
+  const thigh = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.05),
+        new THREE.Vector2(0.118, 0.03),
+        new THREE.Vector2(0.132, -0.08),
+        new THREE.Vector2(0.124, -0.26),
+        new THREE.Vector2(0.104, -0.46),
+        new THREE.Vector2(0.092, -0.56),
+        new THREE.Vector2(0.0, -0.57),
+      ],
+      14,
+    ),
+  );
+
+  // Tapered calf / shin (pivoted at knee y = 0, extends down to -0.56)
+  const calf = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.02),
+        new THREE.Vector2(0.088, 0.0),
+        new THREE.Vector2(0.098, -0.14),
+        new THREE.Vector2(0.091, -0.28),
+        new THREE.Vector2(0.072, -0.46),
+        new THREE.Vector2(0.062, -0.55),
+        new THREE.Vector2(0.0, -0.56),
+      ],
+      14,
+    ),
+  );
+
+  const knee = markShared(new THREE.SphereGeometry(0.092, 12, 10));
+
+  // Sculpted sneaker/boot (sole + rounded toe upper)
+  const shoeSole = markShared(new THREE.BoxGeometry(0.165, 0.045, 0.34));
+  shoeSole.translate(0, 0.022, 0.065);
+  const shoeUpper = markShared(new THREE.CapsuleGeometry(0.078, 0.16, 6, 12));
+  shoeUpper.rotateX(Math.PI / 2);
+  shoeUpper.scale(1.02, 0.72, 1.0);
+  shoeUpper.translate(0, 0.075, 0.075);
+
+  // Sculpted adult male/unisex torso (broad shoulders/chest, natural waist taper)
+  const torso = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.21, 0.02),
+        new THREE.Vector2(0.20, 0.16),
+        new THREE.Vector2(0.235, 0.36),
+        new THREE.Vector2(0.268, 0.52),
+        new THREE.Vector2(0.245, 0.61),
+        new THREE.Vector2(0.12, 0.65),
+        new THREE.Vector2(0.0, 0.66),
+      ],
+      18,
+    ),
+  );
+  torso.scale(1.22, 1.0, 0.74);
+
+  // Contoured hips / pelvis sitting snugly under belt
+  const pelvis = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, -0.14),
+        new THREE.Vector2(0.205, -0.12),
+        new THREE.Vector2(0.228, -0.02),
+        new THREE.Vector2(0.212, 0.08),
+        new THREE.Vector2(0.0, 0.1),
+      ],
+      16,
+    ),
+  );
+  pelvis.scale(1.2, 1.0, 0.78);
+
+  const collar = markShared(new THREE.TorusGeometry(0.112, 0.026, 8, 18));
+  collar.rotateX(Math.PI / 2);
+  collar.scale(1.08, 1.0, 0.96);
+
+  const belt = markShared(new THREE.CylinderGeometry(0.218, 0.222, 0.055, 18));
+  belt.scale(1.2, 1.0, 0.77);
+
+  const buckle = markShared(new THREE.BoxGeometry(0.082, 0.058, 0.028));
+
+  // Shoulder deltoid cap + short sleeve + bare biceps/elbow + tapered forearm + hand
+  const shoulderCap = markShared(new THREE.SphereGeometry(0.112, 12, 10));
+  shoulderCap.scale(0.95, 1.04, 0.92);
+
+  const upperSleeve = markShared(new THREE.CylinderGeometry(0.096, 0.088, 0.23, 12));
+  upperSleeve.translate(0, -0.115, 0);
+
+  const upperSkinArm = markShared(new THREE.CylinderGeometry(0.078, 0.068, 0.2, 12));
+  upperSkinArm.translate(0, -0.27, 0);
+
+  const forearm = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.02),
+        new THREE.Vector2(0.068, 0.0),
+        new THREE.Vector2(0.072, -0.08),
+        new THREE.Vector2(0.056, -0.24),
+        new THREE.Vector2(0.048, -0.31),
+        new THREE.Vector2(0.0, -0.32),
+      ],
+      12,
+    ),
+  );
+
+  const hand = markShared(new THREE.SphereGeometry(0.058, 10, 8));
+  hand.scale(0.68, 1.18, 0.92);
+  hand.translate(0, -0.37, 0.01);
+
+  const thumb = markShared(new THREE.CapsuleGeometry(0.018, 0.04, 4, 6));
+  thumb.rotateX(0.45);
+  thumb.translate(0, -0.355, 0.052);
+
+  // Neck tapering slightly into skull base
+  const neck = markShared(new THREE.CylinderGeometry(0.078, 0.095, 0.2, 14));
+
+  // Anatomically sculpted human skull (chin → jaw → cheeks → brow → cranium, NOT a sphere!)
+  const head = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, -0.195), // chin bottom
+        new THREE.Vector2(0.062, -0.185),
+        new THREE.Vector2(0.112, -0.145), // jawline
+        new THREE.Vector2(0.142, -0.08), // lower cheeks
+        new THREE.Vector2(0.156, 0.0), // cheekbones
+        new THREE.Vector2(0.16, 0.085), // temples / brow
+        new THREE.Vector2(0.152, 0.165), // forehead
+        new THREE.Vector2(0.118, 0.222), // upper cranium
+        new THREE.Vector2(0.062, 0.25),
+        new THREE.Vector2(0.0, 0.258),
+      ],
+      20,
+    ),
+  );
+  head.scale(0.95, 1.0, 1.09);
+
+  // Sculpted ears
+  const ear = markShared(new THREE.SphereGeometry(0.044, 8, 8));
+  ear.scale(0.42, 1.15, 0.72);
+
+  // Subtle nose bridge + tip
+  const nose = markShared(new THREE.ConeGeometry(0.028, 0.098, 6));
+  nose.scale(0.82, 1.0, 1.15);
+  nose.rotateX(0.28);
+
+  // Sculpted arched eyebrow
+  const brow = markShared(new THREE.BoxGeometry(0.064, 0.015, 0.022));
+
+  // Multi-layer realistic eyes
+  const sclera = markShared(new THREE.SphereGeometry(0.028, 12, 10));
+  sclera.scale(1.12, 0.78, 0.65);
+  const iris = markShared(new THREE.CircleGeometry(0.0145, 14));
+  const pupil = markShared(new THREE.CircleGeometry(0.0072, 10));
+  const eyelid = markShared(new THREE.SphereGeometry(0.031, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.45));
+  eyelid.scale(1.15, 0.85, 0.72);
+
+  // Subtle realistic lips
+  const lipUpper = markShared(new THREE.CapsuleGeometry(0.009, 0.044, 4, 8));
+  lipUpper.rotateZ(Math.PI / 2);
+  lipUpper.scale(1.0, 0.72, 0.68);
+  const lipLower = markShared(new THREE.CapsuleGeometry(0.011, 0.036, 4, 8));
+  lipLower.rotateZ(Math.PI / 2);
+  lipLower.scale(1.0, 0.82, 0.72);
+
+  // Layered realistic hair cap wrapping cranium, back, and sides cleanly
+  const hairCap = markShared(
+    new THREE.SphereGeometry(0.172, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.66),
+  );
+  hairCap.scale(0.99, 1.38, 1.15);
+
+  const hairFringe = markShared(new THREE.SphereGeometry(0.118, 14, 10));
+  hairFringe.scale(1.16, 0.34, 0.8);
+
+  const sideburn = markShared(new THREE.BoxGeometry(0.03, 0.12, 0.055));
+
+  // Crisp Sombrero Cordobés felt silhouette (LatheGeometry with smooth flat brim & subtle crown)
+  const sombreroGeo = markShared(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.18),
+        new THREE.Vector2(0.175, 0.175),
+        new THREE.Vector2(0.188, 0.155),
+        new THREE.Vector2(0.195, 0.03),
+        new THREE.Vector2(0.39, 0.025),
+        new THREE.Vector2(0.415, 0.032),
+        new THREE.Vector2(0.415, 0.012),
+        new THREE.Vector2(0.39, 0.0),
+        new THREE.Vector2(0.18, 0.0),
+      ],
+      28,
+    ),
+  );
+  const sombreroRibbon = markShared(new THREE.CylinderGeometry(0.199, 0.2, 0.038, 24));
+
+  // Low-profile athletic Gorra de Feria
+  const gorraDome = markShared(
+    new THREE.SphereGeometry(0.176, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54),
+  );
+  gorraDome.scale(0.99, 0.94, 1.15);
+
+  const visorShape = new THREE.Shape();
+  visorShape.absarc(0, 0, 0.165, Math.PI * 0.08, Math.PI * 0.92, false);
+  visorShape.lineTo(-0.14, 0.18);
+  visorShape.quadraticCurveTo(0, 0.26, 0.14, 0.18);
+  const gorraVisor = markShared(
+    new THREE.ExtrudeGeometry(visorShape, {
+      depth: 0.018,
+      bevelEnabled: true,
+      bevelThickness: 0.005,
+      bevelSize: 0.005,
+      bevelSegments: 2,
+    }),
+  );
+  gorraVisor.rotateX(Math.PI / 2 + 0.12);
+  gorraVisor.translate(0, 0.03, 0.09);
+
+  const shadowDisc = markShared(new THREE.PlaneGeometry(1.55, 1.55));
+  shadowDisc.rotateX(-Math.PI / 2);
+
+  _humanGeo = {
+    thigh,
+    calf,
+    knee,
+    shoeUpper,
+    shoeSole,
+    torso,
+    pelvis,
+    collar,
+    belt,
+    buckle,
+    shoulderCap,
+    upperSleeve,
+    upperSkinArm,
+    forearm,
+    hand,
+    thumb,
+    neck,
+    head,
+    ear,
+    nose,
+    brow,
+    sclera,
+    iris,
+    pupil,
+    eyelid,
+    lipUpper,
+    lipLower,
+    hairCap,
+    hairFringe,
+    sideburn,
+    sombreroGeo,
+    sombreroRibbon,
+    gorraDome,
+    gorraVisor,
+    shadowDisc,
+  };
+  return _humanGeo;
+}
+
+export interface AvatarRig {
+  group: THREE.Group;
+  bodyPivot: THREE.Group;
+  leftLeg: THREE.Object3D;
+  rightLeg: THREE.Object3D;
+  leftArm: THREE.Object3D;
+  rightArm: THREE.Object3D;
+  torsoMat: THREE.MeshPhysicalMaterial;
+  hatSombrero: THREE.Group;
+  hatGorra: THREE.Group;
+  selfRing: THREE.Mesh | null;
+  labelSlot: THREE.Group;
+  setAppearance: (shirtColor: string, hatStyle: string) => void;
+  animateWalk: (elapsed: number, moving: boolean, yawRad?: number) => void;
+}
+
+const SKIN_TONES = [0xe6b898, 0xdba683, 0xebbfa0, 0xcf946d, 0xe1ad88];
+const HAIR_COLORS = [0x261a14, 0x3a261b, 0x1c1816, 0x4b3120, 0x2f2119];
+const PANTS_COLORS = [0x1e3556, 0x283649, 0x3a322a, 0x1f2d45, 0x2b3e52];
+
+function colorHash(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+/**
+ * Semi-realistic, anatomically proportioned 3D human character rig (~7-head proportions,
+ * sculpted cranium/jaw/nose/ears, multi-layer glossy eyes, hair, articulated elbows/knees,
+ * hands, tailored shirt with collar & belt, sneakers, and natural walk kinematics).
+ */
+export function createAvatarRig(options: {
+  shirtColor: string;
+  hatStyle: string;
+  isSelf?: boolean;
+  scale?: number;
+  castShadow?: boolean;
+}): AvatarRig {
+  const geo = getHumanGeometries();
+  const group = new THREE.Group();
+  const s = options.scale ?? 1;
+  group.scale.setScalar(s);
+
+  const castShadow = options.castShadow ?? true;
+  const variantHash = options.isSelf ? 0 : colorHash(`${options.shirtColor}|${options.hatStyle}`);
+  const skinHex = SKIN_TONES[variantHash % SKIN_TONES.length];
+  const hairHex = HAIR_COLORS[(variantHash >> 2) % HAIR_COLORS.length];
+  const pantsHex = options.isSelf ? 0x1d3557 : PANTS_COLORS[(variantHash >> 3) % PANTS_COLORS.length];
+
+  // Soft feathered radial contact shadow
+  const shadowMat = markShared(
+    new THREE.MeshBasicMaterial({
+      map: getRadialShadowTexture(),
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  const shadowDisc = new THREE.Mesh(geo.shadowDisc, shadowMat);
+  shadowDisc.position.y = 0.03;
+  group.add(shadowDisc);
+
+  let selfRing: THREE.Mesh | null = null;
+  if (options.isSelf) {
+    const ringGeo = new THREE.RingGeometry(0.84, 1.04, 36);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xc2522c,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    selfRing = new THREE.Mesh(ringGeo, ringMat);
+    selfRing.rotation.x = -Math.PI / 2;
+    selfRing.position.y = 0.04;
+    group.add(selfRing);
+  }
+
+  const bodyPivot = new THREE.Group();
+  // Slight scale-up so realistic adult height reads heroically on the town map & Mundos
+  bodyPivot.scale.setScalar(1.06);
+  group.add(bodyPivot);
+
+  const fabricBump = getFabricBumpTexture();
+  const skinBump = getSkinBumpTexture();
+
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    color: skinHex,
+    roughness: 0.56,
+    metalness: 0.0,
+    sheen: 0.34,
+    sheenRoughness: 0.68,
+    sheenColor: new THREE.Color(0xd9735b),
+    bumpMap: skinBump,
+    bumpScale: 0.004,
+  });
+
+  const torsoMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(options.shirtColor || '#C2522C'),
+    roughness: 0.82,
+    metalness: 0.0,
+    sheen: 0.35,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xf8efe6),
+    bumpMap: fabricBump,
+    bumpScale: 0.008,
+  });
+
+  const pantsMat = new THREE.MeshPhysicalMaterial({
+    color: pantsHex,
+    roughness: 0.86,
+    metalness: 0.0,
+    sheen: 0.24,
+    sheenRoughness: 0.8,
+    bumpMap: fabricBump,
+    bumpScale: 0.01,
+  });
+
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: hairHex,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
+
+  const beltMat = new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.42 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a448, metalness: 0.85, roughness: 0.26 });
+  const shoeUpperMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55 });
+  const shoeSoleMat = new THREE.MeshStandardMaterial({ color: 0xeae5dc, roughness: 0.78 });
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xf4f0ea, roughness: 0.22 });
+  const irisMat = new THREE.MeshPhysicalMaterial({
+    color: variantHash % 3 === 0 ? 0x4f3524 : variantHash % 3 === 1 ? 0x3b5848 : 0x364961,
+    roughness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+  });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x0b0a09 });
+  const lipMat = new THREE.MeshStandardMaterial({ color: 0xb77363, roughness: 0.52 });
+
+  // ----- Articulated Legs (Hip → Thigh → Knee → Calf → Shoe) -----
+  const makeLeg = (sideX: number) => {
+    const hip = new THREE.Group();
+    hip.position.set(sideX, 1.18, 0);
+
+    const thighMesh = new THREE.Mesh(geo.thigh, pantsMat);
+    thighMesh.castShadow = castShadow;
+    hip.add(thighMesh);
+
+    const kneeGroup = new THREE.Group();
+    kneeGroup.position.set(0, -0.55, 0);
+    const kneeMesh = new THREE.Mesh(geo.knee, pantsMat);
+    kneeMesh.castShadow = castShadow;
+    const calfMesh = new THREE.Mesh(geo.calf, pantsMat);
+    calfMesh.castShadow = castShadow;
+    kneeGroup.add(kneeMesh, calfMesh);
+
+    const shoeGroup = new THREE.Group();
+    shoeGroup.position.set(0, -0.63, 0);
+    const soleMesh = new THREE.Mesh(geo.shoeSole, shoeSoleMat);
+    soleMesh.castShadow = castShadow;
+    const upperMesh = new THREE.Mesh(geo.shoeUpper, shoeUpperMat);
+    upperMesh.castShadow = castShadow;
+    shoeGroup.add(soleMesh, upperMesh);
+    kneeGroup.add(shoeGroup);
+
+    hip.add(kneeGroup);
+    return { hip, kneeGroup };
+  };
+
+  const lLeg = makeLeg(-0.145);
+  const rLeg = makeLeg(0.145);
+  bodyPivot.add(lLeg.hip, rLeg.hip);
+
+  // ----- Upper Body Group (allows natural forward lean & hip twist) -----
+  const upperBody = new THREE.Group();
+  upperBody.position.set(0, 1.24, 0);
+  bodyPivot.add(upperBody);
+
+  const pelvisMesh = new THREE.Mesh(geo.pelvis, pantsMat);
+  pelvisMesh.position.y = -0.02;
+  pelvisMesh.castShadow = castShadow;
+  upperBody.add(pelvisMesh);
+
+  const beltMesh = new THREE.Mesh(geo.belt, beltMat);
+  beltMesh.position.y = 0.04;
+  upperBody.add(beltMesh);
+
+  const buckleMesh = new THREE.Mesh(geo.buckle, brassMat);
+  buckleMesh.position.set(0, 0.04, 0.175);
+  upperBody.add(buckleMesh);
+
+  const torsoMesh = new THREE.Mesh(geo.torso, torsoMat);
+  torsoMesh.position.y = 0.05;
+  torsoMesh.castShadow = castShadow;
+  upperBody.add(torsoMesh);
+
+  const collarMesh = new THREE.Mesh(geo.collar, torsoMat);
+  collarMesh.position.y = 0.685;
+  upperBody.add(collarMesh);
+
+  // ----- Articulated Arms (Shoulder → Sleeve → Biceps → Elbow → Forearm → Hand + Thumb) -----
+  const makeArm = (side: -1 | 1) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.34, 0.59, 0);
+
+    const cap = new THREE.Mesh(geo.shoulderCap, torsoMat);
+    cap.castShadow = castShadow;
+    const sleeve = new THREE.Mesh(geo.upperSleeve, torsoMat);
+    sleeve.castShadow = castShadow;
+    const upperSkin = new THREE.Mesh(geo.upperSkinArm, skinMat);
+    upperSkin.castShadow = castShadow;
+    shoulder.add(cap, sleeve, upperSkin);
+
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.35, 0);
+    elbow.rotation.x = -0.22; // relaxed natural arm bend
+    const fore = new THREE.Mesh(geo.forearm, skinMat);
+    fore.castShadow = castShadow;
+    const hand = new THREE.Mesh(geo.hand, skinMat);
+    hand.castShadow = castShadow;
+    const thumb = new THREE.Mesh(geo.thumb, skinMat);
+    thumb.position.x = -side * 0.032;
+    elbow.add(fore, hand, thumb);
+
+    shoulder.add(elbow);
+    return { shoulder, elbow };
+  };
+
+  const lArm = makeArm(-1);
+  const rArm = makeArm(1);
+  upperBody.add(lArm.shoulder, rArm.shoulder);
+
+  // ----- Neck & Anatomically Sculpted Head -----
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.72, 0.01);
+  upperBody.add(headGroup);
+
+  const neckMesh = new THREE.Mesh(geo.neck, skinMat);
+  neckMesh.position.set(0, 0.04, -0.01);
+  neckMesh.castShadow = castShadow;
+  headGroup.add(neckMesh);
+
+  const skull = new THREE.Mesh(geo.head, skinMat);
+  skull.position.set(0, 0.25, 0);
+  skull.castShadow = castShadow;
+  headGroup.add(skull);
+
+  // Ears
+  const lEar = new THREE.Mesh(geo.ear, skinMat);
+  lEar.position.set(-0.15, 0.255, -0.01);
+  lEar.rotation.y = -0.25;
+  const rEar = lEar.clone();
+  rEar.position.x = 0.15;
+  rEar.rotation.y = 0.25;
+  headGroup.add(lEar, rEar);
+
+  // Nose
+  const nose = new THREE.Mesh(geo.nose, skinMat);
+  nose.position.set(0, 0.245, 0.184);
+  headGroup.add(nose);
+
+  // Multi-layer realistic eyes facing +Z
+  for (const side of [-1, 1]) {
+    const eyeGroup = new THREE.Group();
+    eyeGroup.position.set(side * 0.056, 0.292, 0.166);
+    eyeGroup.rotation.y = side * 0.12;
+
+    const scleraMesh = new THREE.Mesh(geo.sclera, scleraMat);
+    const irisMesh = new THREE.Mesh(geo.iris, irisMat);
+    irisMesh.position.set(0, 0, 0.0195);
+    const pupilMesh = new THREE.Mesh(geo.pupil, pupilMat);
+    pupilMesh.position.set(0, 0, 0.0205);
+    const lidMesh = new THREE.Mesh(geo.eyelid, skinMat);
+    lidMesh.position.set(0, 0.005, 0.002);
+    lidMesh.rotation.x = -0.22;
+
+    eyeGroup.add(scleraMesh, irisMesh, pupilMesh, lidMesh);
+    headGroup.add(eyeGroup);
+
+    const browMesh = new THREE.Mesh(geo.brow, hairMat);
+    browMesh.position.set(side * 0.058, 0.336, 0.174);
+    browMesh.rotation.z = side * -0.1;
+    browMesh.rotation.y = side * 0.18;
+    headGroup.add(browMesh);
+  }
+
+  // Subtle natural lips
+  const upperLip = new THREE.Mesh(geo.lipUpper, lipMat);
+  upperLip.position.set(0, 0.178, 0.164);
+  const lowerLip = new THREE.Mesh(geo.lipLower, lipMat);
+  lowerLip.position.set(0, 0.162, 0.159);
+  headGroup.add(upperLip, lowerLip);
+
+  // Natural layered hair wrapping cranium cleanly
+  const hairCap = new THREE.Mesh(geo.hairCap, hairMat);
+  hairCap.position.set(0, 0.285, -0.02);
+  hairCap.rotation.x = -0.14;
+  hairCap.castShadow = castShadow;
+  headGroup.add(hairCap);
+
+  const hairFringe = new THREE.Mesh(geo.hairFringe, hairMat);
+  hairFringe.position.set(0.012, 0.435, 0.105);
+  hairFringe.rotation.set(0.28, 0.1, -0.08);
+  headGroup.add(hairFringe);
+
+  const lSideburn = new THREE.Mesh(geo.sideburn, hairMat);
+  lSideburn.position.set(-0.142, 0.268, 0.032);
+  const rSideburn = lSideburn.clone();
+  rSideburn.position.x = 0.142;
+  headGroup.add(lSideburn, rSideburn);
+
+  // ----- Upgraded Hats (sit cleanly over hair) -----
+  const hatSombrero = new THREE.Group();
+  hatSombrero.position.set(0, 0.438, -0.005);
+  hatSombrero.rotation.x = -0.05;
+  const sombMat = new THREE.MeshStandardMaterial({ color: 0x201a16, roughness: 0.78 });
+  const sombMesh = new THREE.Mesh(geo.sombreroGeo, sombMat);
+  sombMesh.castShadow = castShadow;
+  const ribbonMesh = new THREE.Mesh(
+    geo.sombreroRibbon,
+    new THREE.MeshStandardMaterial({ color: 0xc2522c, roughness: 0.48 }),
+  );
+  ribbonMesh.position.y = 0.044;
+  hatSombrero.add(sombMesh, ribbonMesh);
+  headGroup.add(hatSombrero);
+
+  const hatGorra = new THREE.Group();
+  hatGorra.position.set(0, 0.395, -0.005);
+  const gorraMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc2522c,
+    roughness: 0.65,
+    sheen: 0.28,
+    bumpMap: fabricBump,
+    bumpScale: 0.006,
+  });
+  const capDome = new THREE.Mesh(geo.gorraDome, gorraMat);
+  capDome.castShadow = castShadow;
+  const visor = new THREE.Mesh(geo.gorraVisor, gorraMat);
+  visor.castShadow = castShadow;
+  hatGorra.add(capDome, visor);
+  headGroup.add(hatGorra);
+
+  const labelSlot = new THREE.Group();
+  labelSlot.position.y = 3.18;
+  group.add(labelSlot);
+
+  const setAppearance = (shirtColor: string, hatStyle: string) => {
+    torsoMat.color.set(shirtColor || '#C2522C');
+    const wearingSombrero = hatStyle === 'sombrero';
+    const wearingGorra = hatStyle === 'gorra';
+    hatSombrero.visible = wearingSombrero;
+    hatGorra.visible = wearingGorra;
+    hairFringe.visible = !wearingSombrero && !wearingGorra;
+  };
+
+  setAppearance(options.shirtColor, options.hatStyle);
+
+  const animateWalk = (elapsed: number, moving: boolean, yawRad?: number) => {
+    if (yawRad !== undefined) {
+      bodyPivot.rotation.y = yawRad;
+    }
+    if (moving) {
+      const phase = elapsed * 10.5;
+      const stride = Math.sin(phase);
+      const lift = Math.abs(Math.sin(phase));
+
+      // Hip stride + natural knee flexion when swinging backward/forward
+      lLeg.hip.rotation.x = stride * 0.56;
+      rLeg.hip.rotation.x = -stride * 0.56;
+      lLeg.kneeGroup.rotation.x = Math.max(0, -stride) * 0.62 + 0.06;
+      rLeg.kneeGroup.rotation.x = Math.max(0, stride) * 0.62 + 0.06;
+
+      // Opposite arm swing + realistic elbow bend
+      lArm.shoulder.rotation.x = -stride * 0.44;
+      rArm.shoulder.rotation.x = stride * 0.44;
+      lArm.elbow.rotation.x = -0.26 - Math.max(0, stride) * 0.35;
+      rArm.elbow.rotation.x = -0.26 - Math.max(0, -stride) * 0.35;
+
+      // Subtle forward momentum lean, opposite shoulder twist, & head stabilization
+      upperBody.rotation.x = 0.07;
+      upperBody.rotation.y = stride * 0.07;
+      headGroup.rotation.y = -stride * 0.06;
+      headGroup.rotation.x = -0.04;
+      bodyPivot.position.y = lift * 0.065;
+    } else {
+      lLeg.hip.rotation.x = THREE.MathUtils.lerp(lLeg.hip.rotation.x, 0, 0.18);
+      rLeg.hip.rotation.x = THREE.MathUtils.lerp(rLeg.hip.rotation.x, 0, 0.18);
+      lLeg.kneeGroup.rotation.x = THREE.MathUtils.lerp(lLeg.kneeGroup.rotation.x, 0.03, 0.18);
+      rLeg.kneeGroup.rotation.x = THREE.MathUtils.lerp(rLeg.kneeGroup.rotation.x, 0.03, 0.18);
+      lArm.shoulder.rotation.x = THREE.MathUtils.lerp(lArm.shoulder.rotation.x, 0, 0.18);
+      rArm.shoulder.rotation.x = THREE.MathUtils.lerp(rArm.shoulder.rotation.x, 0, 0.18);
+      lArm.elbow.rotation.x = THREE.MathUtils.lerp(lArm.elbow.rotation.x, -0.2, 0.18);
+      rArm.elbow.rotation.x = THREE.MathUtils.lerp(rArm.elbow.rotation.x, -0.2, 0.18);
+      upperBody.rotation.x = THREE.MathUtils.lerp(upperBody.rotation.x, Math.sin(elapsed * 1.9) * 0.015, 0.15);
+      upperBody.rotation.y = THREE.MathUtils.lerp(upperBody.rotation.y, 0, 0.15);
+      headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, Math.sin(elapsed * 0.9) * 0.06, 0.08);
+      headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, 0, 0.15);
+      bodyPivot.position.y = Math.sin(elapsed * 2.0) * 0.016;
+    }
+  };
+
+  return {
+    group,
+    bodyPivot,
+    leftLeg: lLeg.hip,
+    rightLeg: rLeg.hip,
+    leftArm: lArm.shoulder,
+    rightArm: rArm.shoulder,
+    torsoMat,
+    hatSombrero,
+    hatGorra,
+    selfRing,
+    labelSlot,
+    setAppearance,
+    animateWalk,
+  };
+}

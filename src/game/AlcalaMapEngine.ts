@@ -1,0 +1,3106 @@
+import * as THREE from 'three';
+import {
+  getLakeContourRadius,
+  isNearFishingSpot,
+  isNearHuntingSpot,
+  isPointInLakeWater,
+  isPointOnLakePier,
+  LAKE_CENTER,
+  LANDMARKS,
+  STREET_SIGNS,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  ZONES,
+  type ZoneId,
+} from '../shared/constants.ts';
+import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
+import type {
+  ChestInfo,
+  ClanChestInfo,
+  OnlinePlayer,
+  PlayerProfile,
+  PropertyInfo,
+} from '../shared/types.ts';
+import {
+  createAlamedaFountain,
+  createCar3D,
+  createChest3D,
+  createFairgroundGroup,
+  createLandmarkGroup,
+  createMurallasAndPasture,
+  createPlatformerPortalGroup,
+  createPlazaSlab,
+  createPropertyGroup,
+  createRealisticForestGroup,
+  createRealisticLakeGroup,
+  createRoadRibbon,
+  createTerrainMesh,
+  createTreeCluster,
+  createUrbanStoneGround,
+  getTerrainHeight,
+  to3DX,
+  to3DZ,
+  WORLD_SCALE,
+  type PropertyVisualHandles,
+} from './alcalaModels3D.ts';
+import {
+  createAvatarRig,
+  createLabelSprite,
+  createProceduralTextures,
+  createSkyDome,
+  createStudioRenderer,
+  disposeObject3D,
+  type AvatarRig,
+  type ProceduralTextures,
+  type StudioRendererBundle,
+} from './threeShared.ts';
+import { sfx } from '../lib/audio.ts';
+
+interface FloatingPopup3D {
+  sprite: THREE.Sprite;
+  age: number;
+  ttl: number;
+}
+
+interface NpcEntity3D {
+  id: number;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  speed: number;
+  baseSpeed: number;
+  rig: AvatarRig;
+  quote: string;
+  quoteTimer: number;
+  bubble: THREE.Sprite;
+  hp: number;
+  maxHp: number;
+  isAlive: boolean;
+  respawnTimer: number;
+  targetX: number;
+  targetY: number;
+  shootTimer: number;
+  isAggro: boolean;
+}
+
+interface Bullet3D {
+  mesh: THREE.Object3D;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  isNpcBullet: boolean;
+  isRocket: boolean;
+  weaponType: string;
+  shooterUid: string | null;
+  damage: number;
+  pvpDamage: number;
+  age: number;
+  ttl: number;
+}
+
+interface MuzzleFlash3D {
+  group: THREE.Group;
+  flashGroup: THREE.Group;
+  flashMaterials: THREE.MeshBasicMaterial[];
+  smokeMesh: THREE.Mesh;
+  smokeMaterial: THREE.MeshBasicMaterial;
+  light?: THREE.PointLight;
+  baseLightIntensity: number;
+  dirX: number;
+  dirZ: number;
+  age: number;
+  ttl: number;
+  baseScale: number;
+}
+
+function markShared<T extends THREE.BufferGeometry | THREE.Material>(obj: T): T {
+  obj.userData.shared = true;
+  return obj;
+}
+
+let cachedBulletMaterials: {
+  brass: THREE.MeshStandardMaterial;
+  copper: THREE.MeshStandardMaterial;
+  crimsonCopper: THREE.MeshStandardMaterial;
+  steel: THREE.MeshStandardMaterial;
+  olive: THREE.MeshStandardMaterial;
+  bandRed: THREE.MeshStandardMaterial;
+  tracerOuter: THREE.MeshBasicMaterial;
+  tracerInner: THREE.MeshBasicMaterial;
+  tracerEnemy: THREE.MeshBasicMaterial;
+  exhaustOuter: THREE.MeshBasicMaterial;
+} | null = null;
+
+function getBulletMaterials() {
+  if (cachedBulletMaterials) return cachedBulletMaterials;
+  cachedBulletMaterials = {
+    brass: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xe2b23b,
+        metalness: 0.88,
+        roughness: 0.18,
+        emissive: 0x5c3600,
+        emissiveIntensity: 0.3,
+      }),
+    ),
+    copper: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xd97a36,
+        metalness: 0.84,
+        roughness: 0.22,
+        emissive: 0x6b2c06,
+        emissiveIntensity: 0.35,
+      }),
+    ),
+    crimsonCopper: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xc24127,
+        metalness: 0.78,
+        roughness: 0.25,
+        emissive: 0x7a1c0b,
+        emissiveIntensity: 0.4,
+      }),
+    ),
+    steel: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x64748b,
+        metalness: 0.82,
+        roughness: 0.28,
+      }),
+    ),
+    olive: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x4b5c34,
+        metalness: 0.42,
+        roughness: 0.55,
+      }),
+    ),
+    bandRed: markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xdc2626,
+        metalness: 0.35,
+        roughness: 0.45,
+      }),
+    ),
+    tracerOuter: markShared(
+      new THREE.MeshBasicMaterial({
+        color: 0xff9a1f,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    ),
+    tracerInner: markShared(
+      new THREE.MeshBasicMaterial({
+        color: 0xfff3b8,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    ),
+    tracerEnemy: markShared(
+      new THREE.MeshBasicMaterial({
+        color: 0xff5a1f,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    ),
+    exhaustOuter: markShared(
+      new THREE.MeshBasicMaterial({
+        color: 0xff6b00,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    ),
+  };
+  return cachedBulletMaterials;
+}
+
+let cachedFlashSharedGeo: {
+  core: THREE.SphereGeometry;
+  cone: THREE.ConeGeometry;
+  spike: THREE.ConeGeometry;
+  smoke: THREE.SphereGeometry;
+  bulletTip: THREE.ConeGeometry;
+  bulletBody: THREE.CylinderGeometry;
+  tracerCone: THREE.ConeGeometry;
+} | null = null;
+
+function getBulletAndFlashGeos() {
+  if (cachedFlashSharedGeo) return cachedFlashSharedGeo;
+  const bulletTip = markShared(new THREE.ConeGeometry(1, 1, 10));
+  bulletTip.rotateX(Math.PI / 2); // Tip points toward +Z
+
+  const bulletBody = markShared(new THREE.CylinderGeometry(1, 0.96, 1, 10));
+  bulletBody.rotateX(Math.PI / 2); // Axis aligned along Z
+
+  const tracerCone = markShared(new THREE.ConeGeometry(1, 1, 8));
+  tracerCone.rotateX(-Math.PI / 2); // Base at +Z, pointed tail tapering toward -Z
+
+  const cone = markShared(new THREE.ConeGeometry(1, 1, 8));
+  cone.rotateX(Math.PI / 2);
+
+  const spike = markShared(new THREE.ConeGeometry(0.22, 1, 6));
+
+  cachedFlashSharedGeo = {
+    core: markShared(new THREE.SphereGeometry(1, 8, 8)),
+    cone,
+    spike,
+    smoke: markShared(new THREE.SphereGeometry(1, 8, 8)),
+    bulletTip,
+    bulletBody,
+    tracerCone,
+  };
+  return cachedFlashSharedGeo;
+}
+
+function createRealisticBulletMesh(weaponType: string, isHostile: boolean): THREE.Group {
+  const mats = getBulletMaterials();
+  const geos = getBulletAndFlashGeos();
+  const group = new THREE.Group();
+
+  if (weaponType === 'bazoca') {
+    // Realistic RPG warhead pointing +Z
+    const warhead = new THREE.Mesh(geos.bulletTip, mats.steel);
+    warhead.scale.set(0.26, 0.26, 0.65);
+    warhead.position.z = 0.72;
+
+    const noseBand = new THREE.Mesh(geos.bulletBody, mats.bandRed);
+    noseBand.scale.set(0.24, 0.24, 0.2);
+    noseBand.position.z = 0.34;
+
+    const body = new THREE.Mesh(geos.bulletBody, mats.olive);
+    body.scale.set(0.2, 0.2, 0.92);
+    body.position.z = -0.2;
+
+    const exhaustOuter = new THREE.Mesh(geos.tracerCone, mats.exhaustOuter);
+    exhaustOuter.scale.set(0.25, 0.25, 2.35);
+    exhaustOuter.position.z = -1.75;
+
+    const exhaustInner = new THREE.Mesh(geos.tracerCone, mats.tracerInner);
+    exhaustInner.scale.set(0.14, 0.14, 1.45);
+    exhaustInner.position.z = -1.35;
+
+    group.add(warhead, noseBand, body, exhaustOuter, exhaustInner);
+    return group;
+  }
+
+  const r = weaponType === 'escopeta' ? 0.13 : weaponType === 'fusil' ? 0.145 : 0.15;
+  const tipLen = weaponType === 'escopeta' ? 0.28 : weaponType === 'fusil' ? 0.48 : 0.36;
+  const bodyLen = weaponType === 'escopeta' ? 0.30 : weaponType === 'fusil' ? 0.58 : 0.40;
+  const tailLen = weaponType === 'escopeta' ? 1.15 : weaponType === 'fusil' ? 2.35 : 1.70;
+
+  const tip = new THREE.Mesh(geos.bulletTip, isHostile ? mats.crimsonCopper : mats.copper);
+  tip.scale.set(r, r, tipLen);
+  tip.position.z = bodyLen * 0.5 + tipLen * 0.5;
+
+  const casing = new THREE.Mesh(geos.bulletBody, mats.brass);
+  casing.scale.set(r, r, bodyLen);
+  casing.position.z = 0;
+
+  const tracerOuter = new THREE.Mesh(
+    geos.tracerCone,
+    isHostile ? mats.tracerEnemy : mats.tracerOuter,
+  );
+  tracerOuter.scale.set(r * 0.95, r * 0.95, tailLen);
+  tracerOuter.position.z = -bodyLen * 0.5 - tailLen * 0.48;
+
+  const tracerCore = new THREE.Mesh(geos.tracerCone, mats.tracerInner);
+  tracerCore.scale.set(r * 0.52, r * 0.52, tailLen * 0.58);
+  tracerCore.position.z = -bodyLen * 0.5 - tailLen * 0.28;
+
+  group.add(tip, casing, tracerOuter, tracerCore);
+  return group;
+}
+
+interface CarEntity3D {
+  id: number;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  headingRad: number;
+  dir: 1 | -1;
+  cruiseAxis: 'x' | 'y';
+  cruiseMin: number;
+  cruiseMax: number;
+  cruiseSpeed: number;
+  topSpeed: number;
+  currentSpeed: number;
+  steerTurnRate: number;
+  mode: 'cruise' | 'driven' | 'parked';
+  exhaustTimer: number;
+  mesh: THREE.Group;
+}
+
+export interface VehicleHudState {
+  drivingCar: { id: number; name: string; color: string; speedKmh: number } | null;
+  nearbyCar: { id: number; name: string; color: string; isParked: boolean } | null;
+}
+
+type Collider2D =
+  | { kind: 'box'; minX: number; maxX: number; minY: number; maxY: number }
+  | { kind: 'circle'; cx: number; cy: number; r: number };
+
+const PLAYER_COLLIDER_RADIUS = 7.5;
+const CAR_COLLIDER_RADIUS = 13.5;
+const CAR_STEAL_RADIUS = 52;
+
+export interface MapCallbacks {
+  onSelectProperty: (prop: PropertyInfo) => void;
+  onSelectLandmark: (landmark: (typeof LANDMARKS)[number]) => void;
+  onSelectChest: (chest: ChestInfo) => void;
+  onSelectClanChest: (chest: ClanChestInfo) => void;
+  onOpenPlatformer: () => void;
+  onOpenFairground?: () => void;
+  onOpenFishing?: (nearPier: boolean) => void;
+  onFishingProximityChange?: (near: boolean) => void;
+  onOpenHunting?: (nearCabin: boolean) => void;
+  onHuntingProximityChange?: (near: boolean) => void;
+  onPlayerMove: (
+    x: number,
+    y: number,
+    zone: ZoneId,
+    extras?: {
+      yaw?: number;
+      carId?: number | null;
+      carColor?: string | null;
+      carName?: string | null;
+      carHeading?: number;
+    },
+  ) => void;
+  onWalkSecond: () => void;
+  onHealthChange?: (hp: number, maxHp: number) => void;
+  onPlayerDied?: () => void;
+  onLocalShot?: (payload: { x: number; y: number; angle: number; weaponType: string }) => void;
+  onLocalHitPlayer?: (payload: { targetUid: string; weaponType: string }) => void;
+  onVehicleStateChange?: (state: VehicleHudState) => void;
+}
+
+// Todas las casas del pueblo son propiedades comprables (cargadas vía syncProperties)
+
+const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange' | 'palm' }[] = [
+  { x: 160, y: 740, r: 28, kind: 'cork' },
+  { x: 220, y: 820, r: 32, kind: 'cork' },
+  { x: 145, y: 910, r: 30, kind: 'cork' },
+  { x: 320, y: 960, r: 28, kind: 'cork' },
+  { x: 410, y: 1040, r: 32, kind: 'cork' },
+  { x: 540, y: 980, r: 26, kind: 'cork' },
+  { x: 690, y: 960, r: 28, kind: 'olive' },
+  { x: 760, y: 870, r: 25, kind: 'olive' },
+  { x: 190, y: 1060, r: 30, kind: 'cork' },
+  { x: 580, y: 830, r: 22, kind: 'olive' },
+  { x: 155, y: 715, r: 24, kind: 'olive' },
+  { x: 880, y: 615, r: 16, kind: 'orange' },
+  { x: 960, y: 660, r: 16, kind: 'orange' },
+  { x: 1040, y: 625, r: 18, kind: 'palm' },
+  { x: 900, y: 580, r: 16, kind: 'palm' },
+  { x: 210, y: 210, r: 22, kind: 'olive' },
+  { x: 235, y: 315, r: 24, kind: 'olive' },
+  { x: 645, y: 245, r: 22, kind: 'olive' },
+  { x: 1120, y: 920, r: 26, kind: 'olive' },
+  { x: 1240, y: 1110, r: 30, kind: 'cork' },
+  { x: 1410, y: 1085, r: 28, kind: 'olive' },
+  { x: 1560, y: 1010, r: 32, kind: 'cork' },
+  { x: 1580, y: 840, r: 26, kind: 'olive' },
+  { x: 1244, y: 178, r: 21, kind: 'palm' },
+  { x: 1945, y: 215, r: 26, kind: 'olive' },
+  { x: 1915, y: 335, r: 24, kind: 'cork' },
+  { x: 745, y: 240, r: 22, kind: 'olive' },
+  { x: 1210, y: 145, r: 20, kind: 'palm' },
+  { x: 655, y: 1165, r: 26, kind: 'olive' },
+  { x: 830, y: 1295, r: 24, kind: 'cork' },
+  { x: 1040, y: 1300, r: 24, kind: 'olive' },
+  { x: 1225, y: 1215, r: 28, kind: 'cork' },
+];
+
+const NPC_QUOTES = [
+  '¿Otra ronda en la Alameda?',
+  'Cuidado con el levante hoy',
+  'Los Zapatones no pierden...',
+  '¿Compramos la Fini a medias?',
+  '¡Qué cuesta tiene la Plaza Alta!',
+  'El Lagarti tramando algo...',
+  'Fresquita el agua de la Salada',
+];
+
+const _ndc = new THREE.Vector2();
+const _raycaster = new THREE.Raycaster();
+const _camTarget = new THREE.Vector3();
+
+interface RemoteAvatarEntry {
+  uid: string;
+  nickname: string;
+  rig: AvatarRig;
+  key: string;
+  curX: number;
+  curY: number;
+  targetX: number;
+  targetY: number;
+  curYaw: number;
+  targetYaw: number;
+  hp: number;
+  carId: number | null;
+  carColor: string | null;
+  carHeading: number;
+  targetCarHeading: number;
+  carMesh: THREE.Group | null;
+  lastDirectMoveAt: number;
+}
+
+export class AlcalaMapEngine {
+  private mountEl: HTMLElement;
+  private studio: StudioRendererBundle;
+  private textures: ProceduralTextures;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private skyDome: THREE.Mesh;
+  private sunLight: THREE.DirectionalLight;
+  private callbacks: MapCallbacks;
+
+  private rafId: number | null = null;
+  private swTimerId: number | null = null;
+  private destroyed = false;
+  private lastTime = 0;
+  private elapsed = 0;
+
+  private camX = 930;
+  private camY = 620;
+  private camYaw = 0;
+  private targetCamYaw = 0;
+  private zoom = 0.55;
+  private targetZoom = 0.55;
+  private minZoom = 0.55;
+  private maxZoom = 1.9;
+  private followPlayer = true;
+
+  private playerX = 930;
+  private playerY = 620;
+  private playerYaw = 0;
+  private joyDx = 0;
+  private joyDy = 0;
+  private keys = new Set<string>();
+  private inputPaused = false;
+  private lastEmitAt = 0;
+  private currentZone: ZoneId = 'alameda';
+
+  private playerHp = 100;
+  private playerMaxHp = 100;
+
+  private profile: PlayerProfile | null = null;
+  private myUid = '';
+  private properties: PropertyInfo[] = [];
+  private chests: ChestInfo[] = [];
+  private clanChest: ClanChestInfo | null = null;
+  private remotePlayers: OnlinePlayer[] = [];
+  private hasPendingIncome = false;
+  private walkAccumSec = 0;
+
+  // Scene dynamic layers
+  private propertiesGroup = new THREE.Group();
+  private chestsGroup = new THREE.Group();
+  private remotePlayersGroup = new THREE.Group();
+  private popupsGroup = new THREE.Group();
+  private bulletsGroup = new THREE.Group();
+  private bullets: Bullet3D[] = [];
+  private muzzleFlashes: MuzzleFlash3D[] = [];
+  private clickables: THREE.Object3D[] = [];
+  private staticClickables: THREE.Object3D[] = [];
+
+  private propertyHandles: PropertyVisualHandles[] = [];
+  private chestHandles: { chest: ChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh }[] = [];
+  private clanChestHandle: { chest: ClanChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh } | null = null;
+  private portalHandle: { coin: THREE.Mesh; glowRing: THREE.Mesh };
+  private fairgroundHandle: {
+    ferrisWheel: THREE.Group;
+    coasterCart: THREE.Group;
+    coasterCurve: THREE.CatmullRomCurve3;
+    bumperCars: THREE.Group[];
+    glowRing: THREE.Mesh;
+  };
+  private fountainRing: THREE.Mesh;
+  private landmarkSpinners: THREE.Object3D[] = [];
+  private landmarkAnimators: ((elapsed: number) => void)[] = [];
+  private lakeAnimator: ((elapsed: number) => void) | null = null;
+  private lastFishingNear = false;
+  private forestAnimator: ((elapsed: number) => void) | null = null;
+  private lastHuntingNear = false;
+  private palmCrowns: THREE.Group[] = [];
+
+  private selfAvatar: AvatarRig | null = null;
+  private selfAppearanceKey = '';
+  private remoteAvatars = new Map<number, RemoteAvatarEntry>();
+
+  private lastPropertiesSig = '';
+  private lastChestsSig = '';
+  private lastClanChestSig = '';
+
+  private popups: FloatingPopup3D[] = [];
+  private npcs: NpcEntity3D[] = [];
+  private cars: CarEntity3D[] = [];
+  private drivenCarId: number | null = null;
+  private lastVehicleSig = '';
+  private lastSpeedEmitAt = 0;
+  private npcHitCooldowns = new Map<number, number>();
+  private remoteCarCooldowns = new Map<string, number>();
+  private staticColliders: Collider2D[] = [];
+  private propertyColliders: Collider2D[] = [];
+
+  private pointers = new Map<number, { x: number; y: number }>();
+  private dragStart: { x: number; y: number; camX: number; camY: number } | null = null;
+  private isDragging = false;
+  private dragMovedDist = 0;
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1;
+
+  private width = 800;
+  private height = 600;
+
+  constructor(mountEl: HTMLElement, callbacks: MapCallbacks) {
+    this.mountEl = mountEl;
+    this.callbacks = callbacks;
+
+    this.studio = createStudioRenderer(mountEl);
+    this.textures = createProceduralTextures(this.studio.maxAnisotropy);
+
+    this.scene = new THREE.Scene();
+    const skyColor = new THREE.Color('#D8E7F2');
+    this.scene.background = skyColor;
+    this.scene.fog = new THREE.FogExp2('#D8E7F2', 0.0042);
+    this.scene.environment = this.studio.envMap;
+
+    this.skyDome = createSkyDome(245);
+    this.scene.add(this.skyDome);
+
+    const rect = mountEl.getBoundingClientRect();
+    this.width = Math.max(300, rect.width || window.innerWidth);
+    this.height = Math.max(300, rect.height || window.innerHeight);
+
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 290);
+
+    // Warm Andalusian Sun + Cool Azure Sky / Terracotta Bounce Hemisphere Fill + Subtle Rim
+    const hemi = new THREE.HemisphereLight(0xaed4ff, 0x8d7250, 0.72);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfff2d6, 2.35);
+    sun.position.set(125, 92, 95);
+    sun.target.position.set(82, 0, 58);
+    this.sunLight = sun;
+    this.scene.add(sun, sun.target);
+
+    if (!this.studio.isSoftwareGl) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 10;
+      sun.shadow.camera.far = 230;
+      const d = 56;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      sun.shadow.bias = -0.00035;
+      sun.shadow.normalBias = 0.025;
+      sun.shadow.radius = 2.6;
+    }
+
+    const rim = new THREE.DirectionalLight(0x9ec5fe, 0.48);
+    rim.position.set(-40, 45, -50);
+    this.scene.add(rim);
+
+    // Static 3D World Geometry
+    this.scene.add(createTerrainMesh(this.textures));
+    this.scene.add(createUrbanStoneGround(this.textures));
+
+    // Roads (urban streets get fitted stone pavers; rural country trails stay packed earth)
+    const roads: [[number, number][], number, string, boolean][] = [
+      [[[220, 760], [660, 745], [960, 735], [1340, 745], [1680, 760]], 38, '#DED6C8', true],
+      [[[920, 620], [740, 520], [560, 395], [440, 275]], 28, '#D9D0C1', true],
+      [[[980, 620], [1160, 600], [1320, 585], [1460, 580]], 26, '#D9D0C1', true],
+      [[[1210, 500], [1220, 735]], 22, '#D9D0C1', true],
+      [[[660, 745], [490, 815], [340, 875], [250, 980]], 22, '#B59B72', false],
+      [[[1120, 745], [1180, 910], [1320, 980], [1510, 1020]], 22, '#AF9770', false],
+      [[[1210, 500], [1265, 395], [1375, 305], [1465, 275], [1565, 270], [1740, 250]], 22, '#DDD4C5', true],
+      [[[980, 295], [1155, 280], [1295, 275], [1385, 275]], 20, '#E0E7EC', true],
+      [[[955, 575], [965, 430], [980, 295]], 22, '#E0E7EC', true],
+      [[[955, 735], [945, 920], [935, 1065]], 24, '#C6BEAE', true],
+      [[[1595, 755], [1705, 710], [1765, 645], [1790, 585]], 24, '#C9B38D', false],
+    ];
+    for (const [pts, w, col, isUrbanStone] of roads) {
+      this.scene.add(
+        createRoadRibbon(
+          pts,
+          w,
+          col,
+          isUrbanStone ? 0.115 : 0.085,
+          isUrbanStone ? this.textures.townStone : undefined,
+          isUrbanStone ? this.textures.townStoneBump : undefined,
+        ),
+      );
+    }
+
+    // Plazas & Alameda fountain
+    this.scene.add(createPlazaSlab(1420, 263, 150, 76, '#E2D9C9', '#A89A82', this.textures));
+    this.scene.add(createPlazaSlab(980, 235, 200, 110, '#E4EEF4', '#86ADC8', this.textures));
+    this.scene.add(createPlazaSlab(957, 634, 225, 118, '#E4DDD0', '#A59782', this.textures));
+    this.scene.add(createPlazaSlab(432, 285, 165, 90, '#DFD6C5', '#9E8F76', this.textures));
+
+    const fountain = createAlamedaFountain(this.textures);
+    this.fountainRing = fountain.waterRing;
+    this.scene.add(fountain.group);
+
+    this.scene.add(createMurallasAndPasture());
+
+    const treesBundle = createTreeCluster(TREES);
+    this.palmCrowns = treesBundle.palmCrowns;
+    this.scene.add(treesBundle.group);
+
+    for (const lm of LANDMARKS) {
+      const built = createLandmarkGroup(lm, this.textures);
+      this.scene.add(built.group);
+      this.staticClickables.push(built.hitProxy);
+      if (built.spinner) this.landmarkSpinners.push(built.spinner);
+      if (built.animate) this.landmarkAnimators.push(built.animate);
+    }
+
+    const portal = createPlatformerPortalGroup(this.textures);
+    this.portalHandle = { coin: portal.coin, glowRing: portal.glowRing };
+    this.scene.add(portal.group);
+    this.staticClickables.push(portal.hitProxy);
+
+    const fairground = createFairgroundGroup();
+    this.fairgroundHandle = {
+      ferrisWheel: fairground.ferrisWheel,
+      coasterCart: fairground.coasterCart,
+      coasterCurve: fairground.coasterCurve,
+      bumperCars: fairground.bumperCars,
+      glowRing: fairground.glowRing,
+    };
+    this.scene.add(fairground.group);
+    this.staticClickables.push(fairground.hitProxy);
+
+    const lake = createRealisticLakeGroup(this.textures, this.studio.isSoftwareGl);
+    this.lakeAnimator = lake.animate;
+    this.scene.add(lake.group);
+    this.staticClickables.push(lake.hitProxy);
+
+    const forest = createRealisticForestGroup(this.textures, this.studio.isSoftwareGl);
+    this.forestAnimator = forest.animate;
+    this.scene.add(forest.group);
+    this.staticClickables.push(forest.cabinHitProxy, forest.forestHitProxy);
+
+    // Street signs & subtle zone banners
+    for (const s of STREET_SIGNS) {
+      const spr = createLabelSprite(s.text, {
+        bg: '#FAF8F5',
+        border: '#1E4E79',
+        color: '#1E4E79',
+        scale: 0.02,
+      });
+      spr.position.set(to3DX(s.x), getTerrainHeight(s.x, s.y) + 1.5, to3DZ(s.y));
+      this.scene.add(spr);
+    }
+
+    for (const z of ZONES) {
+      const yOffset = z.id === 'los-larios' ? -112 : -98;
+      const spr = createLabelSprite(z.name, {
+        bg: 'rgba(36, 30, 26, 0.56)',
+        border: 'rgba(255,255,255,0.28)',
+        color: '#FFFFFF',
+        scale: 0.032,
+      });
+      spr.position.set(
+        to3DX(z.centerX),
+        getTerrainHeight(z.centerX, z.centerY + yOffset) + 5.8,
+        to3DZ(z.centerY + yOffset),
+      );
+      this.scene.add(spr);
+    }
+
+    this.scene.add(
+      this.propertiesGroup,
+      this.chestsGroup,
+      this.remotePlayersGroup,
+      this.popupsGroup,
+      this.bulletsGroup,
+    );
+
+    // NPCs
+    this.npcs = Array.from({ length: 12 }, (_, idx) => {
+      const base = ZONES[idx % ZONES.length];
+      const shirt = ['#2B6CB0', '#C2522C', '#3F5A36', '#B88414', '#6B46C1', '#9B1C1C'][idx % 6];
+      const quote = NPC_QUOTES[idx % NPC_QUOTES.length];
+      const rig = createAvatarRig({
+        shirtColor: shirt,
+        hatStyle: 'none',
+        scale: 0.88,
+        castShadow: !this.studio.isSoftwareGl,
+      });
+      const bubble = createLabelSprite(quote, {
+        bg: 'rgba(255,255,255,0.92)',
+        border: 'rgba(36,30,26,0.2)',
+        color: '#241E1A',
+        scale: 0.02,
+      });
+      bubble.position.y = 3.2;
+      bubble.visible = false;
+      rig.group.add(bubble);
+      const nx = base.centerX + (Math.random() - 0.5) * 140;
+      const ny = base.centerY + (Math.random() - 0.5) * 110;
+      rig.group.position.set(to3DX(nx), getTerrainHeight(nx, ny), to3DZ(ny));
+      this.scene.add(rig.group);
+      const baseSpeed = 22 + Math.random() * 14;
+      return {
+        id: idx,
+        x: nx,
+        y: ny,
+        tx: base.centerX + (Math.random() - 0.5) * 200,
+        ty: base.centerY + (Math.random() - 0.5) * 160,
+        speed: baseSpeed,
+        baseSpeed,
+        rig,
+        quote,
+        quoteTimer: idx * 2.5,
+        bubble,
+        hp: 3,
+        maxHp: 3,
+        isAlive: true,
+        respawnTimer: 0,
+        targetX: nx,
+        targetY: ny,
+        shootTimer: 1.5 + Math.random() * 2,
+        isAggro: false,
+      };
+    });
+
+    // Town cars (cruising Alcalá streets & stealable up close)
+    const carDefs: Array<{
+      id: number;
+      name: string;
+      color: string;
+      x: number;
+      y: number;
+      dir: 1 | -1;
+      cruiseAxis: 'x' | 'y';
+      cruiseMin: number;
+      cruiseMax: number;
+      cruiseSpeed: number;
+      topSpeed: number;
+    }> = [
+      {
+        id: 1,
+        name: 'Taxi de la Alameda',
+        color: '#D97706',
+        x: 640,
+        y: 745,
+        dir: 1,
+        cruiseAxis: 'x',
+        cruiseMin: 220,
+        cruiseMax: 1680,
+        cruiseSpeed: 58,
+        topSpeed: 430,
+      },
+      {
+        id: 2,
+        name: 'Seat Ibiza Azul',
+        color: '#2563EB',
+        x: 1380,
+        y: 760,
+        dir: -1,
+        cruiseAxis: 'x',
+        cruiseMin: 220,
+        cruiseMax: 1680,
+        cruiseSpeed: 52,
+        topSpeed: 450,
+      },
+      {
+        id: 3,
+        name: 'Golf GTI Rojo',
+        color: '#DC2626',
+        x: 960,
+        y: 735,
+        dir: 1,
+        cruiseAxis: 'x',
+        cruiseMin: 220,
+        cruiseMax: 1680,
+        cruiseSpeed: 48,
+        topSpeed: 475,
+      },
+      {
+        id: 4,
+        name: 'Opel Corsa Comercial',
+        color: '#10B981',
+        x: 1215,
+        y: 590,
+        dir: -1,
+        cruiseAxis: 'y',
+        cruiseMin: 495,
+        cruiseMax: 735,
+        cruiseSpeed: 44,
+        topSpeed: 425,
+      },
+      {
+        id: 5,
+        name: 'Cupra de Los Larios',
+        color: '#F59E0B',
+        x: 1465,
+        y: 270,
+        dir: 1,
+        cruiseAxis: 'x',
+        cruiseMin: 1265,
+        cruiseMax: 1735,
+        cruiseSpeed: 46,
+        topSpeed: 465,
+      },
+      {
+        id: 6,
+        name: 'Turismo de El Prado',
+        color: '#7C3AED',
+        x: 945,
+        y: 940,
+        dir: -1,
+        cruiseAxis: 'y',
+        cruiseMin: 745,
+        cruiseMax: 1055,
+        cruiseSpeed: 42,
+        topSpeed: 415,
+      },
+    ];
+    this.cars = carDefs.map((cd) => {
+      const headingRad =
+        cd.cruiseAxis === 'x'
+          ? cd.dir === 1
+            ? 0
+            : Math.PI
+          : cd.dir === 1
+            ? Math.PI / 2
+            : -Math.PI / 2;
+      return {
+        ...cd,
+        headingRad,
+        currentSpeed: cd.cruiseSpeed,
+        steerTurnRate: 9.5,
+        mode: 'cruise',
+        exhaustTimer: 0,
+        mesh: createCar3D(cd.color),
+      };
+    });
+    for (const car of this.cars) {
+      car.mesh.rotation.y = -car.headingRad;
+      car.mesh.position.set(to3DX(car.x), getTerrainHeight(car.x, car.y) + 0.08, to3DZ(car.y));
+      this.scene.add(car.mesh);
+    }
+
+    this.initStaticColliders();
+
+    _raycaster.layers.set(1);
+    if (!this.studio.isSoftwareGl) {
+      this.studio.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.handleResize();
+    this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+    this.lastTime = performance.now();
+    this.scheduleNextTick();
+  }
+
+  public updateState(
+    profile: PlayerProfile,
+    properties: PropertyInfo[],
+    chests: ChestInfo[],
+    clanChest: ClanChestInfo | null,
+    remotePlayers: OnlinePlayer[],
+    hasPendingIncome: boolean,
+    myUid?: string,
+  ) {
+    const isInitialSync = !this.profile;
+    this.profile = profile;
+    if (myUid) {
+      this.myUid = myUid;
+    } else if (!this.myUid) {
+      const selfOnline = remotePlayers.find((p) => p.userId === profile.userId);
+      if (selfOnline) this.myUid = selfOnline.uid;
+    }
+    this.properties = properties;
+    this.chests = chests;
+    this.clanChest = clanChest;
+    this.remotePlayers = remotePlayers;
+    this.hasPendingIncome = hasPendingIncome;
+
+    this.syncSelfAvatar(profile);
+    this.syncProperties();
+    this.syncChests();
+    this.syncRemotePlayers();
+
+    if (isInitialSync) {
+      const resolved = this.resolveCollisions(profile.posX, profile.posY, PLAYER_COLLIDER_RADIUS);
+      this.playerX = resolved.x;
+      this.playerY = resolved.y;
+      this.camX = resolved.x;
+      this.camY = resolved.y;
+    }
+  }
+
+  private syncSelfAvatar(profile: PlayerProfile) {
+    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${profile.favoriteColor ?? ''}`;
+    if (!this.selfAvatar) {
+      this.selfAvatar = createAvatarRig({
+        shirtColor: profile.shirtColor,
+        hatStyle: profile.hatStyle,
+        isSelf: true,
+        scale: 1.05,
+        castShadow: !this.studio.isSoftwareGl,
+      });
+      this.scene.add(this.selfAvatar.group);
+    }
+    if (this.selfAppearanceKey !== key) {
+      this.selfAppearanceKey = key;
+      this.selfAvatar.setAppearance(profile.shirtColor, profile.hatStyle);
+      while (this.selfAvatar.labelSlot.children.length > 0) {
+        const ch = this.selfAvatar.labelSlot.children[0];
+        this.selfAvatar.labelSlot.remove(ch);
+        disposeObject3D(ch);
+      }
+      const label = createLabelSprite(`${profile.nickname} (Tú)`, {
+        bg: profile.favoriteColor ?? '#241E1A',
+        color: '#FFFFFF',
+        scale: 0.024,
+      });
+      this.selfAvatar.labelSlot.add(label);
+    }
+  }
+
+  private syncProperties() {
+    const myId = this.profile?.userId ?? -1;
+    const pLevel = this.profile?.level ?? 1;
+    const sig =
+      `${myId}|${pLevel}|` +
+      this.properties
+        .map(
+          (p) =>
+            `${p.id}:${p.ownerUserId ?? 'n'}:${p.level}:${p.ownerClanColor ?? ''}:${p.effectivePrice}`,
+        )
+        .join(',');
+
+    if (sig !== this.lastPropertiesSig) {
+      this.lastPropertiesSig = sig;
+      while (this.propertiesGroup.children.length > 0) {
+        const ch = this.propertiesGroup.children[0];
+        this.propertiesGroup.remove(ch);
+        disposeObject3D(ch);
+      }
+      this.propertyHandles = [];
+
+      for (const p of this.properties) {
+        const handles = createPropertyGroup(p, myId, pLevel, this.textures);
+        this.propertiesGroup.add(handles.group);
+        this.propertyHandles.push(handles);
+      }
+      this.rebuildPropertyColliders();
+      this.rebuildClickables();
+    }
+
+    for (const h of this.propertyHandles) {
+      if (h.incomeCoin) {
+        h.incomeCoin.visible = this.hasPendingIncome;
+      }
+    }
+  }
+
+  private initStaticColliders() {
+    const list: Collider2D[] = [];
+
+    // Town landmarks & monuments
+    for (const lm of LANDMARKS) {
+      if (lm.id === 'fuente-salada') {
+        list.push({ kind: 'circle', cx: lm.x, cy: lm.y, r: 22 });
+      } else if (lm.id === 'salon-juegos') {
+        list.push({
+          kind: 'box',
+          minX: lm.x - 41,
+          maxX: lm.x + 41,
+          minY: lm.y - 26,
+          maxY: lm.y + 26,
+        });
+      } else {
+        list.push({
+          kind: 'box',
+          minX: lm.x - 24,
+          maxX: lm.x + 24,
+          minY: lm.y - 20,
+          maxY: lm.y + 20,
+        });
+      }
+    }
+
+    // Alameda fountain basin
+    list.push({ kind: 'circle', cx: 955, cy: 632, r: 22 });
+
+    // Platformer Warp Pipe + flanking '?' blocks
+    list.push({ kind: 'circle', cx: PLATFORMER_PORTAL.x, cy: PLATFORMER_PORTAL.y, r: 23 });
+    const qOffsetPx = 3.4 / WORLD_SCALE;
+    for (const dir of [-1, 1]) {
+      const qx = PLATFORMER_PORTAL.x + dir * qOffsetPx;
+      list.push({
+        kind: 'box',
+        minX: qx - 8,
+        maxX: qx + 8,
+        minY: PLATFORMER_PORTAL.y - 8,
+        maxY: PLATFORMER_PORTAL.y + 8,
+      });
+    }
+
+    this.staticColliders = list;
+  }
+
+  private rebuildPropertyColliders() {
+    const list: Collider2D[] = [];
+    for (const p of this.properties) {
+      if (p.slug === 'campo-futbol-el-prado') {
+        // Football pitch remains open and walkable
+        continue;
+      }
+      if (p.slug === 'campo-de-domingo') {
+        // Rural pasture stays open; stables and farmhouse buildings inside are solid
+        const stX = p.mapX - p.width * 0.25;
+        const stY = p.mapY - p.height * 0.24;
+        list.push({
+          kind: 'box',
+          minX: stX - 26,
+          maxX: stX + 26,
+          minY: stY - 14,
+          maxY: stY + 14,
+        });
+        const fhX = p.mapX + p.width * 0.25;
+        const fhY = p.mapY - p.height * 0.22;
+        list.push({
+          kind: 'box',
+          minX: fhX - 27.5,
+          maxX: fhX + 27.5,
+          minY: fhY - 16,
+          maxY: fhY + 16,
+        });
+        continue;
+      }
+      if (p.slug === 'piscina-blancaazul') {
+        // Keep pool deck walkable while blocking the water basin
+        const hw = Math.max(12, p.width * 0.5 - 10);
+        const hh = Math.max(10, p.height * 0.5 - 10);
+        list.push({
+          kind: 'box',
+          minX: p.mapX - hw,
+          maxX: p.mapX + hw,
+          minY: p.mapY - hh,
+          maxY: p.mapY + hh,
+        });
+        continue;
+      }
+      const scaleW = p.slug === 'castillo-de-alcala' ? 0.94 : 0.92;
+      const scaleH = p.slug === 'castillo-de-alcala' ? 0.88 : 0.86;
+      const hw = (p.width * scaleW) * 0.5;
+      const hh = (p.height * scaleH) * 0.5;
+      list.push({
+        kind: 'box',
+        minX: p.mapX - hw,
+        maxX: p.mapX + hw,
+        minY: p.mapY - hh,
+        maxY: p.mapY + hh,
+      });
+    }
+    this.propertyColliders = list;
+  }
+
+  private resolveCollisions(
+    x: number,
+    y: number,
+    radius: number,
+  ): { x: number; y: number; collided: boolean } {
+    let rx = Math.max(60, Math.min(WORLD_WIDTH - 60, x));
+    let ry = Math.max(60, Math.min(WORLD_HEIGHT - 60, y));
+    let collided = false;
+
+    const pushCollider = (c: Collider2D) => {
+      if (c.kind === 'circle') {
+        const dx = rx - c.cx;
+        const dy = ry - c.cy;
+        const minDist = c.r + radius;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < minDist * minDist) {
+          collided = true;
+          const dist = Math.sqrt(distSq);
+          if (dist > 0.0001) {
+            const push = minDist - dist;
+            rx += (dx / dist) * push;
+            ry += (dy / dist) * push;
+          } else {
+            rx += minDist;
+          }
+        }
+      } else {
+        const closestX = Math.max(c.minX, Math.min(rx, c.maxX));
+        const closestY = Math.max(c.minY, Math.min(ry, c.maxY));
+        const dx = rx - closestX;
+        const dy = ry - closestY;
+        const distSq = dx * dx + dy * dy;
+
+        if (distSq < radius * radius) {
+          collided = true;
+          if (distSq > 0.0001) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            rx += (dx / dist) * push;
+            ry += (dy / dist) * push;
+          } else {
+            // Inside AABB: push out along nearest edge
+            const leftPen = rx - c.minX;
+            const rightPen = c.maxX - rx;
+            const topPen = ry - c.minY;
+            const botPen = c.maxY - ry;
+            const minPen = Math.min(leftPen, rightPen, topPen, botPen);
+            if (minPen === leftPen) rx = c.minX - radius;
+            else if (minPen === rightPen) rx = c.maxX + radius;
+            else if (minPen === topPen) ry = c.minY - radius;
+            else ry = c.maxY + radius;
+          }
+        }
+      }
+    };
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.staticColliders.length; i++) pushCollider(this.staticColliders[i]);
+      for (let i = 0; i < this.propertyColliders.length; i++) pushCollider(this.propertyColliders[i]);
+
+      // Deformed lake water barrier (pier deck stays walkable for players)
+      if (isPointInLakeWater(rx, ry) && !(radius <= 9 && isPointOnLakePier(rx, ry, 16))) {
+        collided = true;
+        const dx = rx - LAKE_CENTER.x;
+        const dy = ry - LAKE_CENTER.y;
+        const ang = Math.atan2(dy, dx);
+        const shoreR = getLakeContourRadius(ang) * 0.94 + radius;
+        rx = LAKE_CENTER.x + Math.cos(ang) * shoreR;
+        ry = LAKE_CENTER.y + Math.sin(ang) * shoreR;
+      }
+
+      rx = Math.max(60, Math.min(WORLD_WIDTH - 60, rx));
+      ry = Math.max(60, Math.min(WORLD_HEIGHT - 60, ry));
+    }
+
+    return { x: rx, y: ry, collided };
+  }
+
+  private syncChests() {
+    const cSig = this.chests
+      .map((c) => `${c.id}:${c.available ? 1 : 0}:${c.mapX}:${c.mapY}`)
+      .join(',');
+    const ccSig = this.clanChest
+      ? `${this.clanChest.available ? 1 : 0}:${this.clanChest.mapX}:${this.clanChest.mapY}`
+      : 'none';
+
+    if (cSig === this.lastChestsSig && ccSig === this.lastClanChestSig) return;
+    this.lastChestsSig = cSig;
+    this.lastClanChestSig = ccSig;
+
+    while (this.chestsGroup.children.length > 0) {
+      const ch = this.chestsGroup.children[0];
+      this.chestsGroup.remove(ch);
+      disposeObject3D(ch);
+    }
+    this.chestHandles = [];
+    this.clanChestHandle = null;
+
+    for (const c of this.chests) {
+      if (!c.available) continue;
+      const isHourly = c.kind === 'hourly';
+      const built = createChest3D({
+        isClan: false,
+        isHourly,
+        label: isHourly ? 'Cofre 1h' : 'Cofre',
+        userData: { kind: 'chest', chest: c },
+      });
+      built.group.position.set(to3DX(c.mapX), getTerrainHeight(c.mapX, c.mapY), to3DZ(c.mapY));
+      this.chestsGroup.add(built.group);
+      this.chestHandles.push({
+        chest: c,
+        group: built.group,
+        bodyGroup: built.bodyGroup,
+        halo: built.halo,
+      });
+    }
+
+    if (this.clanChest?.available) {
+      const cc = this.clanChest;
+      const built = createChest3D({
+        isClan: true,
+        label: 'Cofre Clan',
+        userData: { kind: 'clanChest', clanChest: cc },
+      });
+      built.group.position.set(to3DX(cc.mapX), getTerrainHeight(cc.mapX, cc.mapY), to3DZ(cc.mapY));
+      this.chestsGroup.add(built.group);
+      this.clanChestHandle = {
+        chest: cc,
+        group: built.group,
+        bodyGroup: built.bodyGroup,
+        halo: built.halo,
+      };
+    }
+
+    this.rebuildClickables();
+  }
+
+  private rebuildClickables() {
+    const arr: THREE.Object3D[] = [...this.staticClickables];
+    for (const h of this.propertyHandles) arr.push(h.hitProxy);
+    for (const ch of this.chestHandles) {
+      const proxy = ch.group.children.find((c) => c.userData?.kind === 'chest');
+      if (proxy) arr.push(proxy);
+    }
+    if (this.clanChestHandle) {
+      const proxy = this.clanChestHandle.group.children.find((c) => c.userData?.kind === 'clanChest');
+      if (proxy) arr.push(proxy);
+    }
+    this.clickables = arr;
+  }
+
+  private updateRemoteEntryCar(
+    entry: RemoteAvatarEntry,
+    carId: number | null,
+    carColor: string | null,
+    carHeading?: number,
+  ) {
+    const nextCarId = carId ?? null;
+    const nextColor = carColor ?? null;
+    if (entry.carId !== nextCarId || (nextCarId !== null && entry.carColor !== nextColor)) {
+      if (entry.carMesh) {
+        this.remotePlayersGroup.remove(entry.carMesh);
+        disposeObject3D(entry.carMesh);
+        entry.carMesh = null;
+      }
+      entry.carId = nextCarId;
+      entry.carColor = nextColor;
+      if (nextCarId !== null) {
+        entry.carMesh = createCar3D(nextColor || '#D97706');
+        entry.carMesh.position.set(
+          to3DX(entry.curX),
+          getTerrainHeight(entry.curX, entry.curY) + 0.08,
+          to3DZ(entry.curY),
+        );
+        if (typeof carHeading === 'number') {
+          entry.carHeading = carHeading;
+          entry.targetCarHeading = carHeading;
+        }
+        entry.carMesh.rotation.y = -entry.carHeading;
+        this.remotePlayersGroup.add(entry.carMesh);
+      }
+    }
+    if (typeof carHeading === 'number') {
+      entry.targetCarHeading = carHeading;
+    }
+  }
+
+  private syncRemotePlayers() {
+    const activeIds = new Set<number>();
+    const myId = this.profile?.userId ?? -1;
+    const now = performance.now();
+
+    for (const rp of this.remotePlayers) {
+      if (rp.userId === myId) continue;
+      activeIds.add(rp.userId);
+      const key = `${rp.nickname}|${rp.shirtColor}|${rp.hatStyle}|${rp.clanColor ?? ''}`;
+      let entry = this.remoteAvatars.get(rp.userId);
+      const isNew = !entry;
+
+      if (!entry) {
+        const rig = createAvatarRig({
+          shirtColor: rp.shirtColor,
+          hatStyle: rp.hatStyle,
+          scale: 0.98,
+          castShadow: !this.studio.isSoftwareGl,
+        });
+        this.remotePlayersGroup.add(rig.group);
+        entry = {
+          uid: rp.uid,
+          nickname: rp.nickname,
+          rig,
+          key: '',
+          curX: rp.posX,
+          curY: rp.posY,
+          targetX: rp.posX,
+          targetY: rp.posY,
+          curYaw: rp.yaw ?? 0,
+          targetYaw: rp.yaw ?? 0,
+          hp: rp.hp ?? 100,
+          carId: null,
+          carColor: null,
+          carHeading: rp.carHeading ?? 0,
+          targetCarHeading: rp.carHeading ?? 0,
+          carMesh: null,
+          lastDirectMoveAt: 0,
+        };
+        rig.group.position.set(
+          to3DX(rp.posX),
+          getTerrainHeight(rp.posX, rp.posY),
+          to3DZ(rp.posY),
+        );
+        this.remoteAvatars.set(rp.userId, entry);
+      } else {
+        entry.uid = rp.uid;
+        entry.nickname = rp.nickname;
+      }
+
+      if (entry.key !== key) {
+        entry.key = key;
+        entry.rig.setAppearance(rp.shirtColor, rp.hatStyle);
+        while (entry.rig.labelSlot.children.length > 0) {
+          const ch = entry.rig.labelSlot.children[0];
+          entry.rig.labelSlot.remove(ch);
+          disposeObject3D(ch);
+        }
+        entry.rig.labelSlot.add(
+          createLabelSprite(rp.nickname, {
+            bg: rp.clanColor ?? '#3F5A36',
+            color: '#FFFFFF',
+            scale: 0.023,
+          }),
+        );
+      }
+
+      // Avoid overwriting live 20Hz WS targets with throttled React snapshots
+      if (isNew || now - entry.lastDirectMoveAt > 1500) {
+        entry.targetX = rp.posX;
+        entry.targetY = rp.posY;
+        if (typeof rp.yaw === 'number') entry.targetYaw = rp.yaw;
+        if (typeof rp.hp === 'number') entry.hp = rp.hp;
+        this.updateRemoteEntryCar(entry, rp.carId ?? null, rp.carColor ?? null, rp.carHeading);
+      }
+    }
+
+    for (const [uid, entry] of this.remoteAvatars.entries()) {
+      if (!activeIds.has(uid)) {
+        this.remotePlayersGroup.remove(entry.rig.group);
+        disposeObject3D(entry.rig.group);
+        if (entry.carMesh) {
+          this.remotePlayersGroup.remove(entry.carMesh);
+          disposeObject3D(entry.carMesh);
+        }
+        this.remoteAvatars.delete(uid);
+      }
+    }
+  }
+
+  public applyRemotePlayerMove(msg: {
+    uid: string;
+    posX: number;
+    posY: number;
+    yaw?: number;
+    carId?: number | null;
+    carColor?: string | null;
+    carName?: string | null;
+    carHeading?: number;
+  }) {
+    if (this.myUid && msg.uid === this.myUid) return;
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== msg.uid) continue;
+      entry.lastDirectMoveAt = performance.now();
+      entry.targetX = msg.posX;
+      entry.targetY = msg.posY;
+      if (typeof msg.yaw === 'number') entry.targetYaw = msg.yaw;
+      if (msg.carId !== undefined) {
+        this.updateRemoteEntryCar(entry, msg.carId ?? null, msg.carColor ?? null, msg.carHeading);
+      } else if (typeof msg.carHeading === 'number') {
+        entry.targetCarHeading = msg.carHeading;
+      }
+      // Keep remotePlayers array coords fresh too
+      const rp = this.remotePlayers.find((p) => p.uid === msg.uid);
+      if (rp) {
+        rp.posX = msg.posX;
+        rp.posY = msg.posY;
+        if (typeof msg.yaw === 'number') rp.yaw = msg.yaw;
+        if (msg.carId !== undefined) {
+          rp.carId = msg.carId ?? null;
+          rp.carColor = msg.carColor ?? null;
+          rp.carName = msg.carName ?? null;
+        }
+        if (typeof msg.carHeading === 'number') rp.carHeading = msg.carHeading;
+      }
+      break;
+    }
+  }
+
+  public applyRemoteDamageEvent(msg: {
+    targetUid: string;
+    attackerUid: string;
+    attackerName: string;
+    hp: number;
+    damage: number;
+  }) {
+    if (this.myUid && msg.targetUid === this.myUid) {
+      this.playerHp = Math.max(0, Math.min(this.playerMaxHp, msg.hp));
+      this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+      this.spawnMuzzleFlash(
+        this.playerX,
+        this.playerY,
+        getTerrainHeight(this.playerX, this.playerY) + 1.5,
+        0,
+        0.95,
+        true,
+      );
+      const spr = createLabelSprite(`-${msg.damage} HP`, {
+        bg: '#991B1B',
+        color: '#FFF',
+        scale: 0.023,
+      });
+      spr.position.set(
+        to3DX(this.playerX),
+        getTerrainHeight(this.playerX, this.playerY) + 3.5,
+        to3DZ(this.playerY),
+      );
+      this.popupsGroup.add(spr);
+      this.popups.push({ sprite: spr, age: 0, ttl: 0.9 });
+      return;
+    }
+
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== msg.targetUid) continue;
+      entry.hp = Math.max(0, msg.hp);
+      const spr = createLabelSprite(`-${msg.damage} HP · ${entry.hp}❤️`, {
+        bg: '#7C2D12',
+        color: '#FDE047',
+        scale: 0.022,
+      });
+      spr.position.set(
+        to3DX(entry.curX),
+        getTerrainHeight(entry.curX, entry.curY) + 3.5,
+        to3DZ(entry.curY),
+      );
+      this.popupsGroup.add(spr);
+      this.popups.push({ sprite: spr, age: 0, ttl: 0.95 });
+      break;
+    }
+  }
+
+  public applyRemoteKillEvent(msg: {
+    victimUid: string;
+    victimName: string;
+    killerUid: string;
+    killerName: string;
+  }) {
+    if (this.myUid && msg.victimUid === this.myUid) {
+      const spr = createLabelSprite(`💀 ¡Eliminado por ${msg.killerName}!`, {
+        bg: '#7F1D1D',
+        border: '#FCA5A5',
+        color: '#FFFFFF',
+        scale: 0.026,
+      });
+      spr.position.set(
+        to3DX(this.playerX),
+        getTerrainHeight(this.playerX, this.playerY) + 4.0,
+        to3DZ(this.playerY),
+      );
+      this.popupsGroup.add(spr);
+      this.popups.push({ sprite: spr, age: 0, ttl: 2.0 });
+      this.handlePlayerDeath();
+      return;
+    }
+
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== msg.victimUid) continue;
+      const oldX = entry.curX;
+      const oldY = entry.curY;
+      this.updateRemoteEntryCar(entry, null, null);
+      entry.hp = 100;
+      entry.curX = 930;
+      entry.curY = 620;
+      entry.targetX = 930;
+      entry.targetY = 620;
+
+      const isMyKill = Boolean(this.myUid && msg.killerUid === this.myUid);
+      const spr = createLabelSprite(
+        isMyKill ? `🏆 ¡Eliminaste a ${msg.victimName}!` : `💀 ¡${msg.victimName} eliminado!`,
+        {
+          bg: isMyKill ? '#991B1B' : '#1E293B',
+          border: isMyKill ? '#FDE047' : '#94A3B8',
+          color: '#FFFFFF',
+          scale: 0.025,
+        },
+      );
+      spr.position.set(to3DX(oldX), getTerrainHeight(oldX, oldY) + 3.8, to3DZ(oldY));
+      this.popupsGroup.add(spr);
+      this.popups.push({ sprite: spr, age: 0, ttl: 1.7 });
+      break;
+    }
+  }
+
+  public setJoystick(dx: number, dy: number) {
+    this.joyDx = dx;
+    this.joyDy = dy;
+    if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+      this.followPlayer = true;
+    }
+  }
+
+  public focusZone(zoneId: ZoneId) {
+    const z = ZONES.find((item) => item.id === zoneId);
+    if (!z) return;
+    this.followPlayer = false;
+    this.camX = z.centerX;
+    this.camY = z.centerY;
+    this.targetZoom = Math.max(this.minZoom, Math.min(1.0, this.targetZoom));
+  }
+
+  public focusPlayer() {
+    this.followPlayer = true;
+    this.camX = this.playerX;
+    this.camY = this.playerY;
+    this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom));
+  }
+
+  public adjustZoom(delta: number) {
+    this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom + delta));
+  }
+
+  public rotateCamera(deltaRad: number) {
+    this.targetCamYaw += deltaRad;
+  }
+
+  private spawnMuzzleFlash(
+    mapX: number,
+    mapY: number,
+    heightZ: number,
+    angle: number,
+    scale: number,
+    isImpact = false,
+  ) {
+    const geos = getBulletAndFlashGeos();
+    const group = new THREE.Group();
+    const wx = to3DX(mapX);
+    const wz = to3DZ(mapY);
+    group.position.set(wx, heightZ, wz);
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    group.rotation.y = Math.atan2(dirX, dirZ);
+
+    const flashGroup = new THREE.Group();
+    const flashMaterials: THREE.MeshBasicMaterial[] = [];
+
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfffbeb,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0xff8a14,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: 0xffd24d,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    flashMaterials.push(coreMat, flameMat, rimMat);
+
+    // Bright incandescent muzzle flash core
+    const coreMesh = new THREE.Mesh(geos.core, coreMat);
+    coreMesh.scale.setScalar(0.32 * scale);
+    flashGroup.add(coreMesh);
+
+    if (!isImpact) {
+      // Forward muzzle blast flame cone pointing along barrel (+Z)
+      const jet = new THREE.Mesh(geos.cone, flameMat);
+      jet.scale.set(0.38 * scale, 0.38 * scale, 1.35 * scale);
+      jet.position.z = 0.65 * scale;
+      flashGroup.add(jet);
+
+      const innerJet = new THREE.Mesh(geos.cone, coreMat);
+      innerJet.scale.set(0.2 * scale, 0.2 * scale, 0.85 * scale);
+      innerJet.position.z = 0.42 * scale;
+      flashGroup.add(innerJet);
+    }
+
+    // Starburst radial flash spikes
+    const numSpikes = isImpact ? 6 : 4;
+    for (let s = 0; s < numSpikes; s++) {
+      const spike = new THREE.Mesh(geos.spike, s % 2 === 0 ? rimMat : flameMat);
+      const roll = (s * Math.PI) / (numSpikes * 0.5) + (isImpact ? 0.3 : 0.78);
+      spike.rotation.z = roll;
+      if (isImpact) {
+        spike.rotation.x = ((s % 3) - 1) * 0.45;
+      }
+      spike.scale.set(scale * 0.7, scale * (isImpact ? 0.95 : 1.05), scale * 0.7);
+      spike.position.set(
+        -Math.sin(roll) * 0.42 * scale,
+        Math.cos(roll) * 0.42 * scale,
+        isImpact ? 0 : 0.1 * scale,
+      );
+      flashGroup.add(spike);
+    }
+
+    group.add(flashGroup);
+
+    // Gunpowder smoke puff
+    const smokeMaterial = new THREE.MeshBasicMaterial({
+      color: isImpact ? 0x9ca3af : 0xd6d3cd,
+      transparent: true,
+      opacity: isImpact ? 0.42 : 0.46,
+      depthWrite: false,
+    });
+    const smokeMesh = new THREE.Mesh(geos.smoke, smokeMaterial);
+    smokeMesh.scale.setScalar(0.26 * scale);
+    smokeMesh.position.z = isImpact ? 0 : 0.25 * scale;
+    group.add(smokeMesh);
+
+    let light: THREE.PointLight | undefined;
+    const baseLightIntensity = isImpact ? 4.5 * scale : 6.0 * scale;
+    if (!this.studio.isSoftwareGl) {
+      light = new THREE.PointLight(0xffaa33, baseLightIntensity, 14 * scale, 1.8);
+      light.position.set(0, 0.15, isImpact ? 0 : 0.35);
+      group.add(light);
+    }
+
+    this.bulletsGroup.add(group);
+    this.muzzleFlashes.push({
+      group,
+      flashGroup,
+      flashMaterials,
+      smokeMesh,
+      smokeMaterial,
+      light,
+      baseLightIntensity,
+      dirX,
+      dirZ,
+      age: 0,
+      ttl: isImpact ? 0.26 : 0.30,
+      baseScale: scale,
+    });
+  }
+
+  private spawnPlayerBullets(
+    originX: number,
+    originY: number,
+    angle: number,
+    weaponType: string,
+    shooterUid: string | null,
+  ) {
+    const speed = weaponType === 'fusil' ? 460 : weaponType === 'bazoca' ? 300 : 380;
+    const npcDamage =
+      weaponType === 'bazoca' ? 5 : weaponType === 'escopeta' ? 2 : weaponType === 'fusil' ? 1.5 : 1;
+    const pvpDamage =
+      weaponType === 'bazoca' ? 55 : weaponType === 'escopeta' ? 12 : weaponType === 'fusil' ? 22 : 12;
+
+    const muzzleHeight = getTerrainHeight(originX, originY) + 1.78;
+    const barrelOffset = 9.5;
+    const muzzleX = originX + Math.cos(angle) * barrelOffset;
+    const muzzleY = originY + Math.sin(angle) * barrelOffset;
+    const flashScale = weaponType === 'bazoca' ? 1.65 : weaponType === 'escopeta' ? 1.35 : weaponType === 'fusil' ? 1.15 : 0.95;
+    this.spawnMuzzleFlash(muzzleX, muzzleY, muzzleHeight, angle, flashScale, false);
+
+    const spawnBullet = (angOffset: number) => {
+      const a = angle + angOffset;
+      const vx = Math.cos(a) * speed;
+      const vy = Math.sin(a) * speed;
+      const mesh = createRealisticBulletMesh(weaponType, shooterUid !== null);
+      const startX = originX + Math.cos(a) * 7.0;
+      const startY = originY + Math.sin(a) * 7.0;
+      mesh.position.set(to3DX(startX), muzzleHeight, to3DZ(startY));
+      mesh.rotation.y = Math.atan2(vx, vy);
+
+      this.bulletsGroup.add(mesh);
+      this.bullets.push({
+        mesh,
+        x: startX,
+        y: startY,
+        z: muzzleHeight,
+        vx,
+        vy,
+        vz: 0,
+        isNpcBullet: false,
+        isRocket: weaponType === 'bazoca',
+        weaponType,
+        shooterUid,
+        damage: npcDamage,
+        pvpDamage,
+        age: 0,
+        ttl: 2.2,
+      });
+    };
+
+    if (weaponType === 'escopeta') {
+      spawnBullet(-0.16);
+      spawnBullet(0);
+      spawnBullet(0.16);
+    } else {
+      spawnBullet(0);
+    }
+  }
+
+  public spawnRemotePlayerShot(
+    shooterUid: string,
+    x: number,
+    y: number,
+    angle: number,
+    weaponType: string,
+  ) {
+    let originX = x;
+    let originY = y;
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid === shooterUid) {
+        if (Math.hypot(entry.curX - x, entry.curY - y) < 95) {
+          originX = entry.curX;
+          originY = entry.curY;
+        }
+        entry.targetYaw = Math.atan2(Math.cos(angle), Math.sin(angle));
+        entry.curYaw = entry.targetYaw;
+        break;
+      }
+    }
+    this.spawnPlayerBullets(originX, originY, angle, weaponType, shooterUid);
+  }
+
+  public fireWeapon(weaponType: string = 'pistola') {
+    const myId = this.profile?.userId ?? -1;
+    let targetX: number | null = null;
+    let targetY: number | null = null;
+    let minDist = 380;
+
+    for (const npc of this.npcs) {
+      if (!npc.isAlive) continue;
+      const d = Math.hypot(npc.x - this.playerX, npc.y - this.playerY);
+      if (d < minDist) {
+        minDist = d;
+        targetX = npc.x;
+        targetY = npc.y;
+      }
+    }
+
+    for (const rp of this.remotePlayers) {
+      if (rp.userId === myId) continue;
+      const entry = this.remoteAvatars.get(rp.userId);
+      const rx = entry ? entry.curX : rp.posX;
+      const ry = entry ? entry.curY : rp.posY;
+      const d = Math.hypot(rx - this.playerX, ry - this.playerY);
+      if (d < minDist) {
+        minDist = d;
+        targetX = rx;
+        targetY = ry;
+      }
+    }
+
+    const angle =
+      targetX !== null && targetY !== null
+        ? Math.atan2(targetY - this.playerY, targetX - this.playerX)
+        : Math.PI / 2 - this.playerYaw;
+
+    // Orient player avatar directly toward the target when firing
+    this.playerYaw = Math.atan2(Math.cos(angle), Math.sin(angle));
+
+    this.spawnPlayerBullets(this.playerX, this.playerY, angle, weaponType, null);
+    this.callbacks.onLocalShot?.({
+      x: Math.round(this.playerX * 10) / 10,
+      y: Math.round(this.playerY * 10) / 10,
+      angle,
+      weaponType,
+    });
+  }
+
+  public setInputPaused(paused: boolean) {
+    this.inputPaused = paused;
+    if (paused) {
+      this.keys.clear();
+      this.joyDx = 0;
+      this.joyDy = 0;
+    }
+  }
+
+  private findClosestStealableCar(): CarEntity3D | null {
+    if (this.drivenCarId !== null) return null;
+    let best: CarEntity3D | null = null;
+    let bestDist = CAR_STEAL_RADIUS;
+    for (const car of this.cars) {
+      if (!car.mesh.visible) continue;
+      const d = Math.hypot(car.x - this.playerX, car.y - this.playerY);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = car;
+      }
+    }
+    return best;
+  }
+
+  private emitVehicleHud(force = false) {
+    const driven =
+      this.drivenCarId !== null ? this.cars.find((c) => c.id === this.drivenCarId) ?? null : null;
+    const nearby = driven ? null : this.findClosestStealableCar();
+    const speedKmh = driven ? Math.round((driven.currentSpeed / driven.topSpeed) * 145) : 0;
+    const sig = `${driven?.id ?? 'none'}|${nearby?.id ?? 'none'}|${nearby?.mode ?? ''}`;
+    const now = performance.now();
+    if (!force && sig === this.lastVehicleSig && (!driven || now - this.lastSpeedEmitAt < 120)) {
+      return;
+    }
+    this.lastVehicleSig = sig;
+    this.lastSpeedEmitAt = now;
+    this.callbacks.onVehicleStateChange?.({
+      drivingCar: driven
+        ? { id: driven.id, name: driven.name, color: driven.color, speedKmh }
+        : null,
+      nearbyCar: nearby
+        ? { id: nearby.id, name: nearby.name, color: nearby.color, isParked: nearby.mode === 'parked' }
+        : null,
+    });
+  }
+
+  public stealNearbyCar(): boolean {
+    const car = this.findClosestStealableCar();
+    if (!car) return false;
+
+    const wasParked = car.mode === 'parked';
+    this.drivenCarId = car.id;
+    car.mode = 'driven';
+    car.currentSpeed = 0;
+
+    this.playerX = car.x;
+    this.playerY = car.y;
+    this.playerYaw = Math.atan2(Math.cos(car.headingRad), Math.sin(car.headingRad));
+    this.followPlayer = true;
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = false;
+      if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = false;
+      this.selfAvatar.labelSlot.position.y = 2.15;
+    }
+
+    sfx.carSteal();
+    const pop = createLabelSprite(wasParked ? `¡Al volante! (${car.name})` : '¡Coche robado!', {
+      bg: '#B45309',
+      border: '#FDE047',
+      color: '#FFFFFF',
+      scale: 0.024,
+    });
+    pop.position.set(to3DX(car.x), getTerrainHeight(car.x, car.y) + 3.6, to3DZ(car.y));
+    this.popupsGroup.add(pop);
+    this.popups.push({ sprite: pop, age: 0, ttl: 1.25 });
+
+    this.emitMoveIfNeeded(true);
+    this.emitVehicleHud(true);
+    return true;
+  }
+
+  public exitDrivenCar(): boolean {
+    if (this.drivenCarId === null) return false;
+    const car = this.cars.find((c) => c.id === this.drivenCarId);
+    this.drivenCarId = null;
+
+    if (car) {
+      car.mode = 'parked';
+      car.currentSpeed = 0;
+      car.mesh.rotation.x = 0;
+      car.mesh.rotation.z = 0;
+      car.mesh.rotation.y = -car.headingRad;
+
+      // Place player safely beside driver door (or fallback opposite side / rear)
+      const leftX = car.x - Math.sin(car.headingRad) * 20;
+      const leftY = car.y + Math.cos(car.headingRad) * 20;
+      const tryLeft = this.resolveCollisions(leftX, leftY, PLAYER_COLLIDER_RADIUS);
+      if (!tryLeft.collided) {
+        this.playerX = tryLeft.x;
+        this.playerY = tryLeft.y;
+      } else {
+        const rightX = car.x + Math.sin(car.headingRad) * 20;
+        const rightY = car.y - Math.cos(car.headingRad) * 20;
+        const tryRight = this.resolveCollisions(rightX, rightY, PLAYER_COLLIDER_RADIUS);
+        if (!tryRight.collided) {
+          this.playerX = tryRight.x;
+          this.playerY = tryRight.y;
+        } else {
+          const backX = car.x - Math.cos(car.headingRad) * 22;
+          const backY = car.y - Math.sin(car.headingRad) * 22;
+          const tryBack = this.resolveCollisions(backX, backY, PLAYER_COLLIDER_RADIUS);
+          this.playerX = tryBack.x;
+          this.playerY = tryBack.y;
+        }
+      }
+    }
+
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = true;
+      if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = true;
+      this.selfAvatar.labelSlot.position.y = 3.18;
+    }
+
+    sfx.carExit();
+    const pop = createLabelSprite('Bajaste del coche', {
+      bg: '#1E293B',
+      color: '#E2E8F0',
+      scale: 0.022,
+    });
+    pop.position.set(to3DX(this.playerX), getTerrainHeight(this.playerX, this.playerY) + 3.4, to3DZ(this.playerY));
+    this.popupsGroup.add(pop);
+    this.popups.push({ sprite: pop, age: 0, ttl: 0.95 });
+
+    this.emitMoveIfNeeded(true);
+    this.emitVehicleHud(true);
+    return true;
+  }
+
+  public honkCar(): void {
+    if (this.drivenCarId === null) return;
+    const car = this.cars.find((c) => c.id === this.drivenCarId);
+    if (!car) return;
+    sfx.carHorn();
+
+    const pop = createLabelSprite('¡PIII-PIII!', {
+      bg: '#D97706',
+      border: '#FEF08A',
+      color: '#FFFFFF',
+      scale: 0.022,
+    });
+    pop.position.set(to3DX(car.x), getTerrainHeight(car.x, car.y) + 3.3, to3DZ(car.y));
+    this.popupsGroup.add(pop);
+    this.popups.push({ sprite: pop, age: 0, ttl: 0.75 });
+
+    // Nearby NPCs dodge aside from the car lane
+    for (const npc of this.npcs) {
+      if (!npc.isAlive) continue;
+      const d = Math.hypot(npc.x - car.x, npc.y - car.y);
+      if (d < 130) {
+        const awayAngle = Math.atan2(npc.y - car.y, npc.x - car.x);
+        npc.tx = Math.max(80, Math.min(WORLD_WIDTH - 80, npc.x + Math.cos(awayAngle) * 75));
+        npc.ty = Math.max(80, Math.min(WORLD_HEIGHT - 80, npc.y + Math.sin(awayAngle) * 75));
+      }
+    }
+  }
+
+  public destroy() {
+    this.destroyed = true;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.swTimerId !== null) clearTimeout(this.swTimerId);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+
+    const dom = this.studio.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerUp);
+    dom.removeEventListener('wheel', this.onWheel);
+
+    disposeObject3D(this.scene);
+    this.textures.dispose();
+    this.studio.envMap.dispose();
+    this.studio.renderer.dispose();
+    if (dom.parentNode === this.mountEl) {
+      this.mountEl.removeChild(dom);
+    }
+  }
+
+  private bindEvents() {
+    const dom = this.studio.renderer.domElement;
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerUp);
+    dom.addEventListener('wheel', this.onWheel, { passive: false });
+  }
+
+  private handleResize = () => {
+    const rect = this.mountEl.getBoundingClientRect();
+    this.width = Math.max(300, rect.width || window.innerWidth);
+    this.height = Math.max(300, rect.height || window.innerHeight);
+    this.camera.aspect = this.width / this.height;
+    this.camera.updateProjectionMatrix();
+    this.studio.renderer.setSize(this.width, this.height, false);
+  };
+
+  private handleKeyDown = (e: KeyboardEvent) => {
+    if (this.inputPaused) return;
+    if (
+      document.activeElement?.tagName === 'INPUT' ||
+      document.activeElement?.tagName === 'TEXTAREA'
+    ) {
+      return;
+    }
+    const k = e.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      this.keys.add(k);
+      this.followPlayer = true;
+    } else if (k === 'q') {
+      this.rotateCamera(-Math.PI / 8);
+    } else if (k === 'e') {
+      this.rotateCamera(Math.PI / 8);
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.key.toLowerCase());
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    const dom = this.studio.renderer.domElement;
+    dom.setPointerCapture(e.pointerId);
+    const rect = dom.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    this.pointers.set(e.pointerId, { x, y });
+
+    if (this.pointers.size === 1) {
+      this.dragStart = { x, y, camX: this.camX, camY: this.camY };
+      this.isDragging = true;
+      this.dragMovedDist = 0;
+    } else if (this.pointers.size === 2) {
+      const pts = [...this.pointers.values()];
+      this.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      this.pinchStartZoom = this.targetZoom;
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (!this.pointers.has(e.pointerId)) return;
+    const rect = this.studio.renderer.domElement.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    this.pointers.set(e.pointerId, { x, y });
+
+    if (this.pointers.size === 2) {
+      const pts = [...this.pointers.values()];
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (this.pinchStartDist > 0) {
+        this.targetZoom = Math.max(
+          this.minZoom,
+          Math.min(this.maxZoom, this.pinchStartZoom * (dist / this.pinchStartDist)),
+        );
+      }
+      this.dragMovedDist = 999;
+      return;
+    }
+
+    if (this.isDragging && this.dragStart) {
+      const dx = x - this.dragStart.x;
+      const dy = y - this.dragStart.y;
+      this.dragMovedDist = Math.hypot(dx, dy);
+      if (this.dragMovedDist > 6) {
+        this.followPlayer = false;
+        // Project screen drag onto ground plane respecting current camYaw
+        const panScale = 0.85 / this.zoom;
+        const cosY = Math.cos(this.camYaw);
+        const sinY = Math.sin(this.camYaw);
+        const worldDx = -(dx * cosY - dy * sinY) * panScale;
+        const worldDy = -(dx * sinY + dy * cosY) * panScale;
+        this.camX = this.clampCamX(this.dragStart.camX + worldDx);
+        this.camY = this.clampCamY(this.dragStart.camY + worldDy);
+      }
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    const rect = this.studio.renderer.domElement.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    this.pointers.delete(e.pointerId);
+
+    if (this.pointers.size === 0 && this.dragMovedDist < 10) {
+      this.handleTap(sx, sy);
+    }
+    if (this.pointers.size === 0) {
+      this.isDragging = false;
+      this.dragStart = null;
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? -0.1 : 0.1;
+    this.adjustZoom(delta);
+  };
+
+  private handleTap(sx: number, sy: number) {
+    _ndc.x = (sx / this.width) * 2 - 1;
+    _ndc.y = -(sy / this.height) * 2 + 1;
+    _raycaster.setFromCamera(_ndc, this.camera);
+    const hits = _raycaster.intersectObjects(this.clickables, false);
+    if (hits.length === 0) return;
+
+    // Prioritize chests, fairground, lake, cabin and portal if overlapping with buildings
+    const order = [
+      'clanChest',
+      'platformer',
+      'fairground',
+      'lake',
+      'hunting_cabin',
+      'hunting_forest',
+      'chest',
+      'property',
+      'landmark',
+    ];
+    hits.sort((a, b) => {
+      const ia = order.indexOf(String(a.object.userData?.kind ?? ''));
+      const ib = order.indexOf(String(b.object.userData?.kind ?? ''));
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+
+    const data = hits[0].object.userData;
+    if (data.kind === 'clanChest' && data.clanChest) {
+      this.callbacks.onSelectClanChest(data.clanChest);
+    } else if (data.kind === 'platformer') {
+      this.callbacks.onOpenPlatformer();
+    } else if (data.kind === 'fairground') {
+      this.callbacks.onOpenFairground?.();
+    } else if (data.kind === 'lake') {
+      const near = this.drivenCarId === null && isNearFishingSpot(this.playerX, this.playerY);
+      this.callbacks.onOpenFishing?.(near);
+    } else if (data.kind === 'hunting_cabin' || data.kind === 'hunting_forest') {
+      const near = this.drivenCarId === null && isNearHuntingSpot(this.playerX, this.playerY);
+      this.callbacks.onOpenHunting?.(near);
+    } else if (data.kind === 'chest' && data.chest) {
+      this.callbacks.onSelectChest(data.chest);
+    } else if (data.kind === 'property' && data.property) {
+      this.callbacks.onSelectProperty(data.property);
+    } else if (data.kind === 'landmark' && data.landmark) {
+      this.callbacks.onSelectLandmark(data.landmark);
+    }
+  }
+
+  private clampCamX(cx: number) {
+    return Math.max(180, Math.min(WORLD_WIDTH - 180, cx));
+  }
+
+  private clampCamY(cy: number) {
+    return Math.max(140, Math.min(WORLD_HEIGHT - 140, cy));
+  }
+
+  private detectZone(x: number, y: number): ZoneId {
+    if (x >= 1180 && y < 380) return 'los-larios';
+    if (x >= 720 && x < 1180 && y < 350) return 'blancaazul';
+    if (x < 680 && y < 380) return 'plaza-alta';
+    if (x >= 680 && x < 1200 && y >= 1030) return 'el-prado';
+    if (x < 720 && y >= 720) return 'zona-natural';
+    if (x >= 1520 && y >= 420 && y < 860) return 'feria';
+    if (x >= 1060 && y >= 860) return 'afueras';
+    if (x >= 1090 && y < 860) return 'zona-comercial';
+    if (x < 850 && y >= 380 && y < 720) return 'casco-historico';
+    return 'alameda';
+  }
+
+  private emitMoveIfNeeded(force = false) {
+    const zone = this.detectZone(this.playerX, this.playerY);
+    const zoneChanged = zone !== this.currentZone;
+    this.currentZone = zone;
+    const now = performance.now();
+    if (force || zoneChanged || now - this.lastEmitAt > 50) {
+      this.lastEmitAt = now;
+      const drivenCar =
+        this.drivenCarId !== null ? this.cars.find((c) => c.id === this.drivenCarId) ?? null : null;
+      this.callbacks.onPlayerMove(
+        Math.round(this.playerX * 10) / 10,
+        Math.round(this.playerY * 10) / 10,
+        zone,
+        {
+          yaw: Math.round(this.playerYaw * 1000) / 1000,
+          carId: drivenCar ? drivenCar.id : null,
+          carColor: drivenCar ? drivenCar.color : null,
+          carName: drivenCar ? drivenCar.name : null,
+          carHeading: drivenCar ? Math.round(drivenCar.headingRad * 1000) / 1000 : undefined,
+        },
+      );
+    }
+  }
+
+  private spawnWalkPopup() {
+    const spr = createLabelSprite('+1 GZC', {
+      bg: 'rgba(28, 25, 23, 0.85)',
+      border: '#FCD34D',
+      color: '#FDE047',
+      scale: 0.02,
+    });
+    spr.position.set(
+      to3DX(this.playerX),
+      getTerrainHeight(this.playerX, this.playerY) + 3.8,
+      to3DZ(this.playerY),
+    );
+    this.popupsGroup.add(spr);
+    this.popups.push({ sprite: spr, age: 0, ttl: 1.15 });
+  }
+
+  private update(dt: number) {
+    this.elapsed += dt;
+
+    // Player movement relative to current camera yaw
+    let sx = this.inputPaused ? 0 : this.joyDx;
+    let sy = this.inputPaused ? 0 : this.joyDy;
+    if (!this.inputPaused) {
+      if (this.keys.has('w') || this.keys.has('arrowup')) sy -= 1;
+      if (this.keys.has('s') || this.keys.has('arrowdown')) sy += 1;
+      if (this.keys.has('a') || this.keys.has('arrowleft')) sx -= 1;
+      if (this.keys.has('d') || this.keys.has('arrowright')) sx += 1;
+    }
+
+    const mag = Math.hypot(sx, sy);
+    const moving = mag > 0.05;
+    const drivenCar =
+      this.drivenCarId !== null ? this.cars.find((c) => c.id === this.drivenCarId) ?? null : null;
+
+    if (drivenCar) {
+      // High-speed car steering & acceleration physics relative to camera yaw
+      let throttleX = 0;
+      let throttleY = 0;
+      if (moving) {
+        const cosY = Math.cos(this.camYaw);
+        const sinY = Math.sin(this.camYaw);
+        const mx = sx * cosY + sy * sinY;
+        const my = -sx * sinY + sy * cosY;
+        throttleX = mx / Math.max(1, mag);
+        throttleY = my / Math.max(1, mag);
+
+        const targetHeading = Math.atan2(throttleY, throttleX);
+        const angleDiff = Math.atan2(
+          Math.sin(targetHeading - drivenCar.headingRad),
+          Math.cos(targetHeading - drivenCar.headingRad),
+        );
+        const maxTurn = drivenCar.steerTurnRate * dt;
+        const deltaTurn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
+        drivenCar.headingRad += deltaTurn;
+
+        const targetSpeed = drivenCar.topSpeed * Math.min(1, mag);
+        drivenCar.currentSpeed = THREE.MathUtils.lerp(
+          drivenCar.currentSpeed,
+          targetSpeed,
+          Math.min(1, dt * 4.8),
+        );
+
+        // Visual body roll during sharp turns
+        const rollTarget = Math.max(-0.13, Math.min(0.13, angleDiff * 0.22));
+        drivenCar.mesh.rotation.z = THREE.MathUtils.lerp(
+          drivenCar.mesh.rotation.z,
+          rollTarget,
+          Math.min(1, dt * 10),
+        );
+        drivenCar.mesh.rotation.x = THREE.MathUtils.lerp(
+          drivenCar.mesh.rotation.x,
+          -0.025,
+          Math.min(1, dt * 8),
+        );
+      } else {
+        drivenCar.currentSpeed = Math.max(0, drivenCar.currentSpeed - 640 * dt);
+        drivenCar.mesh.rotation.z = THREE.MathUtils.lerp(
+          drivenCar.mesh.rotation.z,
+          0,
+          Math.min(1, dt * 10),
+        );
+        drivenCar.mesh.rotation.x = THREE.MathUtils.lerp(
+          drivenCar.mesh.rotation.x,
+          0,
+          Math.min(1, dt * 8),
+        );
+      }
+
+      if (drivenCar.currentSpeed > 2) {
+        const vx = Math.cos(drivenCar.headingRad) * drivenCar.currentSpeed;
+        const vy = Math.sin(drivenCar.headingRad) * drivenCar.currentSpeed;
+        const nextX = drivenCar.x + vx * dt;
+        const nextY = drivenCar.y + vy * dt;
+
+        const resolved = this.resolveCollisions(nextX, nextY, CAR_COLLIDER_RADIUS);
+        if (resolved.collided) {
+          // Try smooth axis sliding along buildings/barriers so driving stays fluid
+          const resX = this.resolveCollisions(nextX, drivenCar.y, CAR_COLLIDER_RADIUS);
+          const resY = this.resolveCollisions(drivenCar.x, nextY, CAR_COLLIDER_RADIUS);
+          const gainX = Math.hypot(resX.x - drivenCar.x, resX.y - drivenCar.y);
+          const gainY = Math.hypot(resY.x - drivenCar.x, resY.y - drivenCar.y);
+          if (gainX >= gainY && gainX > 0.1) {
+            drivenCar.x = resX.x;
+            drivenCar.y = resX.y;
+          } else if (gainY > 0.1) {
+            drivenCar.x = resY.x;
+            drivenCar.y = resY.y;
+          } else {
+            drivenCar.x = resolved.x;
+            drivenCar.y = resolved.y;
+          }
+          drivenCar.currentSpeed *= 0.84;
+        } else {
+          drivenCar.x = resolved.x;
+          drivenCar.y = resolved.y;
+        }
+
+        // Exhaust smoke puff when speeding
+        drivenCar.exhaustTimer += dt;
+        if (drivenCar.currentSpeed > 180 && drivenCar.exhaustTimer >= 0.09) {
+          drivenCar.exhaustTimer = 0;
+          const tailX = drivenCar.x - Math.cos(drivenCar.headingRad) * 16;
+          const tailY = drivenCar.y - Math.sin(drivenCar.headingRad) * 16;
+          this.spawnMuzzleFlash(
+            tailX,
+            tailY,
+            getTerrainHeight(tailX, tailY) + 0.35,
+            drivenCar.headingRad + Math.PI,
+            0.55,
+            true,
+          );
+        }
+
+        // High-speed NPC impact / atropello check
+        if (drivenCar.currentSpeed > 130) {
+          const nowMs = performance.now();
+          for (const npc of this.npcs) {
+            if (!npc.isAlive) continue;
+            const lastHit = this.npcHitCooldowns.get(npc.id) ?? 0;
+            if (nowMs - lastHit < 450) continue;
+            const dist = Math.hypot(npc.x - drivenCar.x, npc.y - drivenCar.y);
+            if (dist < 18) {
+              this.npcHitCooldowns.set(npc.id, nowMs);
+              const knockAngle = Math.atan2(npc.y - drivenCar.y, npc.x - drivenCar.x);
+              const pushed = this.resolveCollisions(
+                npc.x + Math.cos(knockAngle) * 28,
+                npc.y + Math.sin(knockAngle) * 28,
+                6.5,
+              );
+              npc.x = pushed.x;
+              npc.y = pushed.y;
+              const carDmg = 30;
+              npc.hp -= carDmg;
+              npc.isAggro = true;
+              npc.shootTimer = 0.45;
+              npc.tx = this.playerX;
+              npc.ty = this.playerY;
+
+              sfx.carBump();
+              this.spawnMuzzleFlash(
+                npc.x,
+                npc.y,
+                getTerrainHeight(npc.x, npc.y) + 1.2,
+                knockAngle,
+                1.1,
+                true,
+              );
+              const hitSpr = createLabelSprite(`¡Atropello! -${carDmg}`, {
+                bg: '#991B1B',
+                color: '#FEF08A',
+                scale: 0.022,
+              });
+              hitSpr.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y) + 3.4, to3DZ(npc.y));
+              this.popupsGroup.add(hitSpr);
+              this.popups.push({ sprite: hitSpr, age: 0, ttl: 0.85 });
+
+              if (npc.hp <= 0) {
+                npc.isAlive = false;
+                npc.isAggro = false;
+                npc.speed = npc.baseSpeed;
+                npc.rig.group.visible = false;
+                npc.respawnTimer = 9 + Math.random() * 6;
+                const deadSpr = createLabelSprite('¡Eliminado! +15 GZC', {
+                  bg: '#1E293B',
+                  color: '#38BDF8',
+                  scale: 0.024,
+                });
+                deadSpr.position.set(
+                  to3DX(npc.x),
+                  getTerrainHeight(npc.x, npc.y) + 3.8,
+                  to3DZ(npc.y),
+                );
+                this.popupsGroup.add(deadSpr);
+                this.popups.push({ sprite: deadSpr, age: 0, ttl: 1.2 });
+                this.callbacks.onWalkSecond();
+              }
+            }
+          }
+
+          // Check PvP collision with remote players when speeding in car
+          for (const entry of this.remoteAvatars.values()) {
+            if (this.myUid && entry.uid === this.myUid) continue;
+            const lastHit = this.remoteCarCooldowns.get(entry.uid) ?? 0;
+            if (nowMs - lastHit < 550) continue;
+            const hitRadius = entry.carId !== null ? 26 : 21;
+            const dist = Math.hypot(entry.curX - drivenCar.x, entry.curY - drivenCar.y);
+            if (dist < hitRadius) {
+              this.remoteCarCooldowns.set(entry.uid, nowMs);
+              sfx.carBump();
+              const knockAngle = Math.atan2(entry.curY - drivenCar.y, entry.curX - drivenCar.x);
+              this.spawnMuzzleFlash(
+                entry.curX,
+                entry.curY,
+                getTerrainHeight(entry.curX, entry.curY) + 1.2,
+                knockAngle,
+                1.15,
+                true,
+              );
+              this.callbacks.onLocalHitPlayer?.({
+                targetUid: entry.uid,
+                weaponType: 'car',
+              });
+            }
+          }
+        }
+
+        this.walkAccumSec += dt * 1.4;
+        if (this.walkAccumSec >= 1.0) {
+          this.walkAccumSec -= 1.0;
+          this.spawnWalkPopup();
+          this.callbacks.onWalkSecond();
+        }
+      }
+
+      drivenCar.mesh.rotation.y = -drivenCar.headingRad;
+      drivenCar.mesh.position.set(
+        to3DX(drivenCar.x),
+        getTerrainHeight(drivenCar.x, drivenCar.y) + 0.08,
+        to3DZ(drivenCar.y),
+      );
+      this.playerX = drivenCar.x;
+      this.playerY = drivenCar.y;
+      this.playerYaw = Math.atan2(Math.cos(drivenCar.headingRad), Math.sin(drivenCar.headingRad));
+      if (moving || drivenCar.currentSpeed > 2) {
+        this.emitMoveIfNeeded(false);
+      }
+      if (this.selfAvatar) {
+        this.selfAvatar.group.visible = true;
+        this.selfAvatar.bodyPivot.visible = false;
+        if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = false;
+        this.selfAvatar.labelSlot.position.y = 2.15;
+        this.selfAvatar.group.position.set(
+          to3DX(this.playerX),
+          getTerrainHeight(this.playerX, this.playerY),
+          to3DZ(this.playerY),
+        );
+      }
+    } else {
+      if (moving) {
+        const cosY = Math.cos(this.camYaw);
+        const sinY = Math.sin(this.camYaw);
+        const mx = sx * cosY + sy * sinY;
+        const my = -sx * sinY + sy * cosY;
+        const speed = 185;
+        const nx = mx / Math.max(1, mag);
+        const ny = my / Math.max(1, mag);
+        const targetX = this.playerX + nx * speed * dt;
+        const targetY = this.playerY + ny * speed * dt;
+        const resolved = this.resolveCollisions(targetX, targetY, PLAYER_COLLIDER_RADIUS);
+        this.playerX = resolved.x;
+        this.playerY = resolved.y;
+        this.playerYaw = Math.atan2(nx, ny);
+        this.emitMoveIfNeeded(false);
+
+        this.walkAccumSec += dt;
+        if (this.walkAccumSec >= 1.0) {
+          this.walkAccumSec -= 1.0;
+          this.spawnWalkPopup();
+          this.callbacks.onWalkSecond();
+        }
+      }
+
+      if (this.selfAvatar) {
+        this.selfAvatar.group.visible = true;
+        this.selfAvatar.bodyPivot.visible = true;
+        if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = true;
+        this.selfAvatar.labelSlot.position.y = 3.18;
+        const groundY = isPointOnLakePier(this.playerX, this.playerY, 16)
+          ? Math.max(0.46, getTerrainHeight(this.playerX, this.playerY))
+          : getTerrainHeight(this.playerX, this.playerY);
+        this.selfAvatar.group.position.set(
+          to3DX(this.playerX),
+          groundY,
+          to3DZ(this.playerY),
+        );
+        this.selfAvatar.animateWalk(this.elapsed, moving, this.playerYaw);
+      }
+    }
+
+    // Smooth 60fps remote player interpolation, walk cycles, & driven cars
+    const remotelyDrivenCarIds = new Set<number>();
+    for (const entry of this.remoteAvatars.values()) {
+      const prevX = entry.curX;
+      const prevY = entry.curY;
+      entry.curX = THREE.MathUtils.damp(entry.curX, entry.targetX, 15, dt);
+      entry.curY = THREE.MathUtils.damp(entry.curY, entry.targetY, 15, dt);
+      const yawDiff = Math.atan2(
+        Math.sin(entry.targetYaw - entry.curYaw),
+        Math.cos(entry.targetYaw - entry.curYaw),
+      );
+      entry.curYaw += yawDiff * Math.min(1, 14 * dt);
+
+      const movedDist = Math.hypot(entry.curX - prevX, entry.curY - prevY);
+      const speedPerSec = dt > 0 ? movedDist / dt : 0;
+      const isMoving = speedPerSec > 8;
+      const terrainY = getTerrainHeight(entry.curX, entry.curY);
+
+      entry.rig.group.position.set(to3DX(entry.curX), terrainY, to3DZ(entry.curY));
+      const inCar = entry.carId !== null && entry.carMesh !== null;
+      entry.rig.bodyPivot.visible = !inCar;
+      if (entry.rig.selfRing) entry.rig.selfRing.visible = false;
+      entry.rig.labelSlot.position.y = inCar ? 2.15 : 3.18;
+
+      if (inCar && entry.carMesh && entry.carId !== null) {
+        remotelyDrivenCarIds.add(entry.carId);
+        const headDiff = Math.atan2(
+          Math.sin(entry.targetCarHeading - entry.carHeading),
+          Math.cos(entry.targetCarHeading - entry.carHeading),
+        );
+        entry.carHeading += headDiff * Math.min(1, 14 * dt);
+        entry.carMesh.position.set(to3DX(entry.curX), terrainY + 0.08, to3DZ(entry.curY));
+        entry.carMesh.rotation.y = -entry.carHeading;
+        entry.carMesh.rotation.z = Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
+        entry.carMesh.rotation.x = isMoving ? -0.02 : 0;
+      } else {
+        entry.rig.animateWalk(this.elapsed, isMoving, entry.curYaw);
+      }
+    }
+
+    this.emitVehicleHud(false);
+
+    const nearFishing = this.drivenCarId === null && isNearFishingSpot(this.playerX, this.playerY);
+    if (nearFishing !== this.lastFishingNear) {
+      this.lastFishingNear = nearFishing;
+      this.callbacks.onFishingProximityChange?.(nearFishing);
+    }
+
+    const nearHunting = this.drivenCarId === null && isNearHuntingSpot(this.playerX, this.playerY);
+    if (nearHunting !== this.lastHuntingNear) {
+      this.lastHuntingNear = nearHunting;
+      this.callbacks.onHuntingProximityChange?.(nearHunting);
+    }
+
+    // Popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const pop = this.popups[i];
+      pop.age += dt;
+      pop.sprite.position.y += 2.2 * dt;
+      const alpha = Math.max(0, 1 - pop.age / pop.ttl);
+      pop.sprite.material.opacity = alpha;
+      if (pop.age >= pop.ttl) {
+        this.popupsGroup.remove(pop.sprite);
+        disposeObject3D(pop.sprite);
+        this.popups.splice(i, 1);
+      }
+    }
+
+    // Smooth camera follow, zoom, & yaw damping
+    if (this.followPlayer) {
+      this.camX = THREE.MathUtils.damp(this.camX, this.playerX, 6, dt);
+      this.camY = THREE.MathUtils.damp(this.camY, this.playerY, 6, dt);
+    }
+    this.zoom = THREE.MathUtils.damp(this.zoom, this.targetZoom, 9, dt);
+    this.camYaw = THREE.MathUtils.damp(this.camYaw, this.targetCamYaw, 9, dt);
+
+    const tx = to3DX(this.camX);
+    const tz = to3DZ(this.camY);
+    const ty = getTerrainHeight(this.camX, this.camY) + 1.2;
+    const dist = 35 / this.zoom;
+    const pitchH = dist * 0.72;
+    const pitchY = dist * 0.69;
+
+    this.camera.position.set(
+      tx + Math.sin(this.camYaw) * pitchH,
+      ty + pitchY,
+      tz + Math.cos(this.camYaw) * pitchH,
+    );
+    _camTarget.set(tx, ty, tz);
+    this.camera.lookAt(_camTarget);
+
+    // Keep procedural sky dome & texel-snapped high-res shadow frustum anchored to view
+    this.skyDome.position.set(tx, ty, tz);
+    const texelStep = (56 * 2) / 2048;
+    const snapX = Math.round(tx / texelStep) * texelStep;
+    const snapZ = Math.round(tz / texelStep) * texelStep;
+    this.sunLight.target.position.set(snapX, 0, snapZ);
+    this.sunLight.position.set(snapX + 54, 78, snapZ + 46);
+    this.sunLight.target.updateMatrixWorld();
+
+    // Animated environment props & rippling water UVs
+    this.textures.water.offset.x = (this.elapsed * 0.035) % 1;
+    this.textures.water.offset.y = (this.elapsed * 0.022) % 1;
+    this.textures.waterBump.offset.x = (-this.elapsed * 0.045) % 1;
+    this.textures.waterBump.offset.y = (this.elapsed * 0.03) % 1;
+
+    const rip = (this.elapsed * 0.9) % 1;
+    this.fountainRing.scale.setScalar(0.8 + rip * 1.9);
+    (this.fountainRing.material as THREE.MeshBasicMaterial).opacity = (1 - rip) * 0.7;
+
+    for (const sp of this.landmarkSpinners) {
+      sp.rotation.z = this.elapsed * 1.8;
+    }
+    for (const fn of this.landmarkAnimators) {
+      fn(this.elapsed);
+    }
+    this.lakeAnimator?.(this.elapsed);
+    this.forestAnimator?.(this.elapsed);
+
+    for (let i = 0; i < this.palmCrowns.length; i++) {
+      this.palmCrowns[i].rotation.z = Math.sin(this.elapsed * 1.5 + i) * 0.05;
+    }
+
+    // Portal coin & glow pulse
+    this.portalHandle.coin.rotation.z = this.elapsed * 3.4;
+    this.portalHandle.coin.position.y = 4.35 + Math.sin(this.elapsed * 3.2) * 0.35;
+    (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
+      0.35 + 0.3 * Math.sin(this.elapsed * 3.8);
+
+    // Fairground animations (noria, montaña rusa, coches de choque, halo)
+    if (this.fairgroundHandle) {
+      this.fairgroundHandle.ferrisWheel.rotation.z = this.elapsed * 0.42;
+
+      const t = (this.elapsed * 0.16) % 1;
+      const pos = this.fairgroundHandle.coasterCurve.getPointAt(t);
+      const tan = this.fairgroundHandle.coasterCurve.getTangentAt(t);
+      this.fairgroundHandle.coasterCart.position.set(pos.x, pos.y + 0.42, pos.z);
+      this.fairgroundHandle.coasterCart.rotation.order = 'YXZ';
+      this.fairgroundHandle.coasterCart.rotation.y = Math.atan2(-tan.z, tan.x);
+      this.fairgroundHandle.coasterCart.rotation.z = Math.asin(Math.max(-0.95, Math.min(0.95, tan.y)));
+
+      const cars = this.fairgroundHandle.bumperCars;
+      for (let i = 0; i < cars.length; i++) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        const angle = this.elapsed * (1.1 + i * 0.18) * dir + (i * Math.PI) / 2;
+        const radius = 2.0 + Math.sin(this.elapsed * 1.9 + i * 1.7) * 0.95;
+        cars[i].position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        const headingAngle = Math.atan2(-Math.cos(angle) * dir, -Math.sin(angle) * dir);
+        cars[i].rotation.y = headingAngle + Math.sin(this.elapsed * 3.1 + i) * 0.25;
+      }
+
+      (this.fairgroundHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
+        0.3 + 0.28 * Math.sin(this.elapsed * 2.8);
+    }
+
+    // Properties animations (flags, income coins, Domingo horses)
+    for (const h of this.propertyHandles) {
+      if (h.flagMesh) {
+        h.flagMesh.rotation.y = Math.sin(this.elapsed * 4.2) * 0.25;
+      }
+      if (h.incomeCoin && h.incomeCoin.visible) {
+        h.incomeCoin.rotation.z = this.elapsed * 3.2;
+        h.incomeCoin.position.y = 5.2 + Math.sin(this.elapsed * 3.5) * 0.35;
+      }
+      for (let i = 0; i < h.horses.length; i++) {
+        h.horses[i].position.y = 0.35 + Math.abs(Math.sin(this.elapsed * 1.6 + i * 2)) * 0.08;
+      }
+    }
+
+    // Chest bobbing & halo
+    for (let i = 0; i < this.chestHandles.length; i++) {
+      const ch = this.chestHandles[i];
+      ch.bodyGroup.position.y = Math.sin(this.elapsed * 3 + ch.chest.slotIndex * 1.4) * 0.22;
+      ch.bodyGroup.rotation.y = Math.sin(this.elapsed * 1.4 + i) * 0.15;
+      (ch.halo.material as THREE.MeshBasicMaterial).opacity =
+        0.3 + 0.35 * Math.sin(this.elapsed * 4 + ch.chest.slotIndex);
+    }
+    if (this.clanChestHandle) {
+      this.clanChestHandle.bodyGroup.position.y = Math.sin(this.elapsed * 3.2) * 0.26;
+      this.clanChestHandle.bodyGroup.rotation.y = this.elapsed * 0.7;
+      (this.clanChestHandle.halo.material as THREE.MeshBasicMaterial).opacity =
+        0.35 + 0.4 * Math.sin(this.elapsed * 4.5);
+    }
+
+    // NPCs stroll, respawn, and combat shoot
+    for (const npc of this.npcs) {
+      if (!npc.isAlive) {
+        npc.respawnTimer -= dt;
+        if (npc.respawnTimer <= 0) {
+          const z = ZONES[npc.id % ZONES.length];
+          npc.x = z.centerX + (Math.random() - 0.5) * 160;
+          npc.y = z.centerY + (Math.random() - 0.5) * 120;
+          npc.hp = npc.maxHp;
+          npc.isAlive = true;
+          npc.isAggro = false;
+          npc.speed = npc.baseSpeed;
+          npc.rig.group.visible = true;
+        }
+        continue;
+      }
+
+      // ONLY attack & pursue if aggroed (i.e. provoked!)
+      if (npc.isAggro) {
+        // Target closest player in the vicinity (local player or any other player nearby)
+        const myId = this.profile?.userId ?? -1;
+        let targetX = this.playerX;
+        let targetY = this.playerY;
+        let targetDist = Math.hypot(this.playerX - npc.x, this.playerY - npc.y);
+
+        for (const rp of this.remotePlayers) {
+          if (rp.userId === myId) continue;
+          const d = Math.hypot(rp.posX - npc.x, rp.posY - npc.y);
+          if (d < targetDist) {
+            targetDist = d;
+            targetX = rp.posX;
+            targetY = rp.posY;
+          }
+        }
+
+        // Relentlessly pursue that closest target player
+        npc.tx = targetX;
+        npc.ty = targetY;
+        npc.speed = 68; // Runs toward targeted player
+
+        if (targetDist < 280) {
+          npc.shootTimer -= dt;
+          if (npc.shootTimer <= 0) {
+            npc.shootTimer = 1.35 + Math.random() * 0.7;
+            const angle = Math.atan2(targetY - npc.y, targetX - npc.x);
+            const spd = 200;
+            const vx = Math.cos(angle) * spd;
+            const vy = Math.sin(angle) * spd;
+            const muzzleZ = getTerrainHeight(npc.x, npc.y) + 1.75;
+            const muzzleX = npc.x + Math.cos(angle) * 9.0;
+            const muzzleY = npc.y + Math.sin(angle) * 9.0;
+
+            npc.rig.animateWalk(this.elapsed + npc.id, false, Math.atan2(vx, vy));
+            this.spawnMuzzleFlash(muzzleX, muzzleY, muzzleZ, angle, 0.85, false);
+
+            const mesh = createRealisticBulletMesh('pistola', true);
+            const startX = npc.x + Math.cos(angle) * 6.5;
+            const startY = npc.y + Math.sin(angle) * 6.5;
+            mesh.position.set(to3DX(startX), muzzleZ, to3DZ(startY));
+            mesh.rotation.y = Math.atan2(vx, vy);
+            this.bulletsGroup.add(mesh);
+            this.bullets.push({
+              mesh,
+              x: startX,
+              y: startY,
+              z: muzzleZ,
+              vx,
+              vy,
+              vz: 0,
+              isNpcBullet: true,
+              isRocket: false,
+              weaponType: 'pistola',
+              shooterUid: null,
+              damage: 15,
+              pvpDamage: 15,
+              age: 0,
+              ttl: 2.5,
+            });
+          }
+        }
+      } else {
+        npc.speed = npc.baseSpeed;
+      }
+
+      const dx = npc.tx - npc.x;
+      const dy = npc.ty - npc.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 8) {
+        if (!npc.isAggro) {
+          const z = ZONES[npc.id % ZONES.length];
+          npc.tx = z.centerX + (Math.random() - 0.5) * 220;
+          npc.ty = z.centerY + (Math.random() - 0.5) * 160;
+        }
+      } else {
+        const vx = (dx / d) * npc.speed;
+        const vy = (dy / d) * npc.speed;
+        const prevX = npc.x;
+        const prevY = npc.y;
+        const resolved = this.resolveCollisions(prevX + vx * dt, prevY + vy * dt, 6.5);
+        npc.x = resolved.x;
+        npc.y = resolved.y;
+        if (!npc.isAggro && resolved.collided && Math.hypot(npc.x - prevX, npc.y - prevY) < npc.speed * dt * 0.25) {
+          const z = ZONES[npc.id % ZONES.length];
+          npc.tx = z.centerX + (Math.random() - 0.5) * 220;
+          npc.ty = z.centerY + (Math.random() - 0.5) * 160;
+        }
+        npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
+        npc.rig.animateWalk(this.elapsed + npc.id, true, Math.atan2(vx, vy));
+      }
+      npc.quoteTimer += dt;
+      if (npc.quoteTimer > 15) npc.quoteTimer = 0;
+      npc.bubble.visible = npc.isAggro || npc.quoteTimer < 3.6;
+    }
+
+    // Update muzzle flashes & impact sparks (fogonazo)
+    for (let i = this.muzzleFlashes.length - 1; i >= 0; i--) {
+      const f = this.muzzleFlashes[i];
+      f.age += dt;
+      if (f.age >= f.ttl) {
+        this.bulletsGroup.remove(f.group);
+        disposeObject3D(f.group);
+        this.muzzleFlashes.splice(i, 1);
+        continue;
+      }
+
+      // Flash bursts bright in first 0.04s then rapidly extinguishes by 0.14s
+      const flashLife = Math.min(1, f.age / 0.14);
+      const flashAlpha = flashLife < 0.22 ? flashLife / 0.22 : Math.max(0, 1 - (flashLife - 0.22) / 0.78);
+      const flashScale = flashLife < 0.22 ? 0.65 + (flashLife / 0.22) * 0.55 : 1.2 - (flashLife - 0.22) * 0.75;
+      f.flashGroup.visible = flashAlpha > 0.02;
+      f.flashGroup.scale.setScalar(Math.max(0.05, flashScale));
+      for (const m of f.flashMaterials) {
+        m.opacity = flashAlpha * 0.92;
+      }
+      if (f.light) {
+        f.light.intensity = f.baseLightIntensity * Math.max(0, 1 - f.age / 0.1);
+      }
+
+      // Gunpowder smoke puff drifts outward & upward while fading
+      const smokeT = f.age / f.ttl;
+      f.smokeMesh.scale.setScalar((0.28 + smokeT * 0.65) * f.baseScale);
+      f.smokeMesh.position.y = smokeT * 0.55;
+      f.smokeMesh.position.z = (0.25 + smokeT * 0.95) * f.baseScale;
+      f.smokeMaterial.opacity = Math.max(0, (1 - smokeT) * 0.45);
+    }
+
+    // Update bullets
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.age += dt;
+      b.mesh.position.set(to3DX(b.x), b.z, to3DZ(b.y));
+      b.mesh.rotation.y = Math.atan2(b.vx, b.vy);
+
+      if (b.age >= b.ttl || b.x < 50 || b.x > WORLD_WIDTH - 50 || b.y < 50 || b.y > WORLD_HEIGHT - 50) {
+        this.bulletsGroup.remove(b.mesh);
+        disposeObject3D(b.mesh);
+        this.bullets.splice(i, 1);
+        continue;
+      }
+
+      const myUid = this.myUid;
+
+      if (b.isNpcBullet) {
+        const distToPlayer = Math.hypot(this.playerX - b.x, this.playerY - b.y);
+        if (distToPlayer < (this.drivenCarId !== null ? 16 : 12)) {
+          this.bulletsGroup.remove(b.mesh);
+          disposeObject3D(b.mesh);
+          this.bullets.splice(i, 1);
+          this.spawnMuzzleFlash(b.x, b.y, b.z, Math.atan2(b.vy, b.vx), 0.85, true);
+
+          this.playerHp = Math.max(0, this.playerHp - b.damage);
+          this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+
+          const spr = createLabelSprite(`-${b.damage} HP`, {
+            bg: '#991B1B',
+            color: '#FFF',
+            scale: 0.022,
+          });
+          spr.position.set(
+            to3DX(this.playerX),
+            getTerrainHeight(this.playerX, this.playerY) + 3.2,
+            to3DZ(this.playerY),
+          );
+          this.popupsGroup.add(spr);
+          this.popups.push({ sprite: spr, age: 0, ttl: 0.8 });
+
+          if (this.playerHp <= 0) {
+            this.handlePlayerDeath();
+          }
+          continue;
+        }
+      } else if (b.shooterUid !== null) {
+        // Remote player bullet: render impact sparks visually; server combat:damaged handles PvP HP
+        const distToPlayer = Math.hypot(this.playerX - b.x, this.playerY - b.y);
+        if (distToPlayer < (this.drivenCarId !== null ? 18 : 13)) {
+          this.bulletsGroup.remove(b.mesh);
+          disposeObject3D(b.mesh);
+          this.bullets.splice(i, 1);
+          this.spawnMuzzleFlash(b.x, b.y, b.z, Math.atan2(b.vy, b.vx), b.isRocket ? 2.1 : 0.9, true);
+          continue;
+        }
+
+        let hitRemote = false;
+        for (const entry of this.remoteAvatars.values()) {
+          if (entry.uid === myUid || entry.uid === b.shooterUid) continue;
+          const hitRad = entry.carId !== null ? 19 : 13;
+          if (Math.hypot(entry.curX - b.x, entry.curY - b.y) < hitRad) {
+            this.bulletsGroup.remove(b.mesh);
+            disposeObject3D(b.mesh);
+            this.bullets.splice(i, 1);
+            this.spawnMuzzleFlash(b.x, b.y, b.z, Math.atan2(b.vy, b.vx), b.isRocket ? 2.1 : 0.85, true);
+            hitRemote = true;
+            break;
+          }
+        }
+        if (hitRemote) continue;
+      } else {
+        // Local player bullet hits NPCs or online players
+        let hitTarget = false;
+        for (const npc of this.npcs) {
+          if (!npc.isAlive) continue;
+          const distToNpc = Math.hypot(npc.x - b.x, npc.y - b.y);
+          if (distToNpc < 14) {
+            hitTarget = true;
+            this.bulletsGroup.remove(b.mesh);
+            disposeObject3D(b.mesh);
+            this.bullets.splice(i, 1);
+            this.spawnMuzzleFlash(b.x, b.y, b.z, Math.atan2(b.vy, b.vx), b.isRocket ? 2.3 : 0.9, true);
+            npc.hp -= b.damage;
+            npc.isAggro = true;
+            npc.shootTimer = 0.2;
+            npc.tx = this.playerX;
+            npc.ty = this.playerY;
+
+            const spr = createLabelSprite(`-${b.damage}`, { bg: '#B45309', color: '#FFF', scale: 0.022 });
+            spr.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y) + 3.2, to3DZ(npc.y));
+            this.popupsGroup.add(spr);
+            this.popups.push({ sprite: spr, age: 0, ttl: 0.75 });
+
+            if (npc.hp <= 0) {
+              npc.isAlive = false;
+              npc.isAggro = false;
+              npc.speed = npc.baseSpeed;
+              npc.rig.group.visible = false;
+              npc.respawnTimer = 9 + Math.random() * 6;
+              const deadSpr = createLabelSprite('¡Eliminado! +15 GZC', {
+                bg: '#1E293B',
+                color: '#38BDF8',
+                scale: 0.024,
+              });
+              deadSpr.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y) + 3.8, to3DZ(npc.y));
+              this.popupsGroup.add(deadSpr);
+              this.popups.push({ sprite: deadSpr, age: 0, ttl: 1.2 });
+              this.callbacks.onWalkSecond();
+            }
+            break;
+          }
+        }
+
+        if (!hitTarget) {
+          for (const entry of this.remoteAvatars.values()) {
+            if (entry.uid === myUid) continue;
+            const hitRad = entry.carId !== null ? 21 : 15;
+            const distToRp = Math.hypot(entry.curX - b.x, entry.curY - b.y);
+            if (distToRp < hitRad) {
+              this.bulletsGroup.remove(b.mesh);
+              disposeObject3D(b.mesh);
+              this.bullets.splice(i, 1);
+              this.spawnMuzzleFlash(
+                b.x,
+                b.y,
+                b.z,
+                Math.atan2(b.vy, b.vx),
+                b.isRocket ? 2.3 : 0.95,
+                true,
+              );
+              this.callbacks.onLocalHitPlayer?.({
+                targetUid: entry.uid,
+                weaponType: b.weaponType,
+              });
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Cruising AI cars along Alcalá roads (hide if driven by another player)
+    for (const car of this.cars) {
+      if (car.id === this.drivenCarId) {
+        car.mesh.visible = true;
+        continue;
+      }
+      if (remotelyDrivenCarIds.has(car.id)) {
+        car.mesh.visible = false;
+        continue;
+      }
+      car.mesh.visible = true;
+      if (car.mode !== 'cruise') continue;
+      const distPlayer = Math.hypot(car.x - this.playerX, car.y - this.playerY);
+      const brakeFactor = distPlayer < 42 ? 0.32 : 1.0;
+      const step = car.dir * car.cruiseSpeed * brakeFactor * dt;
+
+      if (car.cruiseAxis === 'x') {
+        car.x += step;
+        if (car.dir === 1 && car.x > car.cruiseMax) car.x = car.cruiseMin;
+        if (car.dir === -1 && car.x < car.cruiseMin) car.x = car.cruiseMax;
+        car.headingRad = car.dir === 1 ? 0 : Math.PI;
+      } else {
+        car.y += step;
+        if (car.dir === 1 && car.y > car.cruiseMax) car.dir = -1;
+        if (car.dir === -1 && car.y < car.cruiseMin) car.dir = 1;
+        car.headingRad = car.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
+      }
+
+      car.mesh.rotation.y = -car.headingRad;
+      car.mesh.position.set(
+        to3DX(car.x),
+        getTerrainHeight(car.x, car.y) + 0.08,
+        to3DZ(car.y),
+      );
+    }
+  }
+
+  private scheduleNextTick() {
+    if (this.destroyed) return;
+    if (this.studio.isSoftwareGl) {
+      this.studio.afterDraw(this.tick, (id) => {
+        this.swTimerId = id;
+      });
+    } else {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private handlePlayerDeath() {
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+    this.playerHp = this.playerMaxHp;
+    this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+
+    // Respawn next to Alameda fountain
+    this.playerX = 930;
+    this.playerY = 620;
+    this.camX = 930;
+    this.camY = 620;
+    this.followPlayer = true;
+    this.emitMoveIfNeeded(true);
+
+    // Reset aggro and restore baseSpeed on all NPCs
+    for (const n of this.npcs) {
+      n.isAggro = false;
+      n.speed = n.baseSpeed;
+      n.shootTimer = 2.0;
+    }
+
+    // Clean up all active bullets & muzzle flashes
+    for (const b of this.bullets) {
+      this.bulletsGroup.remove(b.mesh);
+      disposeObject3D(b.mesh);
+    }
+    this.bullets = [];
+    for (const f of this.muzzleFlashes) {
+      this.bulletsGroup.remove(f.group);
+      disposeObject3D(f.group);
+    }
+    this.muzzleFlashes = [];
+
+    const deadSpr = createLabelSprite('¡HAS MUERTO! -25% GZC', {
+      bg: '#7F1D1D',
+      color: '#FEE2E2',
+      scale: 0.028,
+    });
+    deadSpr.position.set(
+      to3DX(this.playerX),
+      getTerrainHeight(this.playerX, this.playerY) + 4.2,
+      to3DZ(this.playerY),
+    );
+    this.popupsGroup.add(deadSpr);
+    this.popups.push({ sprite: deadSpr, age: 0, ttl: 2.2 });
+
+    this.callbacks.onPlayerDied?.();
+  }
+
+  private tick = () => {
+    if (this.destroyed) return;
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    this.update(dt);
+    this.studio.renderer.render(this.scene, this.camera);
+    this.scheduleNextTick();
+  };
+}

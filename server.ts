@@ -1,0 +1,4087 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import { WebSocketServer, WebSocket } from 'ws';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { db } from './src/db/index.ts';
+import {
+  churchDonations,
+  clanBattles,
+  clans,
+  events,
+  gameConfig,
+  gameHistory,
+  inventory,
+  messages,
+  missionProgress,
+  missions,
+  passiveItems,
+  platformerProgress,
+  playerChests,
+  playerClanChest,
+  playerClanCosmetics,
+  playerFish,
+  playerHunt,
+  playerPassiveItems,
+  predictionBets,
+  predictions,
+  privateRooms,
+  profiles,
+  properties,
+  shopItems,
+  transactions,
+  users,
+  wallets,
+} from './src/db/schema.ts';
+import {
+  addXpAndPrestige,
+  advanceMissionProgress,
+  computeAllChurchDevotion,
+  computeWalletInfo,
+  fetchEnrichedClans,
+  fetchEnrichedMissions,
+  fetchEnrichedPassiveItems,
+  fetchEnrichedProperties,
+  fetchEnrichedShopItems,
+  getBootstrapState,
+  getGameConfig,
+  getOrCreateUserAccount,
+  pickRandomChestSpot,
+  resolveSalonGame,
+  rollChestLoot,
+  rollClanCosmetic,
+  rollRandomFishCatch,
+  sanitizeClampPosition,
+} from './src/db/service.ts';
+import {
+  CHEST_RESPAWN_HOURS,
+  CHURCH_DAILY_CAP,
+  CHURCH_DONATION_MAX_SINGLE,
+  CHURCH_DONATION_MIN,
+  CHURCH_DONATION_STEP,
+  CHURCH_RANK_MIN_DONATION,
+  CLAN_COSMETICS_TABLE,
+  FAIRGROUND_COOLDOWN_SECONDS,
+  FAIRGROUND_DAILY_CAP,
+  FAIRGROUND_MIN_SECONDS,
+  FAIRGROUND_RIDES,
+  FISH_SPECIES_BY_SLUG,
+  HUNT_SPECIES_BY_SLUG,
+  HOURLY_CHEST_RESPAWN_HOURS,
+  getPropertyMaxLevel,
+  isHourlyChestSlot,
+  propertyIncomeAtLevel,
+  propertyUpgradeCost,
+  rollRandomHuntCatch,
+} from './src/shared/constants.ts';
+import { getPlatformerLevel } from './src/shared/platformer.ts';
+import type { OnlinePlayer, PlatformerCoopRoomInfo } from './src/shared/types.ts';
+
+const PORT = Number(process.env['PORT'] || 3000);
+const isProd = process.env['NODE_ENV'] === 'production';
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+
+// Track live WebSocket players keyed by user UID
+interface WsClient {
+  ws: WebSocket;
+  player: OnlinePlayer;
+  deadUntil?: number;
+}
+const liveClients = new Map<string, WsClient>();
+
+function broadcastToRoom(roomCode: string, payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    if (client.player.roomCode === roomCode && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+function broadcastGlobal(payload: Record<string, unknown>) {
+  const data = JSON.stringify(payload);
+  for (const client of liveClients.values()) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+// Active Mundo Saltarín 2-player co-op rooms, ready votes & recent co-op authorizations
+const coopRooms = new Map<string, PlatformerCoopRoomInfo>();
+const coopReadyVotes = new Map<
+  string,
+  { hostLevelId: number | null; guestLevelId: number | null }
+>();
+const recentCoopAuth = new Map<string, number>(); // key: `${uid}:${levelId}` -> expiresAt
+
+function getCoopRoomsList(): PlatformerCoopRoomInfo[] {
+  return [...coopRooms.values()].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function broadcastCoopRooms() {
+  broadcastGlobal({ type: 'coop:rooms', rooms: getCoopRoomsList() });
+}
+
+function sendToUid(uid: string, payload: Record<string, unknown>) {
+  const client = liveClients.get(uid);
+  if (client && client.ws.readyState === WebSocket.OPEN) {
+    client.ws.send(JSON.stringify(payload));
+  }
+}
+
+function cleanupPlayerCoopRooms(uid: string) {
+  let changed = false;
+  for (const [roomId, room] of coopRooms.entries()) {
+    if (room.hostUid === uid || room.guestUid === uid) {
+      const otherUid = room.hostUid === uid ? room.guestUid : room.hostUid;
+      const leaverName = room.hostUid === uid ? room.hostName : room.guestName ?? 'Compañero';
+      coopRooms.delete(roomId);
+      coopReadyVotes.delete(roomId);
+      changed = true;
+      if (otherUid) {
+        sendToUid(otherUid, {
+          type: 'coop:partner-left',
+          roomId,
+          partnerName: leaverName,
+        });
+      }
+    }
+  }
+  if (changed) {
+    broadcastCoopRooms();
+  }
+}
+
+// Health endpoint
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+// Middleware to ensure DB account exists and is not suspended
+async function loadAccount(req: AuthRequest) {
+  const uid = req.user!.uid;
+  const email = req.user!.email ?? '';
+  const name = typeof req.user!.name === 'string' ? req.user!.name : undefined;
+  const user = await getOrCreateUserAccount(uid, email, name);
+  if (user.isSuspended) {
+    const err = new Error('Tu cuenta está temporalmente suspendida.');
+    (err as Error & { status?: number }).status = 403;
+    throw err;
+  }
+  return user;
+}
+
+function handleError(res: express.Response, error: unknown, fallback = 'Error interno del servidor') {
+  console.error(fallback, error);
+  const status =
+    error instanceof Error && 'status' in error && typeof (error as { status?: number }).status === 'number'
+      ? (error as { status: number }).status
+      : 500;
+  const message = error instanceof Error ? error.message : fallback;
+  res.status(status).json({ error: message });
+}
+
+// 1. Bootstrap full authenticated player state
+app.post('/api/bootstrap', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const state = await getBootstrapState(
+      req.user!.uid,
+      req.user!.email ?? '',
+      typeof req.user!.name === 'string' ? req.user!.name : undefined,
+    );
+    res.json(state);
+  } catch (error) {
+    handleError(res, error, 'Error cargando Alcalá');
+  }
+});
+
+// 2. Profile customization & onboarding
+const profileSchema = z.object({
+  username: z.string().trim().min(2).max(22).optional(),
+  nickname: z.string().trim().min(2).max(22).optional(),
+  avatarStyle: z.enum(['vecino', 'alcalde', 'explorador', 'feria', 'estratega']).optional(),
+  shirtColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  hatStyle: z.enum(['ninguno', 'gorra', 'sombrero']).optional(),
+  accessory: z.enum(['ninguno', 'gafas']).optional(),
+  favoriteColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  clanId: z.number().int().positive().nullable().optional(),
+  onboardingDone: z.boolean().optional(),
+});
+
+app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de perfil inválidos.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const data = parsed.data;
+    const updateSet: Record<string, unknown> = { lastSeenAt: new Date() };
+    if (data.username !== undefined) updateSet.username = data.username;
+    if (data.nickname !== undefined) updateSet.nickname = data.nickname;
+    if (data.avatarStyle !== undefined) updateSet.avatarStyle = data.avatarStyle;
+    if (data.shirtColor !== undefined) updateSet.shirtColor = data.shirtColor;
+    if (data.hatStyle !== undefined) updateSet.hatStyle = data.hatStyle;
+    if (data.accessory !== undefined) updateSet.accessory = data.accessory;
+    if (data.favoriteColor !== undefined) updateSet.favoriteColor = data.favoriteColor;
+    if (data.onboardingDone !== undefined) updateSet.onboardingDone = data.onboardingDone;
+    if (data.clanId !== undefined && data.clanId !== null) {
+      const [clanRow] = await db.select().from(clans).where(eq(clans.id, data.clanId)).limit(1);
+      if (!clanRow) {
+        res.status(404).json({ error: 'Clan no encontrado.' });
+        return;
+      }
+      updateSet.clanId = clanRow.id;
+    }
+
+    await db.update(profiles).set(updateSet).where(eq(profiles.userId, user.id));
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json(state);
+  } catch (error) {
+    handleError(res, error, 'No se pudo actualizar el personaje.');
+  }
+});
+
+// 3. Collect passive income (properties + passive items)
+app.post('/api/wallet/collect-income', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const allClans = await fetchEnrichedClans();
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
+    const preview = await computeWalletInfo(user.id, userClan);
+
+    if (preview.pendingIncome <= 0) {
+      res.status(400).json({
+        error: 'Aún no tienes GazulCoins pasivos acumulados para recoger. Espera un poco o compra un negocio u objeto pasivo.',
+      });
+      return;
+    }
+
+    const collected = preview.pendingIncome;
+    await db.transaction(async (tx) => {
+      const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!w) throw new Error('Cartera no encontrada.');
+      const nextBalance = w.balance + collected;
+      await tx
+        .update(wallets)
+        .set({
+          balance: nextBalance,
+          totalEarned: w.totalEarned + collected,
+          lastIncomeCollectedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id));
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'passive_income',
+        amount: collected,
+        balanceAfter: nextBalance,
+        description: `Renta pasiva cobrada (${preview.propertiesIncomePerHour} GZC/h negocios · ${preview.passiveItemsIncomePerHour} GZC/h objetos${preview.churchIncomePerHour > 0 ? ` · ${preview.churchIncomePerHour} GZC/h parroquia` : ''})`,
+      });
+    });
+
+    await advanceMissionProgress(user.id, 'collect_income', 1);
+    await advanceMissionProgress(user.id, 'earn_gzc', collected);
+    await addXpAndPrestige(user.id, Math.max(5, Math.floor(collected / 12)), 2);
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ collected, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo recoger la renta pasiva.');
+  }
+});
+
+// 4. Daily login reward
+app.post('/api/wallet/daily-reward', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const cfg = await getGameConfig();
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    if (!profile) {
+      res.status(404).json({ error: 'Perfil no encontrado.' });
+      return;
+    }
+
+    if (
+      profile.lastDailyClaimAt &&
+      Date.now() - profile.lastDailyClaimAt.getTime() < 20 * 60 * 60 * 1000
+    ) {
+      res.status(400).json({ error: 'Ya cobraste tu recompensa diaria de hoy. Vuelve más tarde.' });
+      return;
+    }
+
+    let bonusPct = 0;
+    if (profile.clanId) {
+      const [clan] = await db.select().from(clans).where(eq(clans.id, profile.clanId)).limit(1);
+      if (clan?.bonusType === 'events') bonusPct = clan.bonusPct;
+    }
+    const reward = Math.round(cfg.dailyRewardBase * (1 + bonusPct / 100) + profile.level * 25);
+
+    await db.transaction(async (tx) => {
+      const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!w) throw new Error('Cartera no encontrada.');
+      const nextBalance = w.balance + reward;
+      await tx
+        .update(wallets)
+        .set({
+          balance: nextBalance,
+          totalEarned: w.totalEarned + reward,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id));
+      await tx
+        .update(profiles)
+        .set({ lastDailyClaimAt: new Date() })
+        .where(eq(profiles.userId, user.id));
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'daily',
+        amount: reward,
+        balanceAfter: nextBalance,
+        description: `Recompensa diaria de Alcalá (+${reward} GZC)`,
+      });
+    });
+
+    await addXpAndPrestige(user.id, 30, 15);
+    await advanceMissionProgress(user.id, 'earn_gzc', reward);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ reward, state });
+  } catch (error) {
+    handleError(res, error, 'Error reclamando recompensa diaria.');
+  }
+});
+
+// 4b. Walking passive reward (strictly capped server-side at 1 GZC/second)
+const walkIncomeSchema = z.object({
+  seconds: z.number().int().min(1).max(12),
+});
+
+app.post('/api/wallet/walk-income', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = walkIncomeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Tiempo de paseo inválido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+      const [profile] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!profile) {
+        throw Object.assign(new Error('Perfil no encontrado.'), { status: 404 });
+      }
+
+      const elapsedSec = profile.lastWalkRewardAt
+        ? Math.floor((now.getTime() - profile.lastWalkRewardAt.getTime()) / 1000)
+        : parsed.data.seconds;
+
+      // Allow small 1s network jitter grace while enforcing strictly ~1 GZC/sec
+      const maxAllowed = Math.max(0, Math.min(12, elapsedSec + 1));
+      const earned = Math.min(parsed.data.seconds, maxAllowed);
+
+      if (earned <= 0) {
+        const [wNow] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        return { earned: 0, balance: wNow?.balance ?? 0 };
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${earned}`,
+          totalEarned: sql`${wallets.totalEarned} + ${earned}`,
+          updatedAt: now,
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx
+        .update(profiles)
+        .set({ lastWalkRewardAt: now, lastSeenAt: now })
+        .where(eq(profiles.userId, user.id));
+
+      return { earned, balance: updatedWallet?.balance ?? 0 };
+    });
+
+    if (result.earned > 0) {
+      await advanceMissionProgress(user.id, 'earn_gzc', result.earned);
+    }
+
+    res.json(result);
+  } catch (error) {
+    handleError(res, error, 'Error acreditando GazulCoins de paseo.');
+  }
+});
+
+// 4c. Open random chest (CS-style weighted probability, 24h respawn at a NEW random location)
+app.post('/api/chests/:id/open', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const chestId = Number(req.params.id);
+    if (!Number.isInteger(chestId) || chestId <= 0) {
+      res.status(400).json({ error: 'Cofre inválido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const outcome = await db.transaction(async (tx) => {
+      const [chest] = await tx
+        .select()
+        .from(playerChests)
+        .where(and(eq(playerChests.id, chestId), eq(playerChests.userId, user.id)))
+        .limit(1);
+
+      if (!chest) {
+        throw Object.assign(new Error('Cofre no encontrado.'), { status: 404 });
+      }
+      const isHourly = isHourlyChestSlot(chest.slotIndex);
+      const respawnHours = isHourly ? HOURLY_CHEST_RESPAWN_HOURS : CHEST_RESPAWN_HOURS;
+      const respawnAt = new Date(now.getTime() + respawnHours * 60 * 60 * 1000);
+
+      if (chest.respawnAt && chest.respawnAt.getTime() > now.getTime()) {
+        throw Object.assign(
+          new Error(
+            isHourly
+              ? 'Este cofre horario ya fue abierto. Reaparecerá en otro sitio en 1 hora.'
+              : 'Este cofre ya fue abierto. Reaparecerá en otro sitio en 24 horas.',
+          ),
+          { status: 400 },
+        );
+      }
+
+      const otherChests = await tx
+        .select()
+        .from(playerChests)
+        .where(eq(playerChests.userId, user.id));
+      const usedCoords = new Set(
+        otherChests.filter((c) => c.id !== chest.id).map((c) => `${c.mapX},${c.mapY}`),
+      );
+      const nextSpot = pickRandomChestSpot(usedCoords);
+      const tier = rollChestLoot();
+
+      await tx
+        .update(playerChests)
+        .set({
+          mapX: nextSpot.x,
+          mapY: nextSpot.y,
+          zone: nextSpot.zone,
+          lastReward: tier.amount,
+          lastRarity: tier.rarity,
+          openedAt: now,
+          respawnAt,
+        })
+        .where(eq(playerChests.id, chest.id));
+
+      let finalBalance = 0;
+      const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!w) throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+
+      if (tier.amount > 0) {
+        const [updatedW] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${tier.amount}`,
+            totalEarned: sql`${wallets.totalEarned} + ${tier.amount}`,
+            updatedAt: now,
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+        finalBalance = updatedW.balance;
+
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'chest_reward',
+          amount: tier.amount,
+          balanceAfter: finalBalance,
+          description:
+            tier.rarity === 'mitico'
+              ? `¡Premio Mítico Dorado en cofre! (+${tier.amount} GZC)`
+              : `Cofre abierto (${tier.label}): +${tier.amount} GZC`,
+          refId: `chest-${chest.slotIndex}`,
+        });
+      } else {
+        finalBalance = w.balance;
+      }
+
+      return { tier, nextSpot, respawnAt: respawnAt.toISOString(), finalBalance };
+    });
+
+    if (outcome.tier.amount > 0) {
+      await advanceMissionProgress(user.id, 'earn_gzc', outcome.tier.amount);
+    }
+    await addXpAndPrestige(
+      user.id,
+      outcome.tier.rarity === 'mitico' ? 120 : 12,
+      outcome.tier.rarity === 'mitico' ? 180 : outcome.tier.amount >= 2000 ? 30 : 5,
+    );
+
+    if (outcome.tier.rarity === 'mitico') {
+      const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      broadcastGlobal({
+        type: 'world:event',
+        text: `¡BRUTAL! ${prof?.nickname ?? 'Un vecino'} ha sacado el Premio Mítico Dorado (+${outcome.tier.amount.toLocaleString('es-ES')} GZC) en un cofre de Alcalá!`,
+      });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      reward: outcome.tier.amount,
+      tier: outcome.tier,
+      respawnAt: outcome.respawnAt,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo abrir el cofre.');
+  }
+});
+
+// 4d. Open daily Clan Cosmetics Chest (1 per player, 24h respawn at random spot)
+app.post('/api/clan-chest/open', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const now = new Date();
+    const respawnAt = new Date(now.getTime() + CHEST_RESPAWN_HOURS * 60 * 60 * 1000);
+
+    const outcome = await db.transaction(async (tx) => {
+      const [chest] = await tx
+        .select()
+        .from(playerClanChest)
+        .where(eq(playerClanChest.userId, user.id))
+        .limit(1);
+
+      if (!chest) {
+        throw Object.assign(new Error('Cofre de clanes no encontrado.'), { status: 404 });
+      }
+      if (chest.respawnAt && chest.respawnAt.getTime() > now.getTime()) {
+        throw Object.assign(
+          new Error('Ya abriste el Cofre de Clanes hoy. Vuelve en 24 horas.'),
+          { status: 400 },
+        );
+      }
+
+      const coinChests = await tx
+        .select()
+        .from(playerChests)
+        .where(eq(playerChests.userId, user.id));
+      const usedCoords = new Set(coinChests.map((c) => `${c.mapX},${c.mapY}`));
+      const nextSpot = pickRandomChestSpot(usedCoords);
+      const item = rollClanCosmetic();
+
+      await tx
+        .update(playerClanChest)
+        .set({
+          mapX: nextSpot.x,
+          mapY: nextSpot.y,
+          zone: nextSpot.zone,
+          lastItemSlug: item.slug,
+          openedAt: now,
+          respawnAt,
+        })
+        .where(eq(playerClanChest.id, chest.id));
+
+      const [existing] = await tx
+        .select()
+        .from(playerClanCosmetics)
+        .where(
+          and(
+            eq(playerClanCosmetics.userId, user.id),
+            eq(playerClanCosmetics.itemSlug, item.slug),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        await tx
+          .update(playerClanCosmetics)
+          .set({ quantity: existing.quantity + 1 })
+          .where(eq(playerClanCosmetics.id, existing.id));
+      } else {
+        await tx.insert(playerClanCosmetics).values({
+          userId: user.id,
+          itemSlug: item.slug,
+          quantity: 1,
+        });
+      }
+
+      return { item, respawnAt: respawnAt.toISOString(), isDuplicate: Boolean(existing) };
+    });
+
+    await addXpAndPrestige(
+      user.id,
+      outcome.item.rarity === 'legendario' ? 95 : 25,
+      outcome.item.rarity === 'legendario' ? 120 : outcome.item.rarity === 'epico' ? 50 : 18,
+    );
+
+    if (outcome.item.rarity === 'legendario') {
+      const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      broadcastGlobal({
+        type: 'world:event',
+        text: `¡LEGENDARIO! ${prof?.nickname ?? 'Un vecino'} consiguió ${outcome.item.name} (${outcome.item.clanName}) en el Cofre de Clanes!`,
+      });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      item: outcome.item,
+      isDuplicate: outcome.isDuplicate,
+      respawnAt: outcome.respawnAt,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo abrir el Cofre de Clanes.');
+  }
+});
+
+// 4e. Complete a level in Mundo Saltarín (server-authoritative coin/bonus payout)
+app.post('/api/platformer/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        levelId: z.number().int().min(1).max(13),
+        coinsCollected: z.number().int().min(0).max(700),
+        coopRoomId: z.string().max(80).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de nivel no válidos.' });
+      return;
+    }
+
+    const level = getPlatformerLevel(parsed.data.levelId);
+    if (!level) {
+      res.status(404).json({ error: 'Nivel no encontrado.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+    const clampedCoins = Math.min(parsed.data.coinsCollected, level.maxCoins);
+    const coopRoom = parsed.data.coopRoomId ? coopRooms.get(parsed.data.coopRoomId) : undefined;
+    const isAuthorizedCoop =
+      Boolean(
+        coopRoom &&
+          coopRoom.levelId === level.id &&
+          (coopRoom.hostUid === user.uid || coopRoom.guestUid === user.uid),
+      ) ||
+      (recentCoopAuth.get(`${user.uid}:${level.id}`) ?? 0) > Date.now();
+
+    const outcome = await db.transaction(async (tx) => {
+      const isWorldStart = level.id === 1 || level.id === 5 || level.id === 9;
+      if (!isWorldStart && !isAuthorizedCoop && level.id > 1) {
+        const [prev] = await tx
+          .select()
+          .from(platformerProgress)
+          .where(
+            and(
+              eq(platformerProgress.userId, user.id),
+              eq(platformerProgress.levelId, level.id - 1),
+            ),
+          )
+          .limit(1);
+        if (!prev || prev.timesCompleted <= 0) {
+          throw Object.assign(
+            new Error(`Completa primero el nivel ${level.id - 1} para desbloquear este.`),
+            { status: 400 },
+          );
+        }
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(platformerProgress)
+        .where(
+          and(
+            eq(platformerProgress.userId, user.id),
+            eq(platformerProgress.levelId, level.id),
+          ),
+        )
+        .limit(1);
+
+      if (existing?.lastRewardAt && now.getTime() - existing.lastRewardAt.getTime() < 20_000) {
+        throw Object.assign(
+          new Error('Espera unos segundos antes de volver a cobrar este nivel.'),
+          { status: 429 },
+        );
+      }
+
+      const isFirstClear = !existing || existing.timesCompleted === 0;
+      const bonusGzc = isFirstClear ? level.clearBonusFirst : level.clearBonusReplay;
+      const totalEarned = clampedCoins + bonusGzc;
+      const bestCoins = Math.max(existing?.bestCoins ?? 0, clampedCoins);
+
+      if (existing) {
+        await tx
+          .update(platformerProgress)
+          .set({
+            bestCoins,
+            timesCompleted: existing.timesCompleted + 1,
+            firstCompletedAt: existing.firstCompletedAt ?? now,
+            lastRewardAt: now,
+          })
+          .where(eq(platformerProgress.id, existing.id));
+      } else {
+        await tx.insert(platformerProgress).values({
+          userId: user.id,
+          levelId: level.id,
+          bestCoins,
+          timesCompleted: 1,
+          firstCompletedAt: now,
+          lastRewardAt: now,
+        });
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${totalEarned}`,
+          totalEarned: sql`${wallets.totalEarned} + ${totalEarned}`,
+          updatedAt: now,
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'platformer_reward',
+        amount: totalEarned,
+        balanceAfter: updatedWallet.balance,
+        description: `Mundo Saltarín · ${level.name} (${clampedCoins} monedas + ${bonusGzc} bono)`,
+        refId: level.slug,
+      });
+
+      return {
+        isFirstClear,
+        coinsCredited: clampedCoins,
+        bonusGzc,
+        totalEarned,
+        bestCoins,
+      };
+    });
+
+    await addXpAndPrestige(
+      user.id,
+      outcome.isFirstClear ? level.xpReward : Math.round(level.xpReward * 0.45),
+      outcome.isFirstClear ? level.id * 10 : 3,
+    );
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ...outcome, levelId: level.id, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el progreso del nivel.');
+  }
+});
+
+// 5. Properties: Buy & Upgrade
+app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.id);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'Propiedad no válida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const cfg = await getGameConfig();
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    const allClans = await fetchEnrichedClans();
+    const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
+    const discountPct = userClan?.bonusType === 'trade' ? userClan.bonusPct : 0;
+
+    const purchasedProp = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop) throw Object.assign(new Error('Propiedad no encontrada.'), { status: 404 });
+      if (prop.ownerUserId === user.id) {
+        throw Object.assign(new Error('Ya eres dueño de esta propiedad.'), { status: 400 });
+      }
+      if (prop.ownerUserId !== null) {
+        throw Object.assign(new Error('Esta propiedad ya pertenece a otro jugador.'), { status: 409 });
+      }
+      if ((profile?.level ?? 1) < prop.unlockLevel) {
+        throw Object.assign(
+          new Error(`Necesitas nivel ${prop.unlockLevel} para comprar ${prop.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const price = Math.round(prop.basePrice * cfg.inflationMultiplier * (1 - discountPct / 100));
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${price}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, price)))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(
+          new Error(`No tienes suficientes GazulCoins. Necesitas ${price.toLocaleString('es-ES')} GZC.`),
+          { status: 400 },
+        );
+      }
+
+      const [updatedProp] = await tx
+        .update(properties)
+        .set({
+          ownerUserId: user.id,
+          level: 1,
+          totalInvested: price,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(properties.id, prop.id), sql`${properties.ownerUserId} IS NULL`))
+        .returning();
+
+      if (!updatedProp) {
+        throw Object.assign(new Error('Otro jugador acaba de comprar esta propiedad.'), { status: 409 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'property_buy',
+        amount: -price,
+        balanceAfter: updatedWallet.balance,
+        description: `Compra de ${prop.name}`,
+        refId: prop.slug,
+      });
+
+      await tx
+        .update(profiles)
+        .set({ propertiesBoughtCount: sql`${profiles.propertiesBoughtCount} + 1` })
+        .where(eq(profiles.userId, user.id));
+
+      return { prop: updatedProp, price };
+    });
+
+    await addXpAndPrestige(user.id, Math.max(40, Math.floor(purchasedProp.prop.prestigeReward / 2)), purchasedProp.prop.prestigeReward);
+    const ownedCount = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(properties)
+      .where(eq(properties.ownerUserId, user.id));
+    await advanceMissionProgress(user.id, 'buy_property', 1, ownedCount[0]?.count ?? 1);
+
+    broadcastGlobal({
+      type: 'world:event',
+      text: `${profile?.nickname ?? 'Un vecino'} acaba de comprar ${purchasedProp.prop.name}!`,
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ property: purchasedProp.prop, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar la propiedad.');
+  }
+});
+
+app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.id);
+    const user = await loadAccount(req);
+    const cfg = await getGameConfig();
+
+    const upgraded = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop) throw Object.assign(new Error('Propiedad no encontrada.'), { status: 404 });
+      if (prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede mejorar este negocio.'), { status: 403 });
+      }
+      const maxLevel = getPropertyMaxLevel(prop);
+      if (prop.level >= maxLevel) {
+        throw Object.assign(new Error(`Esta propiedad ya está al nivel máximo (${maxLevel}/${maxLevel}).`), { status: 400 });
+      }
+
+      const inflated = Math.round(prop.basePrice * cfg.inflationMultiplier);
+      const cost = propertyUpgradeCost(inflated, prop.level);
+
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${cost}`,
+          totalSpent: sql`${wallets.totalSpent} + ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
+        .returning();
+
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para reformar ${prop.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const nextLevel = prop.level + 1;
+      const [updatedProp] = await tx
+        .update(properties)
+        .set({
+          level: nextLevel,
+          totalInvested: prop.totalInvested + cost,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, prop.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'property_upgrade',
+        amount: -cost,
+        balanceAfter: w.balance,
+        description: `Reforma de ${prop.name} a Nivel ${nextLevel}`,
+        refId: prop.slug,
+      });
+
+      return { prop: updatedProp, cost, nextIncome: propertyIncomeAtLevel(prop.baseIncomePerHour, nextLevel) };
+    });
+
+    await addXpAndPrestige(user.id, 45, 35 * upgraded.prop.level);
+    await advanceMissionProgress(user.id, 'upgrade_property', 1);
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ property: upgraded.prop, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo mejorar la propiedad.');
+  }
+});
+
+// 6. Passive items (modest passive-income collectibles)
+app.post('/api/passive-items/:id/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const itemId = Number(req.params.id);
+    if (!Number.isInteger(itemId) || itemId <= 0) {
+      res.status(400).json({ error: 'Objeto pasivo inválido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const cfg = await getGameConfig();
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    const allClans = await fetchEnrichedClans();
+    const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
+    const discountPct = userClan?.bonusType === 'trade' ? userClan.bonusPct : 0;
+
+    const purchased = await db.transaction(async (tx) => {
+      const [item] = await tx
+        .select()
+        .from(passiveItems)
+        .where(eq(passiveItems.id, itemId))
+        .limit(1);
+      if (!item) throw Object.assign(new Error('Objeto no encontrado.'), { status: 404 });
+      if ((profile?.level ?? 1) < item.unlockLevel) {
+        throw Object.assign(
+          new Error(`Necesitas nivel ${item.unlockLevel} para conseguir ${item.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(playerPassiveItems)
+        .where(and(eq(playerPassiveItems.userId, user.id), eq(playerPassiveItems.itemId, item.id)))
+        .limit(1);
+
+      const currentQty = existing?.quantity ?? 0;
+      if (currentQty >= item.maxOwned) {
+        throw Object.assign(
+          new Error(`Ya tienes el máximo permitido de ${item.name} (${item.maxOwned}/${item.maxOwned}).`),
+          { status: 400 },
+        );
+      }
+
+      const price = Math.round(item.price * cfg.inflationMultiplier * (1 - discountPct / 100));
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${price}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, price)))
+        .returning();
+
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${price.toLocaleString('es-ES')} GZC para comprar ${item.name}.`),
+          { status: 400 },
+        );
+      }
+
+      if (existing) {
+        await tx
+          .update(playerPassiveItems)
+          .set({ quantity: existing.quantity + 1 })
+          .where(eq(playerPassiveItems.id, existing.id));
+      } else {
+        await tx.insert(playerPassiveItems).values({
+          userId: user.id,
+          itemId: item.id,
+          quantity: 1,
+        });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'passive_item_buy',
+        amount: -price,
+        balanceAfter: w.balance,
+        description: `Objeto pasivo: ${item.name} (+${item.incomePerHour} GZC/h)`,
+        refId: item.slug,
+      });
+
+      return item;
+    });
+
+    await addXpAndPrestige(user.id, 20, purchased.prestigeBonus);
+    await advanceMissionProgress(user.id, 'buy_passive_item', 1);
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ item: purchased, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar el objeto pasivo.');
+  }
+});
+
+// 7. Shop items (cosmetics, economy upgrades, clan boosts)
+app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const shopId = Number(req.params.id);
+    const user = await loadAccount(req);
+
+    const boughtItem = await db.transaction(async (tx) => {
+      const [item] = await tx.select().from(shopItems).where(eq(shopItems.id, shopId)).limit(1);
+      if (!item) throw Object.assign(new Error('Artículo no encontrado.'), { status: 404 });
+
+      if (item.effectType !== 'clan_restore' && item.effectType !== 'ammo') {
+        const [owned] = await tx
+          .select()
+          .from(inventory)
+          .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, item.id)))
+          .limit(1);
+        if (owned) {
+          throw Object.assign(new Error('Ya posees este artículo.'), { status: 400 });
+        }
+      }
+
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${item.price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${item.price}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, item.price)))
+        .returning();
+
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${item.price.toLocaleString('es-ES')} GZC.`),
+          { status: 400 },
+        );
+      }
+
+      if (item.effectType === 'income_cap') {
+        await tx
+          .update(wallets)
+          .set({ incomeCapHours: sql`${wallets.incomeCapHours} + ${Number(item.effectValue)}` })
+          .where(eq(wallets.userId, user.id));
+      } else if (item.effectType === 'income_mult') {
+        await tx
+          .update(wallets)
+          .set({
+            incomeMultiplierPct: sql`${wallets.incomeMultiplierPct} + ${Number(item.effectValue)}`,
+          })
+          .where(eq(wallets.userId, user.id));
+      } else if (item.effectType === 'mission_bonus') {
+        await tx
+          .update(wallets)
+          .set({ missionBonusPct: sql`${wallets.missionBonusPct} + ${Number(item.effectValue)}` })
+          .where(eq(wallets.userId, user.id));
+      } else if (item.effectType === 'ammo') {
+        const ammoGain = Math.max(1, Number(item.effectValue) || 100);
+        await tx
+          .update(profiles)
+          .set({ ammo: sql`${profiles.ammo} + ${ammoGain}` })
+          .where(eq(profiles.userId, user.id));
+      } else if (item.effectType === 'clan_restore') {
+        const [prof] = await tx.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+        if (!prof?.clanId) {
+          throw Object.assign(new Error('Únete a un clan primero para usar el estandarte.'), { status: 400 });
+        }
+        await tx
+          .update(clans)
+          .set({
+            resistance: sql`LEAST(${clans.maxResistance}, ${clans.resistance} + ${Number(item.effectValue)})`,
+            isRecovering: false,
+          })
+          .where(eq(clans.id, prof.clanId));
+      }
+
+      if (item.effectType !== 'clan_restore' && item.effectType !== 'ammo') {
+        if (item.effectType === 'weapon') {
+          const allWeaponItems = await tx
+            .select({ id: shopItems.id })
+            .from(shopItems)
+            .where(eq(shopItems.effectType, 'weapon'));
+          for (const w of allWeaponItems) {
+            await tx
+              .update(inventory)
+              .set({ equipped: false })
+              .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, w.id)));
+          }
+        }
+        await tx.insert(inventory).values({
+          userId: user.id,
+          shopItemId: item.id,
+          equipped: ['hat', 'accessory', 'shirt', 'weapon'].includes(item.effectType),
+        });
+      }
+
+      if (item.effectType === 'hat') {
+        await tx.update(profiles).set({ hatStyle: item.effectValue }).where(eq(profiles.userId, user.id));
+      } else if (item.effectType === 'accessory') {
+        await tx.update(profiles).set({ accessory: item.effectValue }).where(eq(profiles.userId, user.id));
+      } else if (item.effectType === 'shirt') {
+        await tx.update(profiles).set({ shirtColor: item.effectValue }).where(eq(profiles.userId, user.id));
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'shop_buy',
+        amount: -item.price,
+        balanceAfter: w.balance,
+        description: `Compra en tienda: ${item.name}`,
+        refId: item.slug,
+      });
+
+      return item;
+    });
+
+    await addXpAndPrestige(user.id, 18, 12);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ item: boughtItem, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la compra.');
+  }
+});
+
+app.post('/api/shop/:id/equip', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const shopId = Number(req.params.id);
+    const user = await loadAccount(req);
+    const [inv] = await db
+      .select({ inv: inventory, item: shopItems })
+      .from(inventory)
+      .innerJoin(shopItems, eq(inventory.shopItemId, shopItems.id))
+      .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, shopId)))
+      .limit(1);
+
+    if (!inv) {
+      res.status(404).json({ error: 'No posees este artículo.' });
+      return;
+    }
+
+    if (inv.item.effectType === 'hat') {
+      await db.update(profiles).set({ hatStyle: inv.item.effectValue }).where(eq(profiles.userId, user.id));
+    } else if (inv.item.effectType === 'accessory') {
+      await db.update(profiles).set({ accessory: inv.item.effectValue }).where(eq(profiles.userId, user.id));
+    } else if (inv.item.effectType === 'shirt') {
+      await db.update(profiles).set({ shirtColor: inv.item.effectValue }).where(eq(profiles.userId, user.id));
+    } else if (inv.item.effectType === 'weapon') {
+      const allWeaponItems = await db
+        .select({ id: shopItems.id })
+        .from(shopItems)
+        .where(eq(shopItems.effectType, 'weapon'));
+      for (const w of allWeaponItems) {
+        await db
+          .update(inventory)
+          .set({ equipped: false })
+          .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, w.id)));
+      }
+    }
+
+    await db.update(inventory).set({ equipped: true }).where(eq(inventory.id, inv.inv.id));
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo equipar el artículo.');
+  }
+});
+
+// 7b. Player combat death penalty (-25% coins)
+app.post('/api/combat/death', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [w] = await db.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+    if (!w) {
+      res.status(404).json({ error: 'Cartera no encontrada.' });
+      return;
+    }
+
+    const penalty = Math.round(w.balance * 0.25);
+    let finalBalance = w.balance;
+
+    if (penalty > 0) {
+      const [updatedW] = await db
+        .update(wallets)
+        .set({
+          balance: sql`GREATEST(0, ${wallets.balance} - ${penalty})`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+      finalBalance = updatedW.balance;
+
+      await db.insert(transactions).values({
+        userId: user.id,
+        type: 'combat_death',
+        amount: -penalty,
+        balanceAfter: finalBalance,
+        description: `Derrota en combate contra los vecinos (-25% GZC)`,
+      });
+    }
+
+    const live = liveClients.get(user.uid);
+    if (live) {
+      live.player.hp = 100;
+      live.player.posX = 930;
+      live.player.posY = 620;
+      live.player.carId = null;
+      live.player.carColor = null;
+      live.player.carName = null;
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ penalty, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo procesar la derrota.');
+  }
+});
+
+// 7b-2. Persistent ammo deduction when shooting
+app.post('/api/combat/ammo/consume', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ count: z.number().int().min(1).max(20).default(1) }).safeParse(req.body);
+    const count = parsed.success ? parsed.data.count : 1;
+    const user = await loadAccount(req);
+
+    const [updated] = await db
+      .update(profiles)
+      .set({ ammo: sql`GREATEST(0, ${profiles.ammo} - ${count})` })
+      .where(and(eq(profiles.userId, user.id), gte(profiles.ammo, 1)))
+      .returning({ ammo: profiles.ammo });
+
+    if (!updated) {
+      res.status(400).json({ error: 'Sin balas disponibles. Compra munición en la Tienda.', ammo: 0 });
+      return;
+    }
+    res.json({ ammo: updated.ammo });
+  } catch (error) {
+    handleError(res, error, 'No se pudo descontar munición.');
+  }
+});
+
+// 7b-3. Fishing sessions (server-rolled catch targets + persistence + La Coracha fish market)
+const fishingSessions = new Map<
+  string,
+  { userId: number; speciesSlug: string; weightGrams: number; valueGzc: number; startedAt: number; used: boolean }
+>();
+
+app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const catchRoll = rollRandomFishCatch();
+    const token = crypto.randomUUID();
+    fishingSessions.set(token, {
+      userId: user.id,
+      speciesSlug: catchRoll.species.slug,
+      weightGrams: catchRoll.weightGrams,
+      valueGzc: catchRoll.valueGzc,
+      startedAt: Date.now(),
+      used: false,
+    });
+
+    if (fishingSessions.size > 600) {
+      const cutoff = Date.now() - 5 * 60 * 1000;
+      for (const [k, s] of fishingSessions.entries()) {
+        if (s.startedAt < cutoff || s.used) fishingSessions.delete(k);
+      }
+    }
+
+    res.json({
+      token,
+      species: catchRoll.species,
+      weightGrams: catchRoll.weightGrams,
+      valueGzc: catchRoll.valueGzc,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la pesca.');
+  }
+});
+
+app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Sesión de pesca inválida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const session = fishingSessions.get(parsed.data.token);
+    if (!session || session.used || session.userId !== user.id) {
+      res.status(400).json({ error: 'Captura caducada o ya reclamada.' });
+      return;
+    }
+    if (Date.now() - session.startedAt < 1800) {
+      res.status(400).json({ error: 'Aún no ha terminado la pelea con el pez.' });
+      return;
+    }
+    session.used = true;
+
+    const species = FISH_SPECIES_BY_SLUG.get(session.speciesSlug);
+    if (!species) {
+      res.status(400).json({ error: 'Especie desconocida.' });
+      return;
+    }
+
+    const now = new Date();
+    await db
+      .insert(playerFish)
+      .values({
+        userId: user.id,
+        speciesSlug: species.slug,
+        quantity: 1,
+        bestWeightGrams: session.weightGrams,
+        totalValueGzc: session.valueGzc,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [playerFish.userId, playerFish.speciesSlug],
+        set: {
+          quantity: sql`${playerFish.quantity} + 1`,
+          bestWeightGrams: sql`GREATEST(${playerFish.bestWeightGrams}, ${session.weightGrams})`,
+          totalValueGzc: sql`${playerFish.totalValueGzc} + ${session.valueGzc}`,
+          updatedAt: now,
+        },
+      });
+
+    const xpGain =
+      species.rarity === 'legendario' ? 40 : species.rarity === 'epico' ? 24 : species.rarity === 'normal' ? 12 : 6;
+    const prestigeGain =
+      species.rarity === 'legendario' ? 35 : species.rarity === 'epico' ? 12 : species.rarity === 'normal' ? 4 : 1;
+    await addXpAndPrestige(user.id, xpGain, prestigeGain);
+
+    if (species.rarity === 'legendario') {
+      const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      broadcastGlobal({
+        type: 'world:event',
+        text: `¡PESCA LEGENDARIA! ${prof?.nickname ?? 'Un pescador'} sacó un ${species.name} (${(session.weightGrams / 1000).toFixed(2)} kg) del Lago de La Coracha.`,
+      });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      caught: {
+        species,
+        weightGrams: session.weightGrams,
+        valueGzc: session.valueGzc,
+      },
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el pez capturado.');
+  }
+});
+
+app.post('/api/fishing/miss', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    if (parsed.success) {
+      const s = fishingSessions.get(parsed.data.token);
+      const user = await loadAccount(req);
+      if (s && s.userId === user.id) {
+        s.used = true;
+      }
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error cerrando intento de pesca.');
+  }
+});
+
+app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        speciesSlug: z.string().min(1).max(60).nullable().optional(),
+        quantity: z.number().int().min(1).max(999).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Solicitud de venta inválida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const { speciesSlug, quantity } = parsed.data;
+    const now = new Date();
+
+    const sale = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(playerFish)
+        .where(
+          speciesSlug
+            ? and(eq(playerFish.userId, user.id), eq(playerFish.speciesSlug, speciesSlug))
+            : eq(playerFish.userId, user.id),
+        );
+
+      const nonEmpty = rows.filter((r) => r.quantity > 0);
+      if (nonEmpty.length === 0) {
+        throw Object.assign(new Error('No tienes peces para vender en La Coracha.'), { status: 400 });
+      }
+
+      let soldCount = 0;
+      let totalGzc = 0;
+
+      for (const row of nonEmpty) {
+        const sellQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
+        if (sellQty <= 0) continue;
+
+        const stackVal = Number(row.totalValueGzc ?? 0);
+        const payout =
+          sellQty >= row.quantity
+            ? stackVal
+            : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+
+        soldCount += sellQty;
+        totalGzc += payout;
+
+        const leftQty = row.quantity - sellQty;
+        if (leftQty <= 0) {
+          await tx.delete(playerFish).where(eq(playerFish.id, row.id));
+        } else {
+          await tx
+            .update(playerFish)
+            .set({
+              quantity: leftQty,
+              totalValueGzc: Math.max(0, stackVal - payout),
+              updatedAt: now,
+            })
+            .where(eq(playerFish.id, row.id));
+        }
+      }
+
+      if (soldCount <= 0 || totalGzc <= 0) {
+        throw Object.assign(new Error('No se pudo calcular la venta de peces.'), { status: 400 });
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${totalGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${totalGzc}`,
+          updatedAt: now,
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'fish_sale',
+        amount: totalGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Lonja de La Coracha: venta de ${soldCount} ${soldCount === 1 ? 'pez' : 'peces'} (+${totalGzc} GZC)`,
+        refId: speciesSlug ?? 'all-fish',
+      });
+
+      return { soldCount, totalGzc };
+    });
+
+    await advanceMissionProgress(user.id, 'earn_gzc', sale.totalGzc);
+    await addXpAndPrestige(user.id, Math.max(4, Math.floor(sale.soldCount * 3)), Math.max(1, Math.floor(sale.totalGzc / 250)));
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ...sale, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudieron vender los peces en La Coracha.');
+  }
+});
+
+// 7b-4. Hunting sessions (server-rolled hunt targets + tracking + La Coracha market)
+const huntingSessions = new Map<
+  string,
+  { userId: number; speciesSlug: string; weightGrams: number; valueGzc: number; startedAt: number; used: boolean }
+>();
+
+app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const huntRoll = rollRandomHuntCatch();
+    const token = crypto.randomUUID();
+    huntingSessions.set(token, {
+      userId: user.id,
+      speciesSlug: huntRoll.species.slug,
+      weightGrams: huntRoll.weightGrams,
+      valueGzc: huntRoll.valueGzc,
+      startedAt: Date.now(),
+      used: false,
+    });
+
+    if (huntingSessions.size > 600) {
+      const cutoff = Date.now() - 5 * 60 * 1000;
+      for (const [k, s] of huntingSessions.entries()) {
+        if (s.startedAt < cutoff || s.used) huntingSessions.delete(k);
+      }
+    }
+
+    res.json({
+      token,
+      species: huntRoll.species,
+      weightGrams: huntRoll.weightGrams,
+      valueGzc: huntRoll.valueGzc,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la cacería.');
+  }
+});
+
+app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Sesión de caza inválida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const session = huntingSessions.get(parsed.data.token);
+    if (!session || session.used || session.userId !== user.id) {
+      res.status(400).json({ error: 'Pieza de caza caducada o ya cobrada.' });
+      return;
+    }
+    if (Date.now() - session.startedAt < 1400) {
+      res.status(400).json({ error: 'Aún no has fijado el blanco con suficiente precisión.' });
+      return;
+    }
+    session.used = true;
+
+    const species = HUNT_SPECIES_BY_SLUG.get(session.speciesSlug);
+    if (!species) {
+      res.status(400).json({ error: 'Especie cinegética desconocida.' });
+      return;
+    }
+
+    const now = new Date();
+    await db
+      .insert(playerHunt)
+      .values({
+        userId: user.id,
+        speciesSlug: species.slug,
+        quantity: 1,
+        bestWeightGrams: session.weightGrams,
+        totalValueGzc: session.valueGzc,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [playerHunt.userId, playerHunt.speciesSlug],
+        set: {
+          quantity: sql`${playerHunt.quantity} + 1`,
+          bestWeightGrams: sql`GREATEST(${playerHunt.bestWeightGrams}, ${session.weightGrams})`,
+          totalValueGzc: sql`${playerHunt.totalValueGzc} + ${session.valueGzc}`,
+          updatedAt: now,
+        },
+      });
+
+    const xpGain =
+      species.rarity === 'legendario' ? 50 : species.rarity === 'epico' ? 30 : species.rarity === 'normal' ? 16 : 8;
+    const prestigeGain =
+      species.rarity === 'legendario' ? 45 : species.rarity === 'epico' ? 18 : species.rarity === 'normal' ? 6 : 2;
+    await addXpAndPrestige(user.id, xpGain, prestigeGain);
+
+    if (species.rarity === 'legendario') {
+      const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      broadcastGlobal({
+        type: 'world:event',
+        text: `¡GRAN CACERÍA! ${prof?.nickname ?? 'Un cazador'} ha abatido un majestuoso ${species.name} (${(session.weightGrams / 1000).toFixed(1)} kg) en el Pinar de Alcalá.`,
+      });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      caught: {
+        species,
+        weightGrams: session.weightGrams,
+        valueGzc: session.valueGzc,
+      },
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo registrar la pieza cazada.');
+  }
+});
+
+app.post('/api/hunting/miss', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    if (parsed.success) {
+      const s = huntingSessions.get(parsed.data.token);
+      const user = await loadAccount(req);
+      if (s && s.userId === user.id) {
+        s.used = true;
+      }
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error cerrando lance de caza.');
+  }
+});
+
+app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        speciesSlug: z.string().min(1).max(60).nullable().optional(),
+        quantity: z.number().int().min(1).max(999).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Solicitud de venta de caza inválida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const { speciesSlug, quantity } = parsed.data;
+    const now = new Date();
+
+    const sale = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(playerHunt)
+        .where(
+          speciesSlug
+            ? and(eq(playerHunt.userId, user.id), eq(playerHunt.speciesSlug, speciesSlug))
+            : eq(playerHunt.userId, user.id),
+        );
+
+      const nonEmpty = rows.filter((r) => r.quantity > 0);
+      if (nonEmpty.length === 0) {
+        throw Object.assign(new Error('No tienes piezas de caza para vender en La Coracha.'), { status: 400 });
+      }
+
+      let soldCount = 0;
+      let totalGzc = 0;
+
+      for (const row of nonEmpty) {
+        const sellQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
+        if (sellQty <= 0) continue;
+
+        const stackVal = Number(row.totalValueGzc ?? 0);
+        const payout =
+          sellQty >= row.quantity
+            ? stackVal
+            : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+
+        soldCount += sellQty;
+        totalGzc += payout;
+
+        const leftQty = row.quantity - sellQty;
+        if (leftQty <= 0) {
+          await tx.delete(playerHunt).where(eq(playerHunt.id, row.id));
+        } else {
+          await tx
+            .update(playerHunt)
+            .set({
+              quantity: leftQty,
+              totalValueGzc: Math.max(0, stackVal - payout),
+              updatedAt: now,
+            })
+            .where(eq(playerHunt.id, row.id));
+        }
+      }
+
+      if (soldCount <= 0 || totalGzc <= 0) {
+        throw Object.assign(new Error('No se pudo calcular la venta de caza.'), { status: 400 });
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${totalGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${totalGzc}`,
+          updatedAt: now,
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'hunt_sale',
+        amount: totalGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Puesto de La Coracha: venta de ${soldCount} ${soldCount === 1 ? 'pieza' : 'piezas'} de caza (+${totalGzc} GZC)`,
+        refId: speciesSlug ?? 'all-game',
+      });
+
+      return { soldCount, totalGzc };
+    });
+
+    await advanceMissionProgress(user.id, 'earn_gzc', sale.totalGzc);
+    await addXpAndPrestige(user.id, Math.max(4, Math.floor(sale.soldCount * 4)), Math.max(1, Math.floor(sale.totalGzc / 200)));
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ...sale, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudieron vender las piezas de caza en La Coracha.');
+  }
+});
+
+// 7c. Parque de Atracciones (server-validated dodge mini-games with daily cap & cooldown)
+const fairgroundRuns = new Map<string, { userId: number; rideId: string; startedAt: number; used: boolean }>();
+const fairgroundLastReward = new Map<number, number>();
+
+async function getChurchDonatedToday(userId: number): Promise<number> {
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'church_donation'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function buildChurchStatusPayload(userId: number) {
+  const [donatedToday, devotion] = await Promise.all([
+    getChurchDonatedToday(userId),
+    computeAllChurchDevotion(),
+  ]);
+  const mine = devotion.byUserId.get(userId);
+  return {
+    donatedToday,
+    dailyCap: CHURCH_DAILY_CAP,
+    step: CHURCH_DONATION_STEP,
+    minDonation: CHURCH_DONATION_MIN,
+    maxSingleDonation: CHURCH_DONATION_MAX_SINGLE,
+    rankMinDonation: CHURCH_RANK_MIN_DONATION,
+    me: {
+      totalDonated: mine?.totalDonated ?? 0,
+      donationsCount: mine?.donationsCount ?? 0,
+      rank: mine?.rank ?? null,
+      title: mine?.title ?? 'Visitante',
+      basePerHour: mine?.basePerHour ?? 0,
+      rankBonusPerHour: mine?.rankBonusPerHour ?? 0,
+      totalPerHour: mine?.totalPerHour ?? 0,
+    },
+    devotees: devotion.entries.slice(0, 30),
+  };
+}
+
+app.get('/api/church/status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const church = await buildChurchStatusPayload(user.id);
+    res.json(church);
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar la Iglesia de la Victoria.');
+  }
+});
+
+app.post('/api/church/donate', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const parsed = z
+      .object({
+        amount: z.number().int().min(CHURCH_DONATION_MIN).max(CHURCH_DONATION_MAX_SINGLE),
+        churchName: z
+          .enum(['Iglesia de la Victoria', 'Iglesia de San Jorge'])
+          .optional()
+          .default('Iglesia de la Victoria'),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success || parsed.data.amount % CHURCH_DONATION_STEP !== 0) {
+      res.status(400).json({
+        error: `La ofrenda debe ser un múltiplo de ${CHURCH_DONATION_STEP} GZC (entre ${CHURCH_DONATION_MIN} y ${CHURCH_DONATION_MAX_SINGLE} GZC por vez).`,
+      });
+      return;
+    }
+
+    const { amount, churchName } = parsed.data;
+    const startOfDay = new Date();
+    startOfDay.setUTCHours(0, 0, 0, 0);
+
+    await db.transaction(async (tx) => {
+      const [todayRow] = await tx
+        .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'church_donation'),
+            gte(transactions.createdAt, startOfDay),
+          ),
+        );
+      const donatedToday = Math.max(0, Number(todayRow?.total ?? 0));
+      if (donatedToday + amount > CHURCH_DAILY_CAP) {
+        throw new Error(
+          `Límite diario de ofrenda alcanzado (${donatedToday.toLocaleString('es-ES')}/${CHURCH_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+        );
+      }
+
+      const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!wallet || wallet.balance < amount) {
+        throw new Error('No tienes suficientes GazulCoins para realizar esta ofrenda.');
+      }
+
+      const nextBalance = wallet.balance - amount;
+      await tx
+        .update(wallets)
+        .set({
+          balance: nextBalance,
+          totalSpent: wallet.totalSpent + amount,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id));
+
+      const [existing] = await tx
+        .select()
+        .from(churchDonations)
+        .where(eq(churchDonations.userId, user.id))
+        .limit(1);
+
+      if (existing) {
+        await tx
+          .update(churchDonations)
+          .set({
+            totalDonated: Number(existing.totalDonated) + amount,
+            donationsCount: existing.donationsCount + 1,
+            lastDonatedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(churchDonations.userId, user.id));
+      } else {
+        await tx.insert(churchDonations).values({
+          userId: user.id,
+          totalDonated: amount,
+          donationsCount: 1,
+          lastDonatedAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'church_donation',
+        amount: -amount,
+        balanceAfter: nextBalance,
+        description: `Ofrenda en ${churchName} (${amount} GZC)`,
+      });
+    });
+
+    await addXpAndPrestige(user.id, Math.max(2, Math.floor(amount / 15)), Math.max(1, Math.floor(amount / 50)));
+
+    const [church, state] = await Promise.all([
+      buildChurchStatusPayload(user.id),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ donated: amount, church, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la ofrenda.');
+  }
+});
+
+async function getFairgroundEarnedToday(userId: number): Promise<number> {
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'fairground_reward'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+app.get('/api/fairground/status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const earnedToday = await getFairgroundEarnedToday(user.id);
+    const lastTs = fairgroundLastReward.get(user.id) ?? 0;
+    const elapsedSec = Math.floor((Date.now() - lastTs) / 1000);
+    const cooldownLeftSec = Math.max(0, FAIRGROUND_COOLDOWN_SECONDS - elapsedSec);
+    res.json({ earnedToday, dailyCap: FAIRGROUND_DAILY_CAP, cooldownLeftSec });
+  } catch (error) {
+    handleError(res, error, 'No se pudo consultar el estado de la feria.');
+  }
+});
+
+app.post('/api/fairground/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ rideId: z.enum(['choques', 'montana', 'rally']) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Atracción no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const token = `${user.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    fairgroundRuns.set(token, {
+      userId: user.id,
+      rideId: parsed.data.rideId,
+      startedAt: Date.now(),
+      used: false,
+    });
+    // Prune stale tokens
+    if (fairgroundRuns.size > 500) {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      for (const [k, v] of fairgroundRuns.entries()) {
+        if (v.startedAt < cutoff || v.used) fairgroundRuns.delete(k);
+      }
+    }
+    res.json({ runToken: token });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la atracción.');
+  }
+});
+
+app.post('/api/fairground/finish', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        rideId: z.enum(['choques', 'montana', 'rally']),
+        score: z.number().finite().min(0).max(5000),
+        runToken: z.string().nullable().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Resultado no válido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const ride = FAIRGROUND_RIDES.find((r) => r.id === parsed.data.rideId)!;
+    const earnedToday = await getFairgroundEarnedToday(user.id);
+    const lastTs = fairgroundLastReward.get(user.id) ?? 0;
+    const elapsedCooldown = (Date.now() - lastTs) / 1000;
+
+    if (!parsed.data.runToken) {
+      res.json({ reward: 0, earnedToday, dailyCap: FAIRGROUND_DAILY_CAP, cooldownLeftSec: 0, reason: 'Partida de práctica sin boleto.' });
+      return;
+    }
+
+    const run = fairgroundRuns.get(parsed.data.runToken);
+    if (!run || run.used || run.userId !== user.id || run.rideId !== parsed.data.rideId) {
+      res.json({ reward: 0, earnedToday, dailyCap: FAIRGROUND_DAILY_CAP, cooldownLeftSec: 0, reason: 'Boleto de partida no válido o ya cobrado.' });
+      return;
+    }
+
+    run.used = true;
+    const durationSec = (Date.now() - run.startedAt) / 1000;
+    if (durationSec < FAIRGROUND_MIN_SECONDS) {
+      res.json({
+        reward: 0,
+        earnedToday,
+        dailyCap: FAIRGROUND_DAILY_CAP,
+        cooldownLeftSec: 0,
+        reason: `Dura al menos ${FAIRGROUND_MIN_SECONDS}s para cobrar premio.`,
+      });
+      return;
+    }
+
+    if (elapsedCooldown < FAIRGROUND_COOLDOWN_SECONDS) {
+      const left = Math.ceil(FAIRGROUND_COOLDOWN_SECONDS - elapsedCooldown);
+      res.json({
+        reward: 0,
+        earnedToday,
+        dailyCap: FAIRGROUND_DAILY_CAP,
+        cooldownLeftSec: left,
+        reason: `Descanso activo: espera ${left}s antes del próximo premio.`,
+      });
+      return;
+    }
+
+    if (earnedToday >= FAIRGROUND_DAILY_CAP) {
+      res.json({
+        reward: 0,
+        earnedToday,
+        dailyCap: FAIRGROUND_DAILY_CAP,
+        cooldownLeftSec: 0,
+        reason: 'Ya alcanzaste el límite diario de premios en la feria.',
+      });
+      return;
+    }
+
+    const clampedScore = Math.min(900, Math.floor(parsed.data.score));
+    const rawReward = Math.min(ride.maxReward, Math.floor(clampedScore * 0.25));
+    const remaining = Math.max(0, FAIRGROUND_DAILY_CAP - earnedToday);
+    const reward = Math.min(rawReward, remaining);
+
+    if (reward > 0) {
+      fairgroundLastReward.set(user.id, Date.now());
+      await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${reward}`,
+            totalEarned: sql`${wallets.totalEarned} + ${reward}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'fairground_reward',
+          amount: reward,
+          balanceAfter: updated.balance,
+          description: `Feria (${ride.name}): ${clampedScore} pts`,
+          refId: `fairground-${ride.id}`,
+        });
+      });
+      await addXpAndPrestige(user.id, 10, reward >= 120 ? 6 : 2);
+      await advanceMissionProgress(user.id, 'earn_gzc', reward);
+    }
+
+    res.json({
+      reward,
+      earnedToday: earnedToday + reward,
+      dailyCap: FAIRGROUND_DAILY_CAP,
+      cooldownLeftSec: reward > 0 ? FAIRGROUND_COOLDOWN_SECONDS : 0,
+      reason: reward > 0 ? undefined : 'Consigue más puntos en la próxima vuelta.',
+    });
+  } catch (error) {
+    handleError(res, error, 'Error procesando premio de la feria.');
+  }
+});
+
+// 8. Salón de Juegos (Server-authoritative CSPRNG betting)
+const salonSchema = z.object({
+  gameType: z.enum(['ruleta', 'moneda', 'tombola', 'dados', 'galgos', 'rasca', 'poquer']),
+  betAmount: z.number().int().positive(),
+  choice: z.string().max(40).default('banca'),
+});
+
+const salonCooldownMs = 500;
+const lastSalonPlayByUser = new Map<number, number>();
+
+app.post('/api/salon/play', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = salonSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Apuesta no válida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const nowMs = Date.now();
+    const prevPlay = lastSalonPlayByUser.get(user.id) ?? 0;
+    if (nowMs - prevPlay < salonCooldownMs) {
+      res.status(429).json({ error: 'Espera un instante antes de volver a apostar.' });
+      return;
+    }
+    lastSalonPlayByUser.set(user.id, nowMs);
+
+    const cfg = await getGameConfig();
+    const { gameType, betAmount, choice } = parsed.data;
+
+    if (betAmount < cfg.minBet || betAmount > cfg.maxBet) {
+      res.status(400).json({
+        error: `La apuesta debe estar entre ${cfg.minBet} y ${cfg.maxBet.toLocaleString('es-ES')} GZC.`,
+      });
+      return;
+    }
+
+    const outcome = resolveSalonGame(gameType, betAmount, choice, cfg);
+
+    const txResult = await db.transaction(async (tx) => {
+      const [debited] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${betAmount}`,
+          totalSpent: sql`${wallets.totalSpent} + ${betAmount}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, betAmount)))
+        .returning();
+
+      if (!debited) {
+        throw Object.assign(new Error('No tienes suficientes GazulCoins para esta apuesta.'), { status: 400 });
+      }
+
+      let finalBalance = debited.balance;
+      if (outcome.payout > 0) {
+        const [credited] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${outcome.payout}`,
+            totalEarned: sql`${wallets.totalEarned} + ${outcome.payout}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+        finalBalance = credited.balance;
+      }
+
+      const net = outcome.payout - betAmount;
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: net >= 0 ? 'bet_win' : 'bet_loss',
+        amount: net,
+        balanceAfter: finalBalance,
+        description: `Salón (${gameType}): ${outcome.resultText}`,
+      });
+
+      const [hist] = await tx
+        .insert(gameHistory)
+        .values({
+          userId: user.id,
+          gameType,
+          betAmount,
+          choice,
+          resultText: outcome.resultText,
+          multiplierPct: outcome.multiplierPct,
+          payout: outcome.payout,
+          won: outcome.won,
+        })
+        .returning();
+
+      await tx
+        .update(profiles)
+        .set({
+          totalBetsPlayed: sql`${profiles.totalBetsPlayed} + 1`,
+          totalBetsWon: outcome.won ? sql`${profiles.totalBetsWon} + 1` : profiles.totalBetsWon,
+        })
+        .where(eq(profiles.userId, user.id));
+
+      return { finalBalance, hist };
+    });
+
+    if (outcome.won) {
+      await advanceMissionProgress(user.id, 'win_games', 1);
+      await advanceMissionProgress(user.id, 'earn_gzc', outcome.payout);
+      await addXpAndPrestige(user.id, 14, outcome.multiplierPct >= 500 ? 35 : 5);
+    } else {
+      await addXpAndPrestige(user.id, 4, 0);
+    }
+
+    if (outcome.payout >= 2000) {
+      const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      broadcastGlobal({
+        type: 'world:event',
+        text: `¡Premio gordo! ${prof?.nickname ?? 'Un vecino'} ganó ${outcome.payout.toLocaleString('es-ES')} GZC en ${gameType}.`,
+      });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      outcome,
+      historyEntry: txResult.hist,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error ejecutando la partida.');
+  }
+});
+
+app.get('/api/salon/history', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const rows = await db
+      .select()
+      .from(gameHistory)
+      .where(eq(gameHistory.userId, user.id))
+      .orderBy(desc(gameHistory.createdAt))
+      .limit(30);
+    res.json({
+      history: rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando historial del salón.');
+  }
+});
+
+app.get('/api/salon/predictions', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const preds = await db.select().from(predictions).orderBy(desc(predictions.createdAt));
+    const myBetsRows = await db
+      .select()
+      .from(predictionBets)
+      .where(eq(predictionBets.userId, user.id));
+
+    const result = preds.map((p) => ({
+      id: p.id,
+      title: p.title,
+      options: JSON.parse(p.optionsJson) as string[],
+      status: p.status,
+      winningOption: p.winningOption,
+      multiplierPct: p.multiplierPct,
+      closesAt: p.closesAt.toISOString(),
+      myBets: myBetsRows
+        .filter((b) => b.predictionId === p.id)
+        .map((b) => ({
+          option: b.option,
+          amount: b.amount,
+          settled: b.settled,
+          payout: b.payout,
+        })),
+    }));
+    res.json({ predictions: result });
+  } catch (error) {
+    handleError(res, error, 'Error cargando predicciones.');
+  }
+});
+
+app.post('/api/salon/predictions/:id/bet', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const predId = Number(req.params.id);
+    const parsed = z
+      .object({ option: z.string().min(1).max(80), amount: z.number().int().positive() })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de predicción no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const cfg = await getGameConfig();
+    if (parsed.data.amount < cfg.minBet || parsed.data.amount > cfg.maxBet) {
+      res.status(400).json({
+        error: `Apuesta entre ${cfg.minBet} y ${cfg.maxBet.toLocaleString('es-ES')} GZC.`,
+      });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      const [pred] = await tx.select().from(predictions).where(eq(predictions.id, predId)).limit(1);
+      if (!pred || pred.status !== 'open') {
+        throw Object.assign(new Error('Esta predicción ya está cerrada.'), { status: 400 });
+      }
+      const options = JSON.parse(pred.optionsJson) as string[];
+      if (!options.includes(parsed.data.option)) {
+        throw Object.assign(new Error('Opción no válida.'), { status: 400 });
+      }
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${parsed.data.amount}`,
+          totalSpent: sql`${wallets.totalSpent} + ${parsed.data.amount}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, parsed.data.amount)))
+        .returning();
+      if (!w) {
+        throw Object.assign(new Error('Saldo insuficiente en GazulCoins.'), { status: 400 });
+      }
+      await tx.insert(predictionBets).values({
+        predictionId: predId,
+        userId: user.id,
+        option: parsed.data.option,
+        amount: parsed.data.amount,
+      });
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'bet_loss',
+        amount: -parsed.data.amount,
+        balanceAfter: w.balance,
+        description: `Predicción: ${parsed.data.option} (${pred.title})`,
+      });
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'Error registrando predicción.');
+  }
+});
+
+// 9. Clans & Battles
+app.get('/api/clans/battles', requireAuth, async (_req, res) => {
+  try {
+    const rows = await db
+      .select()
+      .from(clanBattles)
+      .orderBy(desc(clanBattles.createdAt))
+      .limit(20);
+    const allClans = await db.select().from(clans);
+    const map = new Map(allClans.map((c) => [c.id, c]));
+    res.json({
+      battles: rows.map((b) => ({
+        id: b.id,
+        attackerClanName: map.get(b.attackerClanId)?.name ?? 'Clan',
+        attackerClanColor: map.get(b.attackerClanId)?.color ?? '#999',
+        defenderClanName: map.get(b.defenderClanId)?.name ?? 'Clan',
+        defenderClanColor: map.get(b.defenderClanId)?.color ?? '#666',
+        zoneName: b.zoneName,
+        challengeType: b.challengeType,
+        damage: b.damage,
+        attackerWon: b.attackerWon,
+        summary: b.summary,
+        createdAt: b.createdAt.toISOString(),
+      })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando batallas de clanes.');
+  }
+});
+
+app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const clanId = Number(req.params.id);
+    const user = await loadAccount(req);
+    const [clan] = await db.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+    if (!clan) {
+      res.status(404).json({ error: 'Clan no encontrado.' });
+      return;
+    }
+
+    await db.update(profiles).set({ clanId: clan.id }).where(eq(profiles.userId, user.id));
+    await addXpAndPrestige(user.id, 25, 20);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo unir al clan.');
+  }
+});
+
+app.post('/api/clans/:id/challenge', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const defenderId = Number(req.params.id);
+    const parsed = z
+      .object({
+        zoneName: z.string().min(2).max(50).default('Plaza Alta'),
+        challengeType: z.enum(['duelo', 'reto', 'torneo']).default('duelo'),
+      })
+      .safeParse(req.body);
+
+    const user = await loadAccount(req);
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    if (!profile?.clanId) {
+      res.status(400).json({ error: 'Primero debes unirte a uno de los 7 clanes.' });
+      return;
+    }
+    if (profile.clanId === defenderId) {
+      res.status(400).json({ error: 'No puedes retar a tu propio clan.' });
+      return;
+    }
+
+    const challengeType = parsed.success ? parsed.data.challengeType : 'duelo';
+    const zoneName = parsed.success ? parsed.data.zoneName : 'Plaza Alta';
+
+    const result = await db.transaction(async (tx) => {
+      const [atk] = await tx.select().from(clans).where(eq(clans.id, profile.clanId!)).limit(1);
+      const [def] = await tx.select().from(clans).where(eq(clans.id, defenderId)).limit(1);
+      if (!atk || !def) throw Object.assign(new Error('Clan inválido.'), { status: 404 });
+
+      const entryCost = challengeType === 'torneo' ? 250 : challengeType === 'reto' ? 120 : 60;
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${entryCost}`,
+          totalSpent: sql`${wallets.totalSpent} + ${entryCost}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, entryCost)))
+        .returning();
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${entryCost} GZC para inscribir este desafío.`),
+          { status: 400 },
+        );
+      }
+
+      const atkBonus = atk.bonusType === 'competition' ? 10 : 0;
+      const defBonus = def.slug === 'zapatones' ? 14 : def.bonusType === 'resistance' ? 8 : 0;
+      const atkScore = Math.floor(Math.random() * 100) + atk.level * 4 + atkBonus;
+      const defScore = Math.floor(Math.random() * 100) + def.level * 4 + defBonus;
+      const attackerWon = atkScore >= defScore;
+
+      const baseDamage = challengeType === 'torneo' ? 60 : challengeType === 'reto' ? 30 : 15;
+      const damage = attackerWon
+        ? Math.max(8, Math.round(baseDamage * (atk.bonusType === 'competition' ? 1.18 : 1) * (def.slug === 'zapatones' ? 0.78 : 1)))
+        : 0;
+
+      let rewardGzc = 0;
+      if (attackerWon) {
+        const nextRes = Math.max(0, def.resistance - damage);
+        await tx
+          .update(clans)
+          .set({
+            resistance: nextRes,
+            isRecovering: nextRes === 0,
+            recoverUntil: nextRes === 0 ? new Date(Date.now() + 2 * 3600000) : def.recoverUntil,
+            lossesCount: def.lossesCount + 1,
+          })
+          .where(eq(clans.id, def.id));
+
+        await tx
+          .update(clans)
+          .set({
+            xp: atk.xp + damage * 2,
+            level: Math.max(1, Math.floor((atk.xp + damage * 2) / 300) + 1),
+            maxResistance: atk.slug === 'zapatones' ? 420 + (atk.level - 1) * 40 : 210 + (atk.level - 1) * 20,
+            winsCount: atk.winsCount + 1,
+          })
+          .where(eq(clans.id, atk.id));
+
+        rewardGzc = challengeType === 'torneo' ? 650 : challengeType === 'reto' ? 300 : 160;
+        if (atk.bonusType === 'team') rewardGzc = Math.round(rewardGzc * 1.12);
+
+        const nextBal = w.balance + rewardGzc;
+        await tx
+          .update(wallets)
+          .set({ balance: nextBal, totalEarned: w.totalEarned + rewardGzc, updatedAt: new Date() })
+          .where(eq(wallets.userId, user.id));
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'clan_reward',
+          amount: rewardGzc - entryCost,
+          balanceAfter: nextBal,
+          description: `Victoria de ${atk.name} frente a ${def.name} (-${damage} res.)`,
+        });
+      } else {
+        await tx
+          .update(clans)
+          .set({ winsCount: def.winsCount + 1, xp: def.xp + 25 })
+          .where(eq(clans.id, def.id));
+        await tx
+          .update(clans)
+          .set({ lossesCount: atk.lossesCount + 1 })
+          .where(eq(clans.id, atk.id));
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'clan_reward',
+          amount: -entryCost,
+          balanceAfter: w.balance,
+          description: `${def.name} resistió el desafío de ${atk.name}`,
+        });
+      }
+
+      const summary = attackerWon
+        ? def.resistance - damage === 0
+          ? `${atk.name} venció a ${def.name} en ${zoneName} (-${damage} res.). ¡Clan derrotado temporalmente!`
+          : `${atk.name} superó a ${def.name} en ${zoneName} y restó ${damage} de resistencia.`
+        : def.slug === 'zapatones'
+          ? `Los Zapatones ni se inmutaron en ${zoneName}. "${def.name} no pierde, descansa".`
+          : `${def.name} defendió ${zoneName} frente a ${atk.name}.`;
+
+      const [battle] = await tx
+        .insert(clanBattles)
+        .values({
+          attackerClanId: atk.id,
+          defenderClanId: def.id,
+          initiatedByUserId: user.id,
+          zoneName,
+          challengeType,
+          damage,
+          attackerWon,
+          summary,
+        })
+        .returning();
+
+      return { battle, attackerWon, rewardGzc, summary };
+    });
+
+    await advanceMissionProgress(user.id, 'clan_battle', 1);
+    if (result.attackerWon) {
+      await addXpAndPrestige(user.id, 45, 50);
+      if (challengeType === 'torneo') {
+        await db
+          .update(profiles)
+          .set({ tournamentsWon: sql`${profiles.tournamentsWon} + 1` })
+          .where(eq(profiles.userId, user.id));
+      }
+      broadcastGlobal({ type: 'world:event', text: result.summary });
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ result, state });
+  } catch (error) {
+    handleError(res, error, 'Error ejecutando desafío de clanes.');
+  }
+});
+
+app.post('/api/clans/:id/recover', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const clanId = Number(req.params.id);
+    const user = await loadAccount(req);
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    if (profile?.clanId !== clanId) {
+      res.status(403).json({ error: 'Solo puedes recuperar la resistencia de tu propio clan.' });
+      return;
+    }
+
+    const [clan] = await db.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+    if (!clan) {
+      res.status(404).json({ error: 'Clan no encontrado.' });
+      return;
+    }
+    const recoverAmt = clan.slug === 'zapatones' ? 60 : 30;
+    await db
+      .update(clans)
+      .set({
+        resistance: Math.min(clan.maxResistance, clan.resistance + recoverAmt),
+        isRecovering: false,
+      })
+      .where(eq(clans.id, clan.id));
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ recovered: recoverAmt, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo recuperar resistencia.');
+  }
+});
+
+// 10. Missions tracking & claiming
+app.post('/api/missions/track', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ zone: z.string().min(2).max(40) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Zona inválida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    let visited: string[] = ['alameda'];
+    try {
+      visited = JSON.parse(profile?.visitedZones ?? '["alameda"]');
+    } catch {
+      visited = ['alameda'];
+    }
+    if (!visited.includes(parsed.data.zone)) {
+      visited.push(parsed.data.zone);
+      await db
+        .update(profiles)
+        .set({ visitedZones: JSON.stringify(visited) })
+        .where(eq(profiles.userId, user.id));
+    }
+    if (parsed.data.zone === 'plaza-alta') {
+      await advanceMissionProgress(user.id, 'visit_plaza_alta', 1, 1);
+    }
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'Error registrando exploración.');
+  }
+});
+
+app.post('/api/missions/:id/claim', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const missionId = Number(req.params.id);
+    const user = await loadAccount(req);
+
+    const reward = await db.transaction(async (tx) => {
+      const [m] = await tx.select().from(missions).where(eq(missions.id, missionId)).limit(1);
+      if (!m) throw Object.assign(new Error('Misión no encontrada.'), { status: 404 });
+
+      const [mp] = await tx
+        .select()
+        .from(missionProgress)
+        .where(and(eq(missionProgress.userId, user.id), eq(missionProgress.missionId, m.id)))
+        .limit(1);
+      if (!mp || !mp.completed) {
+        throw Object.assign(new Error('Aún no has completado esta misión.'), { status: 400 });
+      }
+      if (mp.claimed) {
+        throw Object.assign(new Error('Ya reclamaste esta recompensa.'), { status: 400 });
+      }
+
+      const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      const [prof] = await tx.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      let teamBonusPct = 0;
+      if (prof?.clanId) {
+        const [c] = await tx.select().from(clans).where(eq(clans.id, prof.clanId)).limit(1);
+        if (c?.bonusType === 'team') teamBonusPct = c.bonusPct;
+      }
+
+      const totalBonus = (w?.missionBonusPct ?? 0) + teamBonusPct;
+      const gzc = Math.round(m.rewardGzc * (1 + totalBonus / 100));
+      const nextBal = (w?.balance ?? 0) + gzc;
+
+      await tx
+        .update(missionProgress)
+        .set({ claimed: true, updatedAt: new Date() })
+        .where(eq(missionProgress.id, mp.id));
+
+      await tx
+        .update(wallets)
+        .set({
+          balance: nextBal,
+          totalEarned: (w?.totalEarned ?? 0) + gzc,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id));
+
+      if (m.rewardTitle) {
+        await tx
+          .update(profiles)
+          .set({ title: m.rewardTitle })
+          .where(eq(profiles.userId, user.id));
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'mission_reward',
+        amount: gzc,
+        balanceAfter: nextBal,
+        description: `Misión completada: ${m.title}`,
+        refId: m.slug,
+      });
+
+      return { gzc, prestige: m.rewardPrestige };
+    });
+
+    await addXpAndPrestige(user.id, 40, reward.prestige);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ reward, state });
+  } catch (error) {
+    handleError(res, error, 'Error reclamando misión.');
+  }
+});
+
+// 11. Rankings (all 8 categories)
+app.get('/api/rankings', requireAuth, async (_req, res) => {
+  try {
+    const allProfiles = await db
+      .select({
+        profile: profiles,
+        balance: wallets.balance,
+        incomeMultiplierPct: wallets.incomeMultiplierPct,
+        createdAt: users.createdAt,
+      })
+      .from(profiles)
+      .innerJoin(wallets, eq(profiles.userId, wallets.userId))
+      .innerJoin(users, eq(profiles.userId, users.id));
+
+    const allClans = await fetchEnrichedClans();
+    const clanMap = new Map(allClans.map((c) => [c.id, c]));
+
+    const allOwnedProps = await db
+      .select({
+        ownerUserId: properties.ownerUserId,
+        name: properties.name,
+        level: properties.level,
+        baseIncome: properties.baseIncomePerHour,
+        totalInvested: properties.totalInvested,
+      })
+      .from(properties)
+      .where(sql`${properties.ownerUserId} IS NOT NULL`);
+
+    const pCountMap = new Map<number, { count: number; maxInvested: number }>();
+    const bestPropMap = new Map<number, { name: string; income: number; level: number }>();
+    const userPropsMap = new Map<number, { name: string; level: number; incomePerHour: number }[]>();
+
+    for (const bp of allOwnedProps) {
+      if (bp.ownerUserId === null) continue;
+      const inc = propertyIncomeAtLevel(bp.baseIncome, bp.level);
+
+      const pc = pCountMap.get(bp.ownerUserId) ?? { count: 0, maxInvested: 0 };
+      pc.count += 1;
+      if (bp.totalInvested > pc.maxInvested) pc.maxInvested = bp.totalInvested;
+      pCountMap.set(bp.ownerUserId, pc);
+
+      const currBest = bestPropMap.get(bp.ownerUserId);
+      if (!currBest || inc > currBest.income) {
+        bestPropMap.set(bp.ownerUserId, { name: bp.name, income: inc, level: bp.level });
+      }
+
+      const list = userPropsMap.get(bp.ownerUserId) ?? [];
+      list.push({ name: bp.name, level: bp.level, incomePerHour: inc });
+      userPropsMap.set(bp.ownerUserId, list);
+    }
+
+    // Fetch passive items, clan cosmetics, and active events for exact GZC/h breakdown
+    const allUserPassives = await db
+      .select({
+        userId: playerPassiveItems.userId,
+        name: passiveItems.name,
+        qty: playerPassiveItems.quantity,
+        incomePerHour: passiveItems.incomePerHour,
+      })
+      .from(playerPassiveItems)
+      .innerJoin(passiveItems, eq(playerPassiveItems.itemId, passiveItems.id));
+
+    const userPassivesMap = new Map<number, { name: string; qty: number; incomePerHour: number }[]>();
+    for (const row of allUserPassives) {
+      const list = userPassivesMap.get(row.userId) ?? [];
+      list.push({ name: row.name, qty: row.qty, incomePerHour: row.qty * row.incomePerHour });
+      userPassivesMap.set(row.userId, list);
+    }
+
+    const allUserCosmetics = await db
+      .select({
+        userId: playerClanCosmetics.userId,
+        itemSlug: playerClanCosmetics.itemSlug,
+        quantity: playerClanCosmetics.quantity,
+      })
+      .from(playerClanCosmetics);
+    const cosmeticLookup = new Map(CLAN_COSMETICS_TABLE.map((c) => [c.slug, c]));
+    const userCosmeticsMap = new Map<number, { name: string; qty: number; incomePerHour: number }[]>();
+    for (const row of allUserCosmetics) {
+      const def = cosmeticLookup.get(row.itemSlug);
+      if (!def || def.incomePerHour <= 0) continue;
+      const list = userCosmeticsMap.get(row.userId) ?? [];
+      list.push({ name: def.name, qty: row.quantity, incomePerHour: def.incomePerHour * row.quantity });
+      userCosmeticsMap.set(row.userId, list);
+    }
+
+    const activePassiveEvents = await db
+      .select({ bonusPct: events.bonusPct })
+      .from(events)
+      .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
+    const eventPassivePct = activePassiveEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
+
+    const { byUserId: churchDevotionMap } = await computeAllChurchDevotion();
+
+    const buildIncomeBreakdown = (row: (typeof allProfiles)[number]) => {
+      const c = row.profile.clanId ? clanMap.get(row.profile.clanId) : undefined;
+      const clanIncomeBonusPct = c && c.bonusType === 'income' ? c.bonusPct : 0;
+      const propsBonusPct = row.incomeMultiplierPct + clanIncomeBonusPct;
+
+      const propsList = [...(userPropsMap.get(row.profile.userId) ?? [])].sort(
+        (a, b) => b.incomePerHour - a.incomePerHour,
+      );
+      const passivesList = [...(userPassivesMap.get(row.profile.userId) ?? [])].sort(
+        (a, b) => b.incomePerHour - a.incomePerHour,
+      );
+      const cosmeticsList = [...(userCosmeticsMap.get(row.profile.userId) ?? [])].sort(
+        (a, b) => b.incomePerHour - a.incomePerHour,
+      );
+
+      const propertiesBasePerHour = propsList.reduce((s, p) => s + p.incomePerHour, 0);
+      const passiveItemsBasePerHour = passivesList.reduce((s, p) => s + p.incomePerHour, 0);
+      const clanCosmeticsBasePerHour = cosmeticsList.reduce((s, p) => s + p.incomePerHour, 0);
+      const myChurch = churchDevotionMap.get(row.profile.userId);
+      const churchBasePerHour = myChurch?.basePerHour ?? 0;
+      const churchRankBonusPerHour = myChurch?.rankBonusPerHour ?? 0;
+      const churchRank = myChurch?.rank ?? null;
+
+      const totalPerHour = Number(
+        (
+          propertiesBasePerHour * (propsBonusPct / 100) +
+          (passiveItemsBasePerHour + clanCosmeticsBasePerHour) * ((100 + eventPassivePct) / 100) +
+          churchBasePerHour +
+          churchRankBonusPerHour
+        ).toFixed(2),
+      );
+
+      return {
+        totalPerHour,
+        propertiesBasePerHour,
+        propertiesBonusPct: propsBonusPct - 100,
+        passiveItemsBasePerHour,
+        clanCosmeticsBasePerHour,
+        churchBasePerHour,
+        churchRankBonusPerHour,
+        churchRank,
+        eventBonusPct: eventPassivePct,
+        properties: propsList,
+        passiveItems: passivesList,
+        clanCosmetics: cosmeticsList,
+      };
+    };
+
+    const incomeCache = new Map<number, ReturnType<typeof buildIncomeBreakdown>>();
+    for (const row of allProfiles) {
+      incomeCache.set(row.profile.userId, buildIncomeBreakdown(row));
+    }
+
+    const mapEntry = (
+      row: (typeof allProfiles)[number],
+      idx: number,
+      value: number,
+      extra?: string,
+    ) => {
+      const c = row.profile.clanId ? clanMap.get(row.profile.clanId) : undefined;
+      const breakdown = incomeCache.get(row.profile.userId);
+      return {
+        rank: idx + 1,
+        userId: row.profile.userId,
+        name: row.profile.nickname,
+        clanSlug: c?.slug ?? null,
+        clanColor: c?.color ?? null,
+        title: row.profile.title,
+        value,
+        extra,
+        incomePerHour: breakdown?.totalPerHour ?? 0,
+        incomeBreakdown: breakdown,
+      };
+    };
+
+    const richest = [...allProfiles]
+      .sort((a, b) => b.balance - a.balance)
+      .slice(0, 20)
+      .map((r, i) => mapEntry(r, i, r.balance, 'GZC'));
+
+    const mostProps = [...allProfiles]
+      .sort((a, b) => (pCountMap.get(b.profile.userId)?.count ?? 0) - (pCountMap.get(a.profile.userId)?.count ?? 0))
+      .slice(0, 20)
+      .map((r, i) => mapEntry(r, i, pCountMap.get(r.profile.userId)?.count ?? 0, 'propiedades'));
+
+    const highestLevel = [...allProfiles]
+      .sort((a, b) => b.profile.level - a.profile.level || b.profile.xp - a.profile.xp)
+      .slice(0, 20)
+      .map((r, i) => mapEntry(r, i, r.profile.level, `Nv. (${r.profile.xp} XP)`));
+
+    const mostBetWins = [...allProfiles]
+      .sort((a, b) => b.profile.totalBetsWon - a.profile.totalBetsWon)
+      .slice(0, 20)
+      .map((r, i) => mapEntry(r, i, r.profile.totalBetsWon, 'victorias'));
+
+    const bestBusiness = [...allProfiles]
+      .sort((a, b) => (bestPropMap.get(b.profile.userId)?.income ?? 0) - (bestPropMap.get(a.profile.userId)?.income ?? 0))
+      .slice(0, 20)
+      .map((r, i) => {
+        const bp = bestPropMap.get(r.profile.userId);
+        return mapEntry(r, i, bp?.income ?? 0, bp ? `${bp.name} (Nv.${bp.level})` : 'Sin negocios');
+      });
+
+    const mostPrestige = [...allProfiles]
+      .sort((a, b) => b.profile.prestige - a.profile.prestige)
+      .slice(0, 20)
+      .map((r, i) => mapEntry(r, i, r.profile.prestige, 'prestigio'));
+
+    const mostVeteran = [...allProfiles]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .slice(0, 20)
+      .map((r, i) =>
+        mapEntry(
+          r,
+          i,
+          Math.max(1, Math.floor((Date.now() - r.createdAt.getTime()) / 86400000) + 1),
+          'días',
+        ),
+      );
+
+    const topClans = [...allClans].sort((a, b) => b.xp - a.xp || b.territoriesCount - a.territoriesCount);
+
+    res.json({
+      richest,
+      mostProps,
+      topClans,
+      highestLevel,
+      mostBetWins,
+      bestBusiness,
+      mostPrestige,
+      mostVeteran,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando rankings.');
+  }
+});
+
+// 12. Private rooms, friends & chat messages
+app.get('/api/rooms', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const rooms = await db
+      .select()
+      .from(privateRooms)
+      .orderBy(desc(privateRooms.createdAt))
+      .limit(20);
+    const online = [...liveClients.values()].map((c) => c.player);
+    res.json({ rooms, online, currentUserId: user.id });
+  } catch (error) {
+    handleError(res, error, 'Error cargando salas privadas.');
+  }
+});
+
+app.post('/api/rooms', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ name: z.string().trim().min(2).max(36) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Nombre de partida inválido.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const [room] = await db
+      .insert(privateRooms)
+      .values({ code, name: parsed.data.name, hostUserId: user.id })
+      .returning();
+    await db.update(profiles).set({ roomCode: code }).where(eq(profiles.userId, user.id));
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ room, state });
+  } catch (error) {
+    handleError(res, error, 'Error creando sala privada.');
+  }
+});
+
+app.post('/api/rooms/join', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ code: z.string().trim().min(2).max(16) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Código no válido.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const code = parsed.data.code.toLowerCase() === 'global' ? 'global' : parsed.data.code.toUpperCase();
+    if (code !== 'global') {
+      const [room] = await db
+        .select()
+        .from(privateRooms)
+        .where(eq(privateRooms.code, code))
+        .limit(1);
+      if (!room) {
+        res.status(404).json({ error: 'No existe ninguna partida con ese código.' });
+        return;
+      }
+    }
+    await db.update(profiles).set({ roomCode: code }).where(eq(profiles.userId, user.id));
+    const client = liveClients.get(user.uid);
+    if (client) client.player.roomCode = code;
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo unir a la sala.');
+  }
+});
+
+app.get('/api/messages', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    const roomCode = profile?.roomCode ?? 'global';
+    const rows = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.roomCode, roomCode))
+      .orderBy(desc(messages.createdAt))
+      .limit(50);
+    res.json({
+      roomCode,
+      messages: rows.reverse().map((m) => ({ ...m, createdAt: m.createdAt.toISOString() })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando mensajes.');
+  }
+});
+
+app.post('/api/messages', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ body: z.string().trim().min(1).max(240) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'El mensaje no puede estar vacío.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+    const clan = profile?.clanId
+      ? (await db.select().from(clans).where(eq(clans.id, profile.clanId)).limit(1))[0]
+      : null;
+
+    const roomCode = profile?.roomCode ?? 'global';
+    const [msg] = await db
+      .insert(messages)
+      .values({
+        roomCode,
+        userId: user.id,
+        senderName: profile?.nickname ?? 'Vecino',
+        clanSlug: clan?.slug ?? null,
+        clanColor: clan?.color ?? null,
+        body: parsed.data.body,
+      })
+      .returning();
+
+    const payload = { ...msg, createdAt: msg.createdAt.toISOString() };
+    broadcastToRoom(roomCode, { type: 'chat:message', message: payload });
+    res.json({ message: payload });
+  } catch (error) {
+    handleError(res, error, 'Error enviando mensaje.');
+  }
+});
+
+// 13. Transaction history
+app.get('/api/transactions', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const rows = await db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.userId, user.id))
+      .orderBy(desc(transactions.createdAt))
+      .limit(40);
+    res.json({
+      transactions: rows.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando movimientos.');
+  }
+});
+
+// 14. Admin panel (strictly role-checked on the server)
+async function requireAdmin(req: AuthRequest, res: express.Response, next: express.NextFunction) {
+  try {
+    const user = await loadAccount(req);
+    if (!user.isAdmin) {
+      res.status(403).json({ error: 'Acceso exclusivo para el administrador.' });
+      return;
+    }
+    next();
+  } catch (error) {
+    handleError(res, error);
+  }
+}
+
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const playerRows = await db
+      .select({
+        userId: users.id,
+        email: users.email,
+        isAdmin: users.isAdmin,
+        isSuspended: users.isSuspended,
+        nickname: profiles.nickname,
+        level: profiles.level,
+        prestige: profiles.prestige,
+        balance: wallets.balance,
+      })
+      .from(users)
+      .leftJoin(profiles, eq(users.id, profiles.userId))
+      .leftJoin(wallets, eq(users.id, wallets.userId))
+      .orderBy(desc(wallets.balance));
+
+    const recentTx = await db
+      .select()
+      .from(transactions)
+      .orderBy(desc(transactions.createdAt))
+      .limit(35);
+
+    const cfg = await getGameConfig();
+    const allProps = await db.select().from(properties).orderBy(properties.basePrice);
+    const allPassives = await db.select().from(passiveItems).orderBy(passiveItems.price);
+    const allClans = await fetchEnrichedClans();
+    const allEvents = await db.select().from(events).orderBy(desc(events.startsAt));
+
+    const propCounts = new Map<number, number>();
+    for (const p of allProps) {
+      if (p.ownerUserId) {
+        propCounts.set(p.ownerUserId, (propCounts.get(p.ownerUserId) ?? 0) + 1);
+      }
+    }
+
+    res.json({
+      players: playerRows.map((pl) => ({
+        ...pl,
+        ownedPropertiesCount: propCounts.get(pl.userId) ?? 0,
+      })),
+      transactions: recentTx.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() })),
+      config: cfg,
+      properties: allProps,
+      passiveItems: allPassives,
+      clans: allClans,
+      events: allEvents.map((e) => ({
+        ...e,
+        startsAt: e.startsAt.toISOString(),
+        endsAt: e.endsAt.toISOString(),
+      })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando panel admin.');
+  }
+});
+
+app.get('/api/admin/player/:id/audit', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'ID de jugador inválido.' });
+      return;
+    }
+
+    const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, targetId)).limit(1);
+    const ownedProps = await db
+      .select({
+        id: properties.id,
+        slug: properties.slug,
+        name: properties.name,
+        zone: properties.zone,
+        basePrice: properties.basePrice,
+        level: properties.level,
+        totalInvested: properties.totalInvested,
+      })
+      .from(properties)
+      .where(eq(properties.ownerUserId, targetId))
+      .orderBy(desc(properties.totalInvested));
+
+    const ownedPassives = await db
+      .select({
+        itemId: passiveItems.id,
+        name: passiveItems.name,
+        price: passiveItems.price,
+        quantity: playerPassiveItems.quantity,
+      })
+      .from(playerPassiveItems)
+      .innerJoin(passiveItems, eq(playerPassiveItems.itemId, passiveItems.id))
+      .where(eq(playerPassiveItems.userId, targetId));
+
+    const gameStats = await db
+      .select({
+        gameType: gameHistory.gameType,
+        plays: sql<number>`count(*)::int`,
+        wagered: sql<number>`coalesce(sum(${gameHistory.betAmount}), 0)::bigint`,
+        payout: sql<number>`coalesce(sum(${gameHistory.payout}), 0)::bigint`,
+      })
+      .from(gameHistory)
+      .where(eq(gameHistory.userId, targetId))
+      .groupBy(gameHistory.gameType);
+
+    const recentTx = await db
+      .select({
+        id: transactions.id,
+        type: transactions.type,
+        amount: transactions.amount,
+        balanceAfter: transactions.balanceAfter,
+        description: transactions.description,
+        refId: transactions.refId,
+        createdAt: transactions.createdAt,
+      })
+      .from(transactions)
+      .where(eq(transactions.userId, targetId))
+      .orderBy(desc(transactions.createdAt))
+      .limit(80);
+
+    res.json({
+      wallet: wallet
+        ? {
+            balance: wallet.balance,
+            totalEarned: wallet.totalEarned,
+            totalSpent: wallet.totalSpent,
+          }
+        : null,
+      ownedProperties: ownedProps,
+      ownedPassives,
+      gameStats: gameStats.map((g) => ({
+        gameType: g.gameType,
+        plays: Number(g.plays),
+        wagered: Number(g.wagered),
+        payout: Number(g.payout),
+        net: Number(g.payout) - Number(g.wagered),
+      })),
+      transactions: recentTx.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() })),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando auditoría del jugador.');
+  }
+});
+
+app.post('/api/admin/set-balance', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        userId: z.number().int().positive(),
+        balance: z.number().int().min(0).max(50000000),
+        reason: z.string().trim().min(2).max(120).default('Reajuste de saldo por administración'),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Saldo inválido.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      const [w] = await tx
+        .select()
+        .from(wallets)
+        .where(eq(wallets.userId, parsed.data.userId))
+        .limit(1);
+      if (!w) throw Object.assign(new Error('Usuario no encontrado.'), { status: 404 });
+      const delta = parsed.data.balance - w.balance;
+      await tx
+        .update(wallets)
+        .set({ balance: parsed.data.balance, updatedAt: new Date() })
+        .where(eq(wallets.userId, parsed.data.userId));
+      await tx.insert(transactions).values({
+        userId: parsed.data.userId,
+        type: 'admin_adjust',
+        amount: delta,
+        balanceAfter: parsed.data.balance,
+        description: parsed.data.reason,
+      });
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error fijando el saldo.');
+  }
+});
+
+app.post('/api/admin/properties/:id/revoke', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const propId = Number(_req.params.id);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'ID de propiedad inválido.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop) throw Object.assign(new Error('Propiedad no encontrada.'), { status: 404 });
+      const ownerId = prop.ownerUserId;
+
+      await tx
+        .update(properties)
+        .set({ ownerUserId: null, level: 1, totalInvested: 0, updatedAt: new Date() })
+        .where(eq(properties.id, propId));
+
+      if (ownerId) {
+        const [{ count }] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(properties)
+          .where(eq(properties.ownerUserId, ownerId));
+        await tx
+          .update(profiles)
+          .set({ propertiesBoughtCount: Number(count) })
+          .where(eq(profiles.userId, ownerId));
+
+        const [w] = await tx.select().from(wallets).where(eq(wallets.userId, ownerId)).limit(1);
+        await tx.insert(transactions).values({
+          userId: ownerId,
+          type: 'admin_adjust',
+          amount: 0,
+          balanceAfter: w?.balance ?? 0,
+          description: `Propiedad retirada por administración: ${prop.name}`,
+          refId: prop.slug,
+        });
+      }
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error retirando la propiedad.');
+  }
+});
+
+app.post(
+  '/api/admin/player/:userId/passive-items/:itemId/revoke',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthRequest, res) => {
+    try {
+      const userId = Number(req.params.userId);
+      const itemId = Number(req.params.itemId);
+      if (!Number.isInteger(userId) || userId <= 0 || !Number.isInteger(itemId) || itemId <= 0) {
+        res.status(400).json({ error: 'Parámetros inválidos.' });
+        return;
+      }
+
+      await db.transaction(async (tx) => {
+        const [item] = await tx.select().from(passiveItems).where(eq(passiveItems.id, itemId)).limit(1);
+        await tx
+          .delete(playerPassiveItems)
+          .where(and(eq(playerPassiveItems.userId, userId), eq(playerPassiveItems.itemId, itemId)));
+
+        const [w] = await tx.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
+        await tx.insert(transactions).values({
+          userId,
+          type: 'admin_adjust',
+          amount: 0,
+          balanceAfter: w?.balance ?? 0,
+          description: `Objeto pasivo retirado por administración: ${item?.name ?? `#${itemId}`}`,
+        });
+      });
+
+      res.json({ ok: true });
+    } catch (error) {
+      handleError(res, error, 'Error retirando el objeto pasivo.');
+    }
+  },
+);
+
+app.post('/api/admin/adjust-balance', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        userId: z.number().int().positive(),
+        delta: z.number().int().min(-10000000).max(10000000),
+        reason: z.string().trim().min(2).max(100).default('Ajuste de administración'),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de ajuste inválidos.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      const [w] = await tx
+        .select()
+        .from(wallets)
+        .where(eq(wallets.userId, parsed.data.userId))
+        .limit(1);
+      if (!w) throw Object.assign(new Error('Usuario no encontrado.'), { status: 404 });
+      const nextBal = Math.max(0, w.balance + parsed.data.delta);
+      await tx
+        .update(wallets)
+        .set({ balance: nextBal, updatedAt: new Date() })
+        .where(eq(wallets.userId, parsed.data.userId));
+      await tx.insert(transactions).values({
+        userId: parsed.data.userId,
+        type: 'admin_adjust',
+        amount: parsed.data.delta,
+        balanceAfter: nextBal,
+        description: parsed.data.reason,
+      });
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error ajustando saldo.');
+  }
+});
+
+app.post('/api/admin/properties/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const parsed = z
+      .object({
+        basePrice: z.number().int().positive().optional(),
+        baseIncomePerHour: z.number().int().min(0).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valores inválidos.' });
+      return;
+    }
+    const updateData: Record<string, unknown> = { updatedAt: new Date() };
+    if (parsed.data.basePrice !== undefined) updateData.basePrice = parsed.data.basePrice;
+    if (parsed.data.baseIncomePerHour !== undefined) {
+      updateData.baseIncomePerHour = parsed.data.baseIncomePerHour;
+    }
+    await db.update(properties).set(updateData).where(eq(properties.id, id));
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error editando propiedad.');
+  }
+});
+
+app.post('/api/admin/passive-items/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const parsed = z
+      .object({
+        price: z.number().int().positive().optional(),
+        incomePerHour: z.number().int().min(0).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valores inválidos.' });
+      return;
+    }
+    const updateData: Record<string, unknown> = {};
+    if (parsed.data.price !== undefined) updateData.price = parsed.data.price;
+    if (parsed.data.incomePerHour !== undefined) {
+      updateData.incomePerHour = parsed.data.incomePerHour;
+    }
+    await db.update(passiveItems).set(updateData).where(eq(passiveItems.id, id));
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error editando objeto pasivo.');
+  }
+});
+
+app.post('/api/admin/config', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        maxBet: z.number().int().min(50).max(500000),
+        minBet: z.number().int().min(1).max(10000),
+        inflationMultiplier: z.number().min(0.5).max(5),
+        dailyRewardBase: z.number().int().min(50).max(50000),
+        rouletteZeroHouseEdge: z.boolean(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Configuración inválida.' });
+      return;
+    }
+    await db
+      .insert(gameConfig)
+      .values({ key: 'economy', value: JSON.stringify(parsed.data), updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: gameConfig.key,
+        set: { value: JSON.stringify(parsed.data), updatedAt: new Date() },
+      });
+    res.json({ ok: true, config: parsed.data });
+  } catch (error) {
+    handleError(res, error, 'Error guardando configuración.');
+  }
+});
+
+app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    const parsed = z.object({ suspended: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Parámetro inválido.' });
+      return;
+    }
+    await db
+      .update(users)
+      .set({ isSuspended: parsed.data.suspended })
+      .where(eq(users.id, targetId));
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error actualizando estado de usuario.');
+  }
+});
+
+app.post('/api/admin/events', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        name: z.string().trim().min(3).max(60),
+        description: z.string().trim().min(3).max(180),
+        humorQuote: z.string().trim().min(3).max(140),
+        zone: z.string().default('alameda'),
+        bonusType: z.enum(['passive_income', 'clan_xp']).default('passive_income'),
+        bonusPct: z.number().int().min(5).max(100).default(20),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos del evento inválidos.' });
+      return;
+    }
+    const now = new Date();
+    const ends = new Date(now.getTime() + 7 * 86400000);
+    const slug = `${parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}`;
+    await db.insert(events).values({
+      slug,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      humorQuote: parsed.data.humorQuote,
+      zone: parsed.data.zone,
+      bonusType: parsed.data.bonusType,
+      bonusPct: parsed.data.bonusPct,
+      startsAt: now,
+      endsAt: ends,
+      active: true,
+    });
+    broadcastGlobal({
+      type: 'world:event',
+      text: `Nuevo evento en Alcalá: ${parsed.data.name} (+${parsed.data.bonusPct}%).`,
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error, 'Error creando evento.');
+  }
+});
+
+// Create HTTP server & attach WebSocket server cleanly on /ws only
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  try {
+    const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+      return;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  socket.destroy();
+});
+
+wss.on('connection', (ws) => {
+  let authedUid: string | null = null;
+  let lastDbSaveAt = 0;
+  let lastShotAt = 0;
+  let lastHitAt = 0;
+
+  ws.on('message', async (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+
+      if (msg.type === 'auth' && typeof msg.token === 'string') {
+        const decoded = await adminAuth.verifyIdToken(msg.token);
+        const user = await getOrCreateUserAccount(
+          decoded.uid,
+          decoded.email ?? '',
+          typeof decoded.name === 'string' ? decoded.name : undefined,
+        );
+        const [profile] = await db
+          .select()
+          .from(profiles)
+          .where(eq(profiles.userId, user.id))
+          .limit(1);
+        const clan = profile?.clanId
+          ? (await db.select().from(clans).where(eq(clans.id, profile.clanId)).limit(1))[0]
+          : null;
+
+        authedUid = decoded.uid;
+        const player: OnlinePlayer = {
+          uid: decoded.uid,
+          userId: user.id,
+          username: profile?.username ?? 'Vecino',
+          nickname: profile?.nickname ?? 'Vecino',
+          clanSlug: clan?.slug ?? null,
+          clanColor: clan?.color ?? null,
+          avatarStyle: profile?.avatarStyle ?? 'vecino',
+          shirtColor: profile?.shirtColor ?? '#C2522C',
+          hatStyle: profile?.hatStyle ?? 'ninguno',
+          posX: profile?.posX ?? 960,
+          posY: profile?.posY ?? 620,
+          yaw: 0,
+          hp: 100,
+          carId: null,
+          carColor: null,
+          carName: null,
+          carHeading: 0,
+          roomCode: profile?.roomCode ?? 'global',
+        };
+        liveClients.set(decoded.uid, { ws, player, deadUntil: 0 });
+
+        const roomPlayers = [...liveClients.values()]
+          .filter((c) => c.player.roomCode === player.roomCode)
+          .map((c) => c.player);
+
+        ws.send(JSON.stringify({ type: 'presence:init', players: roomPlayers }));
+        ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
+        broadcastToRoom(player.roomCode, { type: 'player:joined', player }, decoded.uid);
+        return;
+      }
+
+      if (!authedUid) return;
+      const client = liveClients.get(authedUid);
+      if (!client) return;
+
+      if (msg.type === 'move' && typeof msg.x === 'number' && typeof msg.y === 'number') {
+        if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return;
+        const liveX = Math.max(40, Math.min(2010, Math.round(msg.x * 10) / 10));
+        const liveY = Math.max(40, Math.min(1420, Math.round(msg.y * 10) / 10));
+        const yaw = typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : client.player.yaw ?? 0;
+        const carId = typeof msg.carId === 'number' && Number.isInteger(msg.carId) ? msg.carId : null;
+        const carColor = carId !== null && typeof msg.carColor === 'string' ? msg.carColor.slice(0, 24) : null;
+        const carName = carId !== null && typeof msg.carName === 'string' ? msg.carName.slice(0, 48) : null;
+        const carHeading =
+          carId !== null && typeof msg.carHeading === 'number' && Number.isFinite(msg.carHeading)
+            ? msg.carHeading
+            : 0;
+
+        client.player.posX = liveX;
+        client.player.posY = liveY;
+        client.player.yaw = yaw;
+        client.player.carId = carId;
+        client.player.carColor = carColor;
+        client.player.carName = carName;
+        client.player.carHeading = carHeading;
+
+        broadcastToRoom(
+          client.player.roomCode,
+          {
+            type: 'player:moved',
+            uid: authedUid,
+            posX: liveX,
+            posY: liveY,
+            yaw,
+            carId,
+            carColor,
+            carName,
+            carHeading,
+          },
+          authedUid,
+        );
+
+        const now = Date.now();
+        if (now - lastDbSaveAt > 4000) {
+          lastDbSaveAt = now;
+          const clamped = await sanitizeClampPosition(liveX, liveY);
+          void db
+            .update(profiles)
+            .set({ posX: clamped.x, posY: clamped.y, lastSeenAt: new Date() })
+            .where(eq(profiles.userId, client.player.userId))
+            .catch(() => {});
+        }
+        return;
+      }
+
+      if (msg.type === 'combat:shot') {
+        const now = Date.now();
+        if (now - lastShotAt < 85) return;
+        const validWeapons = new Set(['pistola', 'escopeta', 'fusil', 'bazoca']);
+        const weaponType = typeof msg.weaponType === 'string' && validWeapons.has(msg.weaponType)
+          ? msg.weaponType
+          : 'pistola';
+        if (typeof msg.angle !== 'number' || !Number.isFinite(msg.angle)) return;
+        lastShotAt = now;
+
+        const originX =
+          typeof msg.x === 'number' && Number.isFinite(msg.x) && Math.abs(msg.x - client.player.posX) < 260
+            ? msg.x
+            : client.player.posX;
+        const originY =
+          typeof msg.y === 'number' && Number.isFinite(msg.y) && Math.abs(msg.y - client.player.posY) < 260
+            ? msg.y
+            : client.player.posY;
+
+        broadcastToRoom(
+          client.player.roomCode,
+          {
+            type: 'combat:shot',
+            shooterUid: authedUid,
+            shooterName: client.player.nickname,
+            x: originX,
+            y: originY,
+            angle: msg.angle,
+            weaponType,
+          },
+          authedUid,
+        );
+        return;
+      }
+
+      if (msg.type === 'combat:hit' && typeof msg.targetUid === 'string') {
+        const now = Date.now();
+        if (now - lastHitAt < 70) return;
+        if (msg.targetUid === authedUid) return;
+        const targetClient = liveClients.get(msg.targetUid);
+        if (!targetClient || targetClient.player.roomCode !== client.player.roomCode) return;
+        if (now < (targetClient.deadUntil ?? 0)) return;
+
+        const dist = Math.hypot(
+          client.player.posX - targetClient.player.posX,
+          client.player.posY - targetClient.player.posY,
+        );
+        if (dist > 950) return;
+
+        const validHitWeapons: Record<string, number> = {
+          pistola: 18,
+          escopeta: 20,
+          fusil: 28,
+          bazoca: 65,
+          car: 34,
+        };
+        const weaponType = typeof msg.weaponType === 'string' && validHitWeapons[msg.weaponType]
+          ? msg.weaponType
+          : 'pistola';
+        const damage = validHitWeapons[weaponType];
+        lastHitAt = now;
+
+        const nextHp = Math.max(0, (targetClient.player.hp ?? 100) - damage);
+        targetClient.player.hp = nextHp;
+
+        broadcastToRoom(client.player.roomCode, {
+          type: 'combat:damaged',
+          targetUid: targetClient.player.uid,
+          attackerUid: authedUid,
+          attackerName: client.player.nickname,
+          hp: nextHp,
+          maxHp: 100,
+          damage,
+          weaponType,
+        });
+
+        if (nextHp <= 0) {
+          targetClient.deadUntil = now + 2000;
+          targetClient.player.hp = 100;
+          targetClient.player.posX = 930;
+          targetClient.player.posY = 620;
+          targetClient.player.carId = null;
+          targetClient.player.carColor = null;
+          targetClient.player.carName = null;
+          broadcastToRoom(client.player.roomCode, {
+            type: 'combat:killed',
+            victimUid: targetClient.player.uid,
+            victimName: targetClient.player.nickname,
+            killerUid: authedUid,
+            killerName: client.player.nickname,
+            weaponType,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'combat:syncHp' && typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
+        client.player.hp = Math.max(0, Math.min(100, Math.round(msg.hp)));
+        return;
+      }
+
+      if (msg.type === 'coop:create' && typeof msg.levelId === 'number') {
+        const lvl = getPlatformerLevel(msg.levelId);
+        if (!lvl) return;
+        cleanupPlayerCoopRooms(authedUid);
+        const roomId = `coop_${authedUid.slice(0, 6)}_${Date.now().toString(36)}`;
+        const room: PlatformerCoopRoomInfo = {
+          roomId,
+          levelId: lvl.id,
+          levelName: lvl.name,
+          hostUid: authedUid,
+          hostName: client.player.nickname,
+          hostShirtColor: client.player.shirtColor,
+          hostHatStyle: client.player.hatStyle,
+          guestUid: null,
+          guestName: null,
+          guestShirtColor: null,
+          guestHatStyle: null,
+          status: 'waiting',
+          createdAt: Date.now(),
+        };
+        coopRooms.set(roomId, room);
+        ws.send(JSON.stringify({ type: 'coop:created', room }));
+        broadcastCoopRooms();
+        return;
+      }
+
+      if (msg.type === 'coop:join' && typeof msg.roomId === 'string') {
+        const room = coopRooms.get(msg.roomId);
+        if (!room || room.status !== 'waiting' || room.hostUid === authedUid) {
+          ws.send(JSON.stringify({ type: 'coop:error', message: 'Esa sala ya no está disponible.' }));
+          return;
+        }
+        cleanupPlayerCoopRooms(authedUid);
+        room.guestUid = authedUid;
+        room.guestName = client.player.nickname;
+        room.guestShirtColor = client.player.shirtColor;
+        room.guestHatStyle = client.player.hatStyle;
+        room.status = 'playing';
+        coopReadyVotes.delete(room.roomId);
+
+        const authUntil = Date.now() + 10 * 60_000;
+        recentCoopAuth.set(`${room.hostUid}:${room.levelId}`, authUntil);
+        recentCoopAuth.set(`${authedUid}:${room.levelId}`, authUntil);
+
+        sendToUid(room.hostUid, { type: 'coop:started', room });
+        sendToUid(authedUid, { type: 'coop:started', room });
+        broadcastCoopRooms();
+        return;
+      }
+
+      if (msg.type === 'coop:ready-next' && typeof msg.roomId === 'string') {
+        const room = coopRooms.get(msg.roomId);
+        if (!room || !room.guestUid) return;
+        const isHost = room.hostUid === authedUid;
+        const isGuest = room.guestUid === authedUid;
+        if (!isHost && !isGuest) return;
+
+        const requestedLevelId =
+          msg.levelId === null
+            ? null
+            : typeof msg.levelId === 'number' && getPlatformerLevel(msg.levelId)
+              ? msg.levelId
+              : null;
+
+        const vote = coopReadyVotes.get(room.roomId) ?? {
+          hostLevelId: null,
+          guestLevelId: null,
+        };
+        if (isHost) vote.hostLevelId = requestedLevelId;
+        else vote.guestLevelId = requestedLevelId;
+
+        if (vote.hostLevelId !== null && vote.hostLevelId === vote.guestLevelId) {
+          const nextLvl = getPlatformerLevel(vote.hostLevelId);
+          if (!nextLvl) return;
+          coopReadyVotes.delete(room.roomId);
+          room.levelId = nextLvl.id;
+          room.levelName = nextLvl.name;
+          room.status = 'playing';
+
+          const authUntil = Date.now() + 10 * 60_000;
+          recentCoopAuth.set(`${room.hostUid}:${nextLvl.id}`, authUntil);
+          recentCoopAuth.set(`${room.guestUid}:${nextLvl.id}`, authUntil);
+
+          sendToUid(room.hostUid, { type: 'coop:started', room });
+          sendToUid(room.guestUid, { type: 'coop:started', room });
+          broadcastCoopRooms();
+        } else {
+          coopReadyVotes.set(room.roomId, vote);
+          const payload = {
+            type: 'coop:ready-state',
+            roomId: room.roomId,
+            hostLevelId: vote.hostLevelId,
+            guestLevelId: vote.guestLevelId,
+          };
+          sendToUid(room.hostUid, payload);
+          sendToUid(room.guestUid, payload);
+        }
+        return;
+      }
+
+      if (msg.type === 'coop:leave') {
+        cleanupPlayerCoopRooms(authedUid);
+        return;
+      }
+
+      if (msg.type === 'coop:state' && typeof msg.roomId === 'string' && msg.state) {
+        const room = coopRooms.get(msg.roomId);
+        if (!room || room.status !== 'playing') return;
+        const partnerUid =
+          room.hostUid === authedUid ? room.guestUid : room.guestUid === authedUid ? room.hostUid : null;
+        if (!partnerUid) return;
+        sendToUid(partnerUid, {
+          type: 'coop:state',
+          roomId: room.roomId,
+          fromUid: authedUid,
+          state: msg.state,
+        });
+        return;
+      }
+
+      if (msg.type === 'coop:event' && typeof msg.roomId === 'string' && typeof msg.kind === 'string') {
+        const room = coopRooms.get(msg.roomId);
+        if (!room) return;
+        const partnerUid =
+          room.hostUid === authedUid ? room.guestUid : room.guestUid === authedUid ? room.hostUid : null;
+        if (!partnerUid) return;
+        sendToUid(partnerUid, {
+          type: 'coop:event',
+          roomId: room.roomId,
+          fromUid: authedUid,
+          kind: msg.kind,
+          index: typeof msg.index === 'number' ? msg.index : undefined,
+          coins: typeof msg.coins === 'number' ? msg.coins : undefined,
+        });
+      }
+    } catch (error) {
+      console.error('WS message handling error:', error);
+    }
+  });
+
+  ws.on('close', () => {
+    if (authedUid) {
+      cleanupPlayerCoopRooms(authedUid);
+      const existing = liveClients.get(authedUid);
+      if (existing) {
+        liveClients.delete(authedUid);
+        broadcastToRoom(existing.player.roomCode, { type: 'player:left', uid: authedUid });
+      }
+    }
+  });
+});
+
+async function runMercedesTombolaRollbackOnce() {
+  const FLAG_KEY = 'fix_mercedes_tombola_2026_12_v1';
+  try {
+    const [done] = await db
+      .select()
+      .from(gameConfig)
+      .where(eq(gameConfig.key, FLAG_KEY))
+      .limit(1);
+    if (done) return;
+
+    const candidates = await db
+      .select({
+        userId: users.id,
+        email: users.email,
+        nickname: profiles.nickname,
+        username: profiles.username,
+        balance: wallets.balance,
+      })
+      .from(users)
+      .innerJoin(profiles, eq(users.id, profiles.userId))
+      .innerJoin(wallets, eq(users.id, wallets.userId))
+      .where(
+        sql`(lower(${profiles.nickname}) like '%mercedes%' or lower(${profiles.username}) like '%mercedes%' or lower(${users.email}) like '%mercedes%')`,
+      );
+
+    if (candidates.length === 0) return;
+
+    for (const target of candidates) {
+      const text = `${target.nickname} ${target.username} ${target.email}`.toLowerCase();
+      const matchesName =
+        text.includes('sanchez') || text.includes('sánchez') || text.includes('herrera');
+      if (!matchesName) continue;
+
+      const tombolaRows = await db
+        .select({
+          betAmount: gameHistory.betAmount,
+          payout: gameHistory.payout,
+          createdAt: gameHistory.createdAt,
+        })
+        .from(gameHistory)
+        .where(and(eq(gameHistory.userId, target.userId), eq(gameHistory.gameType, 'tombola')))
+        .orderBy(gameHistory.createdAt);
+
+      if (tombolaRows.length === 0) continue;
+
+      const tombolaNet = tombolaRows.reduce((s, r) => s + (r.payout - r.betAmount), 0);
+      if (tombolaNet < 15000) continue;
+
+      let runningNet = 0;
+      let exploitStartAt = new Date(tombolaRows[0].createdAt.getTime() - 60_000);
+      for (const row of tombolaRows) {
+        runningNet += row.payout - row.betAmount;
+        if (runningNet >= 5000) {
+          exploitStartAt = new Date(row.createdAt.getTime() - 60_000);
+          break;
+        }
+      }
+      const TARGET_BALANCE = 15000;
+
+      await db.transaction(async (tx) => {
+        const boughtTx = await tx
+          .select({ refId: transactions.refId, description: transactions.description })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.userId, target.userId),
+              eq(transactions.type, 'property_buy'),
+              gte(transactions.createdAt, exploitStartAt),
+            ),
+          );
+
+        const slugsToRevoke = new Set(
+          boughtTx.map((t) => t.refId).filter((s): s is string => Boolean(s)),
+        );
+
+        const ownedProps = await tx
+          .select({ id: properties.id, slug: properties.slug, name: properties.name })
+          .from(properties)
+          .where(eq(properties.ownerUserId, target.userId));
+
+        const revokedNames: string[] = [];
+        for (const prop of ownedProps) {
+          if (slugsToRevoke.has(prop.slug)) {
+            await tx
+              .update(properties)
+              .set({ ownerUserId: null, level: 1, totalInvested: 0, updatedAt: new Date() })
+              .where(eq(properties.id, prop.id));
+            revokedNames.push(prop.name);
+          }
+        }
+
+        const [{ remainingCount }] = await tx
+          .select({ remainingCount: sql<number>`count(*)::int` })
+          .from(properties)
+          .where(eq(properties.ownerUserId, target.userId));
+
+        await tx
+          .update(profiles)
+          .set({ propertiesBoughtCount: Number(remainingCount) })
+          .where(eq(profiles.userId, target.userId));
+
+        const [wallet] = await tx
+          .select()
+          .from(wallets)
+          .where(eq(wallets.userId, target.userId))
+          .limit(1);
+
+        if (wallet) {
+          const delta = TARGET_BALANCE - wallet.balance;
+          await tx
+            .update(wallets)
+            .set({ balance: TARGET_BALANCE, updatedAt: new Date() })
+            .where(eq(wallets.userId, target.userId));
+          await tx.insert(transactions).values({
+            userId: target.userId,
+            type: 'admin_adjust',
+            amount: delta,
+            balanceAfter: TARGET_BALANCE,
+            description:
+              revokedNames.length > 0
+                ? `Reajuste tómbola a 15.000 GZC. Propiedades retiradas: ${revokedNames.join(', ')}`
+                : 'Reajuste tómbola a 15.000 GZC.',
+          });
+        }
+
+        await tx
+          .insert(gameConfig)
+          .values({
+            key: FLAG_KEY,
+            value: JSON.stringify({
+              userId: target.userId,
+              nickname: target.nickname,
+              previousBalance: target.balance,
+              newBalance: TARGET_BALANCE,
+              tombolaNet,
+              revokedNames,
+              executedAt: new Date().toISOString(),
+            }),
+            updatedAt: new Date(),
+          })
+          .onConflictDoNothing();
+
+        console.log(
+          `[ROLLBACK] Mercedes (${target.nickname}, id=${target.userId}) reset ${target.balance} -> ${TARGET_BALANCE} GZC; tombolaNet=${tombolaNet}; revoked=${revokedNames.join(', ') || 'none'}`,
+        );
+      });
+    }
+  } catch (err) {
+    console.error('[ROLLBACK] Error running Mercedes tómbola rollback:', err);
+  }
+}
+
+async function startServer() {
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      },
+      appType: 'spa',
+    });
+    // Vite 8 injects /@vite/client which attempts an HMR WebSocket connection even when hmr/ws are false.
+    // Serve Vite's transformed client with the unconditional transport.connect call removed.
+    app.use(async (req, res, next) => {
+      if (req.path !== '/@vite/client') return next();
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed) return next();
+        const patched = transformed.code
+          .replace(
+            /transport\.connect\(createHMRHandler\(handleMessage\)\);?/g,
+            '/* vite hmr websocket disabled */',
+          )
+          .replace(
+            /else throw new SendBeforeConnectError\("send was called before connect"\);/g,
+            'else return;',
+          )
+          .replace(
+            /else throw new SendBeforeConnectError\("invoke was called before connect"\);/g,
+            'else return;',
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'Ruta de API no encontrada.' });
+    });
+    const distPath = path.resolve(import.meta.dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  await runMercedesTombolaRollbackOnce();
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer();

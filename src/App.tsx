@@ -1,0 +1,1125 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  Building2,
+  Coins,
+  Dices,
+  LogOut,
+  Map as MapIcon,
+  Shield,
+  ShieldAlert,
+  ShoppingBag,
+  Target,
+  Trophy,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { auth, authFetch, getCurrentIdToken, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { GAME_ASSETS } from './lib/assets.ts';
+import { isSoundEnabled, setMusicScene, setSoundEnabled, sfx } from './lib/audio.ts';
+import type {
+  BootstrapResponse,
+  ChatMessage,
+  OnlinePlayer,
+  PlatformerCoopRoomInfo,
+  PropertyInfo,
+} from './shared/types.ts';
+import type { ChestLootTier, ClanCosmeticTier, ZoneId } from './shared/constants.ts';
+import { MapWorkspace } from './components/MapWorkspace.tsx';
+import { PropertiesPanel } from './components/PropertiesPanel.tsx';
+import { SalonPanel } from './components/SalonPanel.tsx';
+import { ClansPanel } from './components/ClansPanel.tsx';
+import { ShopPanel } from './components/ShopPanel.tsx';
+import { MissionsPanel } from './components/MissionsPanel.tsx';
+import { SocialRankingPanel } from './components/SocialRankingPanel.tsx';
+import { AdminPanel } from './components/AdminPanel.tsx';
+import { OnboardingModal } from './components/OnboardingModal.tsx';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+
+type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
+
+export default function App() {
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [gameState, setGameState] = useState<BootstrapResponse | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<TabId>('mapa');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'info' } | null>(null);
+  const [soundOn, setSoundOn] = useState(isSoundEnabled());
+  const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
+
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [coopRooms, setCoopRooms] = useState<PlatformerCoopRoomInfo[]>([]);
+  const coopListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const combatListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const presenceMoveListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const lastPresenceReactSyncRef = useRef<number>(0);
+  const wsRef = useRef<WebSocket | null>(null);
+  const visitedRef = useRef<Set<string>>(new Set(['alameda']));
+  const walkPendingRef = useRef(0);
+  const walkFlushTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, tone: 'ok' | 'err' | 'info' = 'info') => {
+    setToast({ text, tone });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3800);
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    setBootError(null);
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await authFetch('/api/bootstrap', { method: 'POST' });
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, attempt * 900));
+          continue;
+        }
+        const rawText = await res.text();
+        let data: Record<string, unknown> = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+        } catch {
+          setBootError(`Error del servidor (${res.status}). Inténtalo de nuevo en unos segundos.`);
+          return;
+        }
+        if (!res.ok) {
+          setBootError(
+            typeof data.error === 'string'
+              ? data.error
+              : `Error cargando tu partida (${res.status}).`,
+          );
+          return;
+        }
+        const boot = data as unknown as BootstrapResponse;
+        setGameState(boot);
+        visitedRef.current = new Set(boot.profile.visitedZones);
+        return;
+      } catch (err) {
+        const isAuthError = err instanceof Error && err.message.includes('iniciar sesión');
+        if (!isAuthError && attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, attempt * 900));
+          continue;
+        }
+        console.error('Bootstrap connection error:', err);
+        setBootError('No se pudo conectar con el servidor del pueblo.');
+        return;
+      }
+    }
+  }, []);
+
+  const loadMessages = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/messages');
+      if (res.ok) {
+        const data = (await res.json()) as { messages: ChatMessage[] };
+        setChatMessages(data.messages);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+      if (user) {
+        void loadBootstrap();
+        void loadMessages();
+      } else {
+        setGameState(null);
+        wsRef.current?.close();
+      }
+    });
+    return () => unsub();
+  }, [loadBootstrap, loadMessages]);
+
+  // Real-time WebSocket multiplayer sync
+  useEffect(() => {
+    if (!authUser || !gameState) return;
+    let closedByCleanup = false;
+    let reconnectTimer: number | null = null;
+
+    const connect = async () => {
+      try {
+        const token = await getCurrentIdToken();
+        if (closedByCleanup) return;
+        const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+        const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: 'auth', token }));
+        };
+
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
+            if (msg.type === 'presence:init' && Array.isArray(msg.players)) {
+              setOnlinePlayers(msg.players as OnlinePlayer[]);
+            } else if (msg.type === 'player:joined' && msg.player) {
+              const p = msg.player as OnlinePlayer;
+              setOnlinePlayers((prev) =>
+                prev.some((x) => x.uid === p.uid)
+                  ? prev.map((x) => (x.uid === p.uid ? p : x))
+                  : [...prev, p],
+              );
+            } else if (msg.type === 'player:left' && typeof msg.uid === 'string') {
+              setOnlinePlayers((prev) => prev.filter((x) => x.uid !== msg.uid));
+            } else if (msg.type === 'player:moved' && typeof msg.uid === 'string') {
+              for (const cb of presenceMoveListenersRef.current) {
+                cb(msg);
+              }
+              const now = performance.now();
+              if (now - lastPresenceReactSyncRef.current >= 750) {
+                lastPresenceReactSyncRef.current = now;
+                setOnlinePlayers((prev) =>
+                  prev.map((x) =>
+                    x.uid === msg.uid
+                      ? {
+                          ...x,
+                          posX: Number(msg.posX),
+                          posY: Number(msg.posY),
+                          yaw: typeof msg.yaw === 'number' ? msg.yaw : x.yaw,
+                          carId: typeof msg.carId === 'number' ? msg.carId : null,
+                          carColor: typeof msg.carColor === 'string' ? msg.carColor : null,
+                          carName: typeof msg.carName === 'string' ? msg.carName : null,
+                          carHeading: typeof msg.carHeading === 'number' ? msg.carHeading : x.carHeading,
+                        }
+                      : x,
+                  ),
+                );
+              }
+            } else if (msg.type === 'chat:message' && msg.message) {
+              const m = msg.message as ChatMessage;
+              setChatMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+            } else if (msg.type === 'world:event' && typeof msg.text === 'string') {
+              showToast(msg.text, 'info');
+            } else if (msg.type === 'coop:rooms' && Array.isArray(msg.rooms)) {
+              setCoopRooms(msg.rooms as PlatformerCoopRoomInfo[]);
+            }
+            if (typeof msg.type === 'string' && msg.type.startsWith('coop:')) {
+              for (const cb of coopListenersRef.current) {
+                cb(msg);
+              }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('combat:')) {
+              if (msg.type === 'combat:killed' && typeof msg.killerName === 'string' && typeof msg.victimName === 'string') {
+                if (msg.killerUid === authUser.uid) {
+                  sfx.coin();
+                  showToast(`💀 ¡Eliminaste a ${msg.victimName}!`, 'ok');
+                } else if (msg.victimUid !== authUser.uid) {
+                  showToast(`⚔️ ${msg.killerName} eliminó a ${msg.victimName}`, 'info');
+                }
+              }
+              for (const cb of combatListenersRef.current) {
+                cb(msg);
+              }
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+
+        ws.onclose = () => {
+          if (!closedByCleanup) {
+            reconnectTimer = window.setTimeout(() => void connect(), 3500);
+          }
+        };
+      } catch {
+        // retry silently
+      }
+    };
+
+    void connect();
+    return () => {
+      closedByCleanup = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [authUser, gameState?.user.id]);
+
+  // Passive income tick preview refresh every 60s
+  useEffect(() => {
+    if (!authUser) return;
+    const t = window.setInterval(() => void loadBootstrap(), 60000);
+    return () => window.clearInterval(t);
+  }, [authUser, loadBootstrap]);
+
+  // Sync chill procedural soundtrack with current game screen
+  useEffect(() => {
+    if (!authUser || !gameState) {
+      setMusicScene(null);
+      return;
+    }
+    setMusicScene(tab === 'mapa' ? 'map' : 'lounge');
+  }, [authUser, gameState, tab]);
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+    if (next) sfx.tap();
+  };
+
+  const handleMoveEmit = useCallback(
+    (
+      x: number,
+      y: number,
+      zone: ZoneId,
+      extras?: {
+        yaw?: number;
+        carId?: number | null;
+        carColor?: string | null;
+        carName?: string | null;
+        carHeading?: number;
+      },
+    ) => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'move', x, y, ...extras }));
+      }
+    if (!visitedRef.current.has(zone)) {
+      visitedRef.current.add(zone);
+      void authFetch('/api/missions/track', {
+        method: 'POST',
+        body: JSON.stringify({ zone }),
+      }).then(async (res) => {
+        if (res.ok) {
+          const data = (await res.json()) as { state: BootstrapResponse };
+          setGameState(data.state);
+        }
+      });
+    }
+  }, []);
+
+  const flushWalkIncome = useCallback(async () => {
+    const secs = walkPendingRef.current;
+    if (secs <= 0) return;
+    walkPendingRef.current = 0;
+    try {
+      const res = await authFetch('/api/wallet/walk-income', {
+        method: 'POST',
+        body: JSON.stringify({ seconds: Math.min(12, secs) }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { earned: number; balance: number };
+        setGameState((prev) =>
+          prev
+            ? { ...prev, wallet: { ...prev.wallet, balance: data.balance } }
+            : prev,
+        );
+      }
+    } catch {
+      // ignore transient network glitches
+    }
+  }, []);
+
+  const handleWalkSecond = useCallback(() => {
+    walkPendingRef.current += 1;
+    // Optimistically reflect +1 GZC right away while walking
+    setGameState((prev) =>
+      prev ? { ...prev, wallet: { ...prev.wallet, balance: prev.wallet.balance + 1 } } : prev,
+    );
+    if (walkFlushTimerRef.current) window.clearTimeout(walkFlushTimerRef.current);
+    if (walkPendingRef.current >= 4) {
+      void flushWalkIncome();
+    } else {
+      walkFlushTimerRef.current = window.setTimeout(() => {
+        void flushWalkIncome();
+      }, 1500);
+    }
+  }, [flushWalkIncome]);
+
+  useEffect(() => {
+    return () => {
+      if (walkFlushTimerRef.current) window.clearTimeout(walkFlushTimerRef.current);
+    };
+  }, []);
+
+  const handleOpenChest = useCallback(
+    async (
+      chestId: number,
+    ): Promise<{ reward: number; tier: ChestLootTier; respawnAt: string } | null> => {
+      const res = await authFetch(`/api/chests/${chestId}/open`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo abrir el cofre.', 'err');
+        return null;
+      }
+      setGameState(data.state as BootstrapResponse);
+      const tier = data.tier as ChestLootTier;
+      return {
+        reward: data.reward as number,
+        tier,
+        respawnAt: data.respawnAt as string,
+      };
+    },
+    [showToast],
+  );
+
+  const handleOpenClanChest = useCallback(async (): Promise<{
+    item: ClanCosmeticTier;
+    isDuplicate: boolean;
+    respawnAt: string;
+  } | null> => {
+    const res = await authFetch('/api/clan-chest/open', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error ?? 'No se pudo abrir el cofre de clanes.', 'err');
+      return null;
+    }
+    setGameState(data.state as BootstrapResponse);
+    return {
+      item: data.item as ClanCosmeticTier,
+      isDuplicate: Boolean(data.isDuplicate),
+      respawnAt: data.respawnAt as string,
+    };
+  }, [showToast]);
+
+  const sendCoopMessage = useCallback((payload: Record<string, unknown>) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const subscribeCoopMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    coopListenersRef.current.add(cb);
+    return () => {
+      coopListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeCombatMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    combatListenersRef.current.add(cb);
+    return () => {
+      combatListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribePresenceMoves = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    presenceMoveListenersRef.current.add(cb);
+    return () => {
+      presenceMoveListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const handleCompletePlatformerLevel = useCallback(
+    async (
+      levelId: number,
+      coinsCollected: number,
+      coopRoomId?: string,
+    ): Promise<{
+      isFirstClear: boolean;
+      coinsCredited: number;
+      bonusGzc: number;
+      totalEarned: number;
+      bestCoins: number;
+    } | null> => {
+      const res = await authFetch('/api/platformer/complete', {
+        method: 'POST',
+        body: JSON.stringify({ levelId, coinsCollected, coopRoomId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo cobrar el premio del nivel.', 'err');
+        return null;
+      }
+      setGameState(data.state as BootstrapResponse);
+      showToast(
+        `¡Mundo Saltarín! +${data.totalEarned.toLocaleString('es-ES')} GZC guardados.`,
+        'ok',
+      );
+      return {
+        isFirstClear: Boolean(data.isFirstClear),
+        coinsCredited: Number(data.coinsCredited),
+        bonusGzc: Number(data.bonusGzc),
+        totalEarned: Number(data.totalEarned),
+        bestCoins: Number(data.bestCoins),
+      };
+    },
+    [showToast],
+  );
+
+  const handleCollectIncome = async () => {
+    setBusyKey('collect');
+    try {
+      const res = await authFetch('/api/wallet/collect-income', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No hay ingresos pendientes.', 'err');
+      } else {
+        sfx.coin();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`¡Recogidos +${data.collected.toLocaleString('es-ES')} GZC pasivos!`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBuyProperty = async (id: number) => {
+    setBusyKey(`buy-${id}`);
+    try {
+      const res = await authFetch(`/api/properties/${id}/buy`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo comprar.', 'err');
+      } else {
+        if (data.property?.slug === 'castillo-de-alcala') sfx.legendary();
+        else sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`¡Enhorabuena! Ahora eres dueño de ${data.property.name}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUpgradeProperty = async (id: number) => {
+    setBusyKey(`upg-${id}`);
+    try {
+      const res = await authFetch(`/api/properties/${id}/upgrade`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo mejorar.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`${data.property.name} subió a Nivel ${data.property.level}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBuyPassiveItem = async (id: number) => {
+    setBusyKey(`passive-${id}`);
+    try {
+      const res = await authFetch(`/api/passive-items/${id}/buy`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo comprar el objeto pasivo.', 'err');
+      } else {
+        sfx.coin();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`Comprado: ${data.item.name} (+${data.item.incomePerHour} GZC/h).`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBuyShopItem = async (id: number) => {
+    setBusyKey(`shop-${id}`);
+    try {
+      const res = await authFetch(`/api/shop/${id}/buy`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo comprar.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`Comprado: ${data.item.name}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleEquipShopItem = async (id: number) => {
+    setBusyKey(`eq-${id}`);
+    try {
+      const res = await authFetch(`/api/shop/${id}/equip`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        sfx.tap();
+        setGameState(data.state as BootstrapResponse);
+        showToast('Artículo equipado en tu personaje.', 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePlayerDied = async () => {
+    try {
+      const res = await authFetch('/api/combat/death', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        setGameState(data.state as BootstrapResponse);
+        sfx.lose();
+        showToast(
+          `¡Has caído en combate! Pierdes ${Number(data.penalty).toLocaleString('es-ES')} GZC (25%). Reapareces en la Alameda.`,
+          'err',
+        );
+      }
+    } catch {
+      // silent
+    }
+  };
+
+  const handleSalonPlay = async (
+    gameType: 'ruleta' | 'moneda' | 'tombola' | 'dados' | 'galgos' | 'rasca' | 'poquer',
+    betAmount: number,
+    choice: string,
+  ) => {
+    const res = await authFetch('/api/salon/play', {
+      method: 'POST',
+      body: JSON.stringify({ gameType, betAmount, choice }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error ?? 'Error en la partida.', 'err');
+      return null;
+    }
+    setGameState(data.state as BootstrapResponse);
+    if (data.outcome.won) {
+      if (data.outcome.multiplierPct >= 1000) sfx.legendary();
+      else sfx.win();
+    } else {
+      sfx.lose();
+    }
+    return data.outcome;
+  };
+
+  const handleJoinClan = async (clanId: number) => {
+    setBusyKey(`join-${clanId}`);
+    try {
+      const res = await authFetch(`/api/clans/${clanId}/join`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        sfx.win();
+        setGameState(data.state as BootstrapResponse);
+        showToast('¡Bienvenido a tu nuevo clan!', 'ok');
+      } else {
+        showToast(data.error ?? 'No se pudo unir al clan.', 'err');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleChallengeClan = async (
+    defenderId: number,
+    zoneName: string,
+    challengeType: 'duelo' | 'reto' | 'torneo',
+  ): Promise<string | null> => {
+    setBusyKey(`chal-${defenderId}`);
+    try {
+      const res = await authFetch(`/api/clans/${defenderId}/challenge`, {
+        method: 'POST',
+        body: JSON.stringify({ zoneName, challengeType }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo lanzar el desafío.', 'err');
+        return null;
+      }
+      setGameState(data.state as BootstrapResponse);
+      if (data.result.attackerWon) sfx.win();
+      else sfx.lose();
+      return data.result.summary as string;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRecoverClan = async (clanId: number) => {
+    setBusyKey(`rec-${clanId}`);
+    try {
+      const res = await authFetch(`/api/clans/${clanId}/recover`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        sfx.coin();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`+${data.recovered} puntos de resistencia recuperados.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClaimMission = async (missionId: number) => {
+    setBusyKey(`miss-${missionId}`);
+    try {
+      const res = await authFetch(`/api/missions/${missionId}/claim`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo reclamar.', 'err');
+      } else {
+        sfx.win();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`+${data.reward.gzc.toLocaleString('es-ES')} GZC por completar la misión.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClaimDaily = async () => {
+    setBusyKey('daily');
+    try {
+      const res = await authFetch('/api/wallet/daily-reward', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'Vuelve mañana.', 'err');
+      } else {
+        sfx.coin();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`¡Recompensa diaria cobrada: +${data.reward} GZC!`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveOnboarding = async (payload: {
+    nickname: string;
+    username: string;
+    shirtColor: string;
+    hatStyle: 'ninguno' | 'gorra' | 'sombrero';
+    clanId: number | null;
+    onboardingDone: boolean;
+  }) => {
+    const res = await authFetch('/api/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      sfx.buy();
+      setGameState(data as BootstrapResponse);
+      showToast('¡Personaje creado! Ya puedes conquistar Alcalá.', 'ok');
+    } else {
+      showToast(data.error ?? 'No se pudo guardar.', 'err');
+    }
+  };
+
+  const handleSendMessage = async (body: string) => {
+    const res = await authFetch('/api/messages', {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { message: ChatMessage };
+      setChatMessages((prev) =>
+        prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message],
+      );
+    }
+  };
+
+  const handleCreateRoom = async (name: string): Promise<string | null> => {
+    const res = await authFetch('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setGameState(data.state as BootstrapResponse);
+      void loadMessages();
+      return data.room.code as string;
+    }
+    return null;
+  };
+
+  const handleJoinRoom = async (code: string) => {
+    const res = await authFetch('/api/rooms/join', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error ?? 'Código no válido.', 'err');
+      return;
+    }
+    setGameState(data.state as BootstrapResponse);
+    void loadMessages();
+  };
+
+  // 1. Loading screen
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F3EB]">
+        <div className="text-center space-y-2">
+          <div className="font-display text-2xl font-bold text-[#241E1A]">Alcalá de los Gazules</div>
+          <p className="text-sm text-[#6B5B45]">Abriendo las puertas del pueblo…</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Sign-in hero screen
+  if (!authUser) {
+    return (
+      <div className="min-h-screen bg-[#F7F3EB] flex flex-col">
+        <OfflineIndicator />
+        <main className="flex-1 flex flex-col lg:flex-row items-stretch">
+          <div className="relative flex-1 min-h-[340px] lg:min-h-screen overflow-hidden bg-[#241E1A]">
+            <img
+              src={GAME_ASSETS.heroPanorama}
+              alt="Alcalá de los Gazules ilustrado en 2.5D"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent lg:bg-gradient-to-r lg:from-black/15 lg:to-black/50" />
+            <div className="absolute bottom-6 left-6 right-6 text-white lg:hidden">
+              <h1 className="font-display text-3xl font-bold leading-tight">
+                ALCALÁ: EL PODER DEL PUEBLO
+              </h1>
+            </div>
+          </div>
+
+          <div className="w-full lg:w-[460px] bg-white p-7 sm:p-10 flex flex-col justify-center gap-6 border-t lg:border-t-0 lg:border-l border-[#E7E0D3]">
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[#C2522C]">
+                Cádiz · Multijugador online · Dinero ficticio
+              </div>
+              <h1 className="hidden lg:block font-display text-4xl font-bold text-[#241E1A] leading-tight text-balance">
+                ALCALÁ: EL PODER DEL PUEBLO
+              </h1>
+              <p className="text-sm sm:text-base text-[#4F443A] leading-relaxed">
+                Empieza con <strong>1.000 GazulCoins</strong>. Recorre las plazas y calles de Alcalá
+                en un mapa interactivo, compra propiedades y objetos pasivos, reta a los 7 clanes
+                y juega en el Salón de Juegos con tus amigos.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs text-[#4F443A]">
+              <div className="rounded-xl bg-[#F7F3EB] p-3">
+                <strong className="text-[#241E1A] block">6 zonas reales</strong>
+                Plaza Alta, Alameda, SAFA, La Coracha y más
+              </div>
+              <div className="rounded-xl bg-[#F7F3EB] p-3">
+                <strong className="text-[#241E1A] block">7 clanes rivales</strong>
+                Lagarti, Zapatones, Pizarro, Sin Miedo y otros
+              </div>
+              <div className="rounded-xl bg-[#F7F3EB] p-3">
+                <strong className="text-[#241E1A] block">Negocios + objetos</strong>
+                Renta pasiva constante guardada en servidor
+              </div>
+              <div className="rounded-xl bg-[#F7F3EB] p-3">
+                <strong className="text-[#241E1A] block">100% ficticio</strong>
+                Sin dinero real ni pagos de ningún tipo
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-1">
+              <button
+                onClick={() => void signInWithGoogle()}
+                className="w-full py-3.5 px-5 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] transition shadow-sm min-h-[48px]"
+              >
+                Entrar con Google
+              </button>
+              <div className="flex items-center justify-center">
+                <PWAInstallButton />
+              </div>
+            </div>
+
+            <p className="text-xs text-center text-[#7B6956]">
+              «El Castillo no se compra con cuatro monedas, criatura».
+            </p>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  // 3. Authenticated loading / error state
+  if (!gameState) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F3EB] p-6">
+        <div className="max-w-sm w-full rounded-2xl bg-white border border-[#E7E0D3] p-6 text-center space-y-4">
+          <h2 className="font-display text-xl font-bold text-[#241E1A]">
+            {bootError ? 'No se pudo cargar tu partida' : 'Cargando Alcalá de los Gazules…'}
+          </h2>
+          {bootError && (
+            <>
+              <p className="text-sm text-[#6B5B45]">{bootError}</p>
+              <button
+                onClick={() => void loadBootstrap()}
+                className="w-full py-2.5 rounded-xl bg-[#C2522C] text-white text-sm font-semibold"
+              >
+                Reintentar
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
+    { id: 'mapa', label: 'Mapa', icon: <MapIcon className="w-5 h-5" /> },
+    { id: 'negocios', label: 'Negocios', icon: <Building2 className="w-5 h-5" /> },
+    { id: 'salon', label: 'Salón', icon: <Dices className="w-5 h-5" /> },
+    { id: 'clanes', label: 'Clanes', icon: <Shield className="w-5 h-5" /> },
+    { id: 'tienda', label: 'Tienda', icon: <ShoppingBag className="w-5 h-5" /> },
+    { id: 'misiones', label: 'Misiones', icon: <Target className="w-5 h-5" /> },
+    { id: 'ranking', label: 'Ranking', icon: <Trophy className="w-5 h-5" /> },
+  ];
+  if (gameState.user.isAdmin) {
+    navItems.push({ id: 'admin', label: 'Admin', icon: <ShieldAlert className="w-5 h-5" /> });
+  }
+
+  return (
+    <div className="h-screen flex flex-col bg-[#F7F3EB] overflow-hidden">
+      <OfflineIndicator />
+
+      {/* Top HUD bar */}
+      <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="font-display text-lg font-bold text-[#241E1A] whitespace-nowrap shrink-0">
+            Alcalá
+          </div>
+          <span className="hidden md:inline text-xs text-[#6B5B45] truncate">
+            {gameState.profile.nickname} · Nv.{gameState.profile.level} · {gameState.profile.title}
+            {gameState.clan ? ` · ${gameState.clan.name}` : ''}
+          </span>
+        </div>
+
+        {/* Desktop nav */}
+        <nav className="hidden lg:flex items-center gap-1">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => {
+                sfx.tap();
+                setTab(item.id);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+                tab === item.id
+                  ? 'bg-[#241E1A] text-white'
+                  : 'text-[#5C4F42] hover:bg-[#F7F3EB]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Currency & utility controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => setTab('negocios')}
+            className="flex items-center gap-1.5 rounded-xl bg-[#FDF6E7] border border-[#E7D4A3] px-2.5 py-1.5 text-xs font-mono-num font-bold text-[#6E4D08] whitespace-nowrap min-h-[36px]"
+            title="GazulCoins y renta pasiva"
+          >
+            <Coins className="w-3.5 h-3.5 text-[#B88414] shrink-0" />
+            <span>{gameState.wallet.balance.toLocaleString('es-ES')} GZC</span>
+          </button>
+
+          <PWAInstallButton compact />
+
+          <button
+            onClick={toggleSound}
+            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center"
+            aria-label={soundOn ? 'Silenciar sonido' : 'Activar sonido'}
+          >
+            {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+
+          <button
+            onClick={() => void logOut()}
+            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center"
+            aria-label="Cerrar sesión"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main viewport */}
+      <main className="flex-1 min-h-0 overflow-hidden relative">
+        {tab === 'mapa' ? (
+          <MapWorkspace
+            profile={gameState.profile}
+            wallet={gameState.wallet}
+            properties={gameState.properties}
+            chests={gameState.chests}
+            clanChest={gameState.clanChest}
+            clanCosmetics={gameState.clanCosmetics}
+            passiveItems={gameState.passiveItems}
+            fishInventory={gameState.fishInventory}
+            huntInventory={gameState.huntInventory ?? []}
+            platformerProgress={gameState.platformerProgress}
+            myUid={authUser.uid}
+            coopRooms={coopRooms}
+            remotePlayers={onlinePlayers}
+            humorQuotes={gameState.humorQuotes}
+            busyKey={busyKey}
+            focusProperty={focusProp}
+            onFocusHandled={() => setFocusProp(null)}
+            onMoveEmit={handleMoveEmit}
+            onWalkSecond={handleWalkSecond}
+            onOpenChest={handleOpenChest}
+            onOpenClanChest={handleOpenClanChest}
+            onCompletePlatformerLevel={handleCompletePlatformerLevel}
+            onSendCoopMessage={sendCoopMessage}
+            onSubscribeCoop={subscribeCoopMessages}
+            onBuyProperty={(id) => void handleBuyProperty(id)}
+            onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
+            onCollectIncome={() => void handleCollectIncome()}
+            onOpenSalon={() => setTab('salon')}
+            shopItems={gameState.shopItems}
+            onPlayerDied={handlePlayerDied}
+            onSendCombatMessage={sendCoopMessage}
+            onSubscribeCombat={subscribeCombatMessages}
+            onSubscribeRemoteMove={subscribePresenceMoves}
+            onConsumeAmmo={() => {
+              setGameState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      profile: {
+                        ...prev.profile,
+                        ammo: Math.max(0, (prev.profile.ammo ?? 0) - 1),
+                      },
+                    }
+                  : prev,
+              );
+              void authFetch('/api/combat/ammo/consume', {
+                method: 'POST',
+                body: JSON.stringify({ count: 1 }),
+              });
+            }}
+            onApplyState={(nextState) => setGameState(nextState)}
+            onRefreshState={() => void loadBootstrap()}
+            onNotify={(text) => showToast(text, 'ok')}
+          />
+        ) : (
+          <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
+            <div className="max-w-6xl mx-auto">
+              {tab === 'negocios' && (
+                <PropertiesPanel
+                  profile={gameState.profile}
+                  wallet={gameState.wallet}
+                  properties={gameState.properties}
+                  passiveItems={gameState.passiveItems}
+                  busyKey={busyKey}
+                  onBuyProperty={(id) => void handleBuyProperty(id)}
+                  onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
+                  onBuyPassiveItem={(id) => void handleBuyPassiveItem(id)}
+                  onCollectIncome={() => void handleCollectIncome()}
+                  onFocusOnMap={(prop) => {
+                    setFocusProp(prop);
+                    setTab('mapa');
+                  }}
+                />
+              )}
+
+              {tab === 'salon' && (
+                <SalonPanel
+                  wallet={gameState.wallet}
+                  gameConfig={gameState.gameConfig}
+                  onResult={handleSalonPlay}
+                  onRefreshState={() => void loadBootstrap()}
+                />
+              )}
+
+              {tab === 'clanes' && (
+                <ClansPanel
+                  clans={gameState.clans}
+                  myClan={gameState.clan}
+                  busyKey={busyKey}
+                  onJoinClan={(id) => void handleJoinClan(id)}
+                  onChallengeClan={handleChallengeClan}
+                  onRecoverClan={(id) => void handleRecoverClan(id)}
+                />
+              )}
+
+              {tab === 'tienda' && (
+                <ShopPanel
+                  profile={gameState.profile}
+                  wallet={gameState.wallet}
+                  shopItems={gameState.shopItems}
+                  passiveItems={gameState.passiveItems}
+                  busyKey={busyKey}
+                  onBuyShopItem={(id) => void handleBuyShopItem(id)}
+                  onEquipShopItem={(id) => void handleEquipShopItem(id)}
+                  onBuyPassiveItem={(id) => void handleBuyPassiveItem(id)}
+                />
+              )}
+
+              {tab === 'misiones' && (
+                <MissionsPanel
+                  missions={gameState.missions}
+                  events={gameState.events}
+                  dailyAvailable={gameState.dailyAvailable}
+                  busyKey={busyKey}
+                  onClaimMission={(id) => void handleClaimMission(id)}
+                  onClaimDaily={() => void handleClaimDaily()}
+                />
+              )}
+
+              {tab === 'ranking' && (
+                <SocialRankingPanel
+                  profile={gameState.profile}
+                  onlinePlayers={onlinePlayers}
+                  chatMessages={chatMessages}
+                  onSendMessage={handleSendMessage}
+                  onJoinRoom={handleJoinRoom}
+                  onCreateRoom={handleCreateRoom}
+                />
+              )}
+
+              {tab === 'admin' && gameState.user.isAdmin && (
+                <AdminPanel onRefreshGame={() => void loadBootstrap()} />
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Mobile bottom tab bar */}
+      <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30">
+        {navItems.slice(0, 7).map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => {
+                sfx.tap();
+                setTab(item.id);
+              }}
+              className={`flex flex-col items-center justify-center min-w-[48px] h-12 rounded-xl transition ${
+                active ? 'text-[#C2522C]' : 'text-[#6B5B45]'
+              }`}
+            >
+              {item.icon}
+              <span className="text-[10px] font-semibold mt-0.5 leading-none">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Onboarding modal */}
+      {!gameState.profile.onboardingDone && (
+        <OnboardingModal
+          profile={gameState.profile}
+          clans={gameState.clans}
+          onSave={handleSaveOnboarding}
+        />
+      )}
+
+      {/* Toast notification */}
+      {toast && (
+        <div
+          className={`fixed top-16 right-4 z-50 max-w-xs rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border ${
+            toast.tone === 'ok'
+              ? 'bg-[#3F5A36] text-white border-[#32492B]'
+              : toast.tone === 'err'
+                ? 'bg-[#9B1C1C] text-white border-[#7F1D1D]'
+                : 'bg-[#241E1A] text-white border-[#3B302A]'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}
