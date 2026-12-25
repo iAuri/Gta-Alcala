@@ -41,6 +41,7 @@ import { MissionsPanel } from './components/MissionsPanel.tsx';
 import { SocialRankingPanel } from './components/SocialRankingPanel.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
+import { SafehouseModal } from './components/SafehouseModal.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
@@ -61,6 +62,7 @@ export default function App() {
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'info' } | null>(null);
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
+  const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
 
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -71,8 +73,37 @@ export default function App() {
   const lastPresenceReactSyncRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const visitedRef = useRef<Set<string>>(new Set(['alameda']));
+  const bootInFlightRef = useRef<Promise<void> | null>(null);
+  const hasLoadedGameRef = useRef(false);
+  const [modalActivity, setModalActivity] = useState<string | null>(null);
+  const livePlayerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const mapFlushRef = useRef<(() => void) | null>(null);
+  const wsActivityRef = useRef<string | null>(null);
   const walkPendingRef = useRef(0);
   const walkFlushTimerRef = useRef<number | null>(null);
+
+  const tabActivityLabel =
+    tab === 'negocios'
+      ? 'En Negocios'
+      : tab === 'salon'
+        ? 'En el Salón'
+        : tab === 'clanes'
+          ? 'En Clanes'
+          : tab === 'tienda'
+            ? 'En la Tienda'
+            : tab === 'misiones'
+              ? 'En Misiones'
+              : tab === 'ranking'
+                ? 'En Ranking'
+                : tab === 'admin'
+                  ? 'En Ajustes'
+                  : null;
+  const currentActivity = safehouseProp
+    ? 'En su casa'
+    : tab === 'mapa'
+      ? modalActivity
+      : tabActivityLabel;
+  wsActivityRef.current = currentActivity;
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' | 'info' = 'info') => {
     setToast({ text, tone });
@@ -106,45 +137,90 @@ export default function App() {
   }, []);
 
   const loadBootstrap = useCallback(async () => {
-    setBootError(null);
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const res = await authFetch('/api/bootstrap', { method: 'POST' });
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
-          await new Promise((r) => window.setTimeout(r, attempt * 900));
-          continue;
-        }
-        const rawText = await res.text();
-        let data: Record<string, unknown> = {};
-        try {
-          data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-        } catch {
-          setBootError(`Error del servidor (${res.status}). Inténtalo de nuevo en unos segundos.`);
-          return;
-        }
-        if (!res.ok) {
-          setBootError(
-            typeof data.error === 'string'
-              ? data.error
-              : `Error cargando tu partida (${res.status}).`,
-          );
-          return;
-        }
-        const boot = data as unknown as BootstrapResponse;
-        setGameState(boot);
-        visitedRef.current = new Set(boot.profile.visitedZones);
-        return;
-      } catch (err) {
-        const isAuthError = err instanceof Error && err.message.includes('iniciar sesión');
-        if (!isAuthError && attempt < maxAttempts) {
-          await new Promise((r) => window.setTimeout(r, attempt * 900));
-          continue;
-        }
-        console.error('Bootstrap connection error:', err);
-        setBootError('No se pudo conectar con el servidor del pueblo.');
-        return;
+    if (bootInFlightRef.current) {
+      return bootInFlightRef.current;
+    }
+
+    const run = (async () => {
+      const isInitialLoad = !hasLoadedGameRef.current;
+      if (isInitialLoad) {
+        setBootError(null);
       }
+      const backoffMs = [700, 1400, 2100, 3000];
+      const maxAttempts = backoffMs.length + 1;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+        try {
+          const res = await authFetch('/api/bootstrap', {
+            method: 'POST',
+            signal: controller.signal,
+          });
+          window.clearTimeout(timeoutId);
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+            await new Promise((r) => window.setTimeout(r, backoffMs[attempt - 1] ?? 1500));
+            continue;
+          }
+          const rawText = await res.text();
+          let data: Record<string, unknown> = {};
+          try {
+            data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+          } catch {
+            if (isInitialLoad) {
+              setBootError(`Error del servidor (${res.status}). Inténtalo de nuevo en unos segundos.`);
+            }
+            return;
+          }
+          if (!res.ok) {
+            if (isInitialLoad) {
+              setBootError(
+                typeof data.error === 'string'
+                  ? data.error
+                  : `Error cargando tu partida (${res.status}).`,
+              );
+            }
+            return;
+          }
+          const boot = data as unknown as BootstrapResponse;
+          if (livePlayerPosRef.current) {
+            boot.profile.posX = livePlayerPosRef.current.x;
+            boot.profile.posY = livePlayerPosRef.current.y;
+          } else {
+            livePlayerPosRef.current = { x: boot.profile.posX, y: boot.profile.posY };
+          }
+          hasLoadedGameRef.current = true;
+          setBootError(null);
+          setGameState(boot);
+          visitedRef.current = new Set(boot.profile.visitedZones);
+          return;
+        } catch (err) {
+          window.clearTimeout(timeoutId);
+          const isAuthError = err instanceof Error && err.message.includes('iniciar sesión');
+          if (isAuthError) {
+            if (isInitialLoad) {
+              setBootError('Tu sesión ha caducado. Vuelve a iniciar sesión.');
+            }
+            return;
+          }
+          if (attempt < maxAttempts) {
+            await new Promise((r) => window.setTimeout(r, backoffMs[attempt - 1] ?? 1500));
+            continue;
+          }
+          if (isInitialLoad) {
+            console.error('Bootstrap connection error:', err);
+            setBootError('No se pudo conectar con el servidor del pueblo.');
+          }
+          return;
+        }
+      }
+    })();
+
+    bootInFlightRef.current = run;
+    try {
+      await run;
+    } finally {
+      bootInFlightRef.current = null;
     }
   }, []);
 
@@ -187,6 +263,8 @@ export default function App() {
   }, [loadBootstrap, loadMessages]);
 
   const handleLogout = useCallback(async () => {
+    hasLoadedGameRef.current = false;
+    livePlayerPosRef.current = null;
     if (demoSession) {
       setDemoAuthToken(null);
       setDemoSession(false);
@@ -208,6 +286,8 @@ export default function App() {
         void loadBootstrap();
         void loadMessages();
       } else if (!demoSession) {
+        hasLoadedGameRef.current = false;
+        livePlayerPosRef.current = null;
         setGameState(null);
         wsRef.current?.close();
       }
@@ -238,6 +318,9 @@ export default function App() {
             const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
             if (msg.type === 'presence:init' && Array.isArray(msg.players)) {
               setOnlinePlayers(msg.players as OnlinePlayer[]);
+              if (wsActivityRef.current && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'activity', activity: wsActivityRef.current }));
+              }
             } else if (msg.type === 'player:joined' && msg.player) {
               const p = msg.player as OnlinePlayer;
               setOnlinePlayers((prev) =>
@@ -247,6 +330,14 @@ export default function App() {
               );
             } else if (msg.type === 'player:left' && typeof msg.uid === 'string') {
               setOnlinePlayers((prev) => prev.filter((x) => x.uid !== msg.uid));
+            } else if (msg.type === 'player:activity' && typeof msg.uid === 'string') {
+              for (const cb of presenceMoveListenersRef.current) {
+                cb(msg);
+              }
+              const nextAct = typeof msg.activity === 'string' ? msg.activity : null;
+              setOnlinePlayers((prev) =>
+                prev.map((x) => (x.uid === msg.uid ? { ...x, activity: nextAct } : x)),
+              );
             } else if (msg.type === 'player:moved' && typeof msg.uid === 'string') {
               for (const cb of presenceMoveListenersRef.current) {
                 cb(msg);
@@ -335,6 +426,34 @@ export default function App() {
     setMusicScene(tab === 'mapa' ? 'map' : 'lounge');
   }, [activeUid, gameState, tab]);
 
+  // Broadcast live activity status to multiplayer room whenever tab or map modal changes
+  useEffect(() => {
+    if (!activeUid) return;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'activity', activity: currentActivity }));
+    }
+    setOnlinePlayers((prev) =>
+      prev.map((p) => (p.uid === activeUid ? { ...p, activity: currentActivity } : p)),
+    );
+  }, [activeUid, currentActivity]);
+
+  // Flush exact live position immediately when leaving map tab or closing page
+  const prevTabRef = useRef<TabId>(tab);
+  useEffect(() => {
+    if (prevTabRef.current === 'mapa' && tab !== 'mapa') {
+      mapFlushRef.current?.();
+    }
+    prevTabRef.current = tab;
+  }, [tab]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      mapFlushRef.current?.();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
   const toggleSound = () => {
     const next = !soundOn;
     setSoundEnabled(next);
@@ -353,8 +472,10 @@ export default function App() {
         carColor?: string | null;
         carName?: string | null;
         carHeading?: number;
+        saveNow?: boolean;
       },
     ) => {
+      livePlayerPosRef.current = { x, y };
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'move', x, y, ...extras }));
       }
@@ -566,6 +687,169 @@ export default function App() {
         sfx.buy();
         setGameState(data.state as BootstrapResponse);
         showToast(`${data.property.name} subió a Nivel ${data.property.level}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSetSafehouse = async (id: number) => {
+    setBusyKey(`safe-${id}`);
+    try {
+      const res = await authFetch(`/api/properties/${id}/set-safehouse`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo establecer como piso franco.', 'err');
+      } else {
+        sfx.tap();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`${data.property.name} ahora es tu piso franco / casa.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePlantPot = async (slotIndex: number) => {
+    setBusyKey(`pot-plant-${slotIndex}`);
+    try {
+      const res = await authFetch('/api/safehouse/pots/plant', {
+        method: 'POST',
+        body: JSON.stringify({ slotIndex }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo plantar.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`Semilla plantada en maceta #${slotIndex + 1}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleWaterPot = async (slotIndex: number) => {
+    setBusyKey(`pot-water-${slotIndex}`);
+    try {
+      const res = await authFetch('/api/safehouse/pots/water', {
+        method: 'POST',
+        body: JSON.stringify({ slotIndex }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo regar.', 'err');
+      } else {
+        setGameState(data.state as BootstrapResponse);
+        showToast(`Maceta #${slotIndex + 1} regada al 100%.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleHarvestPot = async (slotIndex: number): Promise<number | null> => {
+    setBusyKey(`pot-harvest-${slotIndex}`);
+    try {
+      const res = await authFetch('/api/safehouse/pots/harvest', {
+        method: 'POST',
+        body: JSON.stringify({ slotIndex }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo cosechar.', 'err');
+        return null;
+      }
+      sfx.win();
+      setGameState(data.state as BootstrapResponse);
+      showToast(`¡Cosechaste ${data.grams}g de polen! Guardado en tu inventario.`, 'ok');
+      return Number(data.grams ?? 0);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSellPollen = async (grams: number, npcId: number) => {
+    setBusyKey('sell-pollen');
+    try {
+      const res = await authFetch('/api/safehouse/pollen/sell', {
+        method: 'POST',
+        body: JSON.stringify({ grams, npcId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo vender el polen.', 'err');
+      } else {
+        sfx.coin();
+        setGameState(data.state as BootstrapResponse);
+        showToast(
+          `Vendiste ${data.grams}g a ${data.npcName} por +${Number(data.earned).toLocaleString('es-ES')} GZC (${data.unitPrice} GZC/g).`,
+          'ok',
+        );
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBuyCar = async (modelSlug: string) => {
+    setBusyKey(`buy-car-${modelSlug}`);
+    try {
+      const res = await authFetch('/api/cars/buy', {
+        method: 'POST',
+        body: JSON.stringify({ modelSlug }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo comprar el coche.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(
+          `¡Enhorabuena! Compraste ${data.model?.name ?? 'tu nuevo coche'}. Ya puedes generarlo desde la mochila o tunearlo en casa.`,
+          'ok',
+        );
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSelectCar = async (carId: number) => {
+    setBusyKey(`select-car-${carId}`);
+    try {
+      const res = await authFetch(`/api/cars/${carId}/select`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo cambiar de coche.', 'err');
+      } else {
+        sfx.tap();
+        setGameState(data.state as BootstrapResponse);
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUpgradeCar = async (
+    carId: number,
+    part: string,
+    value: string | number | null,
+  ) => {
+    setBusyKey(`upgrade-car-${carId}`);
+    try {
+      const res = await authFetch(`/api/cars/${carId}/upgrade`, {
+        method: 'POST',
+        body: JSON.stringify({ part, value }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo instalar la mejora en el coche.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        showToast(`Instalado en taller: ${data.label ?? 'pieza nueva'}.`, 'ok');
       }
     } finally {
       setBusyKey(null);
@@ -1029,9 +1313,13 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main viewport */}
+      {/* Main viewport (MapWorkspace stays mounted so switching tabs never resets position or vehicle) */}
       <main className="flex-1 min-h-0 overflow-hidden relative">
-        {tab === 'mapa' ? (
+        <div
+          className={`absolute inset-0 ${
+            tab === 'mapa' ? 'visible opacity-100 pointer-events-auto' : 'invisible opacity-0 pointer-events-none'
+          }`}
+        >
           <MapWorkspace
             profile={gameState.profile}
             wallet={gameState.wallet}
@@ -1041,7 +1329,10 @@ export default function App() {
             clanCosmetics={gameState.clanCosmetics}
             passiveItems={gameState.passiveItems}
             fishInventory={gameState.fishInventory}
+            fishingGear={gameState.fishingGear}
             huntInventory={gameState.huntInventory ?? []}
+            huntingGear={gameState.huntingGear}
+            cars={gameState.cars ?? []}
             platformerProgress={gameState.platformerProgress}
             myUid={activeUid}
             coopRooms={coopRooms}
@@ -1050,6 +1341,12 @@ export default function App() {
             busyKey={busyKey}
             focusProperty={focusProp}
             onFocusHandled={() => setFocusProp(null)}
+            isActive={tab === 'mapa'}
+            activityLabel={currentActivity}
+            onModalActivityChange={setModalActivity}
+            onRegisterFlush={(fn) => {
+              mapFlushRef.current = fn;
+            }}
             onMoveEmit={handleMoveEmit}
             onWalkSecond={handleWalkSecond}
             onOpenChest={handleOpenChest}
@@ -1059,6 +1356,11 @@ export default function App() {
             onSubscribeCoop={subscribeCoopMessages}
             onBuyProperty={(id) => void handleBuyProperty(id)}
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
+            onSetSafehouse={(id) => void handleSetSafehouse(id)}
+            onEnterSafehouse={(prop) => setSafehouseProp(prop)}
+            onSellPollen={handleSellPollen}
+            onBuyCar={handleBuyCar}
+            onSelectCar={handleSelectCar}
             onCollectIncome={() => void handleCollectIncome()}
             onOpenSalon={() => setTab('salon')}
             shopItems={gameState.shopItems}
@@ -1083,12 +1385,27 @@ export default function App() {
                 body: JSON.stringify({ count: 1 }),
               });
             }}
-            onApplyState={(nextState) => setGameState(nextState)}
+            onApplyState={(nextState) =>
+              setGameState(() => {
+                if (livePlayerPosRef.current) {
+                  nextState.profile.posX = livePlayerPosRef.current.x;
+                  nextState.profile.posY = livePlayerPosRef.current.y;
+                }
+                return nextState;
+              })
+            }
+            onGearStateSync={(nextGear) =>
+              setGameState((prev) => (prev ? { ...prev, fishingGear: nextGear } : prev))
+            }
+            onHuntGearSync={(nextGear) =>
+              setGameState((prev) => (prev ? { ...prev, huntingGear: nextGear } : prev))
+            }
             onRefreshState={() => void loadBootstrap()}
             onNotify={(text) => showToast(text, 'ok')}
           />
-        ) : (
-          <div className="h-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
+        </div>
+        {tab !== 'mapa' && (
+          <div className="relative z-10 h-full overflow-y-auto bg-[#F7F3EB] px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
             <div className="max-w-6xl mx-auto">
               {tab === 'negocios' && (
                 <PropertiesPanel
@@ -1105,6 +1422,8 @@ export default function App() {
                     setFocusProp(prop);
                     setTab('mapa');
                   }}
+                  onSetSafehouse={(id) => void handleSetSafehouse(id)}
+                  onEnterSafehouse={(prop) => setSafehouseProp(prop)}
                 />
               )}
 
@@ -1201,6 +1520,23 @@ export default function App() {
           onSave={handleSaveOnboarding}
         />
       )}
+
+      {/* Fullscreen Safehouse / Home interior modal */}
+      <SafehouseModal
+        open={Boolean(safehouseProp)}
+        property={safehouseProp}
+        profile={gameState.profile}
+        wallet={gameState.wallet}
+        growPots={gameState.growPots ?? []}
+        cars={gameState.cars ?? []}
+        busyKey={busyKey}
+        onClose={() => setSafehouseProp(null)}
+        onPlantPot={handlePlantPot}
+        onWaterPot={handleWaterPot}
+        onHarvestPot={handleHarvestPot}
+        onSelectCar={handleSelectCar}
+        onUpgradeCar={handleUpgradeCar}
+      />
 
       {/* Toast notification */}
       {toast && (

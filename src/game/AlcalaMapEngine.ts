@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  CAR_MODELS_BY_SLUG,
+  computeEffectiveCarStats,
   getLakeContourRadius,
   isNearFishingSpot,
   isNearHuntingSpot,
@@ -8,6 +10,7 @@ import {
   LAKE_CENTER,
   LANDMARKS,
   STREET_SIGNS,
+  TOWN_NPC_NAMES,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   ZONES,
@@ -18,6 +21,7 @@ import type {
   ChestInfo,
   ClanChestInfo,
   OnlinePlayer,
+  PlayerCarInfo,
   PlayerProfile,
   PropertyInfo,
 } from '../shared/types.ts';
@@ -336,9 +340,12 @@ interface CarEntity3D {
   cruiseMax: number;
   cruiseSpeed: number;
   topSpeed: number;
+  displayKmh?: number;
   currentSpeed: number;
   steerTurnRate: number;
   mode: 'cruise' | 'driven' | 'parked';
+  isPersonal?: boolean;
+  appearanceSig?: string;
   exhaustTimer: number;
   mesh: THREE.Group;
 }
@@ -367,6 +374,7 @@ export interface MapCallbacks {
   onFishingProximityChange?: (near: boolean) => void;
   onOpenHunting?: (nearCabin: boolean) => void;
   onHuntingProximityChange?: (near: boolean) => void;
+  onNpcProximityChange?: (npc: { id: number; name: string } | null) => void;
   onPlayerMove: (
     x: number,
     y: number,
@@ -377,6 +385,7 @@ export interface MapCallbacks {
       carColor?: string | null;
       carName?: string | null;
       carHeading?: number;
+      saveNow?: boolean;
     },
   ) => void;
   onWalkSecond: () => void;
@@ -412,7 +421,7 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
   { x: 1240, y: 1110, r: 30, kind: 'cork' },
   { x: 1410, y: 1085, r: 28, kind: 'olive' },
   { x: 1560, y: 1010, r: 32, kind: 'cork' },
-  { x: 1580, y: 840, r: 26, kind: 'olive' },
+  { x: 1665, y: 905, r: 26, kind: 'olive' },
   { x: 1244, y: 178, r: 21, kind: 'palm' },
   { x: 1945, y: 215, r: 26, kind: 'olive' },
   { x: 1915, y: 335, r: 24, kind: 'cork' },
@@ -456,6 +465,7 @@ interface RemoteAvatarEntry {
   targetCarHeading: number;
   carMesh: THREE.Group | null;
   lastDirectMoveAt: number;
+  activity: string | null;
 }
 
 export class AlcalaMapEngine {
@@ -491,6 +501,8 @@ export class AlcalaMapEngine {
   private joyDy = 0;
   private keys = new Set<string>();
   private inputPaused = false;
+  private renderPaused = false;
+  private selfActivity: string | null = null;
   private lastEmitAt = 0;
   private currentZone: ZoneId = 'alameda';
 
@@ -551,6 +563,7 @@ export class AlcalaMapEngine {
   private drivenCarId: number | null = null;
   private lastVehicleSig = '';
   private lastSpeedEmitAt = 0;
+  private lastNearNpcId: number | null = null;
   private npcHitCooldowns = new Map<number, number>();
   private remoteCarCooldowns = new Map<string, number>();
   private staticColliders: Collider2D[] = [];
@@ -634,6 +647,7 @@ export class AlcalaMapEngine {
       [[[955, 575], [965, 430], [980, 295]], 22, '#E0E7EC', true],
       [[[955, 735], [945, 920], [935, 1065]], 24, '#C6BEAE', true],
       [[[1595, 755], [1705, 710], [1765, 645], [1790, 585]], 24, '#C9B38D', false],
+      [[[1530, 756], [1530, 815]], 34, '#A5B0BD', true],
     ];
     for (const [pts, w, col, isUrbanStone] of roads) {
       this.scene.add(
@@ -951,8 +965,42 @@ export class AlcalaMapEngine {
     }
   }
 
+  private renderAvatarLabel(
+    labelSlot: THREE.Group,
+    nameText: string,
+    bg: string,
+    scale: number,
+    activity: string | null,
+  ) {
+    while (labelSlot.children.length > 0) {
+      const ch = labelSlot.children[0];
+      labelSlot.remove(ch);
+      disposeObject3D(ch);
+    }
+    const label = createLabelSprite(nameText, {
+      bg,
+      color: '#FFFFFF',
+      scale,
+    });
+    labelSlot.add(label);
+
+    const cleanActivity = activity?.trim() ?? '';
+    if (cleanActivity) {
+      const statusSprite = createLabelSprite(cleanActivity, {
+        bg: 'rgba(24, 24, 27, 0.92)',
+        border: '#FDE68A',
+        color: '#FEF3C7',
+        scale: scale * 0.74,
+      });
+      statusSprite.position.set(0, 0.98, 0);
+      statusSprite.renderOrder = 21;
+      labelSlot.add(statusSprite);
+    }
+  }
+
   private syncSelfAvatar(profile: PlayerProfile) {
-    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${profile.favoriteColor ?? ''}`;
+    const act = this.selfActivity ?? '';
+    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${profile.favoriteColor ?? ''}|${act}`;
     if (!this.selfAvatar) {
       this.selfAvatar = createAvatarRig({
         shirtColor: profile.shirtColor,
@@ -966,17 +1014,22 @@ export class AlcalaMapEngine {
     if (this.selfAppearanceKey !== key) {
       this.selfAppearanceKey = key;
       this.selfAvatar.setAppearance(profile.shirtColor, profile.hatStyle);
-      while (this.selfAvatar.labelSlot.children.length > 0) {
-        const ch = this.selfAvatar.labelSlot.children[0];
-        this.selfAvatar.labelSlot.remove(ch);
-        disposeObject3D(ch);
-      }
-      const label = createLabelSprite(`${profile.nickname} (Tú)`, {
-        bg: profile.favoriteColor ?? '#241E1A',
-        color: '#FFFFFF',
-        scale: 0.024,
-      });
-      this.selfAvatar.labelSlot.add(label);
+      this.renderAvatarLabel(
+        this.selfAvatar.labelSlot,
+        `${profile.nickname} (Tú)`,
+        profile.favoriteColor ?? '#241E1A',
+        0.024,
+        this.selfActivity,
+      );
+    }
+  }
+
+  public setSelfActivity(activity: string | null) {
+    const next = activity?.trim() || null;
+    if (this.selfActivity === next) return;
+    this.selfActivity = next;
+    if (this.profile) {
+      this.syncSelfAvatar(this.profile);
     }
   }
 
@@ -1031,6 +1084,14 @@ export class AlcalaMapEngine {
           maxX: lm.x + 41,
           minY: lm.y - 26,
           maxY: lm.y + 26,
+        });
+      } else if (lm.id === 'concesionario') {
+        list.push({
+          kind: 'box',
+          minX: lm.x - 66,
+          maxX: lm.x + 66,
+          minY: lm.y - 44,
+          maxY: lm.y + 44,
         });
       } else {
         list.push({
@@ -1315,7 +1376,8 @@ export class AlcalaMapEngine {
     for (const rp of this.remotePlayers) {
       if (rp.userId === myId) continue;
       activeIds.add(rp.userId);
-      const key = `${rp.nickname}|${rp.shirtColor}|${rp.hatStyle}|${rp.clanColor ?? ''}`;
+      const rpActivity = rp.activity?.trim() || null;
+      const key = `${rp.nickname}|${rp.shirtColor}|${rp.hatStyle}|${rp.clanColor ?? ''}|${rpActivity ?? ''}`;
       let entry = this.remoteAvatars.get(rp.userId);
       const isNew = !entry;
 
@@ -1345,6 +1407,7 @@ export class AlcalaMapEngine {
           targetCarHeading: rp.carHeading ?? 0,
           carMesh: null,
           lastDirectMoveAt: 0,
+          activity: rpActivity,
         };
         rig.group.position.set(
           to3DX(rp.posX),
@@ -1355,22 +1418,18 @@ export class AlcalaMapEngine {
       } else {
         entry.uid = rp.uid;
         entry.nickname = rp.nickname;
+        entry.activity = rpActivity;
       }
 
       if (entry.key !== key) {
         entry.key = key;
         entry.rig.setAppearance(rp.shirtColor, rp.hatStyle);
-        while (entry.rig.labelSlot.children.length > 0) {
-          const ch = entry.rig.labelSlot.children[0];
-          entry.rig.labelSlot.remove(ch);
-          disposeObject3D(ch);
-        }
-        entry.rig.labelSlot.add(
-          createLabelSprite(rp.nickname, {
-            bg: rp.clanColor ?? '#3F5A36',
-            color: '#FFFFFF',
-            scale: 0.023,
-          }),
+        this.renderAvatarLabel(
+          entry.rig.labelSlot,
+          rp.nickname,
+          rp.clanColor ?? '#3F5A36',
+          0.023,
+          entry.activity,
         );
       }
 
@@ -1432,6 +1491,24 @@ export class AlcalaMapEngine {
         }
         if (typeof msg.carHeading === 'number') rp.carHeading = msg.carHeading;
       }
+      break;
+    }
+  }
+
+  public applyRemotePlayerActivity(uid: string, activity: string | null) {
+    if (this.myUid && uid === this.myUid) return;
+    const clean = activity?.trim() || null;
+    const rp = this.remotePlayers.find((p) => p.uid === uid);
+    if (rp) rp.activity = clean;
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== uid) continue;
+      if (entry.activity === clean) break;
+      entry.activity = clean;
+      const shirt = rp?.shirtColor ?? '#3F5A36';
+      const hat = rp?.hatStyle ?? 'ninguno';
+      const clanColor = rp?.clanColor ?? '#3F5A36';
+      entry.key = `${entry.nickname}|${shirt}|${hat}|${rp?.clanColor ?? ''}|${clean ?? ''}`;
+      this.renderAvatarLabel(entry.rig.labelSlot, entry.nickname, clanColor, 0.023, clean);
       break;
     }
   }
@@ -1554,6 +1631,13 @@ export class AlcalaMapEngine {
     this.followPlayer = false;
     this.camX = z.centerX;
     this.camY = z.centerY;
+    this.targetZoom = Math.max(this.minZoom, Math.min(1.0, this.targetZoom));
+  }
+
+  public focusCoordinates(x: number, y: number) {
+    this.followPlayer = false;
+    this.camX = x;
+    this.camY = y;
     this.targetZoom = Math.max(this.minZoom, Math.min(1.0, this.targetZoom));
   }
 
@@ -1827,6 +1911,26 @@ export class AlcalaMapEngine {
     }
   }
 
+  public setRenderPaused(paused: boolean) {
+    if (this.renderPaused === paused) return;
+    this.renderPaused = paused;
+    if (!paused && !this.destroyed) {
+      this.handleResize();
+      this.lastTime = performance.now();
+      this.studio.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  public refreshSize() {
+    if (this.destroyed) return;
+    this.handleResize();
+  }
+
+  public flushCurrentPosition() {
+    if (this.destroyed) return;
+    this.emitMoveIfNeeded(true, true);
+  }
+
   private findClosestStealableCar(): CarEntity3D | null {
     if (this.drivenCarId !== null) return null;
     let best: CarEntity3D | null = null;
@@ -1846,7 +1950,9 @@ export class AlcalaMapEngine {
     const driven =
       this.drivenCarId !== null ? this.cars.find((c) => c.id === this.drivenCarId) ?? null : null;
     const nearby = driven ? null : this.findClosestStealableCar();
-    const speedKmh = driven ? Math.round((driven.currentSpeed / driven.topSpeed) * 145) : 0;
+    const speedKmh = driven
+      ? Math.round((driven.currentSpeed / driven.topSpeed) * (driven.displayKmh ?? 145))
+      : 0;
     const sig = `${driven?.id ?? 'none'}|${nearby?.id ?? 'none'}|${nearby?.mode ?? ''}`;
     const now = performance.now();
     if (!force && sig === this.lastVehicleSig && (!driven || now - this.lastSpeedEmitAt < 120)) {
@@ -1954,6 +2060,154 @@ export class AlcalaMapEngine {
     this.popups.push({ sprite: pop, age: 0, ttl: 0.95 });
 
     this.emitMoveIfNeeded(true);
+    this.emitVehicleHud(true);
+    return true;
+  }
+
+  private getCarSignature(car: PlayerCarInfo): string {
+    return `${car.id}|${car.paintColor}|${car.wheelStyle}|${car.rimColor}|${car.spoilerLevel}|${car.neonColor ?? ''}|${car.tintLevel}|${car.engineLevel}|${car.suspensionLevel}|${car.exhaustLevel}`;
+  }
+
+  public syncOwnedCars(cars: PlayerCarInfo[]): void {
+    for (const carEntity of this.cars) {
+      if (!carEntity.isPersonal) continue;
+      const personalDbId = carEntity.id - 100000;
+      const matched = cars.find((c) => c.id === personalDbId);
+      if (!matched) continue;
+      const sig = this.getCarSignature(matched);
+      if (carEntity.appearanceSig === sig) continue;
+      const model = CAR_MODELS_BY_SLUG.get(matched.modelSlug);
+      if (!model) continue;
+
+      const stats = computeEffectiveCarStats(model, matched);
+      const nextMesh = createCar3D(matched.paintColor, {
+        style: model.style,
+        wheelStyle: matched.wheelStyle,
+        rimColor: matched.rimColor,
+        spoilerLevel: matched.spoilerLevel,
+        neonColor: matched.neonColor,
+        tintLevel: matched.tintLevel,
+        exhaustLevel: matched.exhaustLevel,
+        suspensionLevel: matched.suspensionLevel,
+      });
+      nextMesh.rotation.copy(carEntity.mesh.rotation);
+      nextMesh.position.copy(carEntity.mesh.position);
+      this.scene.remove(carEntity.mesh);
+      disposeObject3D(carEntity.mesh);
+      this.scene.add(nextMesh);
+
+      carEntity.mesh = nextMesh;
+      carEntity.color = matched.paintColor;
+      carEntity.name = model.name;
+      carEntity.topSpeed = stats.topSpeed;
+      carEntity.displayKmh = stats.displayKmh;
+      carEntity.steerTurnRate = stats.steerTurnRate;
+      carEntity.appearanceSig = sig;
+    }
+    this.emitVehicleHud(true);
+  }
+
+  public spawnPlayerCar(car: PlayerCarInfo): boolean {
+    const model = CAR_MODELS_BY_SLUG.get(car.modelSlug);
+    if (!model) return false;
+
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+
+    // Remove previous personal spawned car so there is at most one active generated car on the street
+    for (let i = this.cars.length - 1; i >= 0; i--) {
+      if (this.cars[i].isPersonal) {
+        this.scene.remove(this.cars[i].mesh);
+        disposeObject3D(this.cars[i].mesh);
+        this.cars.splice(i, 1);
+      }
+    }
+
+    const offsets: [number, number][] = [
+      [0, -34],
+      [34, 0],
+      [-34, 0],
+      [0, 34],
+      [42, -26],
+      [-42, -26],
+      [42, 26],
+      [-42, 26],
+    ];
+    let spawnX = this.playerX;
+    let spawnY = this.playerY - 34;
+    let foundClean = false;
+    for (const [ox, oy] of offsets) {
+      const tx = Math.max(40, Math.min(WORLD_WIDTH - 40, this.playerX + ox));
+      const ty = Math.max(40, Math.min(WORLD_HEIGHT - 40, this.playerY + oy));
+      const res = this.resolveCollisions(tx, ty, CAR_COLLIDER_RADIUS);
+      if (!res.collided) {
+        spawnX = res.x;
+        spawnY = res.y;
+        foundClean = true;
+        break;
+      }
+    }
+    if (!foundClean) {
+      const fallback = this.resolveCollisions(spawnX, spawnY, CAR_COLLIDER_RADIUS);
+      spawnX = fallback.x;
+      spawnY = fallback.y;
+    }
+
+    const stats = computeEffectiveCarStats(model, car);
+    const mesh = createCar3D(car.paintColor, {
+      style: model.style,
+      wheelStyle: car.wheelStyle,
+      rimColor: car.rimColor,
+      spoilerLevel: car.spoilerLevel,
+      neonColor: car.neonColor,
+      tintLevel: car.tintLevel,
+      exhaustLevel: car.exhaustLevel,
+      suspensionLevel: car.suspensionLevel,
+    });
+    const headingRad = this.playerYaw;
+    mesh.rotation.y = -headingRad;
+    mesh.position.set(to3DX(spawnX), getTerrainHeight(spawnX, spawnY) + 0.08, to3DZ(spawnY));
+    this.scene.add(mesh);
+
+    this.cars.push({
+      id: 100000 + car.id,
+      name: model.name,
+      color: car.paintColor,
+      x: spawnX,
+      y: spawnY,
+      headingRad,
+      dir: 1,
+      cruiseAxis: 'x',
+      cruiseMin: 0,
+      cruiseMax: WORLD_WIDTH,
+      cruiseSpeed: 0,
+      topSpeed: stats.topSpeed,
+      displayKmh: stats.displayKmh,
+      currentSpeed: 0,
+      steerTurnRate: stats.steerTurnRate,
+      mode: 'parked',
+      isPersonal: true,
+      appearanceSig: this.getCarSignature(car),
+      exhaustTimer: 0,
+      mesh,
+    });
+
+    sfx.tap();
+    this.followPlayer = true;
+    this.camX = this.playerX;
+    this.camY = this.playerY;
+
+    const pop = createLabelSprite(`¡${model.name} generado!`, {
+      bg: '#18181B',
+      border: '#F59E0B',
+      color: '#FDE68A',
+      scale: 0.024,
+    });
+    pop.position.set(to3DX(spawnX), getTerrainHeight(spawnX, spawnY) + 3.7, to3DZ(spawnY));
+    this.popupsGroup.add(pop);
+    this.popups.push({ sprite: pop, age: 0, ttl: 1.4 });
+
     this.emitVehicleHud(true);
     return true;
   }
@@ -2200,7 +2454,7 @@ export class AlcalaMapEngine {
     return 'alameda';
   }
 
-  private emitMoveIfNeeded(force = false) {
+  private emitMoveIfNeeded(force = false, saveNow = false) {
     const zone = this.detectZone(this.playerX, this.playerY);
     const zoneChanged = zone !== this.currentZone;
     this.currentZone = zone;
@@ -2219,6 +2473,7 @@ export class AlcalaMapEngine {
           carColor: drivenCar ? drivenCar.color : null,
           carName: drivenCar ? drivenCar.name : null,
           carHeading: drivenCar ? Math.round(drivenCar.headingRad * 1000) / 1000 : undefined,
+          ...(saveNow ? { saveNow: true } : {}),
         },
       );
     }
@@ -2575,6 +2830,28 @@ export class AlcalaMapEngine {
     if (nearHunting !== this.lastHuntingNear) {
       this.lastHuntingNear = nearHunting;
       this.callbacks.onHuntingProximityChange?.(nearHunting);
+    }
+
+    let closestNpc: NpcEntity3D | null = null;
+    if (this.drivenCarId === null) {
+      let bestDist = 68;
+      for (const npc of this.npcs) {
+        if (!npc.isAlive || npc.isAggro) continue;
+        const d = Math.hypot(npc.x - this.playerX, npc.y - this.playerY);
+        if (d < bestDist) {
+          bestDist = d;
+          closestNpc = npc;
+        }
+      }
+    }
+    const nextNpcId = closestNpc ? closestNpc.id : null;
+    if (nextNpcId !== this.lastNearNpcId) {
+      this.lastNearNpcId = nextNpcId;
+      this.callbacks.onNpcProximityChange?.(
+        closestNpc
+          ? { id: closestNpc.id, name: TOWN_NPC_NAMES[closestNpc.id % TOWN_NPC_NAMES.length] }
+          : null,
+      );
     }
 
     // Popups
@@ -3099,8 +3376,10 @@ export class AlcalaMapEngine {
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
-    this.update(dt);
-    this.studio.renderer.render(this.scene, this.camera);
+    if (!this.renderPaused) {
+      this.update(dt);
+      this.studio.renderer.render(this.scene, this.camera);
+    }
     this.scheduleNextTick();
   };
 }

@@ -17,8 +17,15 @@ import {
   playerChests,
   playerClanChest,
   playerClanCosmetics,
+  playerCars,
   playerFish,
+  playerFishingGear,
+  playerFishingHooks,
+  playerFishingRods,
+  playerGrowPots,
   playerHunt,
+  playerHuntingGear,
+  playerHuntingShotguns,
   playerPassiveItems,
   predictionBets,
   predictions,
@@ -38,17 +45,35 @@ import {
   HOURLY_CHEST_RESPAWN_HOURS,
   isHourlyChestSlot,
   CLAN_COSMETICS_TABLE,
+  DEFAULT_FISHING_HOOK_SLUG,
+  DEFAULT_FISHING_ROD_SLUG,
   DEFAULT_GAME_CONFIG,
   FISH_SPECIES,
+  FISH_SPECIES_BY_SLUG,
+  FISHING_HOOKS,
+  FISHING_HOOKS_BY_SLUG,
+  FISHING_RARITY_PROBS_BY_TIER,
+  FISHING_RODS,
+  FISHING_RODS_BY_SLUG,
+  DEFAULT_HUNTING_SHOTGUN_SLUG,
+  GROW_POT_COUNT,
   HUMOR_QUOTES,
+  HUNTING_AMMO_STARTER_QTY,
+  HUNTING_SHOTGUNS,
+  HUNTING_SHOTGUNS_BY_SLUG,
   INITIAL_ADMIN_EMAIL,
+  MEGALODON_PITY_THRESHOLD,
+  MEGALODON_SLUG,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeAdvancedPotState,
   computeChurchBasePerHour,
   computeChurchRankBonusPerHour,
+  computeEffectiveFishingDifficulty,
   computeLevelFromXp,
   computeTitleFromPrestige,
   getChurchRankTitle,
+  getEffectiveFishingTier,
   getPropertyMaxLevel,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
@@ -62,14 +87,23 @@ import type {
   ChurchDevoteeEntry,
   ClanChestInfo,
   ClanInfo,
+  EffectiveFishingDifficulty,
+  FishRarity,
   FishSpeciesDef,
   GameConfig,
   MissionInfo,
   PassiveItemInfo,
   PlatformerLevelProgressInfo,
+  CarWheelStyle,
+  PlayerCarInfo,
   PlayerClanCosmeticInfo,
   PlayerFishEntry,
+  PlayerFishingGearState,
+  PlayerFishingHookState,
+  PlayerFishingRodState,
   PlayerHuntEntry,
+  PlayerHuntingGearState,
+  PlayerHuntingShotgunState,
   PropertyInfo,
   ShopItemInfo,
   WalletInfo,
@@ -836,26 +870,140 @@ export async function fetchPlatformerProgress(
   });
 }
 
-export function rollRandomFishCatch(): {
+export function rollRandomFishCatch(
+  rodSlug: string = DEFAULT_FISHING_ROD_SLUG,
+  hookSlug: string = DEFAULT_FISHING_HOOK_SLUG,
+  options?: { forceMegalodon?: boolean },
+): {
   species: FishSpeciesDef;
   weightGrams: number;
   valueGzc: number;
+  effectiveDifficulty: EffectiveFishingDifficulty;
+  effectiveTier: 1 | 2 | 3 | 4;
+  isMegalodon: boolean;
 } {
-  const totalWeight = FISH_SPECIES.reduce((sum, s) => sum + s.weight, 0);
-  let r = crypto.randomInt(0, totalWeight);
-  let chosen = FISH_SPECIES[0];
-  for (const s of FISH_SPECIES) {
-    if (r < s.weight) {
-      chosen = s;
-      break;
+  const rod = FISHING_RODS_BY_SLUG.get(rodSlug) ?? FISHING_RODS[0];
+  const hook = FISHING_HOOKS_BY_SLUG.get(hookSlug) ?? FISHING_HOOKS[0];
+  const effectiveTier = getEffectiveFishingTier(rod.slug, hook.slug);
+
+  let chosen: FishSpeciesDef;
+  let isMegalodon = false;
+
+  if (options?.forceMegalodon) {
+    const mega = FISH_SPECIES_BY_SLUG.get(MEGALODON_SLUG);
+    if (mega) {
+      chosen = mega;
+      isMegalodon = true;
+    } else {
+      chosen = FISH_SPECIES[0];
     }
-    r -= s.weight;
+  } else {
+    const probs = FISHING_RARITY_PROBS_BY_TIER[effectiveTier];
+    // 1. Roll rarity from the original fish distribution gated by gear tier
+    const rarityRoll = crypto.randomInt(0, 100);
+    let rarity: FishRarity = 'comun';
+    let cursor = 0;
+    for (const r of ['legendario', 'epico', 'normal', 'comun'] as FishRarity[]) {
+      cursor += probs[r];
+      if (rarityRoll < cursor) {
+        rarity = r;
+        break;
+      }
+    }
+
+    const pool = FISH_SPECIES.filter((s) => s.rarity === rarity && s.weight > 0);
+    const activePool = pool.length > 0 ? pool : FISH_SPECIES.filter((s) => s.rarity === 'comun' && s.weight > 0);
+    const totalWeight = activePool.reduce((sum, s) => sum + s.weight, 0);
+    let rw = crypto.randomInt(0, Math.max(1, totalWeight));
+    chosen = activePool[0];
+    for (const s of activePool) {
+      if (rw < s.weight) {
+        chosen = s;
+        break;
+      }
+      rw -= s.weight;
+    }
   }
+
+  // 2. Subtle weight bias toward plumper specimens with better rod + hook
   const span = Math.max(1, chosen.maxGrams - chosen.minGrams);
-  const weightGrams = chosen.minGrams + crypto.randomInt(0, span + 1);
-  const ratio = (weightGrams - chosen.minGrams) / span;
-  const valueGzc = Math.max(1, Math.round(chosen.basePrice * (0.88 + ratio * 0.44)));
-  return { species: chosen, weightGrams, valueGzc };
+  const weightBias = Math.min(1.8, Math.max(1.0, rod.weightBias + hook.weightBiasBonus));
+  const u = crypto.randomInt(0, 10000) / 10000;
+  const biasedRatio = Math.min(1, Math.max(0, Math.pow(u, 1 / weightBias)));
+  const weightGrams = Math.round(chosen.minGrams + biasedRatio * span);
+  const valueMult = 1 + rod.valueBonusPct / 100;
+  const valueGzc = Math.max(1, Math.round(chosen.basePrice * (0.88 + biasedRatio * 0.44) * valueMult));
+  const effectiveDifficulty = computeEffectiveFishingDifficulty(chosen, rod.slug, hook.slug);
+
+  return { species: chosen, weightGrams, valueGzc, effectiveDifficulty, effectiveTier, isMegalodon };
+}
+
+export async function fetchPlayerFishingGear(userId: number): Promise<PlayerFishingGearState> {
+  const [gearRow] = await db
+    .select()
+    .from(playerFishingGear)
+    .where(eq(playerFishingGear.userId, userId))
+    .limit(1);
+
+  const rodRows = await db
+    .select()
+    .from(playerFishingRods)
+    .where(eq(playerFishingRods.userId, userId));
+
+  const hookRows = await db
+    .select()
+    .from(playerFishingHooks)
+    .where(eq(playerFishingHooks.userId, userId));
+
+  const rodMap = new Map(rodRows.map((r) => [r.rodSlug, r]));
+  const hookMap = new Map(hookRows.map((h) => [h.hookSlug, h]));
+
+  const rods: PlayerFishingRodState[] = FISHING_RODS.map((def) => {
+    if (def.maxDurability === 0) {
+      return { slug: def.slug, usesLeft: -1, maxDurability: 0 };
+    }
+    const row = rodMap.get(def.slug);
+    return {
+      slug: def.slug,
+      usesLeft: Math.max(0, row?.usesLeft ?? 0),
+      maxDurability: def.maxDurability,
+    };
+  });
+
+  const hooks: PlayerFishingHookState[] = FISHING_HOOKS.map((def) => {
+    if (def.packSize === 0) {
+      return { slug: def.slug, quantity: -1 };
+    }
+    const row = hookMap.get(def.slug);
+    return {
+      slug: def.slug,
+      quantity: Math.max(0, row?.quantity ?? 0),
+    };
+  });
+
+  let equippedRodSlug = gearRow?.equippedRodSlug ?? DEFAULT_FISHING_ROD_SLUG;
+  let equippedHookSlug = gearRow?.equippedHookSlug ?? DEFAULT_FISHING_HOOK_SLUG;
+
+  const rodState = rods.find((r) => r.slug === equippedRodSlug);
+  if (!rodState || (rodState.usesLeft !== -1 && rodState.usesLeft <= 0)) {
+    equippedRodSlug = DEFAULT_FISHING_ROD_SLUG;
+  }
+  const hookState = hooks.find((h) => h.slug === equippedHookSlug);
+  if (!hookState || (hookState.quantity !== -1 && hookState.quantity <= 0)) {
+    equippedHookSlug = DEFAULT_FISHING_HOOK_SLUG;
+  }
+
+  const castsSinceLegendary = Math.max(0, gearRow?.castsSinceLegendary ?? 0);
+
+  return {
+    equippedRodSlug,
+    equippedHookSlug,
+    effectiveTier: getEffectiveFishingTier(equippedRodSlug, equippedHookSlug),
+    castsSinceLegendary,
+    megalodonReady: castsSinceLegendary >= MEGALODON_PITY_THRESHOLD,
+    rods,
+    hooks,
+  };
 }
 
 export async function fetchPlayerFishInventory(userId: number): Promise<PlayerFishEntry[]> {
@@ -888,6 +1036,148 @@ export async function fetchPlayerHuntInventory(userId: number): Promise<PlayerHu
     }));
 }
 
+export async function fetchPlayerHuntingGear(userId: number): Promise<PlayerHuntingGearState> {
+  let [gearRow] = await db
+    .select()
+    .from(playerHuntingGear)
+    .where(eq(playerHuntingGear.userId, userId))
+    .limit(1);
+
+  if (!gearRow) {
+    const [inserted] = await db
+      .insert(playerHuntingGear)
+      .values({
+        userId,
+        equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG,
+        ammo: HUNTING_AMMO_STARTER_QTY,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing()
+      .returning();
+    gearRow =
+      inserted ??
+      (
+        await db
+          .select()
+          .from(playerHuntingGear)
+          .where(eq(playerHuntingGear.userId, userId))
+          .limit(1)
+      )[0];
+  }
+
+  const ownedRows = await db
+    .select()
+    .from(playerHuntingShotguns)
+    .where(eq(playerHuntingShotguns.userId, userId));
+
+  const rowMap = new Map(ownedRows.map((r) => [r.shotgunSlug, r]));
+  const shotguns: PlayerHuntingShotgunState[] = HUNTING_SHOTGUNS.map((def) => {
+    if (def.maxDurability === 0) {
+      return { slug: def.slug, usesLeft: -1, maxDurability: 0 };
+    }
+    const row = rowMap.get(def.slug);
+    return {
+      slug: def.slug,
+      usesLeft: Math.max(0, row?.usesLeft ?? 0),
+      maxDurability: def.maxDurability,
+    };
+  });
+
+  const usableSet = new Set<string>(
+    shotguns.filter((s) => s.usesLeft === -1 || s.usesLeft > 0).map((s) => s.slug),
+  );
+
+  let equippedShotgunSlug = gearRow?.equippedShotgunSlug ?? DEFAULT_HUNTING_SHOTGUN_SLUG;
+  if (!usableSet.has(equippedShotgunSlug)) {
+    equippedShotgunSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
+  }
+  const shotgunDef =
+    HUNTING_SHOTGUNS_BY_SLUG.get(equippedShotgunSlug) ?? HUNTING_SHOTGUNS[0];
+
+  return {
+    equippedShotgunSlug: shotgunDef.slug,
+    capacity: shotgunDef.capacity,
+    ammo: Math.max(0, gearRow?.ammo ?? HUNTING_AMMO_STARTER_QTY),
+    ownedShotgunSlugs: [...usableSet],
+    shotguns,
+  };
+}
+
+export async function fetchPlayerGrowPots(userId: number) {
+  let rows = await db
+    .select()
+    .from(playerGrowPots)
+    .where(eq(playerGrowPots.userId, userId));
+
+  const existingSlots = new Set(rows.map((r) => r.slotIndex));
+  const missing: { userId: number; slotIndex: number; stage: string; progressMs: number; waterLevelPct: number }[] = [];
+  for (let i = 0; i < GROW_POT_COUNT; i++) {
+    if (!existingSlots.has(i)) {
+      missing.push({ userId, slotIndex: i, stage: 'empty', progressMs: 0, waterLevelPct: 0 });
+    }
+  }
+  if (missing.length > 0) {
+    await db
+      .insert(playerGrowPots)
+      .values(missing)
+      .onConflictDoNothing();
+    rows = await db
+      .select()
+      .from(playerGrowPots)
+      .where(eq(playerGrowPots.userId, userId));
+  }
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const sorted = rows.sort((a, b) => a.slotIndex - b.slotIndex);
+  const infos = [];
+
+  for (const row of sorted) {
+    const computed = computeAdvancedPotState(row, nowMs);
+    if (computed.changed) {
+      await db
+        .update(playerGrowPots)
+        .set({
+          progressMs: computed.nextProgressMs,
+          waterLevelPct: computed.nextWaterPct,
+          lastComputedAt: now,
+          stage: computed.info.stage === 'empty' ? 'empty' : 'growing',
+          updatedAt: now,
+        })
+        .where(eq(playerGrowPots.id, row.id));
+    }
+    infos.push(computed.info);
+  }
+
+  return infos;
+}
+
+export async function fetchPlayerCars(userId: number): Promise<PlayerCarInfo[]> {
+  const rows = await db
+    .select()
+    .from(playerCars)
+    .where(eq(playerCars.userId, userId));
+
+  return rows
+    .sort((a, b) => a.purchasedAt.getTime() - b.purchasedAt.getTime())
+    .map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      modelSlug: r.modelSlug,
+      paintColor: r.paintColor,
+      wheelStyle: r.wheelStyle as CarWheelStyle,
+      rimColor: r.rimColor,
+      spoilerLevel: r.spoilerLevel,
+      neonColor: r.neonColor ?? null,
+      tintLevel: r.tintLevel,
+      engineLevel: r.engineLevel,
+      suspensionLevel: r.suspensionLevel,
+      exhaustLevel: r.exhaustLevel,
+      isActive: r.isActive,
+      purchasedAt: r.purchasedAt.toISOString(),
+    }));
+}
+
 export async function getBootstrapState(
   uid: string,
   email: string,
@@ -913,7 +1203,11 @@ export async function getBootstrapState(
   const clanChest = await fetchPlayerClanChest(user.id, usedCoords);
   const clanCosmetics = await fetchPlayerClanCosmetics(user.id);
   const fishInventory = await fetchPlayerFishInventory(user.id);
+  const fishingGear = await fetchPlayerFishingGear(user.id);
   const huntInventory = await fetchPlayerHuntInventory(user.id);
+  const huntingGear = await fetchPlayerHuntingGear(user.id);
+  const growPots = await fetchPlayerGrowPots(user.id);
+  const cars = await fetchPlayerCars(user.id);
   const platProgress = await fetchPlatformerProgress(user.id);
   const evRows = await db.select().from(events).where(eq(events.active, true));
 
@@ -961,6 +1255,8 @@ export async function getBootstrapState(
       visitedZones,
       onboardingDone: profile.onboardingDone,
       ammo: profile.ammo ?? 75,
+      safehousePropertyId: profile.safehousePropertyId ?? null,
+      pollenGrams: profile.pollenGrams ?? 0,
       lastDailyClaimAt: profile.lastDailyClaimAt ? profile.lastDailyClaimAt.toISOString() : null,
     },
     wallet,
@@ -987,7 +1283,11 @@ export async function getBootstrapState(
     clanChest,
     clanCosmetics,
     fishInventory,
+    fishingGear,
     huntInventory,
+    huntingGear,
+    growPots,
+    cars,
     platformerProgress: platProgress,
     gameConfig: cfg,
     humorQuotes: HUMOR_QUOTES,

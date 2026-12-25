@@ -215,6 +215,71 @@ export const sfx = {
     playTone(320, 0.12, 'triangle', 0.05, 0);
     playTone(215, 0.2, 'sawtooth', 0.045, 0.1);
   },
+  megalodonAlert: () => {
+    // Deep booming abyssal horn + tense dissonant sonar sting
+    playTone(65.41, 0.85, 'sawtooth', 0.08, 0);
+    playTone(69.3, 0.8, 'sawtooth', 0.055, 0.05);
+    playTone(98.0, 0.65, 'triangle', 0.09, 0.02);
+    playTone(130.81, 0.55, 'sawtooth', 0.06, 0.22);
+    playTone(155.56, 0.5, 'triangle', 0.075, 0.34);
+    playTone(49.0, 0.9, 'sine', 0.12, 0);
+    playTone(622.25, 0.18, 'square', 0.035, 0.45);
+    playTone(932.33, 0.26, 'sawtooth', 0.04, 0.56);
+  },
+  megalodonCatch: () => {
+    // Epic victorious mythic boss fanfare
+    playTone(65.41, 0.9, 'triangle', 0.11, 0);
+    playTone(130.81, 0.8, 'sawtooth', 0.055, 0);
+    [261.63, 329.63, 392.0, 523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, idx) => {
+      playTone(f, idx >= 6 ? 0.65 : 0.28, 'triangle', 0.095, idx * 0.075);
+    });
+    playTone(1567.98, 0.72, 'sine', 0.08, 0.62);
+  },
+  gunshot: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Punchy low thump + crisp filtered noise crack with brief pine-forest echo
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+    oscGain.gain.setValueAtTime(0.22, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+
+    const len = Math.floor(ctx.sampleRate * 0.28);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.055));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1350, now);
+    filter.Q.setValueAtTime(0.75, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.28, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+  },
+  huntHit: () => {
+    playTone(980, 0.07, 'square', 0.06, 0);
+    playTone(1480, 0.12, 'triangle', 0.075, 0.045);
+  },
+  huntMiss: () => {
+    playTone(210, 0.09, 'triangle', 0.045, 0);
+    playTone(145, 0.14, 'sine', 0.04, 0.05);
+  },
 };
 
 // ---------------------------------------------------------------------------

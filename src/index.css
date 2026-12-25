@@ -52,3 +52,78 @@
   background: rgba(120, 102, 82, 0.28);
   border-radius: 9999px;
 }
+
+/* Megalodón abyssal boss animations */
+@keyframes mega-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-4px, 2px, 0) rotate(-0.4deg); }
+  25% { transform: translate3d(4px, -2px, 0) rotate(0.4deg); }
+  38% { transform: translate3d(-3px, -1px, 0); }
+  52% { transform: translate3d(3px, 2px, 0) rotate(0.3deg); }
+  68% { transform: translate3d(-2px, 1px, 0); }
+  84% { transform: translate3d(2px, -1px, 0); }
+}
+
+@keyframes mega-pulse-glow {
+  0%, 100% {
+    box-shadow: 0 0 18px rgba(220, 38, 38, 0.45), inset 0 0 14px rgba(250, 204, 21, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 38px rgba(239, 68, 68, 0.85), 0 0 16px rgba(250, 204, 21, 0.55), inset 0 0 22px rgba(220, 38, 38, 0.35);
+  }
+}
+
+@keyframes mega-ripple {
+  0% { transform: scale(0.55); opacity: 0.9; }
+  100% { transform: scale(2.15); opacity: 0; }
+}
+
+@keyframes mega-float-particle {
+  0% { transform: translate3d(0, 12px, 0) scale(0.7); opacity: 0; }
+  20% { opacity: 0.95; }
+  80% { opacity: 0.85; }
+  100% { transform: translate3d(6px, -68px, 0) scale(1.15); opacity: 0; }
+}
+
+.animate-mega-shake {
+  animation: mega-shake 0.32s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-mega-glow {
+  animation: mega-pulse-glow 1.35s ease-in-out infinite;
+}
+
+.animate-mega-ripple {
+  animation: mega-ripple 1.2s ease-out infinite;
+}
+
+.animate-mega-particle {
+  animation: mega-float-particle 1.9s ease-out infinite;
+}
+
+@keyframes plant-sway {
+  0%, 100% { transform: rotate(-1.5deg); }
+  50% { transform: rotate(1.5deg); }
+}
+
+@keyframes water-drop-fall {
+  0% { transform: translate3d(0, -16px, 0) scale(0.9); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translate3d(0, 32px, 0) scale(0.5); opacity: 0; }
+}
+
+.animate-plant-sway {
+  transform-origin: 50% 82%;
+  animation: plant-sway 4.2s ease-in-out infinite;
+}
+
+.animate-water-drop {
+  animation: water-drop-fall 0.75s ease-in forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-plant-sway,
+  .animate-water-drop {
+    animation: none;
+  }
+}

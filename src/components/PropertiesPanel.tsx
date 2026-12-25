@@ -7,6 +7,7 @@ import {
   Droplets,
   Flower2,
   Grid,
+  Home,
   Leaf,
   Lock,
   Package,
@@ -35,6 +36,8 @@ interface Props {
   onBuyPassiveItem: (id: number) => void;
   onCollectIncome: () => void;
   onFocusOnMap: (prop: PropertyInfo) => void;
+  onSetSafehouse: (id: number) => void;
+  onEnterSafehouse: (prop: PropertyInfo) => void;
 }
 
 function renderPassiveIcon(iconName: string) {
@@ -76,6 +79,8 @@ export const PropertiesPanel: React.FC<Props> = ({
   onBuyPassiveItem,
   onCollectIncome,
   onFocusOnMap,
+  onSetSafehouse,
+  onEnterSafehouse,
 }) => {
   const [tab, setTab] = useState<'propiedades' | 'pasivos' | 'mias'>('propiedades');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
@@ -317,7 +322,7 @@ export const PropertiesPanel: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="px-4 pb-4 pt-1 flex items-center gap-2">
+                    <div className="px-4 pb-4 pt-1 flex flex-wrap items-center gap-2">
                       <button
                         onClick={() => onFocusOnMap(p)}
                         className="px-3 py-2 rounded-xl border border-[#DDD5C7] text-xs font-semibold text-[#4F443A] hover:bg-[#F7F3EB] transition min-h-[40px] whitespace-nowrap"
@@ -326,17 +331,41 @@ export const PropertiesPanel: React.FC<Props> = ({
                       </button>
 
                       {isMine ? (
-                        <button
-                          onClick={() => onUpgradeProperty(p.id)}
-                          disabled={!p.upgradeCost || wallet.balance < p.upgradeCost || busyKey === `upg-${p.id}`}
-                          className="flex-1 px-4 py-2 rounded-xl bg-[#3F5A36] text-white text-xs font-semibold hover:bg-[#32492B] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[40px] whitespace-nowrap"
-                        >
-                          {!p.upgradeCost
-                            ? 'Al máximo'
-                            : busyKey === `upg-${p.id}`
-                              ? 'Reformando…'
-                              : `Mejorar a Nv.${p.level + 1}`}
-                        </button>
+                        <>
+                          {profile.safehousePropertyId === p.id ? (
+                            <button
+                              type="button"
+                              onClick={() => onEnterSafehouse(p)}
+                              className="px-3 py-2 rounded-xl bg-[#241E1A] text-amber-200 text-xs font-semibold hover:bg-[#352C26] transition min-h-[40px] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Home className="w-3.5 h-3.5" />
+                              <span>Entrar a casa</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onSetSafehouse(p.id)}
+                              disabled={busyKey === `safe-${p.id}`}
+                              className="px-3 py-2 rounded-xl border border-[#3F5A36]/40 bg-[#EDF3EB] text-[#2B4323] text-xs font-semibold hover:bg-[#E1ECE0] disabled:opacity-50 transition min-h-[40px] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Home className="w-3.5 h-3.5" />
+                              <span>
+                                {busyKey === `safe-${p.id}` ? 'Guardando…' : 'Usar como piso franco'}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => onUpgradeProperty(p.id)}
+                            disabled={!p.upgradeCost || wallet.balance < p.upgradeCost || busyKey === `upg-${p.id}`}
+                            className="flex-1 px-4 py-2 rounded-xl bg-[#3F5A36] text-white text-xs font-semibold hover:bg-[#32492B] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[40px] whitespace-nowrap"
+                          >
+                            {!p.upgradeCost
+                              ? 'Al máximo'
+                              : busyKey === `upg-${p.id}`
+                                ? 'Reformando…'
+                                : `Mejorar a Nv.${p.level + 1}`}
+                          </button>
+                        </>
                       ) : isOtherOwned ? (
                         <div className="flex-1 text-center py-2 text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] rounded-xl min-h-[40px] flex items-center justify-center">
                           Ocupada

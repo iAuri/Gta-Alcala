@@ -1,4 +1,16 @@
-import type { FishSpeciesDef } from './types.ts';
+import type {
+  CarModelDef,
+  CarWheelStyle,
+  EffectiveFishingDifficulty,
+  FishingHookDef,
+  FishingRodDef,
+  FishRarity,
+  FishSpeciesDef,
+  GrowPotInfo,
+  GrowPotStage,
+  PlayerCarInfo,
+  PlayerFishingGearState,
+} from './types.ts';
 
 export type ZoneId =
   | 'plaza-alta'
@@ -1799,7 +1811,10 @@ export const LANDMARKS = [
   { id: 'parque-felix', name: 'Parque Félix R. de la Fuente', zone: 'zona-natural' as ZoneId, x: 640, y: 900, humor: 'Punto de encuentro entre árboles y naturaleza.' },
   { id: 'mirador-alcornocales', name: 'Mirador Los Alcornocales', zone: 'zona-natural' as ZoneId, x: 250, y: 980, humor: 'Vistas espectaculares de la sierra de Cádiz.' },
   { id: 'cabana-caza', name: 'Cabaña de Caza del Pinar', zone: 'zona-natural' as ZoneId, x: 650, y: 1340, humor: 'Puesto de guardia forestal y reserva de caza del pinar.' },
+  { id: 'concesionario', name: 'Concesionario de Alcalá', zone: 'feria' as ZoneId, x: 1530, y: 855, humor: 'Cristaleras de lujo y motores rugiendo: desde un Citroën clásico hasta un Lamborghini.' },
 ];
+
+export const CONCESIONARIO_SPOT = { x: 1530, y: 855 };
 
 export const DAILY_CHEST_COUNT = 6;
 export const HOURLY_CHEST_COUNT = 3;
@@ -2153,7 +2168,7 @@ export const CHEST_SPAWN_SPOTS: { x: number; y: number; zone: ZoneId }[] = [
   // Afueras
   { x: 1235, y: 935, zone: 'afueras' },
   { x: 1485, y: 1035, zone: 'afueras' },
-  { x: 1560, y: 910, zone: 'afueras' },
+  { x: 1640, y: 965, zone: 'afueras' },
   // Barriada Los Larios & Finca de Domingo
   { x: 1380, y: 315, zone: 'los-larios' },
   { x: 1665, y: 175, zone: 'los-larios' },
@@ -2542,9 +2557,290 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     pattern: 'crown',
     difficulty: { barHeightPct: 12.5, fishSpeed: 128, agility: 2.8, dartChance: 0.68, gainRate: 12.5, drainRate: 28.5 },
   },
+
+  // JEFE ABISMAL (solo aparece garantizado tras 100 capturas sin legendario)
+  {
+    slug: 'megalodon-abismal',
+    name: 'Megalodón Abismal',
+    rarity: 'legendario',
+    rarityLabel: 'Mítico · Jefe',
+    rarityColor: '#DC2626',
+    rarityBg: '#FEE2E2',
+    weight: 0, // nunca sale en tiradas normales; solo por racha de 100 sin legendario
+    basePrice: 4800,
+    minGrams: 1850000,
+    maxGrams: 3400000,
+    description: 'Coloso prehistórico despertado tras 100 capturas sin legendario. Velocidad descomunal y furia imparable.',
+    bodyColor: '#1E1B2E',
+    bellyColor: '#991B1B',
+    finColor: '#DC2626',
+    pattern: 'shark',
+    difficulty: { barHeightPct: 12, fishSpeed: 195, agility: 3.45, dartChance: 0.78, gainRate: 11.5, drainRate: 25.5 },
+  },
 ];
 
+export const MEGALODON_SLUG = 'megalodon-abismal';
+export const MEGALODON_PITY_THRESHOLD = 100;
+
+export function formatFishWeight(grams: number): string {
+  if (grams >= 1_000_000) {
+    return `${(grams / 1_000_000).toFixed(2)} t`;
+  }
+  if (grams >= 1000) {
+    return `${(grams / 1000).toFixed(2)} kg`;
+  }
+  return `${Math.round(grams)} g`;
+}
+
 export const FISH_SPECIES_BY_SLUG = new Map(FISH_SPECIES.map((f) => [f.slug, f]));
+
+export const DEFAULT_FISHING_ROD_SLUG = 'cana-bambu';
+export const DEFAULT_FISHING_HOOK_SLUG = 'anzuelo-hierro';
+
+export const FISHING_RODS: FishingRodDef[] = [
+  {
+    slug: 'cana-bambu',
+    name: 'Caña de Bambú',
+    tier: 1,
+    price: 0,
+    maxDurability: 0, // infinita (básica de emergencia)
+    maxStackDurability: 0,
+    maxRarity: 'normal',
+    fishSpeedMult: 1.0,
+    agilityMult: 1.0,
+    barHeightBonus: 0,
+    barSpeedBonus: 0,
+    gainBonus: 0,
+    weightBias: 1.0,
+    valueBonusPct: 0,
+    accentColor: '#78716C',
+    description: 'Caña sencilla de orilla. Nunca se rompe, ideal para peces comunes y normales.',
+  },
+  {
+    slug: 'cana-fibra',
+    name: 'Caña de Fibra',
+    tier: 2,
+    price: 650,
+    maxDurability: 25,
+    maxStackDurability: 75,
+    maxRarity: 'epico',
+    fishSpeedMult: 0.8,
+    agilityMult: 0.86,
+    barHeightBonus: 4.5,
+    barSpeedBonus: 12,
+    gainBonus: 2.5,
+    weightBias: 1.12,
+    valueBonusPct: 4,
+    accentColor: '#0284C7',
+    description: 'Flexible y firme. Desbloquea peces épicos (con anzuelo de acero+) y los frena un 20%.',
+  },
+  {
+    slug: 'cana-carbono',
+    name: 'Caña de Carbono Pro',
+    tier: 3,
+    price: 1650,
+    maxDurability: 35,
+    maxStackDurability: 105,
+    maxRarity: 'legendario',
+    fishSpeedMult: 0.66,
+    agilityMult: 0.72,
+    barHeightBonus: 8.5,
+    barSpeedBonus: 20,
+    gainBonus: 4.5,
+    weightBias: 1.24,
+    valueBonusPct: 8,
+    accentColor: '#7C3AED',
+    description: 'Grafito de torneo. Desbloquea peces legendarios (con anzuelo titanio+) y reduce velocidad un 34%.',
+  },
+  {
+    slug: 'cana-maestra',
+    name: 'Caña Maestra del Barbate',
+    tier: 4,
+    price: 3800,
+    maxDurability: 50,
+    maxStackDurability: 150,
+    maxRarity: 'legendario',
+    fishSpeedMult: 0.54,
+    agilityMult: 0.6,
+    barHeightBonus: 12.5,
+    barSpeedBonus: 28,
+    gainBonus: 6.5,
+    weightBias: 1.38,
+    valueBonusPct: 12,
+    accentColor: '#B45309',
+    description: 'Artesanía de élite de La Coracha. Control total, peces un 46% más lentos y mayor calibre.',
+  },
+];
+
+export const FISHING_HOOKS: FishingHookDef[] = [
+  {
+    slug: 'anzuelo-hierro',
+    name: 'Anzuelo de Hierro',
+    tier: 1,
+    packPrice: 0,
+    packSize: 0, // infinito
+    maxQuantity: 0,
+    maxRarity: 'normal',
+    fishSpeedMult: 1.0,
+    agilityMult: 1.0,
+    dartMult: 1.0,
+    drainMult: 1.0,
+    barHeightBonus: 0,
+    weightBiasBonus: 0,
+    accentColor: '#64748B',
+    description: 'Anzuelo básico gratuito. Sirve para especies comunes y normales.',
+  },
+  {
+    slug: 'anzuelo-acero',
+    name: 'Anzuelo de Acero',
+    tier: 2,
+    packPrice: 120,
+    packSize: 5,
+    maxQuantity: 50,
+    maxRarity: 'epico',
+    fishSpeedMult: 0.88,
+    agilityMult: 0.88,
+    dartMult: 0.84,
+    drainMult: 0.85,
+    barHeightBonus: 2,
+    weightBiasBonus: 0.08,
+    accentColor: '#0E7490',
+    description: 'Punta forjada en acero. Permite aguantar peces épicos y suaviza sus arrancadas.',
+  },
+  {
+    slug: 'anzuelo-titanio',
+    name: 'Anzuelo de Titanio',
+    tier: 3,
+    packPrice: 240,
+    packSize: 5,
+    maxQuantity: 50,
+    maxRarity: 'legendario',
+    fishSpeedMult: 0.78,
+    agilityMult: 0.76,
+    dartMult: 0.7,
+    drainMult: 0.72,
+    barHeightBonus: 4,
+    weightBiasBonus: 0.16,
+    accentColor: '#7C3AED',
+    description: 'Ultraligero e irrompible. Permite pescar legendarios y frena tirones bruscos.',
+  },
+  {
+    slug: 'anzuelo-imperial',
+    name: 'Anzuelo Dorado Imperial',
+    tier: 4,
+    packPrice: 420,
+    packSize: 5,
+    maxQuantity: 50,
+    maxRarity: 'legendario',
+    fishSpeedMult: 0.68,
+    agilityMult: 0.66,
+    dartMult: 0.56,
+    drainMult: 0.6,
+    barHeightBonus: 6,
+    weightBiasBonus: 0.24,
+    accentColor: '#B45309',
+    description: 'Cebo selecto de maestros. Calma al pez y favorece ligeramente piezas más gordas.',
+  },
+];
+
+export const FISHING_RODS_BY_SLUG = new Map(FISHING_RODS.map((r) => [r.slug, r]));
+export const FISHING_HOOKS_BY_SLUG = new Map(FISHING_HOOKS.map((h) => [h.slug, h]));
+
+export const FISHING_RARITY_MIN_TIER: Record<FishRarity, 1 | 2 | 3 | 4> = {
+  comun: 1,
+  normal: 1,
+  epico: 2,
+  legendario: 3,
+};
+
+/**
+ * Probabilidades originales de la tabla de especies (48% / 32% / 15% / 5%)
+ * para evitar cualquier abuso. En tiers bajos se redistribuye lo bloqueado.
+ */
+export const FISHING_RARITY_PROBS_BY_TIER: Record<
+  1 | 2 | 3 | 4,
+  Record<FishRarity, number>
+> = {
+  1: { comun: 60, normal: 40, epico: 0, legendario: 0 },
+  2: { comun: 51, normal: 34, epico: 15, legendario: 0 },
+  3: { comun: 48, normal: 32, epico: 15, legendario: 5 },
+  4: { comun: 48, normal: 32, epico: 15, legendario: 5 },
+};
+
+export const FISHING_RARITY_LABELS: Record<FishRarity, string> = {
+  comun: 'Común',
+  normal: 'Normal',
+  epico: 'Épico',
+  legendario: 'Legendario',
+};
+
+export const BASE_FISHING_BAR_SPEED = 72;
+
+export function getEffectiveFishingTier(
+  rodSlug?: string | null,
+  hookSlug?: string | null,
+): 1 | 2 | 3 | 4 {
+  const rod = FISHING_RODS_BY_SLUG.get(rodSlug ?? DEFAULT_FISHING_ROD_SLUG) ?? FISHING_RODS[0];
+  const hook = FISHING_HOOKS_BY_SLUG.get(hookSlug ?? DEFAULT_FISHING_HOOK_SLUG) ?? FISHING_HOOKS[0];
+  return Math.min(rod.tier, hook.tier) as 1 | 2 | 3 | 4;
+}
+
+export function computeEffectiveFishingDifficulty(
+  species: FishSpeciesDef,
+  rodSlug?: string | null,
+  hookSlug?: string | null,
+): EffectiveFishingDifficulty {
+  const rod = FISHING_RODS_BY_SLUG.get(rodSlug ?? DEFAULT_FISHING_ROD_SLUG) ?? FISHING_RODS[0];
+  const hook = FISHING_HOOKS_BY_SLUG.get(hookSlug ?? DEFAULT_FISHING_HOOK_SLUG) ?? FISHING_HOOKS[0];
+  const base = species.difficulty;
+  const isBoss = species.slug === MEGALODON_SLUG;
+
+  // El Megalodón mantiene velocidad y agresividad muy altas incluso con equipo élite
+  const rawSpeed = base.fishSpeed * rod.fishSpeedMult * hook.fishSpeedMult;
+  const fishSpeed = isBoss
+    ? Math.max(118, Math.round(rawSpeed * 10) / 10)
+    : Math.max(20, Math.round(rawSpeed * 10) / 10);
+  const rawAgility = base.agility * rod.agilityMult * hook.agilityMult;
+  const agility = isBoss
+    ? Math.max(2.35, Math.round(rawAgility * 100) / 100)
+    : Math.max(0.4, Math.round(rawAgility * 100) / 100);
+  const rawDart = base.dartChance * hook.dartMult;
+  const dartChance = isBoss
+    ? Math.max(0.6, Math.round(rawDart * 100) / 100)
+    : Math.max(0.04, Math.round(rawDart * 100) / 100);
+  const barHeightPct = isBoss
+    ? Math.min(31, Math.round((base.barHeightPct + rod.barHeightBonus + hook.barHeightBonus) * 10) / 10)
+    : Math.min(48, Math.round((base.barHeightPct + rod.barHeightBonus + hook.barHeightBonus) * 10) / 10);
+  const barSpeed = BASE_FISHING_BAR_SPEED + rod.barSpeedBonus;
+  const gainRate = isBoss
+    ? Math.round((base.gainRate + rod.gainBonus * 0.7) * 10) / 10
+    : Math.round((base.gainRate + rod.gainBonus) * 10) / 10;
+  const drainRate = isBoss
+    ? Math.max(15, Math.round(base.drainRate * hook.drainMult * 10) / 10)
+    : Math.max(5, Math.round(base.drainRate * hook.drainMult * 10) / 10);
+
+  return {
+    barHeightPct,
+    barSpeed,
+    fishSpeed,
+    agility,
+    dartChance,
+    gainRate,
+    drainRate,
+  };
+}
+
+export function createDefaultFishingGearState(): PlayerFishingGearState {
+  return {
+    equippedRodSlug: DEFAULT_FISHING_ROD_SLUG,
+    equippedHookSlug: DEFAULT_FISHING_HOOK_SLUG,
+    effectiveTier: 1,
+    castsSinceLegendary: 0,
+    megalodonReady: false,
+    rods: [{ slug: DEFAULT_FISHING_ROD_SLUG, usesLeft: -1, maxDurability: 0 }],
+    hooks: [{ slug: DEFAULT_FISHING_HOOK_SLUG, quantity: -1 }],
+  };
+}
 
 export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario';
 
@@ -2567,6 +2863,8 @@ export interface HuntSpeciesDef {
   };
 }
 
+export const HUNT_MAX_SHOTS = 3;
+
 export const HUNT_SPECIES: HuntSpeciesDef[] = [
   {
     slug: 'ardilla-roja',
@@ -2579,7 +2877,7 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     minGrams: 280,
     maxGrams: 620,
     description: 'Ágil ardilla de los pinos que salta velozmente entre las ramas.',
-    difficulty: { reticleSpeed: 1.2, evasion: 0.8, gainRate: 42, drainRate: 22 },
+    difficulty: { reticleSpeed: 1.0, evasion: 0.75, gainRate: 42, drainRate: 22 },
   },
   {
     slug: 'conejo-monte',
@@ -2592,7 +2890,7 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     minGrams: 1100,
     maxGrams: 2600,
     description: 'Rápido conejo de matorral típico de la baja sierra.',
-    difficulty: { reticleSpeed: 1.4, evasion: 0.9, gainRate: 38, drainRate: 25 },
+    difficulty: { reticleSpeed: 1.25, evasion: 0.95, gainRate: 38, drainRate: 25 },
   },
   {
     slug: 'liebre-iberica',
@@ -2605,7 +2903,7 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     minGrams: 2100,
     maxGrams: 4300,
     description: 'Liebre veloz de campo abierto con gran capacidad de huida.',
-    difficulty: { reticleSpeed: 1.7, evasion: 1.1, gainRate: 34, drainRate: 28 },
+    difficulty: { reticleSpeed: 1.75, evasion: 1.35, gainRate: 34, drainRate: 28 },
   },
   {
     slug: 'zorro-comun',
@@ -2618,7 +2916,7 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     minGrams: 4800,
     maxGrams: 9500,
     description: 'Astuto zorro de pelaje rojizo que acecha en la espesura del pinar.',
-    difficulty: { reticleSpeed: 2.0, evasion: 1.3, gainRate: 30, drainRate: 32 },
+    difficulty: { reticleSpeed: 2.1, evasion: 1.65, gainRate: 30, drainRate: 32 },
   },
   {
     slug: 'jabali-iberico',
@@ -2630,8 +2928,8 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     basePrice: 380,
     minGrams: 45000,
     maxGrams: 98000,
-    description: 'Robusto jabalí serrano de fuertes colmillos y pisada pesada.',
-    difficulty: { reticleSpeed: 2.4, evasion: 1.6, gainRate: 26, drainRate: 36 },
+    description: 'Robusto jabalí serrano de fuertes colmillos y carrera impredecible.',
+    difficulty: { reticleSpeed: 2.85, evasion: 2.25, gainRate: 26, drainRate: 36 },
   },
   {
     slug: 'ciervo-comun',
@@ -2643,8 +2941,8 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     basePrice: 550,
     minGrams: 90000,
     maxGrams: 170000,
-    description: 'Majestuoso ciervo macho con imponente cornamenta ramificada.',
-    difficulty: { reticleSpeed: 2.7, evasion: 1.8, gainRate: 24, drainRate: 40 },
+    description: 'Majestuoso ciervo macho con imponente cornamenta y saltos fugaces.',
+    difficulty: { reticleSpeed: 3.3, evasion: 2.65, gainRate: 24, drainRate: 40 },
   },
   {
     slug: 'lince-iberico',
@@ -2656,8 +2954,8 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     basePrice: 1200,
     minGrams: 12000,
     maxGrams: 24000,
-    description: 'Furtivo felino protegido y sigiloso, símbolo supremo de los montes andaluces.',
-    difficulty: { reticleSpeed: 3.2, evasion: 2.2, gainRate: 20, drainRate: 45 },
+    description: 'Felino fantasma de velocidad endiablada, casi imposible de acertar en tres disparos.',
+    difficulty: { reticleSpeed: 4.9, evasion: 4.1, gainRate: 20, drainRate: 45 },
   },
   {
     slug: 'oso-pardo',
@@ -2669,12 +2967,142 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     basePrice: 2500,
     minGrams: 180000,
     maxGrams: 340000,
-    description: 'Gigantesco y legendario oso pardo. Desafío definitivo para cualquier cazador.',
-    difficulty: { reticleSpeed: 3.8, evasion: 2.6, gainRate: 16, drainRate: 50 },
+    description: 'Coloso legendario del pinar. Embiste y desaparece en un parpadeo.',
+    difficulty: { reticleSpeed: 5.5, evasion: 4.6, gainRate: 16, drainRate: 50 },
   },
 ];
 
 export const HUNT_SPECIES_BY_SLUG = new Map(HUNT_SPECIES.map((s) => [s.slug, s]));
+
+export interface HuntTargetParams {
+  speedPctPerSec: number;
+  changeMinSec: number;
+  changeMaxSec: number;
+  spookBoost: number;
+  hitRadiusPct: number;
+  spriteSize: number;
+  showTrail: boolean;
+}
+
+export function getHuntTargetParams(species: HuntSpeciesDef): HuntTargetParams {
+  if (species.rarity === 'legendario') {
+    const isBear = species.slug === 'oso-pardo';
+    return {
+      speedPctPerSec: isBear ? 255 : 225,
+      changeMinSec: 0.1,
+      changeMaxSec: 0.21,
+      spookBoost: 1.55,
+      hitRadiusPct: isBear ? 5.2 : 5.6,
+      spriteSize: 42,
+      showTrail: true,
+    };
+  }
+  if (species.rarity === 'epico') {
+    const isDeer = species.slug === 'ciervo-comun';
+    return {
+      speedPctPerSec: isDeer ? 152 : 132,
+      changeMinSec: 0.2,
+      changeMaxSec: 0.36,
+      spookBoost: 1.4,
+      hitRadiusPct: isDeer ? 7.2 : 7.9,
+      spriteSize: 46,
+      showTrail: true,
+    };
+  }
+  if (species.rarity === 'normal') {
+    const isFox = species.slug === 'zorro-comun';
+    return {
+      speedPctPerSec: isFox ? 104 : 88,
+      changeMinSec: 0.34,
+      changeMaxSec: 0.58,
+      spookBoost: 1.3,
+      hitRadiusPct: isFox ? 8.8 : 9.4,
+      spriteSize: 48,
+      showTrail: false,
+    };
+  }
+  // comun
+  const isRabbit = species.slug === 'conejo-monte';
+  return {
+    speedPctPerSec: isRabbit ? 68 : 56,
+    changeMinSec: 0.55,
+    changeMaxSec: 0.9,
+    spookBoost: 1.22,
+    hitRadiusPct: isRabbit ? 10.6 : 11.4,
+    spriteSize: 52,
+    showTrail: false,
+  };
+}
+
+export const DEFAULT_HUNTING_SHOTGUN_SLUG = 'escopeta-basica';
+export const HUNTING_AMMO_UNIT_PRICE = 8;
+export const HUNTING_AMMO_STARTER_QTY = 6;
+export const HUNTING_AMMO_MAX_STOCK = 200;
+export const HUNTING_AMMO_PACKS = [1, 10, 25] as const;
+
+export interface HuntingShotgunDef {
+  slug: string;
+  name: string;
+  tier: 1 | 2 | 3;
+  capacity: number;
+  price: number;
+  maxDurability: number; // 0 = infinite
+  maxStackDurability: number;
+  accentColor: string;
+  description: string;
+}
+
+export const HUNTING_SHOTGUNS: HuntingShotgunDef[] = [
+  {
+    slug: 'escopeta-basica',
+    name: 'Escopeta Básica',
+    tier: 1,
+    capacity: 3,
+    price: 0,
+    maxDurability: 0,
+    maxStackDurability: 0,
+    accentColor: '#4D7C0F',
+    description: 'Escopeta clásica del pinar. Permite cargar 3 cartuchos por encuentro (usos ilimitados).',
+  },
+  {
+    slug: 'escopeta-doble',
+    name: 'Escopeta Doble Caño',
+    tier: 2,
+    capacity: 4,
+    price: 900,
+    maxDurability: 14,
+    maxStackDurability: 42,
+    accentColor: '#0284C7',
+    description: 'Recámara reforzada con +1 bala extra (4 por salida). Se desgasta tras 14 usos.',
+  },
+  {
+    slug: 'escopeta-semi',
+    name: 'Escopeta Semiautomática',
+    tier: 3,
+    capacity: 5,
+    price: 2400,
+    maxDurability: 35,
+    maxStackDurability: 105,
+    accentColor: '#B45309',
+    description: 'Escopeta legendaria con +2 balas extra (5 por salida). Aguanta 35 usos.',
+  },
+];
+
+export const HUNTING_SHOTGUNS_BY_SLUG = new Map(HUNTING_SHOTGUNS.map((s) => [s.slug, s]));
+
+export function createDefaultHuntingGearState() {
+  return {
+    equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG,
+    capacity: HUNTING_SHOTGUNS[0].capacity,
+    ammo: HUNTING_AMMO_STARTER_QTY,
+    ownedShotgunSlugs: [DEFAULT_HUNTING_SHOTGUN_SLUG],
+    shotguns: HUNTING_SHOTGUNS.map((def) => ({
+      slug: def.slug,
+      usesLeft: def.maxDurability === 0 ? -1 : 0,
+      maxDurability: def.maxDurability,
+    })),
+  };
+}
 
 export function rollRandomHuntCatch(): {
   species: HuntSpeciesDef;
@@ -2699,4 +3127,369 @@ export function rollRandomHuntCatch(): {
   return { species, weightGrams, valueGzc };
 }
 
+// ============================================================
+// SAFEHOUSE / CASA — CULTIVO INTERIOR & VENTA DE POLEN
+// ============================================================
+
+export const GROW_POT_COUNT = 3;
+export const GROW_TOTAL_MS = 5 * 60 * 60 * 1000; // 5 hours total growth
+export const GROW_WATER_DURATION_MS = 2.5 * 60 * 60 * 1000; // water lasts 2.5 hours
+export const GROW_SEED_COST = 40; // GZC per seed planted
+export const GROW_POLLEN_YIELD_MIN = 3;
+export const GROW_POLLEN_YIELD_MAX = 6;
+export const POLLEN_MIN_SELL_PRICE = 55; // GZC per gram
+export const POLLEN_MAX_SELL_PRICE = 85; // GZC per gram
+export const GROW_WATER_THRESHOLD_PCT = 85; // button enabled below 85%
+
+export const TOWN_NPC_NAMES = [
+  'Curro',
+  'Lola',
+  'Pepe',
+  'Carmen',
+  'Manolo',
+  'Rocío',
+  'Antonio',
+  'Marisol',
+  'Paco',
+  'Isabel',
+  'Rafael',
+  'Encarni',
+];
+
+export function getGrowPotStageFromProgress(
+  isEmpty: boolean,
+  progressPct: number,
+): GrowPotStage {
+  if (isEmpty) return 'empty';
+  if (progressPct >= 100) return 'ready';
+  if (progressPct >= 80) return 'flowering';
+  if (progressPct >= 45) return 'veg';
+  if (progressPct >= 20) return 'sprout';
+  return 'seed';
+}
+
+export function getGrowPotStageLabel(stage: GrowPotStage): string {
+  switch (stage) {
+    case 'empty':
+      return 'Vacía';
+    case 'seed':
+      return 'Semilla';
+    case 'sprout':
+      return 'Brote';
+    case 'veg':
+      return 'Crecimiento';
+    case 'flowering':
+      return 'Floración';
+    case 'ready':
+      return 'Lista para cortar';
+  }
+}
+
+export function computeAdvancedPotState(
+  row: {
+    slotIndex: number;
+    stage: string;
+    plantedAt: Date | null;
+    wateredAt: Date | null;
+    lastComputedAt: Date | null;
+    progressMs: number;
+    waterLevelPct: number;
+  },
+  nowMs: number,
+): {
+  nextProgressMs: number;
+  nextWaterPct: number;
+  changed: boolean;
+  info: GrowPotInfo;
+} {
+  if (row.stage === 'empty' || !row.plantedAt) {
+    return {
+      nextProgressMs: 0,
+      nextWaterPct: 0,
+      changed: false,
+      info: {
+        slotIndex: row.slotIndex,
+        stage: 'empty',
+        plantedAt: null,
+        wateredAt: null,
+        progressMs: 0,
+        totalMs: GROW_TOTAL_MS,
+        progressPct: 0,
+        waterLevelPct: 0,
+        needsWater: false,
+        readyToHarvest: false,
+        remainingMs: 0,
+      },
+    };
+  }
+
+  const prevMs = row.lastComputedAt ? row.lastComputedAt.getTime() : row.plantedAt.getTime();
+  const elapsedMs = Math.max(0, nowMs - prevMs);
+  const startWaterPct = Math.max(0, Math.min(100, row.waterLevelPct));
+  const waterDrainRatePerMs = 100 / GROW_WATER_DURATION_MS;
+
+  // Growth only advances while water > 0
+  const msUntilDry = startWaterPct > 0 ? startWaterPct / waterDrainRatePerMs : 0;
+  const effectiveGrowMs = Math.min(elapsedMs, msUntilDry);
+
+  const nextProgressMs = Math.min(GROW_TOTAL_MS, Math.round(row.progressMs + effectiveGrowMs));
+  const nextWaterPct =
+    nextProgressMs >= GROW_TOTAL_MS
+      ? Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs))
+      : Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs));
+
+  const progressPct = Math.max(0, Math.min(100, Math.round((nextProgressMs / GROW_TOTAL_MS) * 100)));
+  const stage = getGrowPotStageFromProgress(false, progressPct);
+  const readyToHarvest = nextProgressMs >= GROW_TOTAL_MS;
+  const needsWater = !readyToHarvest && nextWaterPct <= 20;
+  const remainingMs = Math.max(0, GROW_TOTAL_MS - nextProgressMs);
+  const changed = nextProgressMs !== row.progressMs || nextWaterPct !== row.waterLevelPct;
+
+  return {
+    nextProgressMs,
+    nextWaterPct,
+    changed,
+    info: {
+      slotIndex: row.slotIndex,
+      stage,
+      plantedAt: row.plantedAt.toISOString(),
+      wateredAt: row.wateredAt ? row.wateredAt.toISOString() : null,
+      progressMs: nextProgressMs,
+      totalMs: GROW_TOTAL_MS,
+      progressPct,
+      waterLevelPct: nextWaterPct,
+      needsWater,
+      readyToHarvest,
+      remainingMs,
+    },
+  };
+}
+
+export function createDefaultGrowPots(): GrowPotInfo[] {
+  return Array.from({ length: GROW_POT_COUNT }, (_, slotIndex) => ({
+    slotIndex,
+    stage: 'empty' as const,
+    plantedAt: null,
+    wateredAt: null,
+    progressMs: 0,
+    totalMs: GROW_TOTAL_MS,
+    progressPct: 0,
+    waterLevelPct: 0,
+    needsWater: false,
+    readyToHarvest: false,
+    remainingMs: 0,
+  }));
+}
+
+// ============================================================
+// CONCESIONARIO Y TALLER DE COCHES
+// ============================================================
+
+export const CAR_MODELS: CarModelDef[] = [
+  {
+    slug: 'citroen-saxo',
+    name: 'Citroën Saxo Gazuleño',
+    brand: 'Citroën',
+    style: 'compact',
+    price: 6500,
+    baseSpeed: 420,
+    displayKmh: 125,
+    defaultColor: '#2563EB',
+    tagline: 'Compacto mítico para callejear por el Casco Histórico sin rozar un espejo.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'renault-clio',
+    name: 'Renault Clio Alameda',
+    brand: 'Renault',
+    style: 'hatch',
+    price: 11000,
+    baseSpeed: 438,
+    displayKmh: 140,
+    defaultColor: '#DC2626',
+    tagline: 'Ligero, nervioso en rotondas y un clásico en cada esquina de la Alameda.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'seat-leon-fr',
+    name: 'Seat León FR Pinar',
+    brand: 'SEAT',
+    style: 'hatch',
+    price: 18000,
+    baseSpeed: 458,
+    displayKmh: 158,
+    defaultColor: '#F59E0B',
+    tagline: 'Espíritu deportivo español con par de sobra para subir hacia la Plaza Alta.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'vw-golf-gti',
+    name: 'Volkswagen Golf GTI Feria',
+    brand: 'Volkswagen',
+    style: 'coupe',
+    price: 26000,
+    baseSpeed: 478,
+    displayKmh: 175,
+    defaultColor: '#F8FAFC',
+    tagline: 'Equilibrio alemán: preciso, elegante y muy respetado en la Zona Comercial.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'bmw-m3',
+    name: 'BMW M3 Blancaazul',
+    brand: 'BMW',
+    style: 'sedan',
+    price: 35000,
+    baseSpeed: 500,
+    displayKmh: 196,
+    defaultColor: '#0EA5E9',
+    tagline: 'Berlina deportiva de tracción trasera para cruzar el pueblo con clase.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'porsche-911',
+    name: 'Porsche 911 Plaza Alta',
+    brand: 'Porsche',
+    style: 'coupe',
+    price: 44000,
+    baseSpeed: 522,
+    displayKmh: 218,
+    defaultColor: '#E11D48',
+    tagline: 'Silueta legendaria trasera lista para dejar atrás cualquier atasco.',
+    unlockLevel: 1,
+  },
+  {
+    slug: 'lamborghini-huracan',
+    name: 'Lamborghini Huracán Alcalá',
+    brand: 'Lamborghini',
+    style: 'supercar',
+    price: 55000,
+    baseSpeed: 545,
+    displayKmh: 245,
+    defaultColor: '#84CC16',
+    tagline: 'La joya de la corona del concesionario: V10 afilado, rugido puro y prestigio máximo.',
+    unlockLevel: 1,
+  },
+];
+
+export const CAR_MODELS_BY_SLUG = new Map(CAR_MODELS.map((m) => [m.slug, m]));
+
+export interface CarPaintOption {
+  hex: string;
+  name: string;
+  price: number;
+  finish: string;
+}
+
+export const CAR_PAINT_OPTIONS: CarPaintOption[] = [
+  { hex: '#DC2626', name: 'Rojo Corsa', price: 10000, finish: 'Brillo' },
+  { hex: '#2563EB', name: 'Azul Eléctrico', price: 10000, finish: 'Metalizado' },
+  { hex: '#F8FAFC', name: 'Blanco Perla', price: 10000, finish: 'Nacár' },
+  { hex: '#18181B', name: 'Negro Obsidiana', price: 11000, finish: 'Mate' },
+  { hex: '#0EA5E9', name: 'Azul Blancaazul', price: 11000, finish: 'Metalizado' },
+  { hex: '#F59E0B', name: 'Ámbar Gazuleño', price: 12000, finish: 'Perlada' },
+  { hex: '#84CC16', name: 'Verde Lambo', price: 14000, finish: 'Tricapa' },
+  { hex: '#7C3AED', name: 'Morado Medianoche', price: 14000, finish: 'Camaleón' },
+  { hex: '#F97316', name: 'Naranja Circuito', price: 14000, finish: 'Satinado' },
+  { hex: '#EC4899', name: 'Rosa Neón Show', price: 15000, finish: 'Edición Especial' },
+];
+
+export interface CarWheelOption {
+  id: CarWheelStyle;
+  name: string;
+  description: string;
+  price: number;
+}
+
+export const CAR_WHEEL_STYLES: CarWheelOption[] = [
+  { id: 'steel', name: 'De Serie', description: 'Tapacubos originales de fábrica', price: 0 },
+  { id: 'sport5', name: '5 Radios Sport', description: 'Aleación ligera deportiva', price: 12000 },
+  { id: 'turbine', name: 'Turbina Aero', description: 'Aspas direccionales ventiladas', price: 16000 },
+  { id: 'gold-mesh', name: 'Multirradio BBS', description: 'Diseño clásico de competición', price: 20000 },
+  { id: 'carbon-aero', name: 'Forjadas Carbono Pro', description: 'Ultra ligeras con freno cerámico', price: 25000 },
+];
+
+export const CAR_RIM_COLORS: { hex: string; name: string; price: number }[] = [
+  { hex: '#D6D3D1', name: 'Plata Aleación', price: 6000 },
+  { hex: '#27272A', name: 'Negro Satinado', price: 7500 },
+  { hex: '#FFFFFF', name: 'Blanco Rally', price: 7500 },
+  { hex: '#EAB308', name: 'Dorado Racing', price: 9000 },
+  { hex: '#B45309', name: 'Bronce Forjado', price: 9000 },
+  { hex: '#EF4444', name: 'Rojo Brembo', price: 9500 },
+];
+
+export const CAR_SPOILER_TIERS: { level: number; name: string; description: string; price: number }[] = [
+  { level: 0, name: 'Sin alerón', description: 'Trasera limpia de serie', price: 0 },
+  { level: 1, name: 'Lip Urbano', description: 'Pestaña discreta en el portón', price: 10000 },
+  { level: 2, name: 'Alerón Sport', description: 'Ala trasera elevada aerodinámica', price: 15000 },
+  { level: 3, name: 'GT Carbono XL', description: 'Gran alerón racing con endplates', price: 22000 },
+];
+
+export const CAR_NEON_OPTIONS: { hex: string | null; name: string; price: number }[] = [
+  { hex: null, name: 'Apagado', price: 0 },
+  { hex: '#00E5FF', name: 'Cian Eléctrico', price: 14000 },
+  { hex: '#EC4899', name: 'Rosa Feria', price: 14000 },
+  { hex: '#22C55E', name: 'Verde Ácido', price: 15000 },
+  { hex: '#F59E0B', name: 'Ámbar Fuego', price: 15000 },
+  { hex: '#A855F7', name: 'Violeta UV', price: 16000 },
+  { hex: '#EF4444', name: 'Rojo Diablo', price: 16000 },
+];
+
+export const CAR_TINT_TIERS: { level: number; name: string; description: string; price: number }[] = [
+  { level: 0, name: 'Cristal y Espejos de Serie', description: 'Lunas transparentes y retrovisores a color', price: 0 },
+  { level: 1, name: 'Ahumado Sport', description: 'Cristales tintados al 55% + espejos oscurecidos', price: 11000 },
+  { level: 2, name: 'Negro Limusina + Espejos', description: 'Tintado total privacidad + espejos negro piano', price: 18000 },
+];
+
+export const CAR_ENGINE_TIERS: {
+  level: number;
+  name: string;
+  description: string;
+  speedBonus: number;
+  kmhBonus: number;
+  price: number;
+}[] = [
+  { level: 1, name: 'Motor de Serie', description: 'Potencia original homologada', speedBonus: 0, kmhBonus: 0, price: 0 },
+  { level: 2, name: 'Stage 1 Admisión', description: '+15 km/h y mejor respuesta', speedBonus: 22, kmhBonus: 15, price: 15000 },
+  { level: 3, name: 'Turbo Stage 2', description: '+30 km/h y aceleración rápida', speedBonus: 46, kmhBonus: 30, price: 22000 },
+  { level: 4, name: 'Biturbo Competición', description: '+48 km/h · máxima potencia', speedBonus: 72, kmhBonus: 48, price: 30000 },
+];
+
+export const CAR_SUSPENSION_TIERS: {
+  level: number;
+  name: string;
+  description: string;
+  turnBonus: number;
+  price: number;
+}[] = [
+  { level: 1, name: 'Suspensión de Serie', description: 'Altura cómoda para calles empedradas', turnBonus: 0, price: 0 },
+  { level: 2, name: 'Muelles Rebajados', description: 'Baja la carrocería y mejora el paso por curva', turnBonus: 1.5, price: 12000 },
+  { level: 3, name: 'Rosca Competición', description: 'Postura agresiva al ras y giro instantáneo', turnBonus: 3.0, price: 20000 },
+];
+
+export const CAR_EXHAUST_TIERS: {
+  level: number;
+  name: string;
+  description: string;
+  price: number;
+}[] = [
+  { level: 1, name: 'Escape Original', description: 'Salida única silenciosa', price: 0 },
+  { level: 2, name: 'Doble Salida Cromada', description: 'Sonido grave y colas cromadas', price: 11000 },
+  { level: 3, name: 'Cuádruple Titanio', description: 'Cuatro salidas racing con petardeo', price: 18000 },
+];
+
+export function computeEffectiveCarStats(
+  model: CarModelDef,
+  car: Pick<PlayerCarInfo, 'engineLevel' | 'suspensionLevel'>,
+): { topSpeed: number; displayKmh: number; steerTurnRate: number } {
+  const engineTier =
+    CAR_ENGINE_TIERS.find((e) => e.level === car.engineLevel) ?? CAR_ENGINE_TIERS[0];
+  const suspTier =
+    CAR_SUSPENSION_TIERS.find((s) => s.level === car.suspensionLevel) ?? CAR_SUSPENSION_TIERS[0];
+  return {
+    topSpeed: model.baseSpeed + engineTier.speedBonus,
+    displayKmh: model.displayKmh + engineTier.kmhBonus,
+    steerTurnRate: 9.5 + suspTier.turnBonus,
+  };
+}
 

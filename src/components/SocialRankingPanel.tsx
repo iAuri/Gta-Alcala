@@ -470,10 +470,21 @@ export const SocialRankingPanel: React.FC<Props> = ({
                   onlinePlayers.map((op) => (
                     <div
                       key={op.uid}
-                      className="flex items-center justify-between text-sm py-1.5 border-b border-[#F0EAE0] last:border-0"
+                      className="flex items-center justify-between gap-2 text-sm py-1.5 border-b border-[#F0EAE0] last:border-0"
                     >
-                      <span className="font-semibold text-[#241E1A]">{op.nickname}</span>
-                      <span className="text-xs text-[#6B5B45] capitalize">
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="font-semibold text-[#241E1A] truncate">{op.nickname}</span>
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            op.activity
+                              ? 'bg-[#FEF3C7] text-[#92400E] border border-[#E7D4A3]'
+                              : 'bg-[#EDF3EB] text-[#3F5A36]'
+                          }`}
+                        >
+                          {op.activity ?? 'En el mapa'}
+                        </span>
+                      </div>
+                      <span className="text-xs text-[#6B5B45] capitalize shrink-0">
                         {op.clanSlug ? `Clan ${op.clanSlug}` : 'Sin clan'} · Sala {op.roomCode}
                       </span>
                     </div>

@@ -9,6 +9,99 @@ interface FishIllustrationProps {
 export function FishIllustration({ species, size = 44, className = '' }: FishIllustrationProps) {
   const { bodyColor, bellyColor, finColor, pattern, rarity } = species;
 
+  if (pattern === 'shark') {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 72 48"
+        fill="none"
+        className={className}
+        aria-label={species.name}
+      >
+        {/* Abyssal aura glow */}
+        <ellipse cx="36" cy="24" rx="31" ry="15" fill="#DC2626" opacity="0.18" />
+        {/* Sweeping crescent shark tail */}
+        <path
+          d="M17 24 L2 6 Q11 21 9 24 Q11 28 3 42 Z"
+          fill={finColor}
+          stroke="#0F172A"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        {/* Massive jagged dorsal fin */}
+        <path
+          d="M27 16 L36 2 Q40 10 44 15 Z"
+          fill="#111827"
+          stroke="#EF4444"
+          strokeWidth="1.3"
+          strokeLinejoin="round"
+        />
+        {/* Secondary rear dorsal & anal fins */}
+        <path d="M18 19 L21 12 L25 18 Z" fill={finColor} stroke="#0F172A" strokeWidth="1.2" />
+        <path d="M22 31 L18 39 L27 33 Z" fill={finColor} stroke="#0F172A" strokeWidth="1.2" />
+        {/* Massive muscular Megalodon body */}
+        <path
+          d="M14 24 C22 10, 44 9, 64 20 C68 22, 69 24, 65 26 C59 29, 54 29, 52 27 L61 29 C54 36, 26 37, 14 24 Z"
+          fill={bodyColor}
+          stroke="#0F172A"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        {/* Pale scarred belly */}
+        <path
+          d="M18 26 C26 33, 45 34, 58 29 C45 30, 27 29, 18 26 Z"
+          fill={bellyColor}
+          opacity="0.88"
+        />
+        {/* Open jaw interior */}
+        <path d="M51 25 L63 23 L60 29 Z" fill="#450A0A" />
+        {/* Serrated razor teeth */}
+        <path
+          d="M52 25 L53.5 27 L55 24.7 L56.5 26.8 L58 24.3 L59.5 26.3 L61 23.8"
+          stroke="#F8FAFC"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* Crimson battle scars */}
+        <g stroke="#EF4444" strokeWidth="1.2" strokeLinecap="round" opacity="0.85">
+          <path d="M29 17 L32 23" />
+          <path d="M32 16 L35 21" />
+        </g>
+        {/* Glowing abyssal gills */}
+        <g stroke="#F87171" strokeWidth="1.4" strokeLinecap="round" opacity="0.9">
+          <path d="M40 19 Q38 23 40 28" />
+          <path d="M43 19 Q41 23 43 28" />
+          <path d="M46 19.5 Q44 23 46 27.5" />
+        </g>
+        {/* Strong sweeping pectoral fin */}
+        <path
+          d="M44 27 Q35 31 31 41 Q41 37 47 29 Z"
+          fill="#0F172A"
+          stroke="#DC2626"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+        />
+        {/* Fierce burning golden-red eye */}
+        <circle cx="56.5" cy="20.5" r="2.7" fill="#991B1B" stroke="#0F172A" strokeWidth="1.1" />
+        <circle cx="56.9" cy="20.5" r="1.45" fill="#FACC15" />
+        <circle cx="57.3" cy="20.1" r="0.6" fill="#FFFFFF" />
+        {/* Sharp brow ridge */}
+        <path d="M53.5 17.5 L59.5 19" stroke="#0F172A" strokeWidth="1.5" strokeLinecap="round" />
+        {/* Mythic sparkles */}
+        <path
+          d="M12 8 L13.4 11.2 L16.6 12.6 L13.4 14 L12 17.2 L10.6 14 L7.4 12.6 L10.6 11.2 Z"
+          fill="#FACC15"
+        />
+        <path
+          d="M65 8 L65.9 10.1 L68 11 L65.9 11.9 L65 14 L64.1 11.9 L62 11 L64.1 10.1 Z"
+          fill="#F87171"
+        />
+      </svg>
+    );
+  }
+
   return (
     <svg
       width={size}

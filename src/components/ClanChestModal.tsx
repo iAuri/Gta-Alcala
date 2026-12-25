@@ -66,7 +66,7 @@ export const ClanChestModal: React.FC<Props> = ({
   }, []);
 
   const handleOpen = async () => {
-    if (!openedFromMap || submitting || phase !== 'ready' || !clanChest.available) return;
+    if (submitting || phase !== 'ready' || !clanChest.available) return;
     setSubmitting(true);
     const res = await onOpenClanChest();
     setSubmitting(false);

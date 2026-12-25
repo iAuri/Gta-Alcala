@@ -69,6 +69,8 @@ export const profiles = pgTable('profiles', {
   visitedZones: text('visited_zones').notNull().default('["alameda"]'),
   onboardingDone: boolean('onboarding_done').notNull().default(false),
   ammo: integer('ammo').notNull().default(75),
+  safehousePropertyId: integer('safehouse_property_id'),
+  pollenGrams: integer('pollen_grams').notNull().default(0),
   lastDailyClaimAt: timestamp('last_daily_claim_at'),
   lastWalkRewardAt: timestamp('last_walk_reward_at'),
   lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
@@ -429,5 +431,118 @@ export const playerHunt = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('player_hunt_user_species_idx').on(table.userId, table.speciesSlug)],
+);
+
+export const playerFishingGear = pgTable('player_fishing_gear', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  equippedRodSlug: text('equipped_rod_slug').notNull().default('cana-bambu'),
+  equippedHookSlug: text('equipped_hook_slug').notNull().default('anzuelo-hierro'),
+  castsSinceLegendary: integer('casts_since_legendary').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const playerFishingRods = pgTable(
+  'player_fishing_rods',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    rodSlug: text('rod_slug').notNull(),
+    usesLeft: integer('uses_left').notNull().default(0),
+    maxDurability: integer('max_durability').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_fishing_rods_user_slug_idx').on(table.userId, table.rodSlug)],
+);
+
+export const playerFishingHooks = pgTable(
+  'player_fishing_hooks',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    hookSlug: text('hook_slug').notNull(),
+    quantity: integer('quantity').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_fishing_hooks_user_slug_idx').on(table.userId, table.hookSlug)],
+);
+
+export const playerHuntingGear = pgTable('player_hunting_gear', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  equippedShotgunSlug: text('equipped_shotgun_slug').notNull().default('escopeta-basica'),
+  ammo: integer('ammo').notNull().default(6),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const playerHuntingShotguns = pgTable(
+  'player_hunting_shotguns',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    shotgunSlug: text('shotgun_slug').notNull(),
+    usesLeft: integer('uses_left').notNull().default(14),
+    maxDurability: integer('max_durability').notNull().default(14),
+    ownedAt: timestamp('owned_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('player_hunting_shotguns_user_slug_idx').on(table.userId, table.shotgunSlug),
+  ],
+);
+
+export const playerGrowPots = pgTable(
+  'player_grow_pots',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    slotIndex: integer('slot_index').notNull(),
+    stage: text('stage').notNull().default('empty'),
+    plantedAt: timestamp('planted_at'),
+    wateredAt: timestamp('watered_at'),
+    lastComputedAt: timestamp('last_computed_at'),
+    progressMs: integer('progress_ms').notNull().default(0),
+    waterLevelPct: integer('water_level_pct').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_grow_pots_user_slot_idx').on(table.userId, table.slotIndex)],
+);
+
+export const playerCars = pgTable(
+  'player_cars',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    modelSlug: text('model_slug').notNull(),
+    paintColor: text('paint_color').notNull(),
+    wheelStyle: text('wheel_style').notNull().default('steel'),
+    rimColor: text('rim_color').notNull().default('#D6D3D1'),
+    spoilerLevel: integer('spoiler_level').notNull().default(0),
+    neonColor: text('neon_color'),
+    tintLevel: integer('tint_level').notNull().default(0),
+    engineLevel: integer('engine_level').notNull().default(1),
+    suspensionLevel: integer('suspension_level').notNull().default(1),
+    exhaustLevel: integer('exhaust_level').notNull().default(1),
+    isActive: boolean('is_active').notNull().default(true),
+    purchasedAt: timestamp('purchased_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_cars_user_model_idx').on(table.userId, table.modelSlug)],
 );
 

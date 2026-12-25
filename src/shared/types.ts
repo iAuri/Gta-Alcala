@@ -23,6 +23,8 @@ export interface PlayerProfile {
   visitedZones: string[];
   onboardingDone: boolean;
   ammo: number;
+  safehousePropertyId: number | null;
+  pollenGrams: number;
   lastDailyClaimAt: string | null;
 }
 
@@ -287,6 +289,7 @@ export interface OnlinePlayer {
   carColor?: string | null;
   carName?: string | null;
   carHeading?: number;
+  activity?: string | null;
   roomCode: string;
 }
 
@@ -400,7 +403,7 @@ export interface FishSpeciesDef {
   bodyColor: string;
   bellyColor: string;
   finColor: string;
-  pattern: 'stripe' | 'spots' | 'sleek' | 'armored' | 'crown';
+  pattern: 'stripe' | 'spots' | 'sleek' | 'armored' | 'crown' | 'shark';
   difficulty: {
     barHeightPct: number;
     fishSpeed: number;
@@ -409,6 +412,74 @@ export interface FishSpeciesDef {
     gainRate: number;
     drainRate: number;
   };
+}
+
+export interface EffectiveFishingDifficulty {
+  barHeightPct: number;
+  barSpeed: number;
+  fishSpeed: number;
+  agility: number;
+  dartChance: number;
+  gainRate: number;
+  drainRate: number;
+}
+
+export interface FishingRodDef {
+  slug: string;
+  name: string;
+  tier: 1 | 2 | 3 | 4;
+  price: number;
+  maxDurability: number; // 0 = infinite
+  maxStackDurability: number; // 0 = infinite
+  maxRarity: FishRarity;
+  fishSpeedMult: number;
+  agilityMult: number;
+  barHeightBonus: number;
+  barSpeedBonus: number;
+  gainBonus: number;
+  weightBias: number; // 1.0 = neutral, higher slightly favors heavier fish
+  valueBonusPct: number; // mild bonus % on catch value
+  accentColor: string;
+  description: string;
+}
+
+export interface FishingHookDef {
+  slug: string;
+  name: string;
+  tier: 1 | 2 | 3 | 4;
+  packPrice: number;
+  packSize: number; // 0 = infinite
+  maxQuantity: number; // 0 = infinite
+  maxRarity: FishRarity;
+  fishSpeedMult: number;
+  agilityMult: number;
+  dartMult: number;
+  drainMult: number;
+  barHeightBonus: number;
+  weightBiasBonus: number;
+  accentColor: string;
+  description: string;
+}
+
+export interface PlayerFishingRodState {
+  slug: string;
+  usesLeft: number; // -1 = infinite
+  maxDurability: number;
+}
+
+export interface PlayerFishingHookState {
+  slug: string;
+  quantity: number; // -1 = infinite
+}
+
+export interface PlayerFishingGearState {
+  equippedRodSlug: string;
+  equippedHookSlug: string;
+  effectiveTier: 1 | 2 | 3 | 4;
+  castsSinceLegendary: number;
+  megalodonReady: boolean;
+  rods: PlayerFishingRodState[];
+  hooks: PlayerFishingHookState[];
 }
 
 export interface PlayerFishEntry {
@@ -446,6 +517,81 @@ export interface PlayerHuntEntry {
   totalValueGzc: number;
 }
 
+export interface HuntingShotgunDef {
+  slug: string;
+  name: string;
+  tier: 1 | 2 | 3;
+  capacity: number;
+  price: number;
+  maxDurability: number; // 0 = infinite
+  maxStackDurability: number;
+  accentColor: string;
+  description: string;
+}
+
+export interface PlayerHuntingShotgunState {
+  slug: string;
+  usesLeft: number; // -1 = infinite
+  maxDurability: number;
+}
+
+export interface PlayerHuntingGearState {
+  equippedShotgunSlug: string;
+  capacity: number;
+  ammo: number;
+  ownedShotgunSlugs: string[];
+  shotguns: PlayerHuntingShotgunState[];
+}
+
+export type GrowPotStage = 'empty' | 'seed' | 'sprout' | 'veg' | 'flowering' | 'ready';
+
+export interface GrowPotInfo {
+  slotIndex: number;
+  stage: GrowPotStage;
+  plantedAt: string | null;
+  wateredAt: string | null;
+  progressMs: number;
+  totalMs: number;
+  progressPct: number;
+  waterLevelPct: number;
+  needsWater: boolean;
+  readyToHarvest: boolean;
+  remainingMs: number;
+}
+
+export type CarBodyStyle = 'compact' | 'hatch' | 'sedan' | 'coupe' | 'supercar';
+export type CarWheelStyle = 'steel' | 'sport5' | 'turbine' | 'gold-mesh' | 'carbon-aero';
+
+export interface CarModelDef {
+  slug: string;
+  name: string;
+  brand: string;
+  style: CarBodyStyle;
+  price: number;
+  baseSpeed: number;
+  displayKmh: number;
+  defaultColor: string;
+  tagline: string;
+  unlockLevel: number;
+}
+
+export interface PlayerCarInfo {
+  id: number;
+  userId: number;
+  modelSlug: string;
+  paintColor: string;
+  wheelStyle: CarWheelStyle;
+  rimColor: string;
+  spoilerLevel: number;
+  neonColor: string | null;
+  tintLevel: number;
+  engineLevel: number;
+  suspensionLevel: number;
+  exhaustLevel: number;
+  isActive: boolean;
+  purchasedAt: string;
+}
+
 export interface BootstrapResponse {
   user: { id: number; uid: string; email: string; isAdmin: boolean; isSuspended: boolean };
   profile: PlayerProfile;
@@ -461,11 +607,14 @@ export interface BootstrapResponse {
   clanChest: ClanChestInfo;
   clanCosmetics: PlayerClanCosmeticInfo[];
   fishInventory: PlayerFishEntry[];
+  fishingGear: PlayerFishingGearState;
   huntInventory: PlayerHuntEntry[];
+  huntingGear: PlayerHuntingGearState;
+  growPots: GrowPotInfo[];
+  cars: PlayerCarInfo[];
   platformerProgress: PlatformerLevelProgressInfo[];
   gameConfig: GameConfig;
   humorQuotes: string[];
   dailyAvailable: boolean;
   unreadNotice?: string;
 }
-

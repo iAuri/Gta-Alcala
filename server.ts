@@ -25,8 +25,15 @@ import {
   playerChests,
   playerClanChest,
   playerClanCosmetics,
+  playerCars,
   playerFish,
+  playerFishingGear,
+  playerFishingHooks,
+  playerFishingRods,
+  playerGrowPots,
   playerHunt,
+  playerHuntingGear,
+  playerHuntingShotguns,
   playerPassiveItems,
   predictionBets,
   predictions,
@@ -48,6 +55,8 @@ import {
   fetchEnrichedPassiveItems,
   fetchEnrichedProperties,
   fetchEnrichedShopItems,
+  fetchPlayerFishingGear,
+  fetchPlayerHuntingGear,
   getBootstrapState,
   getGameConfig,
   getOrCreateUserAccount,
@@ -59,6 +68,16 @@ import {
   sanitizeClampPosition,
 } from './src/db/service.ts';
 import {
+  CAR_ENGINE_TIERS,
+  CAR_EXHAUST_TIERS,
+  CAR_MODELS_BY_SLUG,
+  CAR_NEON_OPTIONS,
+  CAR_PAINT_OPTIONS,
+  CAR_RIM_COLORS,
+  CAR_SPOILER_TIERS,
+  CAR_SUSPENSION_TIERS,
+  CAR_TINT_TIERS,
+  CAR_WHEEL_STYLES,
   CHEST_RESPAWN_HOURS,
   CHURCH_DAILY_CAP,
   CHURCH_DONATION_MAX_SINGLE,
@@ -66,13 +85,36 @@ import {
   CHURCH_DONATION_STEP,
   CHURCH_RANK_MIN_DONATION,
   CLAN_COSMETICS_TABLE,
+  DEFAULT_FISHING_HOOK_SLUG,
+  DEFAULT_FISHING_ROD_SLUG,
   FAIRGROUND_COOLDOWN_SECONDS,
   FAIRGROUND_DAILY_CAP,
   FAIRGROUND_MIN_SECONDS,
   FAIRGROUND_RIDES,
   FISH_SPECIES_BY_SLUG,
+  FISHING_HOOKS_BY_SLUG,
+  FISHING_RODS_BY_SLUG,
+  DEFAULT_HUNTING_SHOTGUN_SLUG,
+  GROW_POLLEN_YIELD_MAX,
+  GROW_POLLEN_YIELD_MIN,
+  GROW_POT_COUNT,
+  GROW_SEED_COST,
+  GROW_TOTAL_MS,
   HUNT_SPECIES_BY_SLUG,
+  HUNTING_AMMO_MAX_STOCK,
+  HUNTING_AMMO_PACKS,
+  HUNTING_AMMO_STARTER_QTY,
+  HUNTING_AMMO_UNIT_PRICE,
+  HUNTING_SHOTGUNS,
+  HUNTING_SHOTGUNS_BY_SLUG,
   HOURLY_CHEST_RESPAWN_HOURS,
+  MEGALODON_PITY_THRESHOLD,
+  MEGALODON_SLUG,
+  POLLEN_MAX_SELL_PRICE,
+  POLLEN_MIN_SELL_PRICE,
+  TOWN_NPC_NAMES,
+  computeAdvancedPotState,
+  formatFishWeight,
   getPropertyMaxLevel,
   isHourlyChestSlot,
   propertyIncomeAtLevel,
@@ -988,6 +1030,602 @@ app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, re
   }
 });
 
+// 5b. Safehouse / Piso franco selection & indoor grow-room
+app.post('/api/properties/:id/set-safehouse', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.id);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'Propiedad inválida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+
+    const [prop] = await db.select().from(properties).where(eq(properties.id, propId)).limit(1);
+    if (!prop) {
+      res.status(404).json({ error: 'Propiedad no encontrada.' });
+      return;
+    }
+    if (prop.ownerUserId !== user.id) {
+      res.status(403).json({ error: 'Solo puedes usar tus propias casas o negocios como piso franco.' });
+      return;
+    }
+
+    await db
+      .update(profiles)
+      .set({ safehousePropertyId: prop.id })
+      .where(eq(profiles.userId, user.id));
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ property: prop, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo establecer el piso franco.');
+  }
+});
+
+const safehouseSlotSchema = z.object({
+  slotIndex: z.number().int().min(0).max(GROW_POT_COUNT - 1),
+});
+
+app.post('/api/safehouse/pots/plant', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = safehouseSlotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Maceta inválida.' });
+      return;
+    }
+    const { slotIndex } = parsed.data;
+    const user = await loadAccount(req);
+
+    await db.transaction(async (tx) => {
+      const [prof] = await tx
+        .select({ safehousePropertyId: profiles.safehousePropertyId })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!prof?.safehousePropertyId) {
+        throw Object.assign(
+          new Error('Primero establece una de tus propiedades como piso franco o casa.'),
+          { status: 400 },
+        );
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(playerGrowPots)
+        .where(and(eq(playerGrowPots.userId, user.id), eq(playerGrowPots.slotIndex, slotIndex)))
+        .limit(1);
+
+      if (existing && existing.stage !== 'empty') {
+        throw Object.assign(new Error('Esta maceta ya tiene una planta.'), { status: 400 });
+      }
+
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${GROW_SEED_COST}`,
+          totalSpent: sql`${wallets.totalSpent} + ${GROW_SEED_COST}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, GROW_SEED_COST)))
+        .returning();
+
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${GROW_SEED_COST} GZC para plantar una semilla.`),
+          { status: 400 },
+        );
+      }
+
+      const now = new Date();
+      if (existing) {
+        await tx
+          .update(playerGrowPots)
+          .set({
+            stage: 'growing',
+            plantedAt: now,
+            wateredAt: now,
+            lastComputedAt: now,
+            progressMs: 0,
+            waterLevelPct: 100,
+            updatedAt: now,
+          })
+          .where(eq(playerGrowPots.id, existing.id));
+      } else {
+        await tx.insert(playerGrowPots).values({
+          userId: user.id,
+          slotIndex,
+          stage: 'growing',
+          plantedAt: now,
+          wateredAt: now,
+          lastComputedAt: now,
+          progressMs: 0,
+          waterLevelPct: 100,
+          updatedAt: now,
+        });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'safehouse_plant',
+        amount: -GROW_SEED_COST,
+        balanceAfter: w.balance,
+        description: `Semilla plantada en maceta #${slotIndex + 1}`,
+        refId: `pot-${slotIndex}`,
+      });
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo plantar en la maceta.');
+  }
+});
+
+app.post('/api/safehouse/pots/water', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = safehouseSlotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Maceta inválida.' });
+      return;
+    }
+    const { slotIndex } = parsed.data;
+    const user = await loadAccount(req);
+
+    await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(playerGrowPots)
+        .where(and(eq(playerGrowPots.userId, user.id), eq(playerGrowPots.slotIndex, slotIndex)))
+        .limit(1);
+
+      if (!row || row.stage === 'empty' || !row.plantedAt) {
+        throw Object.assign(new Error('No hay ninguna planta en esta maceta.'), { status: 400 });
+      }
+
+      const now = new Date();
+      const computed = computeAdvancedPotState(row, now.getTime());
+      if (computed.info.readyToHarvest) {
+        throw Object.assign(new Error('Esta planta ya está lista para cortar.'), { status: 400 });
+      }
+
+      await tx
+        .update(playerGrowPots)
+        .set({
+          progressMs: computed.nextProgressMs,
+          waterLevelPct: 100,
+          wateredAt: now,
+          lastComputedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(playerGrowPots.id, row.id));
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo regar la maceta.');
+  }
+});
+
+app.post('/api/safehouse/pots/harvest', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = safehouseSlotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Maceta inválida.' });
+      return;
+    }
+    const { slotIndex } = parsed.data;
+    const user = await loadAccount(req);
+
+    const harvested = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(playerGrowPots)
+        .where(and(eq(playerGrowPots.userId, user.id), eq(playerGrowPots.slotIndex, slotIndex)))
+        .limit(1);
+
+      if (!row || row.stage === 'empty' || !row.plantedAt) {
+        throw Object.assign(new Error('No hay ninguna planta lista para cortar.'), { status: 400 });
+      }
+
+      const now = new Date();
+      const computed = computeAdvancedPotState(row, now.getTime());
+      if (computed.nextProgressMs < GROW_TOTAL_MS) {
+        throw Object.assign(new Error('La planta todavía no ha terminado de crecer.'), { status: 400 });
+      }
+
+      const grams = crypto.randomInt(GROW_POLLEN_YIELD_MIN, GROW_POLLEN_YIELD_MAX + 1);
+
+      await tx
+        .update(playerGrowPots)
+        .set({
+          stage: 'empty',
+          plantedAt: null,
+          wateredAt: null,
+          lastComputedAt: null,
+          progressMs: 0,
+          waterLevelPct: 0,
+          updatedAt: now,
+        })
+        .where(eq(playerGrowPots.id, row.id));
+
+      await tx
+        .update(profiles)
+        .set({
+          pollenGrams: sql`${profiles.pollenGrams} + ${grams}`,
+        })
+        .where(eq(profiles.userId, user.id));
+
+      return grams;
+    });
+
+    await addXpAndPrestige(user.id, 30, 12);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, grams: harvested, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cosechar la planta.');
+  }
+});
+
+const sellPollenSchema = z.object({
+  grams: z.number().int().min(1).max(999),
+  npcId: z.number().int().min(0).max(50).optional(),
+});
+
+app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = sellPollenSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Cantidad inválida.' });
+      return;
+    }
+    const { grams, npcId } = parsed.data;
+    const user = await loadAccount(req);
+    const npcName =
+      typeof npcId === 'number' && npcId >= 0
+        ? TOWN_NPC_NAMES[npcId % TOWN_NPC_NAMES.length]
+        : 'un vecino';
+
+    const sale = await db.transaction(async (tx) => {
+      const [updatedProfile] = await tx
+        .update(profiles)
+        .set({
+          pollenGrams: sql`${profiles.pollenGrams} - ${grams}`,
+        })
+        .where(and(eq(profiles.userId, user.id), gte(profiles.pollenGrams, grams)))
+        .returning();
+
+      if (!updatedProfile) {
+        throw Object.assign(new Error('No llevas suficiente polen en el inventario.'), { status: 400 });
+      }
+
+      const unitPrice = crypto.randomInt(POLLEN_MIN_SELL_PRICE, POLLEN_MAX_SELL_PRICE + 1);
+      const earned = unitPrice * grams;
+
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${earned}`,
+          totalEarned: sql`${wallets.totalEarned} + ${earned}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'pollen_sale',
+        amount: earned,
+        balanceAfter: w.balance,
+        description: `Venta de ${grams}g de polen a ${npcName} (${unitPrice} GZC/g)`,
+        refId: `pollen-${npcName.toLowerCase()}`,
+      });
+
+      return { grams, unitPrice, earned, npcName };
+    });
+
+    await addXpAndPrestige(user.id, Math.min(60, 8 * sale.grams), Math.min(25, 3 * sale.grams));
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, ...sale, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo vender el polen.');
+  }
+});
+
+// 5c. Concesionario & Taller de coches en Piso Franco
+const buyCarSchema = z.object({
+  modelSlug: z.string().min(1).max(60),
+});
+
+app.post('/api/cars/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = buyCarSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Modelo de coche inválido.' });
+      return;
+    }
+    const model = CAR_MODELS_BY_SLUG.get(parsed.data.modelSlug);
+    if (!model) {
+      res.status(404).json({ error: 'Ese coche no existe en el concesionario.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const created = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(playerCars)
+        .where(and(eq(playerCars.userId, user.id), eq(playerCars.modelSlug, model.slug)))
+        .limit(1);
+
+      if (existing) {
+        throw Object.assign(new Error(`Ya tienes el ${model.name} en tu garaje.`), { status: 400 });
+      }
+
+      const [w] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${model.price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${model.price}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, model.price)))
+        .returning();
+
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${model.price.toLocaleString('es-ES')} GZC para comprar este coche.`),
+          { status: 400 },
+        );
+      }
+
+      await tx
+        .update(playerCars)
+        .set({ isActive: false })
+        .where(eq(playerCars.userId, user.id));
+
+      const [inserted] = await tx
+        .insert(playerCars)
+        .values({
+          userId: user.id,
+          modelSlug: model.slug,
+          paintColor: model.defaultColor,
+          wheelStyle: 'steel',
+          rimColor: '#D6D3D1',
+          spoilerLevel: 0,
+          neonColor: null,
+          tintLevel: 0,
+          engineLevel: 1,
+          suspensionLevel: 1,
+          exhaustLevel: 1,
+          isActive: true,
+        })
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'car_purchase',
+        amount: -model.price,
+        balanceAfter: w.balance,
+        description: `Coche comprado en Concesionario: ${model.name}`,
+        refId: model.slug,
+      });
+
+      return inserted;
+    });
+
+    await addXpAndPrestige(user.id, 60, Math.max(25, Math.round(model.price / 250)));
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, car: created, model, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar el coche.');
+  }
+});
+
+app.post('/api/cars/:id/select', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const carId = Number(req.params.id);
+    if (!Number.isInteger(carId) || carId <= 0) {
+      res.status(400).json({ error: 'Coche inválido.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    await db.transaction(async (tx) => {
+      const [car] = await tx
+        .select()
+        .from(playerCars)
+        .where(and(eq(playerCars.id, carId), eq(playerCars.userId, user.id)))
+        .limit(1);
+
+      if (!car) {
+        throw Object.assign(new Error('Ese coche no está en tu garaje.'), { status: 404 });
+      }
+
+      await tx.update(playerCars).set({ isActive: false }).where(eq(playerCars.userId, user.id));
+      await tx.update(playerCars).set({ isActive: true, updatedAt: new Date() }).where(eq(playerCars.id, car.id));
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo seleccionar el coche.');
+  }
+});
+
+const carUpgradeSchema = z.object({
+  part: z.enum([
+    'paint',
+    'wheel',
+    'rimColor',
+    'spoiler',
+    'neon',
+    'tint',
+    'engine',
+    'suspension',
+    'exhaust',
+  ]),
+  value: z.union([z.string(), z.number(), z.null()]),
+});
+
+app.post('/api/cars/:id/upgrade', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const carId = Number(req.params.id);
+    if (!Number.isInteger(carId) || carId <= 0) {
+      res.status(400).json({ error: 'Coche inválido.' });
+      return;
+    }
+    const parsed = carUpgradeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Mejora de taller inválida.' });
+      return;
+    }
+    const { part, value } = parsed.data;
+    const user = await loadAccount(req);
+
+    const updatedInfo = await db.transaction(async (tx) => {
+      const [prof] = await tx
+        .select({ safehousePropertyId: profiles.safehousePropertyId })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!prof?.safehousePropertyId) {
+        throw Object.assign(
+          new Error('Primero establece una de tus casas como piso franco para usar su taller.'),
+          { status: 400 },
+        );
+      }
+
+      const [car] = await tx
+        .select()
+        .from(playerCars)
+        .where(and(eq(playerCars.id, carId), eq(playerCars.userId, user.id)))
+        .limit(1);
+
+      if (!car) {
+        throw Object.assign(new Error('Ese coche no te pertenece.'), { status: 404 });
+      }
+
+      let cost = 0;
+      let label = '';
+      const updates: Partial<typeof playerCars.$inferInsert> = { updatedAt: new Date() };
+
+      if (part === 'paint') {
+        const opt = CAR_PAINT_OPTIONS.find((p) => p.hex === value);
+        if (!opt) throw Object.assign(new Error('Pintura no disponible.'), { status: 400 });
+        if (car.paintColor === opt.hex) throw Object.assign(new Error('El coche ya lleva esa pintura.'), { status: 400 });
+        cost = opt.price;
+        label = `Pintura ${opt.name}`;
+        updates.paintColor = opt.hex;
+      } else if (part === 'wheel') {
+        const opt = CAR_WHEEL_STYLES.find((w) => w.id === value);
+        if (!opt) throw Object.assign(new Error('Llanta no disponible.'), { status: 400 });
+        if (car.wheelStyle === opt.id) throw Object.assign(new Error('Ya llevas esas llantas.'), { status: 400 });
+        cost = opt.price;
+        label = `Llantas ${opt.name}`;
+        updates.wheelStyle = opt.id;
+      } else if (part === 'rimColor') {
+        const opt = CAR_RIM_COLORS.find((r) => r.hex === value);
+        if (!opt) throw Object.assign(new Error('Color de llanta inválido.'), { status: 400 });
+        if (car.rimColor === opt.hex) throw Object.assign(new Error('Ya llevas ese acabado.'), { status: 400 });
+        cost = opt.price;
+        label = `Color de llanta ${opt.name}`;
+        updates.rimColor = opt.hex;
+      } else if (part === 'spoiler') {
+        const opt = CAR_SPOILER_TIERS.find((s) => s.level === Number(value));
+        if (!opt) throw Object.assign(new Error('Alerón no disponible.'), { status: 400 });
+        if (car.spoilerLevel === opt.level) throw Object.assign(new Error('Ya llevas ese alerón.'), { status: 400 });
+        cost = opt.price;
+        label = opt.name;
+        updates.spoilerLevel = opt.level;
+      } else if (part === 'neon') {
+        const opt = CAR_NEON_OPTIONS.find((n) => n.hex === value);
+        if (!opt) throw Object.assign(new Error('Color de neón inválido.'), { status: 400 });
+        if ((car.neonColor ?? null) === opt.hex) throw Object.assign(new Error('Ya llevas ese neón.'), { status: 400 });
+        cost = opt.price;
+        label = `Neón ${opt.name}`;
+        updates.neonColor = opt.hex;
+      } else if (part === 'tint') {
+        const opt = CAR_TINT_TIERS.find((t) => t.level === Number(value));
+        if (!opt) throw Object.assign(new Error('Tintado inválido.'), { status: 400 });
+        if (car.tintLevel === opt.level) throw Object.assign(new Error('Ya llevas ese tintado.'), { status: 400 });
+        cost = opt.price;
+        label = opt.name;
+        updates.tintLevel = opt.level;
+      } else if (part === 'engine') {
+        const opt = CAR_ENGINE_TIERS.find((e) => e.level === Number(value));
+        if (!opt) throw Object.assign(new Error('Nivel de motor inválido.'), { status: 400 });
+        if (car.engineLevel === opt.level) throw Object.assign(new Error('Ya llevas ese motor.'), { status: 400 });
+        cost = opt.price;
+        label = opt.name;
+        updates.engineLevel = opt.level;
+      } else if (part === 'suspension') {
+        const opt = CAR_SUSPENSION_TIERS.find((s) => s.level === Number(value));
+        if (!opt) throw Object.assign(new Error('Suspensión inválida.'), { status: 400 });
+        if (car.suspensionLevel === opt.level) throw Object.assign(new Error('Ya llevas esa suspensión.'), { status: 400 });
+        cost = opt.price;
+        label = opt.name;
+        updates.suspensionLevel = opt.level;
+      } else if (part === 'exhaust') {
+        const opt = CAR_EXHAUST_TIERS.find((ex) => ex.level === Number(value));
+        if (!opt) throw Object.assign(new Error('Escape inválido.'), { status: 400 });
+        if (car.exhaustLevel === opt.level) throw Object.assign(new Error('Ya llevas ese escape.'), { status: 400 });
+        cost = opt.price;
+        label = opt.name;
+        updates.exhaustLevel = opt.level;
+      }
+
+      let balanceAfter = 0;
+      if (cost > 0) {
+        const [w] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} - ${cost}`,
+            totalSpent: sql`${wallets.totalSpent} + ${cost}`,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
+          .returning();
+
+        if (!w) {
+          throw Object.assign(
+            new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para instalar ${label}.`),
+            { status: 400 },
+          );
+        }
+        balanceAfter = w.balance;
+      }
+
+      const [updated] = await tx
+        .update(playerCars)
+        .set(updates)
+        .where(eq(playerCars.id, car.id))
+        .returning();
+
+      if (cost > 0) {
+        const model = CAR_MODELS_BY_SLUG.get(car.modelSlug);
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'car_tune',
+          amount: -cost,
+          balanceAfter,
+          description: `Taller (${model?.name ?? car.modelSlug}): ${label}`,
+          refId: `${car.modelSlug}-${part}`,
+        });
+      }
+
+      return { updated, cost, label };
+    });
+
+    if (updatedInfo.cost > 0) {
+      await addXpAndPrestige(user.id, 25, Math.max(8, Math.round(updatedInfo.cost / 600)));
+    }
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, car: updatedInfo.updated, label: updatedInfo.label, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo instalar la mejora.');
+  }
+});
+
 // 6. Passive items (modest passive-income collectibles)
 app.post('/api/passive-items/:id/buy', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -1324,38 +1962,432 @@ app.post('/api/combat/ammo/consume', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
-// 7b-3. Fishing sessions (server-rolled catch targets + persistence + La Coracha fish market)
+// 7b-3. Fishing sessions (server-rolled catch targets + gear wear/hooks + anti-abuse + La Coracha market)
 const fishingSessions = new Map<
   string,
-  { userId: number; speciesSlug: string; weightGrams: number; valueGzc: number; startedAt: number; used: boolean }
+  {
+    userId: number;
+    speciesSlug: string;
+    weightGrams: number;
+    valueGzc: number;
+    minFightMs: number;
+    startedAt: number;
+    used: boolean;
+  }
 >();
+const lastFishingCastAt = new Map<number, number>();
+
+app.post('/api/fishing/gear/buy-rod', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ rodSlug: z.string().min(1).max(60) }).safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Caña inválida.' });
+      return;
+    }
+    const def = FISHING_RODS_BY_SLUG.get(parsed.data.rodSlug);
+    if (!def || def.price <= 0 || def.maxDurability <= 0) {
+      res.status(400).json({ error: 'Esa caña no está en venta.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+      const [existingRod] = await tx
+        .select()
+        .from(playerFishingRods)
+        .where(and(eq(playerFishingRods.userId, user.id), eq(playerFishingRods.rodSlug, def.slug)))
+        .limit(1);
+
+      const currentUses = Math.max(0, existingRod?.usesLeft ?? 0);
+      if (currentUses >= def.maxStackDurability) {
+        throw Object.assign(
+          new Error(`Ya tienes el máximo de usos acumulados (${def.maxStackDurability}) para ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const [debited] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${def.price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
+          updatedAt: now,
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.price)))
+        .returning();
+
+      if (!debited) {
+        throw Object.assign(
+          new Error(`Necesitas ${def.price.toLocaleString('es-ES')} GZC para comprar ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const nextUses = Math.min(def.maxStackDurability, currentUses + def.maxDurability);
+      await tx
+        .insert(playerFishingRods)
+        .values({
+          userId: user.id,
+          rodSlug: def.slug,
+          usesLeft: nextUses,
+          maxDurability: def.maxDurability,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [playerFishingRods.userId, playerFishingRods.rodSlug],
+          set: {
+            usesLeft: nextUses,
+            maxDurability: def.maxDurability,
+            updatedAt: now,
+          },
+        });
+
+      await tx
+        .insert(playerFishingGear)
+        .values({
+          userId: user.id,
+          equippedRodSlug: def.slug,
+          equippedHookSlug: DEFAULT_FISHING_HOOK_SLUG,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: playerFishingGear.userId,
+          set: { equippedRodSlug: def.slug, updatedAt: now },
+        });
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'fishing_gear_buy',
+        amount: -def.price,
+        balanceAfter: debited.balance,
+        description: `La Coracha: ${def.name} (${nextUses} usos)`,
+        refId: def.slug,
+      });
+
+      return { nextUses };
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ rod: def, usesLeft: result.nextUses, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar la caña.');
+  }
+});
+
+app.post('/api/fishing/gear/buy-hook', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ hookSlug: z.string().min(1).max(60) }).safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Anzuelo inválido.' });
+      return;
+    }
+    const def = FISHING_HOOKS_BY_SLUG.get(parsed.data.hookSlug);
+    if (!def || def.packPrice <= 0 || def.packSize <= 0) {
+      res.status(400).json({ error: 'Ese pack de anzuelos no está en venta.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+      const [existingHook] = await tx
+        .select()
+        .from(playerFishingHooks)
+        .where(and(eq(playerFishingHooks.userId, user.id), eq(playerFishingHooks.hookSlug, def.slug)))
+        .limit(1);
+
+      const currentQty = Math.max(0, existingHook?.quantity ?? 0);
+      if (currentQty + def.packSize > def.maxQuantity) {
+        throw Object.assign(
+          new Error(`No puedes llevar más de ${def.maxQuantity} uds. de ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const [debited] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${def.packPrice}`,
+          totalSpent: sql`${wallets.totalSpent} + ${def.packPrice}`,
+          updatedAt: now,
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.packPrice)))
+        .returning();
+
+      if (!debited) {
+        throw Object.assign(
+          new Error(`Necesitas ${def.packPrice.toLocaleString('es-ES')} GZC para este pack de ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const nextQty = currentQty + def.packSize;
+      await tx
+        .insert(playerFishingHooks)
+        .values({
+          userId: user.id,
+          hookSlug: def.slug,
+          quantity: nextQty,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [playerFishingHooks.userId, playerFishingHooks.hookSlug],
+          set: { quantity: nextQty, updatedAt: now },
+        });
+
+      await tx
+        .insert(playerFishingGear)
+        .values({
+          userId: user.id,
+          equippedRodSlug: DEFAULT_FISHING_ROD_SLUG,
+          equippedHookSlug: def.slug,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: playerFishingGear.userId,
+          set: { equippedHookSlug: def.slug, updatedAt: now },
+        });
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'fishing_gear_buy',
+        amount: -def.packPrice,
+        balanceAfter: debited.balance,
+        description: `La Coracha: pack x${def.packSize} ${def.name}`,
+        refId: def.slug,
+      });
+
+      return { nextQty };
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ hook: def, quantity: result.nextQty, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar el pack de anzuelos.');
+  }
+});
+
+app.post('/api/fishing/gear/equip', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        rodSlug: z.string().min(1).max(60).optional(),
+        hookSlug: z.string().min(1).max(60).optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!parsed.success || (!parsed.data.rodSlug && !parsed.data.hookSlug)) {
+      res.status(400).json({ error: 'Equipo inválido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const current = await fetchPlayerFishingGear(user.id);
+    let nextRod = current.equippedRodSlug;
+    let nextHook = current.equippedHookSlug;
+
+    if (parsed.data.rodSlug) {
+      const def = FISHING_RODS_BY_SLUG.get(parsed.data.rodSlug);
+      if (!def) {
+        res.status(400).json({ error: 'Caña desconocida.' });
+        return;
+      }
+      const owned = current.rods.find((r) => r.slug === def.slug);
+      if (def.maxDurability > 0 && (!owned || owned.usesLeft <= 0)) {
+        res.status(400).json({ error: `No te quedan usos de ${def.name}. Cómprala en La Coracha.` });
+        return;
+      }
+      nextRod = def.slug;
+    }
+
+    if (parsed.data.hookSlug) {
+      const def = FISHING_HOOKS_BY_SLUG.get(parsed.data.hookSlug);
+      if (!def) {
+        res.status(400).json({ error: 'Anzuelo desconocido.' });
+        return;
+      }
+      const owned = current.hooks.find((h) => h.slug === def.slug);
+      if (def.packSize > 0 && (!owned || owned.quantity <= 0)) {
+        res.status(400).json({ error: `No te quedan ${def.name}. Compra un pack en La Coracha.` });
+        return;
+      }
+      nextHook = def.slug;
+    }
+
+    await db
+      .insert(playerFishingGear)
+      .values({
+        userId: user.id,
+        equippedRodSlug: nextRod,
+        equippedHookSlug: nextHook,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: playerFishingGear.userId,
+        set: { equippedRodSlug: nextRod, equippedHookSlug: nextHook, updatedAt: new Date() },
+      });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo equipar el equipo de pesca.');
+  }
+});
 
 app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
-    const catchRoll = rollRandomFishCatch();
+    const nowMs = Date.now();
+    const prevCast = lastFishingCastAt.get(user.id) ?? 0;
+    if (nowMs - prevCast < 1200) {
+      res.status(429).json({ error: 'Espera un momento antes de volver a lanzar.' });
+      return;
+    }
+    lastFishingCastAt.set(user.id, nowMs);
+
+    // Invalidate any previous unused session for this user (prevents token hoarding/rerolling)
+    for (const s of fishingSessions.values()) {
+      if (s.userId === user.id && !s.used) {
+        s.used = true;
+      }
+    }
+
+    const now = new Date();
+    const wear = await db.transaction(async (tx) => {
+      const [gearRow] = await tx
+        .select()
+        .from(playerFishingGear)
+        .where(eq(playerFishingGear.userId, user.id))
+        .limit(1);
+
+      let activeRodSlug = gearRow?.equippedRodSlug ?? DEFAULT_FISHING_ROD_SLUG;
+      let activeHookSlug = gearRow?.equippedHookSlug ?? DEFAULT_FISHING_HOOK_SLUG;
+      let nextEquippedRod = activeRodSlug;
+      let nextEquippedHook = activeHookSlug;
+      let brokeRodName: string | null = null;
+      let ranOutHooksName: string | null = null;
+
+      // Consume 1 rod durability use atomically
+      const rodDef = FISHING_RODS_BY_SLUG.get(activeRodSlug) ?? FISHING_RODS_BY_SLUG.get(DEFAULT_FISHING_ROD_SLUG)!;
+      if (rodDef.maxDurability > 0) {
+        const [updatedRod] = await tx
+          .update(playerFishingRods)
+          .set({
+            usesLeft: sql`${playerFishingRods.usesLeft} - 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(playerFishingRods.userId, user.id),
+              eq(playerFishingRods.rodSlug, rodDef.slug),
+              gte(playerFishingRods.usesLeft, 1),
+            ),
+          )
+          .returning();
+
+        if (!updatedRod) {
+          activeRodSlug = DEFAULT_FISHING_ROD_SLUG;
+          nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
+        } else if (updatedRod.usesLeft <= 0) {
+          nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
+          brokeRodName = rodDef.name;
+        }
+      }
+
+      // Consume 1 hook atomically
+      const hookDef = FISHING_HOOKS_BY_SLUG.get(activeHookSlug) ?? FISHING_HOOKS_BY_SLUG.get(DEFAULT_FISHING_HOOK_SLUG)!;
+      if (hookDef.packSize > 0) {
+        const [updatedHook] = await tx
+          .update(playerFishingHooks)
+          .set({
+            quantity: sql`${playerFishingHooks.quantity} - 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(playerFishingHooks.userId, user.id),
+              eq(playerFishingHooks.hookSlug, hookDef.slug),
+              gte(playerFishingHooks.quantity, 1),
+            ),
+          )
+          .returning();
+
+        if (!updatedHook) {
+          activeHookSlug = DEFAULT_FISHING_HOOK_SLUG;
+          nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
+        } else if (updatedHook.quantity <= 0) {
+          nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
+          ranOutHooksName = hookDef.name;
+        }
+      }
+
+      if (nextEquippedRod !== gearRow?.equippedRodSlug || nextEquippedHook !== gearRow?.equippedHookSlug) {
+        await tx
+          .insert(playerFishingGear)
+          .values({
+            userId: user.id,
+            equippedRodSlug: nextEquippedRod,
+            equippedHookSlug: nextEquippedHook,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: playerFishingGear.userId,
+            set: { equippedRodSlug: nextEquippedRod, equippedHookSlug: nextEquippedHook, updatedAt: now },
+          });
+      }
+
+      const castsSinceLegendary = gearRow?.castsSinceLegendary ?? 0;
+      return {
+        activeRodSlug,
+        activeHookSlug,
+        brokeRodName,
+        ranOutHooksName,
+        castsSinceLegendary,
+      };
+    });
+
+    const forceMegalodon = wear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
+    const catchRoll = rollRandomFishCatch(wear.activeRodSlug, wear.activeHookSlug, {
+      forceMegalodon,
+    });
+    const minFightMs = Math.max(
+      1800,
+      Math.floor((72 / Math.max(8, catchRoll.effectiveDifficulty.gainRate)) * 0.72 * 1000),
+    );
     const token = crypto.randomUUID();
     fishingSessions.set(token, {
       userId: user.id,
       speciesSlug: catchRoll.species.slug,
       weightGrams: catchRoll.weightGrams,
       valueGzc: catchRoll.valueGzc,
-      startedAt: Date.now(),
+      minFightMs,
+      startedAt: nowMs,
       used: false,
     });
 
     if (fishingSessions.size > 600) {
-      const cutoff = Date.now() - 5 * 60 * 1000;
+      const cutoff = nowMs - 5 * 60 * 1000;
       for (const [k, s] of fishingSessions.entries()) {
         if (s.startedAt < cutoff || s.used) fishingSessions.delete(k);
       }
     }
 
+    const fishingGear = await fetchPlayerFishingGear(user.id);
     res.json({
       token,
       species: catchRoll.species,
       weightGrams: catchRoll.weightGrams,
       valueGzc: catchRoll.valueGzc,
+      effectiveDifficulty: catchRoll.effectiveDifficulty,
+      effectiveTier: catchRoll.effectiveTier,
+      usedRodSlug: wear.activeRodSlug,
+      usedHookSlug: wear.activeHookSlug,
+      brokeRodName: wear.brokeRodName,
+      ranOutHooksName: wear.ranOutHooksName,
+      isMegalodon: catchRoll.isMegalodon,
+      fishingGear,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la pesca.');
@@ -1375,7 +2407,7 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
       res.status(400).json({ error: 'Captura caducada o ya reclamada.' });
       return;
     }
-    if (Date.now() - session.startedAt < 1800) {
+    if (Date.now() - session.startedAt < session.minFightMs) {
       res.status(400).json({ error: 'Aún no ha terminado la pelea con el pez.' });
       return;
     }
@@ -1408,17 +2440,58 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
         },
       });
 
-    const xpGain =
-      species.rarity === 'legendario' ? 40 : species.rarity === 'epico' ? 24 : species.rarity === 'normal' ? 12 : 6;
-    const prestigeGain =
-      species.rarity === 'legendario' ? 35 : species.rarity === 'epico' ? 12 : species.rarity === 'normal' ? 4 : 1;
+    const isMegalodon = species.slug === MEGALODON_SLUG;
+    const isLegendary = species.rarity === 'legendario';
+
+    // Update pity counter atomically: reset on any legendary catch, increment otherwise.
+    // Note: escaping/cancelling does NOT increment the counter so players cannot spam-cancel to farm Megalodón.
+    await db
+      .insert(playerFishingGear)
+      .values({
+        userId: user.id,
+        equippedRodSlug: DEFAULT_FISHING_ROD_SLUG,
+        equippedHookSlug: DEFAULT_FISHING_HOOK_SLUG,
+        castsSinceLegendary: isLegendary ? 0 : 1,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: playerFishingGear.userId,
+        set: {
+          castsSinceLegendary: isLegendary
+            ? 0
+            : sql`${playerFishingGear.castsSinceLegendary} + 1`,
+          updatedAt: now,
+        },
+      });
+
+    const xpGain = isMegalodon
+      ? 120
+      : isLegendary
+        ? 40
+        : species.rarity === 'epico'
+          ? 24
+          : species.rarity === 'normal'
+            ? 12
+            : 6;
+    const prestigeGain = isMegalodon
+      ? 100
+      : isLegendary
+        ? 35
+        : species.rarity === 'epico'
+          ? 12
+          : species.rarity === 'normal'
+            ? 4
+            : 1;
     await addXpAndPrestige(user.id, xpGain, prestigeGain);
 
-    if (species.rarity === 'legendario') {
+    if (isLegendary) {
       const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+      const formattedWeight = formatFishWeight(session.weightGrams);
       broadcastGlobal({
         type: 'world:event',
-        text: `¡PESCA LEGENDARIA! ${prof?.nickname ?? 'Un pescador'} sacó un ${species.name} (${(session.weightGrams / 1000).toFixed(2)} kg) del Lago de La Coracha.`,
+        text: isMegalodon
+          ? `¡LEYENDA ABISMAL! ${prof?.nickname ?? 'Un pescador'} ha vencido y sacado al ${species.name} (${formattedWeight}) del Lago de La Coracha!`
+          : `¡PESCA LEGENDARIA! ${prof?.nickname ?? 'Un pescador'} sacó un ${species.name} (${formattedWeight}) del Lago de La Coracha.`,
       });
     }
 
@@ -1551,15 +2624,347 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// 7b-4. Hunting sessions (server-rolled hunt targets + tracking + La Coracha market)
+// 7b-4. Hunting sessions & shop (3 shotguns + ammo at 8 GZC/bullet; odds untouched)
 const huntingSessions = new Map<
   string,
-  { userId: number; speciesSlug: string; weightGrams: number; valueGzc: number; startedAt: number; used: boolean }
+  {
+    userId: number;
+    speciesSlug: string;
+    weightGrams: number;
+    valueGzc: number;
+    loadedAmmo: number;
+    startedAt: number;
+    used: boolean;
+  }
 >();
+
+app.post('/api/hunting/gear/buy-shotgun', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ shotgunSlug: z.string().min(1).max(60) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Escopeta inválida.' });
+      return;
+    }
+    const def = HUNTING_SHOTGUNS_BY_SLUG.get(parsed.data.shotgunSlug);
+    if (!def || def.price <= 0) {
+      res.status(400).json({ error: 'Esa escopeta no está a la venta.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const nextUses = await db.transaction(async (tx) => {
+      const [already] = await tx
+        .select()
+        .from(playerHuntingShotguns)
+        .where(
+          and(
+            eq(playerHuntingShotguns.userId, user.id),
+            eq(playerHuntingShotguns.shotgunSlug, def.slug),
+          ),
+        )
+        .limit(1);
+
+      const currentUses = Math.max(0, already?.usesLeft ?? 0);
+      if (def.maxDurability > 0 && currentUses + def.maxDurability > def.maxStackDurability) {
+        throw Object.assign(
+          new Error(`No puedes acumular más de ${def.maxStackDurability} usos de ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${def.price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
+          updatedAt: now,
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.price)))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(
+          new Error(`Necesitas ${def.price.toLocaleString('es-ES')} GZC para comprar ${def.name}.`),
+          { status: 400 },
+        );
+      }
+
+      const totalUses = currentUses + def.maxDurability;
+      await tx
+        .insert(playerHuntingShotguns)
+        .values({
+          userId: user.id,
+          shotgunSlug: def.slug,
+          usesLeft: totalUses,
+          maxDurability: def.maxDurability,
+          ownedAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [playerHuntingShotguns.userId, playerHuntingShotguns.shotgunSlug],
+          set: {
+            usesLeft: totalUses,
+            maxDurability: def.maxDurability,
+            updatedAt: now,
+          },
+        });
+
+      await tx
+        .insert(playerHuntingGear)
+        .values({
+          userId: user.id,
+          equippedShotgunSlug: def.slug,
+          ammo: HUNTING_AMMO_STARTER_QTY,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: playerHuntingGear.userId,
+          set: { equippedShotgunSlug: def.slug, updatedAt: now },
+        });
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'hunting_gear_buy',
+        amount: -def.price,
+        balanceAfter: updatedWallet.balance,
+        refId: def.slug,
+        description: `Compra escopeta: ${def.name} (${def.capacity} balas, +${def.maxDurability} usos)`,
+      });
+
+      return totalUses;
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, usesLeft: nextUses, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar la escopeta.');
+  }
+});
+
+app.post('/api/hunting/gear/buy-ammo', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({ quantity: z.number().int().min(1).max(100) })
+      .safeParse(req.body);
+    if (!parsed.success || !HUNTING_AMMO_PACKS.includes(parsed.data.quantity as (typeof HUNTING_AMMO_PACKS)[number])) {
+      res.status(400).json({ error: 'Cantidad de balas inválida.' });
+      return;
+    }
+    const qty = parsed.data.quantity;
+    const cost = qty * HUNTING_AMMO_UNIT_PRICE;
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    const nextAmmo = await db.transaction(async (tx) => {
+      let [gearRow] = await tx
+        .select()
+        .from(playerHuntingGear)
+        .where(eq(playerHuntingGear.userId, user.id))
+        .limit(1);
+
+      if (!gearRow) {
+        const [inserted] = await tx
+          .insert(playerHuntingGear)
+          .values({
+            userId: user.id,
+            equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG,
+            ammo: HUNTING_AMMO_STARTER_QTY,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning();
+        gearRow =
+          inserted ??
+          (
+            await tx
+              .select()
+              .from(playerHuntingGear)
+              .where(eq(playerHuntingGear.userId, user.id))
+              .limit(1)
+          )[0];
+      }
+
+      const currentAmmo = gearRow?.ammo ?? 0;
+      if (currentAmmo + qty > HUNTING_AMMO_MAX_STOCK) {
+        throw Object.assign(
+          new Error(`Máximo ${HUNTING_AMMO_MAX_STOCK} cartuchos en el zurrón.`),
+          { status: 400 },
+        );
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${cost}`,
+          totalSpent: sql`${wallets.totalSpent} + ${cost}`,
+          updatedAt: now,
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(
+          new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para comprar ${qty} ${qty === 1 ? 'bala' : 'balas'}.`),
+          { status: 400 },
+        );
+      }
+
+      const [updatedGear] = await tx
+        .update(playerHuntingGear)
+        .set({
+          ammo: sql`${playerHuntingGear.ammo} + ${qty}`,
+          updatedAt: now,
+        })
+        .where(eq(playerHuntingGear.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'hunting_ammo_buy',
+        amount: -cost,
+        balanceAfter: updatedWallet.balance,
+        refId: `ammo-${qty}`,
+        description: `Compra cartuchos de caza x${qty} (${HUNTING_AMMO_UNIT_PRICE} GZC/bala)`,
+      });
+
+      return updatedGear?.ammo ?? currentAmmo + qty;
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, ammo: nextAmmo, cost, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudieron comprar cartuchos.');
+  }
+});
+
+app.post('/api/hunting/gear/equip', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ shotgunSlug: z.string().min(1).max(60) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Escopeta inválida.' });
+      return;
+    }
+    const def = HUNTING_SHOTGUNS_BY_SLUG.get(parsed.data.shotgunSlug);
+    if (!def) {
+      res.status(400).json({ error: 'Escopeta desconocida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const now = new Date();
+
+    if (def.slug !== DEFAULT_HUNTING_SHOTGUN_SLUG) {
+      const [owned] = await db
+        .select()
+        .from(playerHuntingShotguns)
+        .where(
+          and(
+            eq(playerHuntingShotguns.userId, user.id),
+            eq(playerHuntingShotguns.shotgunSlug, def.slug),
+            gte(playerHuntingShotguns.usesLeft, 1),
+          ),
+        )
+        .limit(1);
+      if (!owned) {
+        res.status(400).json({ error: `No te quedan usos de ${def.name}. Cómprala en la Armería de La Coracha.` });
+        return;
+      }
+    }
+
+    await db
+      .insert(playerHuntingGear)
+      .values({
+        userId: user.id,
+        equippedShotgunSlug: def.slug,
+        ammo: HUNTING_AMMO_STARTER_QTY,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: playerHuntingGear.userId,
+        set: { equippedShotgunSlug: def.slug, updatedAt: now },
+      });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo equipar la escopeta.');
+  }
+});
 
 app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
+    const now = new Date();
+
+    // Ensure hunting gear row exists, consume 1 shotgun use (if finite), and atomically reserve loaded bullets
+    await fetchPlayerHuntingGear(user.id);
+    const startResult = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(playerHuntingGear)
+        .where(eq(playerHuntingGear.userId, user.id))
+        .limit(1);
+
+      const available = Math.max(0, row?.ammo ?? 0);
+      if (available <= 0) {
+        throw Object.assign(
+          new Error('No tienes balas. Compra cartuchos en la Tienda de Caza de La Coracha.'),
+          { status: 400 },
+        );
+      }
+
+      let activeSlug = row?.equippedShotgunSlug ?? DEFAULT_HUNTING_SHOTGUN_SLUG;
+      let activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS[0];
+      let brokeShotgunName: string | null = null;
+      let shouldResetEquipped = false;
+
+      if (activeDef.maxDurability > 0) {
+        const [decremented] = await tx
+          .update(playerHuntingShotguns)
+          .set({
+            usesLeft: sql`${playerHuntingShotguns.usesLeft} - 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(playerHuntingShotguns.userId, user.id),
+              eq(playerHuntingShotguns.shotgunSlug, activeDef.slug),
+              gte(playerHuntingShotguns.usesLeft, 1),
+            ),
+          )
+          .returning();
+
+        if (!decremented) {
+          activeSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
+          activeDef = HUNTING_SHOTGUNS[0];
+          shouldResetEquipped = true;
+        } else if (decremented.usesLeft <= 0) {
+          brokeShotgunName = activeDef.name;
+          shouldResetEquipped = true;
+        }
+      }
+
+      const toLoad = Math.min(activeDef.capacity, available);
+      const [updated] = await tx
+        .update(playerHuntingGear)
+        .set({
+          ammo: sql`${playerHuntingGear.ammo} - ${toLoad}`,
+          ...(shouldResetEquipped ? { equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG } : {}),
+          updatedAt: now,
+        })
+        .where(and(eq(playerHuntingGear.userId, user.id), gte(playerHuntingGear.ammo, toLoad)))
+        .returning();
+
+      if (!updated) {
+        throw Object.assign(
+          new Error('No tienes balas suficientes. Compra cartuchos en La Coracha.'),
+          { status: 400 },
+        );
+      }
+      return { loadedAmmo: toLoad, usedShotgunSlug: activeSlug, brokeShotgunName };
+    });
+
     const huntRoll = rollRandomHuntCatch();
     const token = crypto.randomUUID();
     huntingSessions.set(token, {
@@ -1567,6 +2972,7 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       speciesSlug: huntRoll.species.slug,
       weightGrams: huntRoll.weightGrams,
       valueGzc: huntRoll.valueGzc,
+      loadedAmmo: startResult.loadedAmmo,
       startedAt: Date.now(),
       used: false,
     });
@@ -1578,11 +2984,16 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const huntingGear = await fetchPlayerHuntingGear(user.id);
     res.json({
       token,
       species: huntRoll.species,
       weightGrams: huntRoll.weightGrams,
       valueGzc: huntRoll.valueGzc,
+      loadedAmmo: startResult.loadedAmmo,
+      usedShotgunSlug: startResult.usedShotgunSlug,
+      brokeShotgunName: startResult.brokeShotgunName,
+      huntingGear,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la cacería.');
@@ -1591,7 +3002,12 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
 
 app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    const parsed = z
+      .object({
+        token: z.string().min(8).max(80),
+        shotsFired: z.number().int().min(1).max(10).optional(),
+      })
+      .safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Sesión de caza inválida.' });
       return;
@@ -1615,6 +3031,19 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
     }
 
     const now = new Date();
+    const clampedShots = Math.max(1, Math.min(session.loadedAmmo, parsed.data.shotsFired ?? 1));
+    const refundAmmo = Math.max(0, session.loadedAmmo - clampedShots);
+
+    if (refundAmmo > 0) {
+      await db
+        .update(playerHuntingGear)
+        .set({
+          ammo: sql`${playerHuntingGear.ammo} + ${refundAmmo}`,
+          updatedAt: now,
+        })
+        .where(eq(playerHuntingGear.userId, user.id));
+    }
+
     await db
       .insert(playerHunt)
       .values({
@@ -1665,15 +3094,33 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
 
 app.post('/api/hunting/miss', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
+    const parsed = z
+      .object({
+        token: z.string().min(8).max(80),
+        shotsFired: z.number().int().min(0).max(10).optional(),
+      })
+      .safeParse(req.body);
+    let huntingGear = undefined;
     if (parsed.success) {
       const s = huntingSessions.get(parsed.data.token);
       const user = await loadAccount(req);
-      if (s && s.userId === user.id) {
+      if (s && !s.used && s.userId === user.id) {
         s.used = true;
+        const shotsFired = Math.max(0, Math.min(s.loadedAmmo, parsed.data.shotsFired ?? s.loadedAmmo));
+        const refundAmmo = Math.max(0, s.loadedAmmo - shotsFired);
+        if (refundAmmo > 0) {
+          await db
+            .update(playerHuntingGear)
+            .set({
+              ammo: sql`${playerHuntingGear.ammo} + ${refundAmmo}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(playerHuntingGear.userId, user.id));
+        }
+        huntingGear = await fetchPlayerHuntingGear(user.id);
       }
     }
-    res.json({ ok: true });
+    res.json({ ok: true, huntingGear });
   } catch (error) {
     handleError(res, error, 'Error cerrando lance de caza.');
   }
@@ -3591,6 +5038,7 @@ wss.on('connection', (ws) => {
           carColor: null,
           carName: null,
           carHeading: 0,
+          activity: null,
           roomCode: profile?.roomCode ?? 'global',
         };
         liveClients.set(decoded.uid, { ws, player, deadUntil: 0 });
@@ -3647,7 +5095,8 @@ wss.on('connection', (ws) => {
         );
 
         const now = Date.now();
-        if (now - lastDbSaveAt > 4000) {
+        const saveNow = msg.saveNow === true;
+        if (saveNow || now - lastDbSaveAt > 4000) {
           lastDbSaveAt = now;
           const clamped = await sanitizeClampPosition(liveX, liveY);
           void db
@@ -3655,6 +5104,24 @@ wss.on('connection', (ws) => {
             .set({ posX: clamped.x, posY: clamped.y, lastSeenAt: new Date() })
             .where(eq(profiles.userId, client.player.userId))
             .catch(() => {});
+        }
+        return;
+      }
+
+      if (msg.type === 'activity') {
+        const rawActivity = typeof msg.activity === 'string' ? msg.activity.trim() : '';
+        const nextActivity = rawActivity.length > 0 ? rawActivity.slice(0, 32) : null;
+        if (client.player.activity !== nextActivity) {
+          client.player.activity = nextActivity;
+          broadcastToRoom(
+            client.player.roomCode,
+            {
+              type: 'player:activity',
+              uid: authedUid,
+              activity: nextActivity,
+            },
+            authedUid,
+          );
         }
         return;
       }
@@ -4115,12 +5582,11 @@ async function startServer() {
     });
   }
 
-  if (process.env['SQL_HOST']) {
-    await runMercedesTombolaRollbackOnce();
-  }
-
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);
+    if (process.env['SQL_HOST']) {
+      void runMercedesTombolaRollbackOnce();
+    }
   });
 }
 

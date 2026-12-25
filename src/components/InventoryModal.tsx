@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Backpack,
+  Car,
   Check,
   Coins,
   Crosshair,
@@ -9,6 +10,7 @@ import {
   Flag,
   Flame,
   Glasses,
+  Leaf,
   Lock,
   Shirt,
   Sparkles,
@@ -16,14 +18,26 @@ import {
   Target,
   TrendingUp,
   Vault,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
-import { FISH_SPECIES_BY_SLUG, HUNT_SPECIES_BY_SLUG } from '../shared/constants.ts';
+import {
+  CAR_MODELS_BY_SLUG,
+  FISHING_HOOKS,
+  FISHING_HOOKS_BY_SLUG,
+  FISHING_RODS,
+  FISHING_RODS_BY_SLUG,
+  FISH_SPECIES_BY_SLUG,
+  HUNT_SPECIES_BY_SLUG,
+  createDefaultFishingGearState,
+} from '../shared/constants.ts';
 import type {
   PassiveItemInfo,
+  PlayerCarInfo,
   PlayerClanCosmeticInfo,
   PlayerFishEntry,
+  PlayerFishingGearState,
   PlayerHuntEntry,
   PlayerProfile,
   ShopItemInfo,
@@ -42,8 +56,13 @@ interface InventoryModalProps {
   passiveItems: PassiveItemInfo[];
   clanCosmetics: PlayerClanCosmeticInfo[];
   fishInventory: PlayerFishEntry[];
+  fishingGear?: PlayerFishingGearState;
   huntInventory?: PlayerHuntEntry[];
+  cars?: PlayerCarInfo[];
   onSelectWeapon: (weapon: WeaponKind) => void;
+  onSpawnCar?: (car: PlayerCarInfo) => void;
+  onSelectCar?: (carId: number) => void;
+  onFocusDealership?: () => void;
   onClose: () => void;
 }
 
@@ -83,17 +102,33 @@ function renderItemGlyph(iconName: string) {
 
 export function InventoryModal({
   open,
+  profile,
   ammoCount,
   activeWeapon,
   shopItems,
   passiveItems,
   clanCosmetics,
   fishInventory,
+  fishingGear,
   huntInventory = [],
+  cars = [],
   onSelectWeapon,
+  onSpawnCar,
+  onSelectCar,
+  onFocusDealership,
   onClose,
 }: InventoryModalProps) {
   const [subTab, setSubTab] = useState<'fish' | 'hunt'>('fish');
+  const activeCar = useMemo(
+    () => cars.find((c) => c.isActive) ?? cars[0] ?? null,
+    [cars],
+  );
+  const activeCarModel = activeCar ? CAR_MODELS_BY_SLUG.get(activeCar.modelSlug) ?? null : null;
+  const gear = fishingGear ?? createDefaultFishingGearState();
+  const equippedRodDef = FISHING_RODS_BY_SLUG.get(gear.equippedRodSlug) ?? FISHING_RODS[0];
+  const equippedHookDef = FISHING_HOOKS_BY_SLUG.get(gear.equippedHookSlug) ?? FISHING_HOOKS[0];
+  const equippedRodState = gear.rods.find((r) => r.slug === equippedRodDef.slug);
+  const equippedHookState = gear.hooks.find((h) => h.slug === equippedHookDef.slug);
 
   const ownedSlugs = useMemo(
     () => new Set(shopItems.filter((s) => s.owned).map((s) => s.slug)),
@@ -173,6 +208,8 @@ export function InventoryModal({
     return list;
   }, [shopItems, passiveItems, clanCosmetics]);
 
+  const pollenGrams = profile.pollenGrams ?? 0;
+
   if (!open) return null;
 
   const totalFishQty = enrichedFish.reduce((sum, x) => sum + x.entry.quantity, 0);
@@ -192,10 +229,10 @@ export function InventoryModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      {/* No-scroll single-screen grid inventory */}
-      <div className="w-full max-w-md rounded-2xl border-2 border-[#3E352D] bg-[#FAF8F5] shadow-2xl overflow-hidden">
+      {/* Single-screen grid inventory (scrollable safeguard on compact phones) */}
+      <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl border-2 border-[#3E352D] bg-[#FAF8F5] shadow-2xl overflow-hidden">
         {/* Compact Header */}
-        <div className="flex items-center justify-between bg-[#241E1A] px-3.5 py-2.5 text-white">
+        <div className="shrink-0 flex items-center justify-between bg-[#241E1A] px-3.5 py-2.5 text-white">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
               <Backpack className="h-4 w-4" />
@@ -205,7 +242,7 @@ export function InventoryModal({
                 Tu Inventario
               </h2>
               <p className="text-[10px] font-semibold text-stone-300">
-                Armas, munición, peces y piezas de caza en Alcalá
+                Armas, coche, peces y posesiones en Alcalá
               </p>
             </div>
           </div>
@@ -219,7 +256,95 @@ export function InventoryModal({
           </button>
         </div>
 
-        <div className="p-2.5 space-y-2.5">
+        <div className="p-2.5 space-y-2.5 overflow-y-auto">
+          {/* Mi Garaje / Generar Coche */}
+          {activeCar ? (
+            <div className="rounded-xl border border-[#3E352D]/25 bg-[#1B1F26] text-white p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/25"
+                    style={{ backgroundColor: activeCar.paintColor }}
+                  >
+                    <Car className="h-3.5 w-3.5 text-white drop-shadow" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-extrabold leading-tight text-white">
+                      {activeCarModel?.name ?? activeCar.modelSlug}
+                    </p>
+                    <p className="text-[9px] text-slate-300 leading-tight">
+                      Motor Nv.{activeCar.engineLevel} · Alerón Nv.{activeCar.spoilerLevel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSpawnCar?.(activeCar);
+                    onClose();
+                  }}
+                  className="shrink-0 h-8 px-3 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-[#18120B] text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap"
+                >
+                  <Car className="h-3.5 w-3.5" />
+                  <span>Generar coche</span>
+                </button>
+              </div>
+              {cars.length > 1 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {cars.map((c) => {
+                    const m = CAR_MODELS_BY_SLUG.get(c.modelSlug);
+                    const isSel = c.id === activeCar.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => onSelectCar?.(c.id)}
+                        className={`px-2 py-0.5 rounded-md text-[9px] font-bold border transition flex items-center gap-1 ${
+                          isSel
+                            ? 'bg-amber-400 text-[#18120B] border-amber-300'
+                            : 'bg-white/10 text-slate-200 border-white/10 hover:bg-white/20'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: c.paintColor }}
+                        />
+                        <span className="truncate max-w-[100px]">{m?.brand ?? c.modelSlug}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[#D8CBB8] bg-white px-2.5 py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#EDE6D8] text-[#5C5147]">
+                  <Car className="h-3.5 w-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-extrabold text-[#241E1A] leading-tight">
+                    Garaje vacío
+                  </p>
+                  <p className="text-[9px] text-[#8C7B6B] leading-tight truncate">
+                    Compra un coche en el Concesionario para generarlo aquí
+                  </p>
+                </div>
+              </div>
+              {onFocusDealership && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFocusDealership();
+                    onClose();
+                  }}
+                  className="shrink-0 px-2.5 h-7 rounded-lg bg-[#1E293B] text-cyan-200 text-[10px] font-bold hover:bg-[#334155] transition whitespace-nowrap"
+                >
+                  Ver concesionario
+                </button>
+              )}
+            </div>
+          )}
           {/* GRID 1: Armas y Munición */}
           <div>
             <div className="mb-1 flex items-center justify-between px-0.5">
@@ -290,6 +415,70 @@ export function InventoryModal({
               })}
             </div>
           </div>
+
+          {/* Equipo de pesca activo */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="flex items-center gap-2 rounded-xl border border-[#CBE5EC] bg-[#F0F9FF] px-2.5 py-1.5">
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white"
+                style={{ backgroundColor: equippedRodDef.accentColor }}
+              >
+                <Wrench className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[10px] font-extrabold text-[#241E1A] leading-tight">
+                  {equippedRodDef.name}
+                </p>
+                <p className="font-mono text-[9px] font-bold text-[#0E7490] leading-tight">
+                  Nv.{equippedRodDef.tier} ·{' '}
+                  {equippedRodDef.maxDurability === 0
+                    ? '∞ usos'
+                    : `${equippedRodState?.usesLeft ?? 0} usos`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-2.5 py-1.5">
+              <div
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white"
+                style={{ backgroundColor: equippedHookDef.accentColor }}
+              >
+                <Fish className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[10px] font-extrabold text-[#241E1A] leading-tight">
+                  {equippedHookDef.name}
+                </p>
+                <p className="font-mono text-[9px] font-bold text-[#6D28D9] leading-tight">
+                  Nv.{equippedHookDef.tier} ·{' '}
+                  {equippedHookDef.packSize === 0
+                    ? '∞ uds.'
+                    : `x${equippedHookState?.quantity ?? 0}`}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Polen cosechado (visible si llevas encima) */}
+          {pollenGrams > 0 && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#D9B95B] bg-[#FFFBEB] px-3 py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-800">
+                  <Leaf className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#241E1A] leading-tight">
+                    Polen de tu cultivo
+                  </p>
+                  <p className="text-[10px] text-[#785A14] leading-tight">
+                    Acércate a un vecino del pueblo para venderlo
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono-num text-sm font-bold text-amber-800 shrink-0">
+                {pollenGrams}g
+              </span>
+            </div>
+          )}
 
           {/* GRID 2: Capturas Naturales (Toggle Peces / Caza) */}
           <div>
