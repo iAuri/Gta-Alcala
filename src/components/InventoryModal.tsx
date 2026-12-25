@@ -135,7 +135,7 @@ export function InventoryModal({
     [shopItems],
   );
 
-  const rarityOrder = { legendario: 0, epico: 1, normal: 2, comun: 3 };
+  const rarityOrder = { mitico: -1, legendario: 0, epico: 1, normal: 2, comun: 3 };
 
   const enrichedFish = useMemo(() => {
     return fishInventory

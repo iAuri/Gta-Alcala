@@ -72,6 +72,7 @@ export default function App() {
   const coopListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const combatListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const presenceMoveListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const chatBubbleListenersRef = useRef<Set<(msg: ChatMessage) => void>>(new Set());
   const lastPresenceReactSyncRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const visitedRef = useRef<Set<string>>(new Set(['alameda']));
@@ -378,6 +379,9 @@ export default function App() {
             } else if (msg.type === 'chat:message' && msg.message) {
               const m = msg.message as ChatMessage;
               setChatMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+              for (const cb of chatBubbleListenersRef.current) {
+                cb(m);
+              }
             } else if (msg.type === 'world:event' && typeof msg.text === 'string') {
               showToast(msg.text, 'info');
             } else if (msg.type === 'coop:rooms' && Array.isArray(msg.rooms)) {
@@ -614,6 +618,13 @@ export default function App() {
     presenceMoveListenersRef.current.add(cb);
     return () => {
       presenceMoveListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeChatMessages = useCallback((cb: (msg: ChatMessage) => void) => {
+    chatBubbleListenersRef.current.add(cb);
+    return () => {
+      chatBubbleListenersRef.current.delete(cb);
     };
   }, []);
 
@@ -1082,6 +1093,9 @@ export default function App() {
       setChatMessages((prev) =>
         prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message],
       );
+      for (const cb of chatBubbleListenersRef.current) {
+        cb(data.message);
+      }
     }
   };
 
@@ -1381,6 +1395,8 @@ export default function App() {
             onSendCombatMessage={sendCoopMessage}
             onSubscribeCombat={subscribeCombatMessages}
             onSubscribeRemoteMove={subscribePresenceMoves}
+            onSendChatMessage={handleSendMessage}
+            onSubscribeChat={subscribeChatMessages}
             onConsumeAmmo={() => {
               setGameState((prev) =>
                 prev

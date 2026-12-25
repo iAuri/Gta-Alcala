@@ -2267,7 +2267,7 @@ export function isNearHuntingSpot(px: number, py: number): boolean {
 }
 
 export const FISH_SPECIES: FishSpeciesDef[] = [
-  // COMÚN (5 especies · ~48%)
+  // COMÚN (5 especies)
   {
     slug: 'alburno-plateado',
     name: 'Alburno Plateado',
@@ -2276,7 +2276,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 120,
-    basePrice: 32,
+    basePrice: 40,
     minGrams: 95,
     maxGrams: 240,
     description: 'Pequeño pez plateado muy habitual en las orillas tranquilas del lago.',
@@ -2284,7 +2284,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#F8FAFC',
     finColor: '#CBD5E1',
     pattern: 'sleek',
-    difficulty: { barHeightPct: 27, fishSpeed: 36, agility: 0.65, dartChance: 0.1, gainRate: 22, drainRate: 13 },
+    difficulty: { barHeightPct: 27, fishSpeed: 33, agility: 0.65, dartChance: 0.1, gainRate: 22, drainRate: 13 },
   },
   {
     slug: 'boga-alcalaina',
@@ -2294,7 +2294,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 110,
-    basePrice: 38,
+    basePrice: 48,
     minGrams: 180,
     maxGrams: 430,
     description: 'Clásica de río gaditano; pica rápido pero intenta zafarse a media agua.',
@@ -2302,7 +2302,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#E2E8F0',
     finColor: '#D97706',
     pattern: 'sleek',
-    difficulty: { barHeightPct: 26, fishSpeed: 40, agility: 0.72, dartChance: 0.14, gainRate: 21, drainRate: 14 },
+    difficulty: { barHeightPct: 26, fishSpeed: 36, agility: 0.72, dartChance: 0.14, gainRate: 21, drainRate: 14 },
   },
   {
     slug: 'carpin-orilla',
@@ -2312,7 +2312,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 100,
-    basePrice: 44,
+    basePrice: 55,
     minGrams: 220,
     maxGrams: 540,
     description: 'Brillo cobrizo bajo los juncos; resistente pero predecible.',
@@ -2320,7 +2320,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#FEF3C7',
     finColor: '#B45309',
     pattern: 'armored',
-    difficulty: { barHeightPct: 25, fishSpeed: 43, agility: 0.76, dartChance: 0.16, gainRate: 20, drainRate: 15 },
+    difficulty: { barHeightPct: 25, fishSpeed: 39, agility: 0.76, dartChance: 0.16, gainRate: 20, drainRate: 15 },
   },
   {
     slug: 'barbo-serrano',
@@ -2330,7 +2330,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 90,
-    basePrice: 52,
+    basePrice: 64,
     minGrams: 340,
     maxGrams: 820,
     description: 'Nadador de fondo con bigotes sensibles; busca siempre las rocas.',
@@ -2338,7 +2338,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#F5F5F4',
     finColor: '#C2522C',
     pattern: 'spots',
-    difficulty: { barHeightPct: 24, fishSpeed: 47, agility: 0.85, dartChance: 0.18, gainRate: 20, drainRate: 15 },
+    difficulty: { barHeightPct: 24, fishSpeed: 42, agility: 0.85, dartChance: 0.18, gainRate: 20, drainRate: 15 },
   },
   {
     slug: 'cacho-poza',
@@ -2348,7 +2348,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 70,
-    basePrice: 58,
+    basePrice: 72,
     minGrams: 260,
     maxGrams: 610,
     description: 'Pez inquieto de aguas limpias muy apreciado en La Coracha.',
@@ -2356,10 +2356,10 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#E7E5E4',
     finColor: '#EA580C',
     pattern: 'stripe',
-    difficulty: { barHeightPct: 24, fishSpeed: 50, agility: 0.9, dartChance: 0.2, gainRate: 19, drainRate: 16 },
+    difficulty: { barHeightPct: 24, fishSpeed: 45, agility: 0.9, dartChance: 0.2, gainRate: 19, drainRate: 16 },
   },
 
-  // NORMAL (5 especies · ~32%)
+  // NORMAL (5 especies)
   {
     slug: 'trucha-alcornocales',
     name: 'Trucha Alcornocales',
@@ -2368,7 +2368,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 75,
-    basePrice: 98,
+    basePrice: 120,
     minGrams: 460,
     maxGrams: 1180,
     description: 'Salta con fuerza en cuanto siente el anzuelo; cambios secos de altura.',
@@ -2376,7 +2376,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#ECFDF5',
     finColor: '#F59E0B',
     pattern: 'spots',
-    difficulty: { barHeightPct: 21, fishSpeed: 60, agility: 1.15, dartChance: 0.25, gainRate: 18, drainRate: 18 },
+    difficulty: { barHeightPct: 21, fishSpeed: 54, agility: 1.15, dartChance: 0.25, gainRate: 18, drainRate: 18 },
   },
   {
     slug: 'tenca-verdosa',
@@ -2386,7 +2386,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityBg: '#DCFCE7',
     rarityColor: '#15803D',
     weight: 70,
-    basePrice: 108,
+    basePrice: 132,
     minGrams: 550,
     maxGrams: 1320,
     description: 'Acecha entre el fango y los cañaverales; tirones pesados al fondo.',
@@ -2394,7 +2394,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#ECFCCB',
     finColor: '#65A30D',
     pattern: 'armored',
-    difficulty: { barHeightPct: 20.5, fishSpeed: 64, agility: 1.25, dartChance: 0.27, gainRate: 17.5, drainRate: 18.5 },
+    difficulty: { barHeightPct: 20.5, fishSpeed: 58, agility: 1.25, dartChance: 0.27, gainRate: 17.5, drainRate: 18.5 },
   },
   {
     slug: 'perca-sol-brava',
@@ -2404,7 +2404,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 65,
-    basePrice: 116,
+    basePrice: 142,
     minGrams: 360,
     maxGrams: 890,
     description: 'Colores vivos bajo el sol andaluz; nerviosa y rápida en zig-zag.',
@@ -2412,7 +2412,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#FEF08A',
     finColor: '#DC2626',
     pattern: 'stripe',
-    difficulty: { barHeightPct: 20, fishSpeed: 68, agility: 1.32, dartChance: 0.3, gainRate: 17.5, drainRate: 19 },
+    difficulty: { barHeightPct: 20, fishSpeed: 61, agility: 1.32, dartChance: 0.3, gainRate: 17.5, drainRate: 19 },
   },
   {
     slug: 'black-bass-alcala',
@@ -2422,7 +2422,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 60,
-    basePrice: 128,
+    basePrice: 156,
     minGrams: 680,
     maxGrams: 1650,
     description: 'Depredador combativo junto al embarcadero; sube en flecha hacia la superficie.',
@@ -2430,7 +2430,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#F7FEE7',
     finColor: '#4D7C0F',
     pattern: 'stripe',
-    difficulty: { barHeightPct: 19.5, fishSpeed: 72, agility: 1.4, dartChance: 0.32, gainRate: 17, drainRate: 19.5 },
+    difficulty: { barHeightPct: 19.5, fishSpeed: 65, agility: 1.4, dartChance: 0.32, gainRate: 17, drainRate: 19.5 },
   },
   {
     slug: 'anguila-salado',
@@ -2440,7 +2440,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 50,
-    basePrice: 140,
+    basePrice: 172,
     minGrams: 500,
     maxGrams: 1150,
     description: 'Escurridiza y veloz; alterna parones bruscos con sprints verticales.',
@@ -2448,10 +2448,10 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#CBD5E1',
     finColor: '#1E293B',
     pattern: 'sleek',
-    difficulty: { barHeightPct: 19, fishSpeed: 76, agility: 1.48, dartChance: 0.35, gainRate: 17, drainRate: 20 },
+    difficulty: { barHeightPct: 19, fishSpeed: 68, agility: 1.48, dartChance: 0.35, gainRate: 17, drainRate: 20 },
   },
 
-  // ÉPICO (4 especies · ~15%)
+  // ÉPICO (4 especies)
   {
     slug: 'trucha-arcoiris-real',
     name: 'Trucha Arcoíris Real',
@@ -2460,7 +2460,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 45,
-    basePrice: 265,
+    basePrice: 320,
     minGrams: 1250,
     maxGrams: 2950,
     description: 'Destellos rosas y esmeralda; su lucha acrobática pone a prueba tu pulso.',
@@ -2468,7 +2468,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#FCE7F3',
     finColor: '#06B6D4',
     pattern: 'spots',
-    difficulty: { barHeightPct: 17, fishSpeed: 86, agility: 1.78, dartChance: 0.42, gainRate: 15.5, drainRate: 22.5 },
+    difficulty: { barHeightPct: 17, fishSpeed: 78, agility: 1.78, dartChance: 0.42, gainRate: 15.5, drainRate: 22.5 },
   },
   {
     slug: 'lucio-gazul',
@@ -2478,7 +2478,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 40,
-    basePrice: 310,
+    basePrice: 375,
     minGrams: 1850,
     maxGrams: 4500,
     description: 'Mandíbula de acero y embestidas violentas; no sueltes el sedal ni un segundo.',
@@ -2486,7 +2486,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#CCFBF1',
     finColor: '#F97316',
     pattern: 'stripe',
-    difficulty: { barHeightPct: 16, fishSpeed: 94, agility: 1.92, dartChance: 0.46, gainRate: 15, drainRate: 23.5 },
+    difficulty: { barHeightPct: 16, fishSpeed: 85, agility: 1.92, dartChance: 0.46, gainRate: 15, drainRate: 23.5 },
   },
   {
     slug: 'esturion-andaluz',
@@ -2496,7 +2496,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 35,
-    basePrice: 360,
+    basePrice: 435,
     minGrams: 3200,
     maxGrams: 7600,
     description: 'Fósil viviente blindado; su peso arrastra la caña de extremo a extremo.',
@@ -2504,7 +2504,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#DBEAFE',
     finColor: '#F59E0B',
     pattern: 'armored',
-    difficulty: { barHeightPct: 15.5, fishSpeed: 98, agility: 2.02, dartChance: 0.48, gainRate: 14.5, drainRate: 24 },
+    difficulty: { barHeightPct: 15.5, fishSpeed: 88, agility: 2.02, dartChance: 0.48, gainRate: 14.5, drainRate: 24 },
   },
   {
     slug: 'siluro-hondo',
@@ -2514,7 +2514,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 30,
-    basePrice: 410,
+    basePrice: 495,
     minGrams: 4600,
     maxGrams: 11200,
     description: 'Coloso nocturno del lago; latigazos repentinos hacia las profundidades.',
@@ -2522,10 +2522,10 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#DDD6FE',
     finColor: '#A855F7',
     pattern: 'spots',
-    difficulty: { barHeightPct: 15, fishSpeed: 104, agility: 2.15, dartChance: 0.52, gainRate: 14, drainRate: 25 },
+    difficulty: { barHeightPct: 15, fishSpeed: 94, agility: 2.15, dartChance: 0.52, gainRate: 14, drainRate: 25 },
   },
 
-  // LEGENDARIO (2 especies · ~5%)
+  // LEGENDARIO (2 especies)
   {
     slug: 'carpa-imperial-coracha',
     name: 'Carpa Imperial de La Coracha',
@@ -2534,7 +2534,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#B45309',
     rarityBg: '#FEF3C7',
     weight: 30,
-    basePrice: 980,
+    basePrice: 1180,
     minGrams: 6200,
     maxGrams: 14800,
     description: 'Escamas de oro puro forjadas en las leyendas de la sierra. Solo maestros la sacan.',
@@ -2542,7 +2542,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#FFFBEB',
     finColor: '#DC2626',
     pattern: 'crown',
-    difficulty: { barHeightPct: 13.5, fishSpeed: 118, agility: 2.55, dartChance: 0.62, gainRate: 13, drainRate: 27 },
+    difficulty: { barHeightPct: 13.5, fishSpeed: 106, agility: 2.55, dartChance: 0.62, gainRate: 13, drainRate: 27 },
   },
   {
     slug: 'rey-del-barbate',
@@ -2552,7 +2552,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#B45309',
     rarityBg: '#FEF3C7',
     weight: 20,
-    basePrice: 1420,
+    basePrice: 1700,
     minGrams: 8500,
     maxGrams: 18500,
     description: 'El mito acuático de Alcalá: velocidad endiablada, fintas imposibles y gloria eterna.',
@@ -2560,7 +2560,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#FDE68A',
     finColor: '#F59E0B',
     pattern: 'crown',
-    difficulty: { barHeightPct: 12.5, fishSpeed: 128, agility: 2.8, dartChance: 0.68, gainRate: 12.5, drainRate: 28.5 },
+    difficulty: { barHeightPct: 12.5, fishSpeed: 115, agility: 2.8, dartChance: 0.68, gainRate: 12.5, drainRate: 28.5 },
   },
 
   // JEFE ABISMAL (solo aparece garantizado tras 100 capturas sin legendario)
@@ -2572,7 +2572,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#DC2626',
     rarityBg: '#FEE2E2',
     weight: 0, // nunca sale en tiradas normales; solo por racha de 100 sin legendario
-    basePrice: 4800,
+    basePrice: 5600,
     minGrams: 1850000,
     maxGrams: 3400000,
     description: 'Coloso prehistórico despertado tras 100 capturas sin legendario. Velocidad descomunal y furia imparable.',
@@ -2580,7 +2580,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     bellyColor: '#991B1B',
     finColor: '#DC2626',
     pattern: 'shark',
-    difficulty: { barHeightPct: 12, fishSpeed: 195, agility: 3.45, dartChance: 0.78, gainRate: 11.5, drainRate: 25.5 },
+    difficulty: { barHeightPct: 12, fishSpeed: 176, agility: 3.45, dartChance: 0.78, gainRate: 11.5, drainRate: 25.5 },
   },
 ];
 
@@ -2619,15 +2619,15 @@ export const FISHING_RODS: FishingRodDef[] = [
     weightBias: 1.0,
     valueBonusPct: 0,
     accentColor: '#78716C',
-    description: 'Caña sencilla de orilla. Nunca se rompe, ideal para peces comunes y normales.',
+    description: 'Caña sencilla de orilla. Nunca se rompe; incluso ofrece una pequeña opción a peces raros.',
   },
   {
     slug: 'cana-fibra',
     name: 'Caña de Fibra',
     tier: 2,
     price: 650,
-    maxDurability: 25,
-    maxStackDurability: 75,
+    maxDurability: 40,
+    maxStackDurability: 120,
     maxRarity: 'epico',
     fishSpeedMult: 0.8,
     agilityMult: 0.86,
@@ -2637,15 +2637,15 @@ export const FISHING_RODS: FishingRodDef[] = [
     weightBias: 1.12,
     valueBonusPct: 4,
     accentColor: '#0284C7',
-    description: 'Flexible y firme. Desbloquea peces épicos (con anzuelo de acero+) y los frena un 20%.',
+    description: 'Flexible y firme. Potencia peces épicos (15%) y legendarios (2%) y los frena un 20%.',
   },
   {
     slug: 'cana-carbono',
     name: 'Caña de Carbono Pro',
     tier: 3,
     price: 1650,
-    maxDurability: 35,
-    maxStackDurability: 105,
+    maxDurability: 60,
+    maxStackDurability: 180,
     maxRarity: 'legendario',
     fishSpeedMult: 0.66,
     agilityMult: 0.72,
@@ -2655,15 +2655,15 @@ export const FISHING_RODS: FishingRodDef[] = [
     weightBias: 1.24,
     valueBonusPct: 8,
     accentColor: '#7C3AED',
-    description: 'Grafito de torneo. Desbloquea peces legendarios (con anzuelo titanio+) y reduce velocidad un 34%.',
+    description: 'Grafito de torneo. Sube legendarios al 5% (con anzuelo titanio+) y reduce velocidad un 34%.',
   },
   {
     slug: 'cana-maestra',
     name: 'Caña Maestra del Barbate',
     tier: 4,
     price: 3800,
-    maxDurability: 50,
-    maxStackDurability: 150,
+    maxDurability: 85,
+    maxStackDurability: 255,
     maxRarity: 'legendario',
     fishSpeedMult: 0.54,
     agilityMult: 0.6,
@@ -2673,7 +2673,7 @@ export const FISHING_RODS: FishingRodDef[] = [
     weightBias: 1.38,
     valueBonusPct: 12,
     accentColor: '#B45309',
-    description: 'Artesanía de élite de La Coracha. Control total, peces un 46% más lentos y mayor calibre.',
+    description: 'Artesanía de élite de La Coracha. Control total, peces un 46% más lentos y más raros.',
   },
 ];
 
@@ -2693,15 +2693,15 @@ export const FISHING_HOOKS: FishingHookDef[] = [
     barHeightBonus: 0,
     weightBiasBonus: 0,
     accentColor: '#64748B',
-    description: 'Anzuelo básico gratuito. Sirve para especies comunes y normales.',
+    description: 'Anzuelo básico gratuito. Nunca se acaba y mantiene una pequeña opción a peces raros.',
   },
   {
     slug: 'anzuelo-acero',
     name: 'Anzuelo de Acero',
     tier: 2,
     packPrice: 120,
-    packSize: 5,
-    maxQuantity: 50,
+    packSize: 10,
+    maxQuantity: 80,
     maxRarity: 'epico',
     fishSpeedMult: 0.88,
     agilityMult: 0.88,
@@ -2710,15 +2710,15 @@ export const FISHING_HOOKS: FishingHookDef[] = [
     barHeightBonus: 2,
     weightBiasBonus: 0.08,
     accentColor: '#0E7490',
-    description: 'Punta forjada en acero. Permite aguantar peces épicos y suaviza sus arrancadas.',
+    description: 'Punta forjada en acero. Pack de 10 usos; mejora épicos y suaviza arrancadas.',
   },
   {
     slug: 'anzuelo-titanio',
     name: 'Anzuelo de Titanio',
     tier: 3,
     packPrice: 240,
-    packSize: 5,
-    maxQuantity: 50,
+    packSize: 10,
+    maxQuantity: 80,
     maxRarity: 'legendario',
     fishSpeedMult: 0.78,
     agilityMult: 0.76,
@@ -2727,15 +2727,15 @@ export const FISHING_HOOKS: FishingHookDef[] = [
     barHeightBonus: 4,
     weightBiasBonus: 0.16,
     accentColor: '#7C3AED',
-    description: 'Ultraligero e irrompible. Permite pescar legendarios y frena tirones bruscos.',
+    description: 'Ultraligero e irrompible. Pack de 10 usos; sube legendarios y frena tirones bruscos.',
   },
   {
     slug: 'anzuelo-imperial',
     name: 'Anzuelo Dorado Imperial',
     tier: 4,
     packPrice: 420,
-    packSize: 5,
-    maxQuantity: 50,
+    packSize: 10,
+    maxQuantity: 80,
     maxRarity: 'legendario',
     fishSpeedMult: 0.68,
     agilityMult: 0.66,
@@ -2744,7 +2744,7 @@ export const FISHING_HOOKS: FishingHookDef[] = [
     barHeightBonus: 6,
     weightBiasBonus: 0.24,
     accentColor: '#B45309',
-    description: 'Cebo selecto de maestros. Calma al pez y favorece ligeramente piezas más gordas.',
+    description: 'Cebo selecto de maestros. Pack de 10 usos; calma al pez y atrae mejores ejemplares.',
   },
 ];
 
@@ -2759,17 +2759,18 @@ export const FISHING_RARITY_MIN_TIER: Record<FishRarity, 1 | 2 | 3 | 4> = {
 };
 
 /**
- * Probabilidades originales de la tabla de especies (48% / 32% / 15% / 5%)
- * para evitar cualquier abuso. En tiers bajos se redistribuye lo bloqueado.
+ * Probabilidades por tier efectivo: incluso con equipo básico hay un pequeño
+ * porcentaje de épicos (5%) y legendarios (1%); mejorar caña y anzuelo aumenta
+ * las probabilidades y calma a los peces durante la captura.
  */
 export const FISHING_RARITY_PROBS_BY_TIER: Record<
   1 | 2 | 3 | 4,
   Record<FishRarity, number>
 > = {
-  1: { comun: 60, normal: 40, epico: 0, legendario: 0 },
-  2: { comun: 51, normal: 34, epico: 15, legendario: 0 },
+  1: { comun: 56, normal: 38, epico: 5, legendario: 1 },
+  2: { comun: 50, normal: 33, epico: 15, legendario: 2 },
   3: { comun: 48, normal: 32, epico: 15, legendario: 5 },
-  4: { comun: 48, normal: 32, epico: 15, legendario: 5 },
+  4: { comun: 46, normal: 31, epico: 17, legendario: 6 },
 };
 
 export const FISHING_RARITY_LABELS: Record<FishRarity, string> = {
@@ -2803,7 +2804,7 @@ export function computeEffectiveFishingDifficulty(
   // El Megalodón mantiene velocidad y agresividad muy altas incluso con equipo élite
   const rawSpeed = base.fishSpeed * rod.fishSpeedMult * hook.fishSpeedMult;
   const fishSpeed = isBoss
-    ? Math.max(118, Math.round(rawSpeed * 10) / 10)
+    ? Math.max(108, Math.round(rawSpeed * 10) / 10)
     : Math.max(20, Math.round(rawSpeed * 10) / 10);
   const rawAgility = base.agility * rod.agilityMult * hook.agilityMult;
   const agility = isBoss
@@ -2847,7 +2848,7 @@ export function createDefaultFishingGearState(): PlayerFishingGearState {
   };
 }
 
-export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario';
+export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario' | 'mitico';
 
 export interface HuntSpeciesDef {
   slug: string;
@@ -2860,6 +2861,8 @@ export interface HuntSpeciesDef {
   minGrams: number;
   maxGrams: number;
   description: string;
+  isInsect?: boolean;
+  eventTitle?: string;
   difficulty: {
     reticleSpeed: number;
     evasion: number;
@@ -2868,9 +2871,11 @@ export interface HuntSpeciesDef {
   };
 }
 
-export const HUNT_MAX_SHOTS = 3;
+export const HUNT_MAX_SHOTS = 2;
+export const HUNT_DAILY_SELL_CAP = 10000;
 
 export const HUNT_SPECIES: HuntSpeciesDef[] = [
+  // COMÚN
   {
     slug: 'ardilla-roja',
     name: 'Ardilla Roja',
@@ -2878,11 +2883,24 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Común',
     rarityColor: '#65a30d',
     rarityBg: '#ecfccb',
-    basePrice: 35,
+    basePrice: 40,
     minGrams: 280,
     maxGrams: 620,
     description: 'Ágil ardilla de los pinos que salta velozmente entre las ramas.',
     difficulty: { reticleSpeed: 1.0, evasion: 0.75, gainRate: 42, drainRate: 22 },
+  },
+  {
+    slug: 'perdiz-roja',
+    name: 'Perdiz Roja',
+    rarity: 'comun',
+    rarityLabel: 'Común',
+    rarityColor: '#65a30d',
+    rarityBg: '#ecfccb',
+    basePrice: 52,
+    minGrams: 420,
+    maxGrams: 650,
+    description: 'Ave clásica de la sierra gaditana que arranca en vuelo corto y nervioso.',
+    difficulty: { reticleSpeed: 1.15, evasion: 0.85, gainRate: 40, drainRate: 23 },
   },
   {
     slug: 'conejo-monte',
@@ -2891,12 +2909,28 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Común',
     rarityColor: '#16a34a',
     rarityBg: '#dcfce7',
-    basePrice: 60,
+    basePrice: 68,
     minGrams: 1100,
     maxGrams: 2600,
     description: 'Rápido conejo de matorral típico de la baja sierra.',
     difficulty: { reticleSpeed: 1.25, evasion: 0.95, gainRate: 38, drainRate: 25 },
   },
+  {
+    slug: 'escarabajo-dorado',
+    name: 'Escarabajo Joya',
+    rarity: 'comun',
+    rarityLabel: 'Común · Insecto',
+    rarityColor: '#0f766e',
+    rarityBg: '#ccfbf1',
+    basePrice: 62,
+    minGrams: 8,
+    maxGrams: 22,
+    isInsect: true,
+    description: 'Pequeño insecto metálico de reflejos verdes muy codiciado por coleccionistas.',
+    difficulty: { reticleSpeed: 1.3, evasion: 1.0, gainRate: 38, drainRate: 24 },
+  },
+
+  // NORMAL
   {
     slug: 'liebre-iberica',
     name: 'Liebre Ibérica',
@@ -2904,11 +2938,24 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Normal',
     rarityColor: '#0284c7',
     rarityBg: '#e0f2fe',
-    basePrice: 95,
+    basePrice: 112,
     minGrams: 2100,
     maxGrams: 4300,
     description: 'Liebre veloz de campo abierto con gran capacidad de huida.',
     difficulty: { reticleSpeed: 1.75, evasion: 1.35, gainRate: 34, drainRate: 28 },
+  },
+  {
+    slug: 'buho-real',
+    name: 'Búho Real',
+    rarity: 'normal',
+    rarityLabel: 'Normal',
+    rarityColor: '#0284c7',
+    rarityBg: '#e0f2fe',
+    basePrice: 138,
+    minGrams: 1800,
+    maxGrams: 3900,
+    description: 'Silenciosa rapaz de ojos ámbar que planea entre los alcornoques al caer la tarde.',
+    difficulty: { reticleSpeed: 1.9, evasion: 1.48, gainRate: 32, drainRate: 30 },
   },
   {
     slug: 'zorro-comun',
@@ -2917,12 +2964,28 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Normal',
     rarityColor: '#2563eb',
     rarityBg: '#dbeafe',
-    basePrice: 140,
+    basePrice: 158,
     minGrams: 4800,
     maxGrams: 9500,
     description: 'Astuto zorro de pelaje rojizo que acecha en la espesura del pinar.',
     difficulty: { reticleSpeed: 2.1, evasion: 1.65, gainRate: 30, drainRate: 32 },
   },
+  {
+    slug: 'mantis-orquidea',
+    name: 'Mantis Esmeralda',
+    rarity: 'normal',
+    rarityLabel: 'Normal · Insecto',
+    rarityColor: '#0d9488',
+    rarityBg: '#ccfbf1',
+    basePrice: 175,
+    minGrams: 12,
+    maxGrams: 35,
+    isInsect: true,
+    description: 'Elegante mantis del sotobosque que salta de rama en rama con fintas rápidas.',
+    difficulty: { reticleSpeed: 2.2, evasion: 1.75, gainRate: 30, drainRate: 32 },
+  },
+
+  // ÉPICO
   {
     slug: 'jabali-iberico',
     name: 'Jabalí Ibérico',
@@ -2930,11 +2993,38 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Épico',
     rarityColor: '#7c3aed',
     rarityBg: '#ede9fe',
-    basePrice: 380,
+    basePrice: 410,
     minGrams: 45000,
     maxGrams: 98000,
     description: 'Robusto jabalí serrano de fuertes colmillos y carrera impredecible.',
     difficulty: { reticleSpeed: 2.85, evasion: 2.25, gainRate: 26, drainRate: 36 },
+  },
+  {
+    slug: 'mariposa-nocturna',
+    name: 'Polilla Emperatriz',
+    rarity: 'epico',
+    rarityLabel: 'Épico · Insecto',
+    rarityColor: '#a21caf',
+    rarityBg: '#fae8ff',
+    basePrice: 455,
+    minGrams: 18,
+    maxGrams: 42,
+    isInsect: true,
+    description: 'Rarísima polilla luminiscente de alas violáceas con vuelo en zigzag.',
+    difficulty: { reticleSpeed: 3.1, evasion: 2.5, gainRate: 25, drainRate: 38 },
+  },
+  {
+    slug: 'lobo-iberico',
+    name: 'Lobo Ibérico',
+    rarity: 'epico',
+    rarityLabel: 'Épico',
+    rarityColor: '#7c3aed',
+    rarityBg: '#ede9fe',
+    basePrice: 510,
+    minGrams: 28000,
+    maxGrams: 46000,
+    description: 'Cazador incansable de la sierra; aparece como una sombra veloz entre la bruma.',
+    difficulty: { reticleSpeed: 3.2, evasion: 2.58, gainRate: 24, drainRate: 39 },
   },
   {
     slug: 'ciervo-comun',
@@ -2943,12 +3033,14 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Épico',
     rarityColor: '#9333ea',
     rarityBg: '#f3e8ff',
-    basePrice: 550,
+    basePrice: 590,
     minGrams: 90000,
     maxGrams: 170000,
     description: 'Majestuoso ciervo macho con imponente cornamenta y saltos fugaces.',
     difficulty: { reticleSpeed: 3.3, evasion: 2.65, gainRate: 24, drainRate: 40 },
   },
+
+  // LEGENDARIO
   {
     slug: 'lince-iberico',
     name: 'Lince Ibérico',
@@ -2956,11 +3048,24 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Legendario',
     rarityColor: '#d97706',
     rarityBg: '#fef3c7',
-    basePrice: 1200,
+    basePrice: 1320,
     minGrams: 12000,
     maxGrams: 24000,
-    description: 'Felino fantasma de velocidad endiablada, casi imposible de acertar en tres disparos.',
-    difficulty: { reticleSpeed: 4.9, evasion: 4.1, gainRate: 20, drainRate: 45 },
+    description: 'Felino fantasma de velocidad endiablada, un auténtico trofeo en el pinar.',
+    difficulty: { reticleSpeed: 4.6, evasion: 3.8, gainRate: 20, drainRate: 45 },
+  },
+  {
+    slug: 'aguila-imperial',
+    name: 'Águila Imperial Ibérica',
+    rarity: 'legendario',
+    rarityLabel: 'Legendario',
+    rarityColor: '#d97706',
+    rarityBg: '#fef3c7',
+    basePrice: 1750,
+    minGrams: 3200,
+    maxGrams: 4900,
+    description: 'Reina indiscutible de los cielos de Los Alcornocales; cae en picado como un rayo.',
+    difficulty: { reticleSpeed: 4.8, evasion: 4.0, gainRate: 18, drainRate: 46 },
   },
   {
     slug: 'oso-pardo',
@@ -2969,11 +3074,71 @@ export const HUNT_SPECIES: HuntSpeciesDef[] = [
     rarityLabel: 'Legendario',
     rarityColor: '#b45309',
     rarityBg: '#ffedd5',
-    basePrice: 2500,
+    basePrice: 2650,
     minGrams: 180000,
     maxGrams: 340000,
     description: 'Coloso legendario del pinar. Embiste y desaparece en un parpadeo.',
-    difficulty: { reticleSpeed: 5.5, evasion: 4.6, gainRate: 16, drainRate: 50 },
+    difficulty: { reticleSpeed: 5.1, evasion: 4.3, gainRate: 16, drainRate: 50 },
+  },
+
+  // MÍTICO / EVENTOS ALEATORIOS SORPRESA
+  {
+    slug: 'luciernaga-astral',
+    name: 'Luciérnaga Astral',
+    rarity: 'mitico',
+    rarityLabel: 'Mítico · Insecto',
+    rarityColor: '#be185d',
+    rarityBg: '#fce7f3',
+    basePrice: 3200,
+    minGrams: 5,
+    maxGrams: 15,
+    isInsect: true,
+    eventTitle: '¡Evento: Enjambre de Estrellas!',
+    description: 'Insecto celeste que brilla como una estrella fugaz en mitad del claro.',
+    difficulty: { reticleSpeed: 5.2, evasion: 4.3, gainRate: 16, drainRate: 48 },
+  },
+  {
+    slug: 'ciervo-albino',
+    name: 'Ciervo Albino Sagrado',
+    rarity: 'mitico',
+    rarityLabel: 'Mítico · Evento',
+    rarityColor: '#0369a1',
+    rarityBg: '#e0f2fe',
+    basePrice: 3800,
+    minGrams: 110000,
+    maxGrams: 195000,
+    eventTitle: '¡Evento: Niebla Blanca!',
+    description: 'Leyenda viva del bosque: aparece fugazmente envuelto en una bruma plateada.',
+    difficulty: { reticleSpeed: 5.0, evasion: 4.2, gainRate: 16, drainRate: 48 },
+  },
+  {
+    slug: 'ciervo-volante-oro',
+    name: 'Ciervo Volante de Oro',
+    rarity: 'mitico',
+    rarityLabel: 'Mítico · Insecto',
+    rarityColor: '#b45309',
+    rarityBg: '#fef3c7',
+    basePrice: 4400,
+    minGrams: 28,
+    maxGrams: 64,
+    isInsect: true,
+    eventTitle: '¡Evento: Reliquia del Pinar!',
+    description: 'Majestuoso escarabajo dorado ancestral que solo sale en noches mágicas.',
+    difficulty: { reticleSpeed: 5.3, evasion: 4.4, gainRate: 15, drainRate: 50 },
+  },
+  {
+    slug: 'espiritu-alcornocal',
+    name: 'Espíritu del Alcornocal',
+    rarity: 'mitico',
+    rarityLabel: 'Mítico · Evento',
+    rarityColor: '#dc2626',
+    rarityBg: '#fee2e2',
+    basePrice: 5600,
+    minGrams: 48000,
+    maxGrams: 82000,
+    eventTitle: '¡Evento: Luna Roja!',
+    description: 'Enigmática criatura espectral de ojos carmesí nacida de las leyendas de Alcalá.',
+    difficulty: { reticleSpeed: 5.4, evasion: 4.6, gainRate: 14, drainRate: 52 },
   },
 ];
 
@@ -2990,65 +3155,81 @@ export interface HuntTargetParams {
 }
 
 export function getHuntTargetParams(species: HuntSpeciesDef): HuntTargetParams {
+  if (species.rarity === 'mitico') {
+    const isBug = Boolean(species.isInsect);
+    return {
+      speedPctPerSec: isBug ? 215 : 205,
+      changeMinSec: 0.14,
+      changeMaxSec: 0.25,
+      spookBoost: 1.48,
+      hitRadiusPct: isBug ? 6.6 : 6.2,
+      spriteSize: isBug ? 44 : 48,
+      showTrail: true,
+    };
+  }
   if (species.rarity === 'legendario') {
     const isBear = species.slug === 'oso-pardo';
+    const isEagle = species.slug === 'aguila-imperial';
     return {
-      speedPctPerSec: isBear ? 255 : 225,
-      changeMinSec: 0.1,
-      changeMaxSec: 0.21,
-      spookBoost: 1.55,
-      hitRadiusPct: isBear ? 5.2 : 5.6,
-      spriteSize: 42,
+      speedPctPerSec: isBear ? 225 : isEagle ? 210 : 198,
+      changeMinSec: 0.13,
+      changeMaxSec: 0.24,
+      spookBoost: 1.48,
+      hitRadiusPct: isBear ? 5.8 : 6.1,
+      spriteSize: 44,
       showTrail: true,
     };
   }
   if (species.rarity === 'epico') {
     const isDeer = species.slug === 'ciervo-comun';
+    const isMoth = species.slug === 'mariposa-nocturna';
     return {
-      speedPctPerSec: isDeer ? 152 : 132,
-      changeMinSec: 0.2,
-      changeMaxSec: 0.36,
-      spookBoost: 1.4,
-      hitRadiusPct: isDeer ? 7.2 : 7.9,
+      speedPctPerSec: isDeer ? 142 : isMoth ? 138 : 126,
+      changeMinSec: 0.22,
+      changeMaxSec: 0.38,
+      spookBoost: 1.38,
+      hitRadiusPct: isMoth ? 8.2 : isDeer ? 7.5 : 8.0,
       spriteSize: 46,
       showTrail: true,
     };
   }
   if (species.rarity === 'normal') {
     const isFox = species.slug === 'zorro-comun';
+    const isBug = Boolean(species.isInsect);
     return {
-      speedPctPerSec: isFox ? 104 : 88,
-      changeMinSec: 0.34,
-      changeMaxSec: 0.58,
-      spookBoost: 1.3,
-      hitRadiusPct: isFox ? 8.8 : 9.4,
+      speedPctPerSec: isBug ? 102 : isFox ? 98 : 86,
+      changeMinSec: 0.35,
+      changeMaxSec: 0.6,
+      spookBoost: 1.28,
+      hitRadiusPct: isBug ? 9.4 : isFox ? 9.0 : 9.6,
       spriteSize: 48,
       showTrail: false,
     };
   }
   // comun
   const isRabbit = species.slug === 'conejo-monte';
+  const isBug = Boolean(species.isInsect);
   return {
-    speedPctPerSec: isRabbit ? 68 : 56,
+    speedPctPerSec: isBug ? 72 : isRabbit ? 66 : 56,
     changeMinSec: 0.55,
     changeMaxSec: 0.9,
     spookBoost: 1.22,
-    hitRadiusPct: isRabbit ? 10.6 : 11.4,
+    hitRadiusPct: isBug ? 11.2 : isRabbit ? 10.8 : 11.6,
     spriteSize: 52,
     showTrail: false,
   };
 }
 
 export const DEFAULT_HUNTING_SHOTGUN_SLUG = 'escopeta-basica';
-export const HUNTING_AMMO_UNIT_PRICE = 8;
-export const HUNTING_AMMO_STARTER_QTY = 6;
-export const HUNTING_AMMO_MAX_STOCK = 200;
+export const HUNTING_AMMO_UNIT_PRICE = 6;
+export const HUNTING_AMMO_STARTER_QTY = 8;
+export const HUNTING_AMMO_MAX_STOCK = 240;
 export const HUNTING_AMMO_PACKS = [1, 10, 25] as const;
 
 export interface HuntingShotgunDef {
   slug: string;
   name: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4;
   capacity: number;
   price: number;
   maxDurability: number; // 0 = infinite
@@ -3062,34 +3243,45 @@ export const HUNTING_SHOTGUNS: HuntingShotgunDef[] = [
     slug: 'escopeta-basica',
     name: 'Escopeta Básica',
     tier: 1,
-    capacity: 3,
+    capacity: 2,
     price: 0,
     maxDurability: 0,
     maxStackDurability: 0,
     accentColor: '#4D7C0F',
-    description: 'Escopeta clásica del pinar. Permite cargar 3 cartuchos por encuentro (usos ilimitados).',
+    description: 'Escopeta clásica del pinar. Permite cargar 2 cartuchos por encuentro (usos ilimitados).',
   },
   {
     slug: 'escopeta-doble',
     name: 'Escopeta Doble Caño',
     tier: 2,
-    capacity: 4,
-    price: 900,
-    maxDurability: 14,
-    maxStackDurability: 42,
+    capacity: 3,
+    price: 620,
+    maxDurability: 22,
+    maxStackDurability: 66,
     accentColor: '#0284C7',
-    description: 'Recámara reforzada con +1 bala extra (4 por salida). Se desgasta tras 14 usos.',
+    description: 'Recámara reforzada con 3 balas por salida (+1 extra). Aguanta 22 usos.',
   },
   {
     slug: 'escopeta-semi',
     name: 'Escopeta Semiautomática',
     tier: 3,
-    capacity: 5,
-    price: 2400,
-    maxDurability: 35,
-    maxStackDurability: 105,
+    capacity: 4,
+    price: 1450,
+    maxDurability: 42,
+    maxStackDurability: 126,
     accentColor: '#B45309',
-    description: 'Escopeta legendaria con +2 balas extra (5 por salida). Aguanta 35 usos.',
+    description: 'Escopeta avanzada con 4 balas por salida (+2 extra). Aguanta 42 usos.',
+  },
+  {
+    slug: 'escopeta-maestra',
+    name: 'Rifle Táctico del Alcornocal',
+    tier: 4,
+    capacity: 5,
+    price: 2900,
+    maxDurability: 65,
+    maxStackDurability: 195,
+    accentColor: '#7C3AED',
+    description: 'Arma de precisión definitiva con 5 balas por salida (+3 extra). Aguanta 65 usos.',
   },
 ];
 
@@ -3116,9 +3308,10 @@ export function rollRandomHuntCatch(): {
 } {
   const roll = Math.random() * 100;
   let targetRarity: HuntRarity = 'comun';
-  if (roll < 3) targetRarity = 'legendario';
-  else if (roll < 15) targetRarity = 'epico';
-  else if (roll < 45) targetRarity = 'normal';
+  if (roll < 3.5) targetRarity = 'mitico';
+  else if (roll < 8) targetRarity = 'legendario';
+  else if (roll < 22) targetRarity = 'epico';
+  else if (roll < 52) targetRarity = 'normal';
 
   const candidates = HUNT_SPECIES.filter((s) => s.rarity === targetRarity);
   const species = candidates[Math.floor(Math.random() * candidates.length)] ?? HUNT_SPECIES[0];

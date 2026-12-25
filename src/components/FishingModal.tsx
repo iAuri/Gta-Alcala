@@ -481,7 +481,7 @@ export function FishingModal({
                   Aguas profundas de La Coracha
                 </p>
                 <p className="mt-0.5 text-[11px] font-semibold text-[#0C4A6E]">
-                  Nivel efectivo {gear.effectiveTier}: mejores cañas y anzuelos frenan al pez y desbloquean especies raras.
+                  Nivel efectivo {gear.effectiveTier}: cualquier equipo puede sacar peces raros, y mejorar tu caña o anzuelo aumenta las probabilidades y los frena.
                 </p>
                 <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-[10px] font-extrabold">
                   <span className="rounded-lg bg-slate-100 py-1 text-slate-700">

@@ -928,6 +928,111 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   return sprite;
 }
 
+export function createSpeechBubbleSprite(text: string): THREE.Sprite {
+  const clean = text.trim().replace(/\s+/g, ' ').slice(0, 140);
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = font;
+
+  const maxLinePx = 310;
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxLinePx || !current) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      if (lines.length === 4) {
+        current = '';
+        break;
+      }
+      current = word;
+    }
+  }
+  if (current && lines.length < 4) {
+    lines.push(current);
+  }
+  if (lines.length === 0) lines.push(clean);
+  if (lines.length === 4 && words.join(' ').length > lines.join(' ').length) {
+    lines[3] = lines[3].replace(/\.{0,3}$/, '…');
+  }
+
+  // Clamp any single very long word line
+  const maxTextW = Math.min(
+    maxLinePx + 24,
+    Math.max(96, ...lines.map((l) => ctx.measureText(l).width)),
+  );
+  const padX = 24;
+  const padY = 18;
+  const lineH = 29;
+  const tailH = 14;
+  const cw = Math.ceil(maxTextW + padX * 2);
+  const bodyH = Math.ceil(lines.length * lineH + padY * 2);
+  const ch = bodyH + tailH;
+
+  canvas.width = cw;
+  canvas.height = ch;
+
+  // Rounded speech bubble body with bottom pointer tail
+  const r = 16;
+  const x0 = 4;
+  const y0 = 4;
+  const x1 = cw - 4;
+  const y1 = bodyH - 2;
+  const tx = cw / 2;
+
+  ctx.fillStyle = 'rgba(255, 252, 245, 0.97)';
+  ctx.strokeStyle = '#241E1A';
+  ctx.lineWidth = 4;
+  ctx.lineJoin = 'round';
+
+  ctx.beginPath();
+  ctx.moveTo(x0 + r, y0);
+  ctx.lineTo(x1 - r, y0);
+  ctx.quadraticCurveTo(x1, y0, x1, y0 + r);
+  ctx.lineTo(x1, y1 - r);
+  ctx.quadraticCurveTo(x1, y1, x1 - r, y1);
+  ctx.lineTo(tx + 12, y1);
+  ctx.lineTo(tx, ch - 3);
+  ctx.lineTo(tx - 12, y1);
+  ctx.lineTo(x0 + r, y1);
+  ctx.quadraticCurveTo(x0, y1, x0, y1 - r);
+  ctx.lineTo(x0, y0 + r);
+  ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#1C1917';
+  ctx.font = font;
+  const startY = y0 + padY + lineH / 2 - 1;
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, cw / 2, startY + idx * lineH, cw - padX * 1.6);
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.center.set(0.5, 0);
+  const scale = 0.0225;
+  sprite.scale.set(cw * scale, ch * scale, 1);
+  sprite.renderOrder = 25;
+  sprite.userData.isSpeechBubble = true;
+  return sprite;
+}
+
 export function disposeObject3D(root: THREE.Object3D) {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;

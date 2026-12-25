@@ -13,6 +13,7 @@ import {
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS,
   HUNTING_SHOTGUNS_BY_SLUG,
+  HUNT_DAILY_SELL_CAP,
   HUNT_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
   createDefaultFishingGearState,
@@ -62,10 +63,36 @@ export function LaCorachaModal({
 }: LaCorachaModalProps) {
   const [activeTab, setActiveTab] = useState<LaCorachaTab>(defaultTab);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [huntSellStatus, setHuntSellStatus] = useState<{
+    earnedToday: number;
+    dailyCap: number;
+    remaining: number;
+  }>({
+    earnedToday: 0,
+    dailyCap: HUNT_DAILY_SELL_CAP,
+    remaining: HUNT_DAILY_SELL_CAP,
+  });
 
   useEffect(() => {
     if (open) {
       setActiveTab(defaultTab);
+      void authFetch('/api/hunting/sell-status')
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            earnedToday?: number;
+            dailyCap?: number;
+            remaining?: number;
+          };
+          const dailyCap = Number(data.dailyCap ?? HUNT_DAILY_SELL_CAP);
+          const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+          setHuntSellStatus({
+            earnedToday,
+            dailyCap,
+            remaining: Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)),
+          });
+        })
+        .catch(() => {});
     }
   }, [open, defaultTab]);
 
@@ -82,7 +109,7 @@ export function LaCorachaModal({
   const equippedHookState = gear.hooks.find((h) => h.slug === equippedHookDef.slug);
   const activeProbs = FISHING_RARITY_PROBS_BY_TIER[gear.effectiveTier] ?? FISHING_RARITY_PROBS_BY_TIER[1];
 
-  const rarityOrder = { legendario: 0, epico: 1, normal: 2, comun: 3 };
+  const rarityOrder = { mitico: -1, legendario: 0, epico: 1, normal: 2, comun: 3 };
 
   const enrichedFish = useMemo(() => {
     return fishInventory
@@ -130,13 +157,31 @@ export function LaCorachaModal({
         error?: string;
         soldCount: number;
         totalGzc: number;
+        skippedCount?: number;
+        earnedToday?: number;
+        dailyCap?: number;
+        remaining?: number;
         state: BootstrapResponse;
       };
       if (!resRaw.ok) {
         throw new Error(res.error ?? 'No se pudo completar la venta');
       }
+      if (kind === 'hunt' && typeof res.earnedToday === 'number') {
+        const dailyCap = Number(res.dailyCap ?? HUNT_DAILY_SELL_CAP);
+        const earnedToday = Math.max(0, res.earnedToday);
+        setHuntSellStatus({
+          earnedToday,
+          dailyCap,
+          remaining: Math.max(0, Number(res.remaining ?? dailyCap - earnedToday)),
+        });
+      }
       sfx.coin();
       onSoldSuccess(res.state, { soldCount: res.soldCount, totalGzc: res.totalGzc });
+      if (kind === 'hunt' && (res.skippedCount ?? 0) > 0) {
+        onNotify(
+          `Vendidas ${res.soldCount} ${res.soldCount === 1 ? 'pieza' : 'piezas'} (+${res.totalGzc.toLocaleString('es-ES')} GZC). ${res.skippedCount} siguen en tu zurrón por el límite diario de ${(res.dailyCap ?? HUNT_DAILY_SELL_CAP).toLocaleString('es-ES')} GZC.`,
+        );
+      }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'No se pudo completar la venta');
     } finally {
@@ -384,37 +429,76 @@ export function LaCorachaModal({
 
         {/* Summary Banner */}
         {activeTab === 'fish' || activeTab === 'hunt' ? (
-          <div className="flex items-center justify-between gap-2 border-b border-[#E6DFD5] bg-white px-4 py-3 shrink-0">
-            <div>
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C7B6B]">
-                {activeTab === 'fish' ? 'Total en cesto' : 'Piezas en zurrón'}
-              </span>
-              <p className="text-sm font-extrabold text-[#241E1A]">
-                {activeTab === 'fish' ? totalFishCount : totalHuntCount}{' '}
-                {activeTab === 'fish'
-                  ? totalFishCount === 1
-                    ? 'pez'
-                    : 'peces'
-                  : totalHuntCount === 1
-                    ? 'pieza'
-                    : 'piezas'}{' '}
-                ·{' '}
-                <span className="text-[#B45309] font-mono">
-                  {(activeTab === 'fish' ? totalFishGzc : totalHuntGzc).toLocaleString('es-ES')} GZC
+          <div className="border-b border-[#E6DFD5] bg-white px-4 py-3 shrink-0 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C7B6B]">
+                  {activeTab === 'fish' ? 'Total en cesto' : 'Piezas en zurrón'}
                 </span>
-              </p>
+                <p className="text-sm font-extrabold text-[#241E1A]">
+                  {activeTab === 'fish' ? totalFishCount : totalHuntCount}{' '}
+                  {activeTab === 'fish'
+                    ? totalFishCount === 1
+                      ? 'pez'
+                      : 'peces'
+                    : totalHuntCount === 1
+                      ? 'pieza'
+                      : 'piezas'}{' '}
+                  ·{' '}
+                  <span className="text-[#B45309] font-mono">
+                    {(activeTab === 'fish' ? totalFishGzc : totalHuntGzc).toLocaleString('es-ES')} GZC
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  (activeTab === 'fish' ? totalFishCount : totalHuntCount) === 0 ||
+                  (activeTab === 'hunt' && huntSellStatus.remaining <= 0) ||
+                  busySlug !== null
+                }
+                onClick={() => void sellItem(activeTab, null)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#B45309] px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-[#92400E] disabled:opacity-45"
+              >
+                <Coins className="h-3.5 w-3.5" />
+                {busySlug === `${activeTab}:ALL`
+                  ? 'Vendiendo...'
+                  : activeTab === 'hunt' && huntSellStatus.remaining <= 0
+                    ? 'Cupo lleno'
+                    : activeTab === 'hunt' && totalHuntGzc > huntSellStatus.remaining
+                      ? 'Vender hasta cupo'
+                      : 'Vender todo'}
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={
-                (activeTab === 'fish' ? totalFishCount : totalHuntCount) === 0 || busySlug !== null
-              }
-              onClick={() => void sellItem(activeTab, null)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#B45309] px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-[#92400E] disabled:opacity-45"
-            >
-              <Coins className="h-3.5 w-3.5" />
-              {busySlug === `${activeTab}:ALL` ? 'Vendiendo...' : 'Vender todo'}
-            </button>
+            {activeTab === 'hunt' && (
+              <div className="rounded-xl border border-[#D8CBB8] bg-[#FAF8F5] px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold">
+                  <span className={huntSellStatus.remaining <= 0 ? 'text-red-700' : 'text-[#3F5A36]'}>
+                    {huntSellStatus.remaining <= 0
+                      ? 'Límite diario alcanzado · Sigue cazando y vende mañana'
+                      : `Cupo diario de caza · Quedan ${huntSellStatus.remaining.toLocaleString('es-ES')} GZC`}
+                  </span>
+                  <span className="font-mono text-[#241E1A]">
+                    {huntSellStatus.earnedToday.toLocaleString('es-ES')} /{' '}
+                    {huntSellStatus.dailyCap.toLocaleString('es-ES')}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E6DFD5]">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (huntSellStatus.earnedToday / Math.max(1, huntSellStatus.dailyCap)) * 100,
+                        ),
+                      )}%`,
+                      backgroundColor: huntSellStatus.remaining <= 0 ? '#DC2626' : '#3F5A36',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ) : activeTab === 'gear' ? (
           <div className="border-b border-[#E6DFD5] bg-white px-4 py-2.5 shrink-0 space-y-2">
@@ -585,6 +669,10 @@ export function LaCorachaModal({
             ) : (
               enrichedHunt.map(({ entry, species }) => {
                 const unitAvg = Math.max(1, Math.round(entry.totalValueGzc / entry.quantity));
+                const capReached = huntSellStatus.remaining <= 0;
+                const exceedsUnit = !capReached && unitAvg > huntSellStatus.remaining;
+                const partialStack =
+                  !capReached && !exceedsUnit && entry.totalValueGzc > huntSellStatus.remaining;
                 return (
                   <div
                     key={species.slug}
@@ -618,22 +706,29 @@ export function LaCorachaModal({
                           ? `${(entry.bestWeightGrams / 1000).toFixed(1)} kg`
                           : `${entry.bestWeightGrams} g`}
                       </p>
+                      {exceedsUnit && (
+                        <p className="text-[10px] font-bold text-red-700">
+                          Supera tu cupo restante hoy
+                        </p>
+                      )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <button
                         type="button"
-                        disabled={busySlug !== null}
+                        disabled={busySlug !== null || capReached || exceedsUnit}
                         onClick={() => void sellItem('hunt', species.slug)}
-                        className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:opacity-50"
+                        className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
                       >
-                        +{entry.totalValueGzc.toLocaleString('es-ES')} GZC
+                        {partialStack
+                          ? 'Vender cupo'
+                          : `+${entry.totalValueGzc.toLocaleString('es-ES')} GZC`}
                       </button>
                       {entry.quantity > 1 && (
                         <button
                           type="button"
-                          disabled={busySlug !== null}
+                          disabled={busySlug !== null || capReached || exceedsUnit}
                           onClick={() => void sellItem('hunt', species.slug, 1)}
-                          className="text-[10px] font-bold text-[#6B5B45] underline"
+                          className="text-[10px] font-bold text-[#6B5B45] underline disabled:opacity-45"
                         >
                           Vender 1 (+{unitAvg})
                         </button>
@@ -690,7 +785,7 @@ export function LaCorachaModal({
                               Nv.{rod.tier}
                             </span>
                             <span className="rounded bg-[#F3EFE8] px-1.5 py-0.5 text-[9px] font-bold text-[#5C5147]">
-                              Máx: {FISHING_RARITY_LABELS[rod.maxRarity]}
+                              Ideal: {FISHING_RARITY_LABELS[rod.maxRarity]}
                             </span>
                           </div>
                           <p className="mt-0.5 text-[11px] font-medium text-[#5C5147]">
@@ -807,7 +902,7 @@ export function LaCorachaModal({
                               Nv.{hook.tier}
                             </span>
                             <span className="rounded bg-[#F3EFE8] px-1.5 py-0.5 text-[9px] font-bold text-[#5C5147]">
-                              Máx: {FISHING_RARITY_LABELS[hook.maxRarity]}
+                              Ideal: {FISHING_RARITY_LABELS[hook.maxRarity]}
                             </span>
                           </div>
                           <p className="mt-0.5 text-[11px] font-medium text-[#5C5147]">

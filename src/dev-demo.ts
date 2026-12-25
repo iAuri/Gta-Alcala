@@ -36,6 +36,7 @@ import {
   HUNTING_AMMO_PACKS,
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS_BY_SLUG,
+  HUNT_DAILY_SELL_CAP,
   HUNT_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
   SEED_CLANS,
@@ -154,6 +155,8 @@ interface DemoState {
     string,
     { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number }
   >;
+  huntSoldToday: number;
+  huntSoldDayKey: string;
   highwayEarnedToday: number;
   highwayBest: HighwayLeaderboardEntry | null;
   highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string }>;
@@ -413,6 +416,8 @@ function createInitialDemoState(): DemoState {
     nextId: 100,
     fishingSessions: new Map(),
     huntingSessions: new Map(),
+    huntSoldToday: 0,
+    huntSoldDayKey: new Date().toISOString().slice(0, 10),
     highwayEarnedToday: 0,
     highwayBest: null,
     highwaySessions: new Map(),
@@ -1649,20 +1654,130 @@ export function createDevDemoRouter(): express.Router {
     });
   });
 
+  const getDemoHuntSoldToday = (): number => {
+    const dayKey = new Date().toISOString().slice(0, 10);
+    if (demoState.huntSoldDayKey !== dayKey) {
+      demoState.huntSoldDayKey = dayKey;
+      demoState.huntSoldToday = 0;
+    }
+    return demoState.huntSoldToday;
+  };
+
+  router.get('/hunting/sell-status', (_req, res) => {
+    const earnedToday = getDemoHuntSoldToday();
+    res.json({
+      earnedToday,
+      dailyCap: HUNT_DAILY_SELL_CAP,
+      remaining: Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday),
+    });
+  });
+
   router.post('/hunting/sell', (req, res) => {
     const slug = typeof req.body?.speciesSlug === 'string' ? req.body.speciesSlug : null;
-    let earned = 0;
-    demoState.huntInventory = demoState.huntInventory.filter((h) => {
-      if (!slug || h.speciesSlug === slug) {
-        const fallback = HUNT_SPECIES_BY_SLUG.get(h.speciesSlug)?.basePrice ?? 15;
-        earned += h.totalValueGzc || h.quantity * fallback;
-        return false;
+    const requestedQtyRaw = Number(req.body?.quantity);
+    const quantity = Number.isInteger(requestedQtyRaw) && requestedQtyRaw > 0 ? requestedQtyRaw : undefined;
+
+    const soldToday = getDemoHuntSoldToday();
+    const remainingCap = Math.max(0, HUNT_DAILY_SELL_CAP - soldToday);
+    if (remainingCap <= 0) {
+      res.status(400).json({
+        error: `Has alcanzado el límite diario de venta de caza (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Puedes seguir cazando y vender el resto mañana.`,
+      });
+      return;
+    }
+
+    const targets = demoState.huntInventory.filter((h) => h.quantity > 0 && (!slug || h.speciesSlug === slug));
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No tienes piezas de caza para vender en La Coracha.' });
+      return;
+    }
+
+    let budget = remainingCap;
+    let soldCount = 0;
+    let totalGzc = 0;
+    let skippedCount = 0;
+    const nextInventory: PlayerHuntEntry[] = [];
+
+    for (const h of demoState.huntInventory) {
+      if (h.quantity <= 0) continue;
+      if (slug && h.speciesSlug !== slug) {
+        nextInventory.push(h);
+        continue;
       }
-      return true;
+
+      const fallback = HUNT_SPECIES_BY_SLUG.get(h.speciesSlug)?.basePrice ?? 15;
+      const stackVal = h.totalValueGzc || h.quantity * fallback;
+      const requestedQty = slug && quantity ? Math.min(h.quantity, quantity) : h.quantity;
+      const unitApprox = Math.max(1, Math.round(stackVal / h.quantity));
+
+      let sellQty = 0;
+      let payout = 0;
+      if (requestedQty >= h.quantity && stackVal <= budget) {
+        sellQty = h.quantity;
+        payout = stackVal;
+      } else {
+        const maxUnits = Math.min(requestedQty, Math.floor(budget / unitApprox));
+        if (maxUnits > 0) {
+          sellQty = maxUnits;
+          payout =
+            sellQty >= h.quantity
+              ? stackVal
+              : Math.max(1, Math.round((stackVal / h.quantity) * sellQty));
+          while (sellQty > 0 && payout > budget) {
+            sellQty -= 1;
+            payout =
+              sellQty <= 0
+                ? 0
+                : Math.max(1, Math.round((stackVal / h.quantity) * sellQty));
+          }
+        }
+      }
+
+      if (sellQty <= 0 || payout <= 0) {
+        skippedCount += requestedQty;
+        nextInventory.push(h);
+        continue;
+      }
+      if (sellQty < requestedQty) {
+        skippedCount += requestedQty - sellQty;
+      }
+
+      budget -= payout;
+      soldCount += sellQty;
+      totalGzc += payout;
+
+      const leftQty = h.quantity - sellQty;
+      if (leftQty > 0) {
+        nextInventory.push({
+          ...h,
+          quantity: leftQty,
+          totalValueGzc: Math.max(0, stackVal - payout),
+        });
+      }
+    }
+
+    if (soldCount <= 0 || totalGzc <= 0) {
+      res.status(400).json({
+        error: `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende piezas más pequeñas o vuelve mañana.`,
+      });
+      return;
+    }
+
+    demoState.huntInventory = nextInventory;
+    demoState.balance += totalGzc;
+    demoState.totalEarned += totalGzc;
+    demoState.huntSoldToday = soldToday + totalGzc;
+    const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - demoState.huntSoldToday);
+
+    res.json({
+      soldCount,
+      totalGzc,
+      skippedCount,
+      earnedToday: demoState.huntSoldToday,
+      dailyCap: HUNT_DAILY_SELL_CAP,
+      remaining,
+      state: buildBootstrap(),
     });
-    demoState.balance += earned;
-    demoState.totalEarned += earned;
-    res.json({ earned, state: buildBootstrap() });
   });
 
   router.get('/church/status', (_req, res) => {

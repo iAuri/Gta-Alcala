@@ -14,6 +14,7 @@ import {
   Leaf,
   Lock,
   LogOut,
+  MessageSquare,
   Minus,
   Plus,
   RotateCw,
@@ -46,6 +47,7 @@ import { getPropertyImage } from '../lib/assets.ts';
 import { sfx } from '../lib/audio.ts';
 import type {
   BootstrapResponse,
+  ChatMessage,
   ChestInfo,
   ClanChestInfo,
   OnlinePlayer,
@@ -75,6 +77,7 @@ import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
+import { RealtimeChatModal } from './RealtimeChatModal.tsx';
 
 interface Props {
   profile: PlayerProfile;
@@ -152,6 +155,8 @@ interface Props {
   onSendCombatMessage: (payload: Record<string, unknown>) => void;
   onSubscribeCombat: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onSubscribeRemoteMove?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSendChatMessage?: (text: string) => void | Promise<void>;
+  onSubscribeChat?: (cb: (msg: ChatMessage) => void) => () => void;
   onConsumeAmmo?: () => void;
   onApplyState?: (state: BootstrapResponse) => void;
   onGearStateSync?: (gear: PlayerFishingGearState) => void;
@@ -206,6 +211,8 @@ export const MapWorkspace: React.FC<Props> = ({
   onSendCombatMessage,
   onSubscribeCombat,
   onSubscribeRemoteMove,
+  onSendChatMessage,
+  onSubscribeChat,
   onConsumeAmmo,
   onApplyState,
   onGearStateSync,
@@ -241,6 +248,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [dealershipOpen, setDealershipOpen] = useState(false);
   const [highwayOpen, setHighwayOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
   const [nearForest, setNearForest] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
@@ -339,6 +347,7 @@ export const MapWorkspace: React.FC<Props> = ({
       highwayOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
+      chatOpen ||
       sellPollenOpen ||
       Boolean(selectedChest) ||
       Boolean(clanChestModalMode);
@@ -355,6 +364,7 @@ export const MapWorkspace: React.FC<Props> = ({
     inventoryOpen,
     dealershipOpen,
     highwayOpen,
+    chatOpen,
     sellPollenOpen,
     selectedChest,
     clanChestModalMode,
@@ -428,6 +438,7 @@ export const MapWorkspace: React.FC<Props> = ({
         inventoryOpen ||
         dealershipOpen ||
         highwayOpen ||
+        chatOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
         Boolean(selectedProp)
@@ -485,6 +496,7 @@ export const MapWorkspace: React.FC<Props> = ({
     inventoryOpen,
     dealershipOpen,
     highwayOpen,
+    chatOpen,
     selectedChest,
     clanChestModalMode,
     selectedProp,
@@ -670,6 +682,13 @@ export const MapWorkspace: React.FC<Props> = ({
       }
     });
   }, [onSubscribeRemoteMove]);
+
+  useEffect(() => {
+    if (!onSubscribeChat) return;
+    return onSubscribeChat((msg) => {
+      engineRef.current?.showPlayerSpeech(msg.userId, msg.body, msg.id, 8.5);
+    });
+  }, [onSubscribeChat]);
 
   useEffect(() => {
     return onSubscribeCombat((msg) => {
@@ -1241,11 +1260,16 @@ export const MapWorkspace: React.FC<Props> = ({
             <RotateCw className="w-4 h-4" />
           </button>
           <button
-            onClick={() => engineRef.current?.focusPlayer()}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#C2522C]"
-            aria-label="Centrar en personaje"
+            type="button"
+            onClick={() => {
+              sfx.tap();
+              setChatOpen(true);
+            }}
+            className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
+            aria-label="Hablar en tiempo real"
+            title="Hablar en tiempo real con los vecinos"
           >
-            <Crosshair className="w-4 h-4" />
+            <MessageSquare className="w-4 h-4" />
           </button>
         </div>
 
@@ -1648,6 +1672,15 @@ export const MapWorkspace: React.FC<Props> = ({
         }}
         onClose={() => setInventoryOpen(false)}
       />
+
+      {chatOpen && (
+        <RealtimeChatModal
+          onClose={() => setChatOpen(false)}
+          onSendGlobalMessage={(text) => {
+            void onSendChatMessage?.(text);
+          }}
+        />
+      )}
     </div>
   );
 };

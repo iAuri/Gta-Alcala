@@ -16,6 +16,7 @@ try {
 let musicMasterGain: GainNode | null = null;
 let musicDryInput: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
+let gunshotNoiseBuffer: AudioBuffer | null = null;
 
 function ensureAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -253,13 +254,15 @@ export const sfx = {
     osc.stop(now + 0.2);
 
     const len = Math.floor(ctx.sampleRate * 0.28);
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.055));
+    if (!gunshotNoiseBuffer || gunshotNoiseBuffer.sampleRate !== ctx.sampleRate) {
+      gunshotNoiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = gunshotNoiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.055));
+      }
     }
     const noise = ctx.createBufferSource();
-    noise.buffer = buf;
+    noise.buffer = gunshotNoiseBuffer;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(1350, now);

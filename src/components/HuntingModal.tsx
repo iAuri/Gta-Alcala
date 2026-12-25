@@ -89,7 +89,7 @@ export function HuntingModal({
   const [missReason, setMissReason] = useState<string>('El animal se adentró en el pinar y huyó.');
   const [submitting, setSubmitting] = useState(false);
 
-  // Live 3-shot target refs (hit detection reads refs directly for zero visual lag)
+  // Live multi-shot target refs (hit detection reads refs directly for zero visual lag)
   const preyXRef = useRef(50);
   const preyYRef = useRef(52);
   const preyVxRef = useRef(40);
@@ -216,7 +216,9 @@ export function HuntingModal({
         state: BootstrapResponse;
       }>('/api/hunting/complete', { token, shotsFired: Math.max(1, shotsFiredRef.current) });
       const species = HUNT_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
-      if (species.rarity === 'legendario' || species.rarity === 'epico') {
+      if (species.rarity === 'mitico') {
+        sfx.megalodonCatch();
+      } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
         sfx.legendary();
       } else {
         sfx.fishCatch();
@@ -326,7 +328,9 @@ export function HuntingModal({
         if (params.showTrail) {
           const nextTrail = [{ x: nx, y: ny }, ...trailRef.current].slice(
             0,
-            catchData.species.rarity === 'legendario' ? 5 : 3,
+            catchData.species.rarity === 'legendario' || catchData.species.rarity === 'mitico'
+              ? 5
+              : 3,
           );
           trailRef.current = nextTrail;
           setTrailUi(nextTrail);
@@ -405,13 +409,16 @@ export function HuntingModal({
           rafRef.current = null;
         }
         const escapedName = currentRolled.species.name;
+        const isMythic = currentRolled.species.rarity === 'mitico';
         const isLegend = currentRolled.species.rarity === 'legendario';
         const used = loadedAmmoRef.current;
         spotTimerRef.current = window.setTimeout(() => {
           void finishMiss(
-            isLegend
-              ? `¡Imposible seguirlo! El ${escapedName} desapareció como un relámpago tras tus ${used} disparos.`
-              : `Agotaste tus ${used} disparos y el ${escapedName} escapó entre los pinos.`,
+            isMythic
+              ? `¡El evento mítico se desvaneció! ${escapedName} desapareció en la bruma tras tus ${used} disparos.`
+              : isLegend
+                ? `¡Imposible seguirlo! El ${escapedName} desapareció como un relámpago tras tus ${used} disparos.`
+                : `Agotaste tus ${used} disparos y el ${escapedName} escapó entre los pinos.`,
           );
         }, 420);
       }
@@ -452,9 +459,16 @@ export function HuntingModal({
       setLoadedAmmoUi(loaded);
       setShotsLeftUi(loaded);
 
+      const isMythicSpawn = started.species.rarity === 'mitico';
+      if (isMythicSpawn) {
+        sfx.megalodonAlert();
+      }
+
       // 1.55s spotting delay clears server anti-cheat timing cleanly (1400ms)
       spotTimerRef.current = window.setTimeout(() => {
-        sfx.waterBite();
+        if (!isMythicSpawn) {
+          sfx.waterBite();
+        }
         beginAimingLoop(started);
       }, 1550);
     } catch (e) {
@@ -467,6 +481,15 @@ export function HuntingModal({
 
   const activeSpecies = rolled?.species ?? rolledRef.current?.species ?? null;
   const activeParams = activeSpecies ? getHuntTargetParams(activeSpecies) : null;
+  const isActiveMythic = activeSpecies?.rarity === 'mitico';
+  const mythicFieldBg =
+    activeSpecies?.slug === 'espiritu-alcornocal'
+      ? 'linear-gradient(180deg, #1a0609 0%, #450a0a 45%, #09090b 100%)'
+      : activeSpecies?.slug === 'ciervo-albino'
+        ? 'linear-gradient(180deg, #0c192c 0%, #1e3a5f 44%, #0f2933 100%)'
+        : activeSpecies?.slug === 'ciervo-volante-oro'
+          ? 'linear-gradient(180deg, #1c1917 0%, #451a03 45%, #14261c 100%)'
+          : 'linear-gradient(180deg, #1e0b36 0%, #4a1d6e 44%, #0f172a 100%)';
 
   return (
     <div
@@ -529,7 +552,7 @@ export function HuntingModal({
                 <p className="text-base font-extrabold">Tiro al Blanco en el Pinar</p>
                 <p className="mt-1 text-[11px] font-semibold text-[#1E3A1A]/90">
                   Con tu <strong>{equippedShotgunDef.name}</strong> dispones de hasta{' '}
-                  <strong>{equippedShotgunDef.capacity} disparos</strong> por encuentro. Toca directamente sobre el animal mientras corre.
+                  <strong>{equippedShotgunDef.capacity} disparos</strong> por encuentro. Caza fauna, insectos raros y eventos míticos.
                 </p>
 
                 <div className="mt-3 grid grid-cols-2 gap-1.5 text-left text-[10px] font-extrabold">
@@ -544,6 +567,10 @@ export function HuntingModal({
                   </div>
                   <div className="rounded-lg bg-amber-100 px-2.5 py-1.5 text-amber-900">
                     Legendario · Casi imposible
+                  </div>
+                  <div className="col-span-2 flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-fuchsia-600 via-rose-500 to-amber-500 px-2.5 py-1.5 text-white shadow-sm">
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    Mítico · Eventos sorpresa aleatorios
                   </div>
                 </div>
               </div>
@@ -602,22 +629,53 @@ export function HuntingModal({
             </div>
           ) : phase === 'spotting' ? (
             <div className="space-y-3">
-              <div className="flex h-64 flex-col items-center justify-center rounded-2xl border border-[#86EFAC] bg-gradient-to-b from-[#14532D] to-[#052E16] text-white">
+              <div
+                className={`flex h-64 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center text-white ${
+                  isActiveMythic
+                    ? 'border-fuchsia-400 bg-gradient-to-b from-[#2e1065] via-[#4c0519] to-[#09090b] animate-mega-glow'
+                    : 'border-[#86EFAC] bg-gradient-to-b from-[#14532D] to-[#052E16]'
+                }`}
+              >
                 <span className="relative flex h-16 w-16 items-center justify-center">
-                  <span className="absolute h-16 w-16 animate-ping rounded-full bg-emerald-400/30" />
-                  <Crosshair className="h-10 w-10 text-emerald-300 animate-spin" />
+                  <span
+                    className={`absolute h-16 w-16 animate-ping rounded-full ${
+                      isActiveMythic ? 'bg-fuchsia-400/40' : 'bg-emerald-400/30'
+                    }`}
+                  />
+                  {isActiveMythic ? (
+                    <Sparkles className="h-10 w-10 text-amber-300 animate-pulse" />
+                  ) : (
+                    <Crosshair className="h-10 w-10 text-emerald-300 animate-spin" />
+                  )}
                 </span>
-                <p className="mt-3 text-sm font-extrabold tracking-wide">
-                  Rastreando movimiento entre los pinos...
-                </p>
-                <p className="mt-0.5 text-[11px] font-semibold text-emerald-200">
-                  ¡Tendrás {loadedAmmoUi} {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}! Prepárate...
-                </p>
+                {isActiveMythic && activeSpecies?.eventTitle ? (
+                  <>
+                    <span className="mt-3 rounded-full bg-fuchsia-500/30 border border-fuchsia-300/60 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-fuchsia-200">
+                      ¡Evento Sorpresa Mítico!
+                    </span>
+                    <p className="mt-1.5 text-base font-black tracking-wide text-amber-200">
+                      {activeSpecies.eventTitle}
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-semibold text-fuchsia-100">
+                      Una presencia única cruza el pinar. ¡Tienes {loadedAmmoUi}{' '}
+                      {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}!
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-3 text-sm font-extrabold tracking-wide">
+                      Rastreando movimiento entre los pinos...
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-semibold text-emerald-200">
+                      ¡Tendrás {loadedAmmoUi} {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}! Prepárate...
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           ) : phase === 'aiming' && activeSpecies && activeParams ? (
             <div className="space-y-2.5">
-              {/* Top HUD: Species + 3 Brass Cartridges */}
+              {/* Top HUD: Species + Brass Cartridges */}
               <div className="flex items-center justify-between rounded-xl border border-[#E6DFD5] bg-white px-3 py-2">
                 <div className="min-w-0">
                   <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C7B6B]">
@@ -663,13 +721,16 @@ export function HuntingModal({
               {/* Forest Clearing Shooting Field */}
               <div
                 className={`relative h-72 w-full overflow-hidden rounded-2xl border-4 shadow-inner touch-none ${
-                  activeSpecies.rarity === 'legendario'
-                    ? 'border-amber-500 animate-mega-glow'
-                    : 'border-[#1E293B]'
+                  isActiveMythic
+                    ? 'border-fuchsia-400 animate-mega-glow'
+                    : activeSpecies.rarity === 'legendario'
+                      ? 'border-amber-500 animate-mega-glow'
+                      : 'border-[#1E293B]'
                 } cursor-crosshair`}
                 style={{
-                  background:
-                    activeSpecies.rarity === 'legendario'
+                  background: isActiveMythic
+                    ? mythicFieldBg
+                    : activeSpecies.rarity === 'legendario'
                       ? 'linear-gradient(180deg, #1E1B18 0%, #3F2A1A 38%, #1A2E1A 100%)'
                       : 'linear-gradient(180deg, #1E3A2F 0%, #2D5A3D 44%, #143622 100%)',
                 }}
@@ -708,11 +769,36 @@ export function HuntingModal({
                   {/* Tall grass tufts */}
                   <path
                     d="M36 240 L42 222 L48 240 M120 246 L127 226 L133 246 M268 242 L274 220 L282 242 M338 248 L345 228 L352 248"
-                    stroke="#4D7C0F"
+                    stroke={isActiveMythic ? '#a855f7' : '#4D7C0F'}
                     strokeWidth="3"
                     strokeLinecap="round"
                   />
+                  {/* Mystic star/moon particles for mythic events */}
+                  {isActiveMythic && (
+                    <>
+                      <circle
+                        cx="320"
+                        cy="46"
+                        r="24"
+                        fill={activeSpecies.slug === 'espiritu-alcornocal' ? '#dc2626' : '#f5d0fe'}
+                        opacity="0.35"
+                      />
+                      <circle cx="64" cy="40" r="2.5" fill="#fef08a" opacity="0.9" />
+                      <circle cx="140" cy="28" r="2" fill="#f0abfc" opacity="0.85" />
+                      <circle cx="220" cy="52" r="2.2" fill="#67e8f9" opacity="0.8" />
+                      <circle cx="280" cy="26" r="2" fill="#fef08a" opacity="0.9" />
+                      <circle cx="96" cy="86" r="2" fill="#f0abfc" opacity="0.7" />
+                    </>
+                  )}
                 </svg>
+
+                {/* Mythic Event Top Badge */}
+                {isActiveMythic && activeSpecies.eventTitle && (
+                  <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-fuchsia-300/70 bg-black/60 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-amber-200 backdrop-blur-sm">
+                    <Sparkles className="h-3 w-3 text-fuchsia-300" />
+                    {activeSpecies.eventTitle}
+                  </div>
+                )}
 
                 {/* Muzzle / Hit Flash */}
                 {flashUi !== 'none' && (
@@ -768,9 +854,11 @@ export function HuntingModal({
                 >
                   <div
                     className={`rounded-full p-1 shadow-lg border ${
-                      activeSpecies.rarity === 'legendario'
-                        ? 'bg-amber-950/60 border-amber-300/80 shadow-[0_0_16px_rgba(251,191,36,0.75)]'
-                        : 'bg-black/35 border-white/30'
+                      isActiveMythic
+                        ? 'bg-fuchsia-950/65 border-fuchsia-300/90 shadow-[0_0_22px_rgba(232,121,249,0.85)]'
+                        : activeSpecies.rarity === 'legendario'
+                          ? 'bg-amber-950/60 border-amber-300/80 shadow-[0_0_16px_rgba(251,191,36,0.75)]'
+                          : 'bg-black/35 border-white/30'
                     }`}
                   >
                     <AnimalIllustration species={activeSpecies} size={activeParams.spriteSize} />
@@ -828,6 +916,12 @@ export function HuntingModal({
                     ¡Caza Exitosa ({rolled.species.rarityLabel})!
                   </span>
                 </div>
+                {rolled.species.eventTitle && (
+                  <div className="mx-auto mb-2 inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-black shadow-sm" style={{ color: rolled.species.rarityColor }}>
+                    <Sparkles className="h-3 w-3" />
+                    {rolled.species.eventTitle}
+                  </div>
+                )}
                 <div className="mx-auto my-2 flex h-20 w-24 items-center justify-center rounded-2xl bg-white shadow-sm">
                   <AnimalIllustration species={rolled.species} size={68} />
                 </div>
@@ -880,9 +974,29 @@ export function HuntingModal({
             </div>
           ) : (
             <div className="space-y-3 text-center">
-              <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
-                <p className="text-lg font-extrabold text-red-900">¡Se escapó la pieza!</p>
-                <p className="mt-1 text-xs font-semibold text-red-700">{missReason}</p>
+              <div
+                className={`rounded-2xl border p-5 ${
+                  activeSpecies?.rarity === 'mitico'
+                    ? 'border-fuchsia-300 bg-fuchsia-50'
+                    : 'border-red-200 bg-red-50'
+                }`}
+              >
+                <p
+                  className={`text-lg font-extrabold ${
+                    activeSpecies?.rarity === 'mitico' ? 'text-fuchsia-950' : 'text-red-900'
+                  }`}
+                >
+                  {activeSpecies?.rarity === 'mitico'
+                    ? '¡Se desvaneció el evento mítico!'
+                    : '¡Se escapó la pieza!'}
+                </p>
+                <p
+                  className={`mt-1 text-xs font-semibold ${
+                    activeSpecies?.rarity === 'mitico' ? 'text-fuchsia-800' : 'text-red-700'
+                  }`}
+                >
+                  {missReason}
+                </p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button

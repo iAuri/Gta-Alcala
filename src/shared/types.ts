@@ -489,7 +489,7 @@ export interface PlayerFishEntry {
   totalValueGzc: number;
 }
 
-export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario';
+export type HuntRarity = 'comun' | 'normal' | 'epico' | 'legendario' | 'mitico';
 
 export interface HuntSpeciesDef {
   slug: string;
@@ -502,6 +502,8 @@ export interface HuntSpeciesDef {
   minGrams: number;
   maxGrams: number;
   description: string;
+  isInsect?: boolean;
+  eventTitle?: string;
   difficulty: {
     reticleSpeed: number;
     evasion: number;
@@ -520,7 +522,7 @@ export interface PlayerHuntEntry {
 export interface HuntingShotgunDef {
   slug: string;
   name: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4;
   capacity: number;
   price: number;
   maxDurability: number; // 0 = infinite

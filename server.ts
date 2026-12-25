@@ -101,6 +101,7 @@ import {
   GROW_POT_COUNT,
   GROW_SEED_COST,
   GROW_TOTAL_MS,
+  HUNT_DAILY_SELL_CAP,
   HUNT_SPECIES_BY_SLUG,
   HUNTING_AMMO_MAX_STOCK,
   HUNTING_AMMO_PACKS,
@@ -3130,6 +3131,36 @@ app.post('/api/hunting/miss', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+async function getHuntSoldToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'hunt_sale'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+app.get('/api/hunting/sell-status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const earnedToday = await getHuntSoldToday(user.id);
+    const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday);
+    res.json({ earnedToday, dailyCap: HUNT_DAILY_SELL_CAP, remaining });
+  } catch (error) {
+    handleError(res, error, 'No se pudo consultar el límite diario de caza.');
+  }
+});
+
 app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = z
@@ -3148,6 +3179,17 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
     const now = new Date();
 
     const sale = await db.transaction(async (tx) => {
+      const soldToday = await getHuntSoldToday(user.id, tx);
+      const remainingCap = Math.max(0, HUNT_DAILY_SELL_CAP - soldToday);
+      if (remainingCap <= 0) {
+        throw Object.assign(
+          new Error(
+            `Has alcanzado el límite diario de venta de caza (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Puedes seguir cazando y vender el resto mañana.`,
+          ),
+          { status: 400 },
+        );
+      }
+
       const rows = await tx
         .select()
         .from(playerHunt)
@@ -3162,19 +3204,50 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
         throw Object.assign(new Error('No tienes piezas de caza para vender en La Coracha.'), { status: 400 });
       }
 
+      let budget = remainingCap;
       let soldCount = 0;
       let totalGzc = 0;
+      let skippedCount = 0;
 
       for (const row of nonEmpty) {
-        const sellQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
-        if (sellQty <= 0) continue;
+        const requestedQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
+        if (requestedQty <= 0) continue;
 
         const stackVal = Number(row.totalValueGzc ?? 0);
-        const payout =
-          sellQty >= row.quantity
-            ? stackVal
-            : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+        const unitApprox = Math.max(1, Math.round(stackVal / row.quantity));
 
+        let sellQty = 0;
+        let payout = 0;
+        if (requestedQty >= row.quantity && stackVal <= budget) {
+          sellQty = row.quantity;
+          payout = stackVal;
+        } else {
+          const maxUnits = Math.min(requestedQty, Math.floor(budget / unitApprox));
+          if (maxUnits > 0) {
+            sellQty = maxUnits;
+            payout =
+              sellQty >= row.quantity
+                ? stackVal
+                : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+            while (sellQty > 0 && payout > budget) {
+              sellQty -= 1;
+              payout =
+                sellQty <= 0
+                  ? 0
+                  : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+            }
+          }
+        }
+
+        if (sellQty <= 0 || payout <= 0) {
+          skippedCount += requestedQty;
+          continue;
+        }
+        if (sellQty < requestedQty) {
+          skippedCount += requestedQty - sellQty;
+        }
+
+        budget -= payout;
         soldCount += sellQty;
         totalGzc += payout;
 
@@ -3194,7 +3267,12 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
       }
 
       if (soldCount <= 0 || totalGzc <= 0) {
-        throw Object.assign(new Error('No se pudo calcular la venta de caza.'), { status: 400 });
+        throw Object.assign(
+          new Error(
+            `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende piezas más pequeñas o vuelve mañana.`,
+          ),
+          { status: 400 },
+        );
       }
 
       const [updatedWallet] = await tx
@@ -3216,7 +3294,15 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
         refId: speciesSlug ?? 'all-game',
       });
 
-      return { soldCount, totalGzc };
+      const earnedToday = soldToday + totalGzc;
+      return {
+        soldCount,
+        totalGzc,
+        skippedCount,
+        earnedToday,
+        dailyCap: HUNT_DAILY_SELL_CAP,
+        remaining: Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday),
+      };
     });
 
     await advanceMissionProgress(user.id, 'earn_gzc', sale.totalGzc);

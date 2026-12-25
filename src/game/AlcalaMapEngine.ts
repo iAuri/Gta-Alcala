@@ -54,6 +54,7 @@ import {
   createLabelSprite,
   createProceduralTextures,
   createSkyDome,
+  createSpeechBubbleSprite,
   createStudioRenderer,
   disposeObject3D,
   type AvatarRig,
@@ -108,16 +109,26 @@ interface Bullet3D {
   ttl: number;
 }
 
-interface MuzzleFlash3D {
+interface MuzzleFlashSlot {
+  active: boolean;
   group: THREE.Group;
   flashGroup: THREE.Group;
+  jet: THREE.Mesh;
+  innerJet: THREE.Mesh;
+  spikes: THREE.Mesh[];
   flashMaterials: THREE.MeshBasicMaterial[];
   smokeMesh: THREE.Mesh;
   smokeMaterial: THREE.MeshBasicMaterial;
-  light?: THREE.PointLight;
-  baseLightIntensity: number;
-  dirX: number;
-  dirZ: number;
+  age: number;
+  ttl: number;
+  baseScale: number;
+  isImpact: boolean;
+}
+
+interface ExhaustPuffSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
   age: number;
   ttl: number;
   baseScale: number;
@@ -537,7 +548,11 @@ export class AlcalaMapEngine {
   private popupsGroup = new THREE.Group();
   private bulletsGroup = new THREE.Group();
   private bullets: Bullet3D[] = [];
-  private muzzleFlashes: MuzzleFlash3D[] = [];
+  private muzzleFlashPool: MuzzleFlashSlot[] = [];
+  private exhaustPuffPool: ExhaustPuffSlot[] = [];
+  private flashLight: THREE.PointLight | null = null;
+  private flashLightAge = 999;
+  private flashLightIntensity = 0;
   private clickables: THREE.Object3D[] = [];
   private staticClickables: THREE.Object3D[] = [];
 
@@ -571,6 +586,11 @@ export class AlcalaMapEngine {
   private lastClanChestSig = '';
 
   private popups: FloatingPopup3D[] = [];
+  private speechBubbles = new Map<
+    number,
+    { sprite: THREE.Sprite; slot: THREE.Group; age: number; ttl: number }
+  >();
+  private recentSpeechIds: number[] = [];
   private npcs: NpcEntity3D[] = [];
   private cars: CarEntity3D[] = [];
   private drivenCarId: number | null = null;
@@ -929,9 +949,36 @@ export class AlcalaMapEngine {
 
     this.initStaticColliders();
 
+    // Permanent pre-allocated flash PointLight (intensity 0 when idle) so firing
+    // or driving never changes NUM_POINT_LIGHTS or triggers full-scene shader recompiles.
+    if (!this.studio.isSoftwareGl) {
+      this.flashLight = new THREE.PointLight(0xffaa33, 0, 22, 1.8);
+      this.flashLight.position.set(0, -50, 0);
+      this.scene.add(this.flashLight);
+    }
+
+    // Pre-allocate pooled muzzle flash & exhaust puff meshes (zero runtime allocations/GC)
+    this.initVfxPools();
+
     _raycaster.layers.set(1);
     if (!this.studio.isSoftwareGl) {
+      // Pre-warm bullet/tracer/additive-flash shaders alongside the permanent flash light
+      const warmupGroup = new THREE.Group();
+      warmupGroup.add(
+        createRealisticBulletMesh('pistola', false),
+        createRealisticBulletMesh('pistola', true),
+        createRealisticBulletMesh('bazoca', false),
+      );
+      this.scene.add(warmupGroup);
+      for (const slot of this.muzzleFlashPool) slot.group.visible = true;
+      for (const puff of this.exhaustPuffPool) puff.mesh.visible = true;
+
       this.studio.renderer.compile(this.scene, this.camera);
+
+      for (const slot of this.muzzleFlashPool) slot.group.visible = false;
+      for (const puff of this.exhaustPuffPool) puff.mesh.visible = false;
+      this.scene.remove(warmupGroup);
+      disposeObject3D(warmupGroup);
     }
 
     this.bindEvents();
@@ -985,8 +1032,13 @@ export class AlcalaMapEngine {
     scale: number,
     activity: string | null,
   ) {
-    while (labelSlot.children.length > 0) {
-      const ch = labelSlot.children[0];
+    let preservedBubble: THREE.Sprite | null = null;
+    for (let i = labelSlot.children.length - 1; i >= 0; i--) {
+      const ch = labelSlot.children[i];
+      if (ch.userData?.isSpeechBubble) {
+        preservedBubble = ch as THREE.Sprite;
+        continue;
+      }
       labelSlot.remove(ch);
       disposeObject3D(ch);
     }
@@ -1008,6 +1060,10 @@ export class AlcalaMapEngine {
       statusSprite.position.set(0, 0.98, 0);
       statusSprite.renderOrder = 21;
       labelSlot.add(statusSprite);
+    }
+
+    if (preservedBubble) {
+      preservedBubble.position.set(0, cleanActivity ? 1.56 : 0.78, 0);
     }
   }
 
@@ -1044,6 +1100,41 @@ export class AlcalaMapEngine {
     if (this.profile) {
       this.syncSelfAvatar(this.profile);
     }
+  }
+
+  public showPlayerSpeech(userId: number, text: string, messageId?: number, ttlSec = 8.5) {
+    const clean = text.trim();
+    if (!clean) return;
+    if (typeof messageId === 'number') {
+      if (this.recentSpeechIds.includes(messageId)) return;
+      this.recentSpeechIds.push(messageId);
+      if (this.recentSpeechIds.length > 30) {
+        this.recentSpeechIds.shift();
+      }
+    }
+
+    const isSelf = this.profile?.userId === userId;
+    const remoteEntry = isSelf ? null : this.remoteAvatars.get(userId) ?? null;
+    const slot = isSelf ? this.selfAvatar?.labelSlot : remoteEntry?.rig.labelSlot;
+    if (!slot) return;
+
+    const prev = this.speechBubbles.get(userId);
+    if (prev) {
+      prev.slot.remove(prev.sprite);
+      disposeObject3D(prev.sprite);
+      this.speechBubbles.delete(userId);
+    }
+
+    const hasActivity = Boolean(isSelf ? this.selfActivity : remoteEntry?.activity);
+    const bubble = createSpeechBubbleSprite(clean);
+    bubble.position.set(0, hasActivity ? 1.56 : 0.78, 0);
+    slot.add(bubble);
+    this.speechBubbles.set(userId, {
+      sprite: bubble,
+      slot,
+      age: 0,
+      ttl: Math.max(4, ttlSec),
+    });
   }
 
   private syncProperties() {
@@ -1474,6 +1565,12 @@ export class AlcalaMapEngine {
 
     for (const [uid, entry] of this.remoteAvatars.entries()) {
       if (!activeIds.has(uid)) {
+        const activeBubble = this.speechBubbles.get(uid);
+        if (activeBubble) {
+          activeBubble.slot.remove(activeBubble.sprite);
+          disposeObject3D(activeBubble.sprite);
+          this.speechBubbles.delete(uid);
+        }
         this.remotePlayersGroup.remove(entry.rig.group);
         disposeObject3D(entry.rig.group);
         if (entry.carMesh) {
@@ -1685,6 +1782,118 @@ export class AlcalaMapEngine {
     this.targetCamYaw += deltaRad;
   }
 
+  private initVfxPools() {
+    const geos = getBulletAndFlashGeos();
+
+    for (let i = 0; i < 12; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const flashGroup = new THREE.Group();
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const flameMat = new THREE.MeshBasicMaterial({
+        color: 0xff8a14,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const rimMat = new THREE.MeshBasicMaterial({
+        color: 0xffd24d,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+
+      const coreMesh = new THREE.Mesh(geos.core, coreMat);
+      coreMesh.name = 'core';
+      flashGroup.add(coreMesh);
+
+      const jet = new THREE.Mesh(geos.cone, flameMat);
+      const innerJet = new THREE.Mesh(geos.cone, coreMat);
+      flashGroup.add(jet, innerJet);
+
+      const spikes: THREE.Mesh[] = [];
+      for (let s = 0; s < 6; s++) {
+        const spike = new THREE.Mesh(geos.spike, s % 2 === 0 ? rimMat : flameMat);
+        flashGroup.add(spike);
+        spikes.push(spike);
+      }
+
+      group.add(flashGroup);
+
+      const smokeMaterial = new THREE.MeshBasicMaterial({
+        color: 0xd6d3cd,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      });
+      const smokeMesh = new THREE.Mesh(geos.smoke, smokeMaterial);
+      group.add(smokeMesh);
+
+      this.bulletsGroup.add(group);
+      this.muzzleFlashPool.push({
+        active: false,
+        group,
+        flashGroup,
+        jet,
+        innerJet,
+        spikes,
+        flashMaterials: [coreMat, flameMat, rimMat],
+        smokeMesh,
+        smokeMaterial,
+        age: 0,
+        ttl: 0.3,
+        baseScale: 1,
+        isImpact: false,
+      });
+    }
+
+    for (let i = 0; i < 10; i++) {
+      const material = new THREE.MeshBasicMaterial({
+        color: 0xcbd5e1,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geos.smoke, material);
+      mesh.visible = false;
+      this.bulletsGroup.add(mesh);
+      this.exhaustPuffPool.push({
+        active: false,
+        mesh,
+        material,
+        age: 0,
+        ttl: 0.45,
+        baseScale: 0.35,
+      });
+    }
+  }
+
+  private spawnExhaustPuff(mapX: number, mapY: number, heightZ: number, scale = 0.36) {
+    let slot = this.exhaustPuffPool.find((p) => !p.active);
+    if (!slot) {
+      slot = this.exhaustPuffPool.reduce((oldest, curr) =>
+        curr.age > oldest.age ? curr : oldest,
+      );
+    }
+    slot.active = true;
+    slot.age = 0;
+    slot.ttl = 0.42;
+    slot.baseScale = scale;
+    slot.mesh.position.set(to3DX(mapX), heightZ, to3DZ(mapY));
+    slot.mesh.scale.setScalar(scale * 0.55);
+    slot.material.opacity = 0.38;
+    slot.mesh.visible = true;
+  }
+
   private spawnMuzzleFlash(
     mapX: number,
     mapY: number,
@@ -1693,114 +1902,76 @@ export class AlcalaMapEngine {
     scale: number,
     isImpact = false,
   ) {
-    const geos = getBulletAndFlashGeos();
-    const group = new THREE.Group();
-    const wx = to3DX(mapX);
-    const wz = to3DZ(mapY);
-    group.position.set(wx, heightZ, wz);
-    const dirX = Math.cos(angle);
-    const dirZ = Math.sin(angle);
-    group.rotation.y = Math.atan2(dirX, dirZ);
-
-    const flashGroup = new THREE.Group();
-    const flashMaterials: THREE.MeshBasicMaterial[] = [];
-
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xfffbeb,
-      transparent: true,
-      opacity: 0.96,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const flameMat = new THREE.MeshBasicMaterial({
-      color: 0xff8a14,
-      transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const rimMat = new THREE.MeshBasicMaterial({
-      color: 0xffd24d,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    flashMaterials.push(coreMat, flameMat, rimMat);
-
-    // Bright incandescent muzzle flash core
-    const coreMesh = new THREE.Mesh(geos.core, coreMat);
-    coreMesh.scale.setScalar(0.32 * scale);
-    flashGroup.add(coreMesh);
-
-    if (!isImpact) {
-      // Forward muzzle blast flame cone pointing along barrel (+Z)
-      const jet = new THREE.Mesh(geos.cone, flameMat);
-      jet.scale.set(0.38 * scale, 0.38 * scale, 1.35 * scale);
-      jet.position.z = 0.65 * scale;
-      flashGroup.add(jet);
-
-      const innerJet = new THREE.Mesh(geos.cone, coreMat);
-      innerJet.scale.set(0.2 * scale, 0.2 * scale, 0.85 * scale);
-      innerJet.position.z = 0.42 * scale;
-      flashGroup.add(innerJet);
+    let slot = this.muzzleFlashPool.find((s) => !s.active);
+    if (!slot) {
+      slot = this.muzzleFlashPool.reduce((oldest, curr) =>
+        curr.age > oldest.age ? curr : oldest,
+      );
     }
 
-    // Starburst radial flash spikes
+    const wx = to3DX(mapX);
+    const wz = to3DZ(mapY);
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+
+    slot.active = true;
+    slot.age = 0;
+    slot.ttl = isImpact ? 0.26 : 0.3;
+    slot.baseScale = scale;
+    slot.isImpact = isImpact;
+
+    slot.group.position.set(wx, heightZ, wz);
+    slot.group.rotation.y = Math.atan2(dirX, dirZ);
+    slot.group.visible = true;
+    slot.flashGroup.visible = true;
+    slot.flashGroup.scale.setScalar(0.65);
+
+    const coreMesh = slot.flashGroup.children[0];
+    coreMesh.scale.setScalar(0.32 * scale);
+
+    slot.jet.visible = !isImpact;
+    slot.innerJet.visible = !isImpact;
+    if (!isImpact) {
+      slot.jet.scale.set(0.38 * scale, 0.38 * scale, 1.35 * scale);
+      slot.jet.position.z = 0.65 * scale;
+      slot.innerJet.scale.set(0.2 * scale, 0.2 * scale, 0.85 * scale);
+      slot.innerJet.position.z = 0.42 * scale;
+    }
+
     const numSpikes = isImpact ? 6 : 4;
-    for (let s = 0; s < numSpikes; s++) {
-      const spike = new THREE.Mesh(geos.spike, s % 2 === 0 ? rimMat : flameMat);
+    for (let s = 0; s < slot.spikes.length; s++) {
+      const spike = slot.spikes[s];
+      if (s >= numSpikes) {
+        spike.visible = false;
+        continue;
+      }
+      spike.visible = true;
       const roll = (s * Math.PI) / (numSpikes * 0.5) + (isImpact ? 0.3 : 0.78);
       spike.rotation.z = roll;
-      if (isImpact) {
-        spike.rotation.x = ((s % 3) - 1) * 0.45;
-      }
+      spike.rotation.x = isImpact ? ((s % 3) - 1) * 0.45 : 0;
       spike.scale.set(scale * 0.7, scale * (isImpact ? 0.95 : 1.05), scale * 0.7);
       spike.position.set(
         -Math.sin(roll) * 0.42 * scale,
         Math.cos(roll) * 0.42 * scale,
         isImpact ? 0 : 0.1 * scale,
       );
-      flashGroup.add(spike);
     }
 
-    group.add(flashGroup);
+    slot.flashMaterials[0].opacity = 0.96;
+    slot.flashMaterials[1].opacity = 0.9;
+    slot.flashMaterials[2].opacity = 0.85;
 
-    // Gunpowder smoke puff
-    const smokeMaterial = new THREE.MeshBasicMaterial({
-      color: isImpact ? 0x9ca3af : 0xd6d3cd,
-      transparent: true,
-      opacity: isImpact ? 0.42 : 0.46,
-      depthWrite: false,
-    });
-    const smokeMesh = new THREE.Mesh(geos.smoke, smokeMaterial);
-    smokeMesh.scale.setScalar(0.26 * scale);
-    smokeMesh.position.z = isImpact ? 0 : 0.25 * scale;
-    group.add(smokeMesh);
+    slot.smokeMaterial.color.setHex(isImpact ? 0x9ca3af : 0xd6d3cd);
+    slot.smokeMaterial.opacity = isImpact ? 0.42 : 0.46;
+    slot.smokeMesh.scale.setScalar(0.26 * scale);
+    slot.smokeMesh.position.set(0, 0, isImpact ? 0 : 0.25 * scale);
 
-    let light: THREE.PointLight | undefined;
-    const baseLightIntensity = isImpact ? 4.5 * scale : 6.0 * scale;
-    if (!this.studio.isSoftwareGl) {
-      light = new THREE.PointLight(0xffaa33, baseLightIntensity, 14 * scale, 1.8);
-      light.position.set(0, 0.15, isImpact ? 0 : 0.35);
-      group.add(light);
+    if (this.flashLight) {
+      this.flashLightIntensity = isImpact ? 4.5 * scale : 6.0 * scale;
+      this.flashLightAge = 0;
+      this.flashLight.position.set(wx, heightZ + 0.15, wz);
+      this.flashLight.intensity = this.flashLightIntensity;
     }
-
-    this.bulletsGroup.add(group);
-    this.muzzleFlashes.push({
-      group,
-      flashGroup,
-      flashMaterials,
-      smokeMesh,
-      smokeMaterial,
-      light,
-      baseLightIntensity,
-      dirX,
-      dirZ,
-      age: 0,
-      ttl: isImpact ? 0.26 : 0.30,
-      baseScale: scale,
-    });
   }
 
   private spawnPlayerBullets(
@@ -2635,20 +2806,13 @@ export class AlcalaMapEngine {
           drivenCar.y = resolved.y;
         }
 
-        // Exhaust smoke puff when speeding
+        // Lightweight exhaust smoke puff when speeding (pooled, zero PointLight/recompiles)
         drivenCar.exhaustTimer += dt;
-        if (drivenCar.currentSpeed > 180 && drivenCar.exhaustTimer >= 0.09) {
+        if (drivenCar.currentSpeed > 180 && drivenCar.exhaustTimer >= 0.11) {
           drivenCar.exhaustTimer = 0;
           const tailX = drivenCar.x - Math.cos(drivenCar.headingRad) * 16;
           const tailY = drivenCar.y - Math.sin(drivenCar.headingRad) * 16;
-          this.spawnMuzzleFlash(
-            tailX,
-            tailY,
-            getTerrainHeight(tailX, tailY) + 0.35,
-            drivenCar.headingRad + Math.PI,
-            0.55,
-            true,
-          );
+          this.spawnExhaustPuff(tailX, tailY, getTerrainHeight(tailX, tailY) + 0.35, 0.38);
         }
 
         // High-speed NPC impact / atropello check
@@ -2914,6 +3078,21 @@ export class AlcalaMapEngine {
       }
     }
 
+    // Speech bubbles above talking players (stay solid, then fade smoothly)
+    for (const [uid, bubble] of this.speechBubbles.entries()) {
+      bubble.age += dt;
+      const fadeWindow = 1.5;
+      const remaining = bubble.ttl - bubble.age;
+      if (remaining <= fadeWindow) {
+        bubble.sprite.material.opacity = Math.max(0, remaining / fadeWindow);
+      }
+      if (bubble.age >= bubble.ttl) {
+        bubble.slot.remove(bubble.sprite);
+        disposeObject3D(bubble.sprite);
+        this.speechBubbles.delete(uid);
+      }
+    }
+
     // Smooth camera follow, zoom, & yaw damping
     if (this.followPlayer) {
       this.camX = THREE.MathUtils.damp(this.camX, this.playerX, 6, dt);
@@ -3144,14 +3323,20 @@ export class AlcalaMapEngine {
       npc.bubble.visible = npc.isAggro || npc.quoteTimer < 3.6;
     }
 
-    // Update muzzle flashes & impact sparks (fogonazo)
-    for (let i = this.muzzleFlashes.length - 1; i >= 0; i--) {
-      const f = this.muzzleFlashes[i];
+    // Update pooled muzzle flashes, permanent flash light & lightweight exhaust puffs
+    if (this.flashLight && this.flashLight.intensity > 0) {
+      this.flashLightAge += dt;
+      const lAlpha = Math.max(0, 1 - this.flashLightAge / 0.12);
+      this.flashLight.intensity = this.flashLightIntensity * lAlpha;
+    }
+
+    for (let i = 0; i < this.muzzleFlashPool.length; i++) {
+      const f = this.muzzleFlashPool[i];
+      if (!f.active) continue;
       f.age += dt;
       if (f.age >= f.ttl) {
-        this.bulletsGroup.remove(f.group);
-        disposeObject3D(f.group);
-        this.muzzleFlashes.splice(i, 1);
+        f.active = false;
+        f.group.visible = false;
         continue;
       }
 
@@ -3164,16 +3349,28 @@ export class AlcalaMapEngine {
       for (const m of f.flashMaterials) {
         m.opacity = flashAlpha * 0.92;
       }
-      if (f.light) {
-        f.light.intensity = f.baseLightIntensity * Math.max(0, 1 - f.age / 0.1);
-      }
 
       // Gunpowder smoke puff drifts outward & upward while fading
       const smokeT = f.age / f.ttl;
       f.smokeMesh.scale.setScalar((0.28 + smokeT * 0.65) * f.baseScale);
       f.smokeMesh.position.y = smokeT * 0.55;
-      f.smokeMesh.position.z = (0.25 + smokeT * 0.95) * f.baseScale;
+      f.smokeMesh.position.z = (f.isImpact ? 0 : 0.25 + smokeT * 0.95) * f.baseScale;
       f.smokeMaterial.opacity = Math.max(0, (1 - smokeT) * 0.45);
+    }
+
+    for (let i = 0; i < this.exhaustPuffPool.length; i++) {
+      const p = this.exhaustPuffPool[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.ttl) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const t = p.age / p.ttl;
+      p.mesh.scale.setScalar(p.baseScale * (0.55 + t * 0.9));
+      p.mesh.position.y += 1.05 * dt;
+      p.material.opacity = Math.max(0, (1 - t) * 0.36);
     }
 
     // Update bullets
@@ -3395,11 +3592,17 @@ export class AlcalaMapEngine {
       disposeObject3D(b.mesh);
     }
     this.bullets = [];
-    for (const f of this.muzzleFlashes) {
-      this.bulletsGroup.remove(f.group);
-      disposeObject3D(f.group);
+    for (const f of this.muzzleFlashPool) {
+      f.active = false;
+      f.group.visible = false;
     }
-    this.muzzleFlashes = [];
+    for (const p of this.exhaustPuffPool) {
+      p.active = false;
+      p.mesh.visible = false;
+    }
+    if (this.flashLight) {
+      this.flashLight.intensity = 0;
+    }
 
     const deadSpr = createLabelSprite('¡HAS MUERTO! -25% GZC', {
       bg: '#7F1D1D',
