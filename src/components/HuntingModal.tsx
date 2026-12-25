@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Coins, Crosshair, RotateCcw, ShoppingBag, Sparkles, Target, Trophy, X } from 'lucide-react';
+import { AlertTriangle, Coins, Crosshair, RotateCcw, ShoppingBag, Sparkles, Target, Trophy, X } from 'lucide-react';
 import {
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS,
   HUNTING_SHOTGUNS_BY_SLUG,
+  HUNT_DAILY_SELL_CAP,
   HUNT_MAX_SHOTS,
   HUNT_SPECIES_BY_SLUG,
   createDefaultHuntingGearState,
@@ -41,6 +42,7 @@ interface RolledHuntResponse {
   usedShotgunSlug?: string;
   brokeShotgunName?: string | null;
   huntingGear?: PlayerHuntingGearState;
+  practice?: boolean;
 }
 
 interface ShotMark {
@@ -88,6 +90,8 @@ export function HuntingModal({
   const [rolled, setRolled] = useState<RolledHuntResponse | null>(null);
   const [missReason, setMissReason] = useState<string>('El animal se adentró en el pinar y huyó.');
   const [submitting, setSubmitting] = useState(false);
+  const [huntRemaining, setHuntRemaining] = useState<number>(HUNT_DAILY_SELL_CAP);
+  const isPracticeMode = huntRemaining <= 0;
 
   // Live multi-shot target refs (hit detection reads refs directly for zero visual lag)
   const preyXRef = useRef(50);
@@ -147,7 +151,23 @@ export function HuntingModal({
   shotgunCapacityRef.current = equippedShotgunDef.capacity;
 
   useEffect(() => {
-    if (!open) {
+    let cancelled = false;
+    if (open) {
+      void authFetch('/api/hunting/sell-status')
+        .then(async (res) => {
+          if (!res.ok || cancelled) return;
+          const data = (await res.json()) as {
+            earnedToday?: number;
+            dailyCap?: number;
+            remaining?: number;
+          };
+          if (cancelled) return;
+          const dailyCap = Number(data.dailyCap ?? HUNT_DAILY_SELL_CAP);
+          const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+          setHuntRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
+        })
+        .catch(() => {});
+    } else {
       const token = activeTokenRef.current;
       const fired = shotsFiredRef.current;
       activeTokenRef.current = null;
@@ -174,6 +194,7 @@ export function HuntingModal({
       shotsFiredRef.current = 0;
     }
     return () => {
+      cancelled = true;
       clearTimersAndRaf();
     };
   }, [open, clearTimersAndRaf]);
@@ -213,9 +234,11 @@ export function HuntingModal({
     try {
       const res = await postJson<{
         caught: { species: HuntSpeciesDef; weightGrams: number; valueGzc: number };
-        state: BootstrapResponse;
+        practice?: boolean;
+        state?: BootstrapResponse;
       }>('/api/hunting/complete', { token, shotsFired: Math.max(1, shotsFiredRef.current) });
       const species = HUNT_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
+      const isPractice = Boolean(res.practice);
       if (species.rarity === 'mitico') {
         sfx.megalodonCatch();
       } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
@@ -228,13 +251,18 @@ export function HuntingModal({
         species,
         weightGrams: res.caught.weightGrams,
         valueGzc: res.caught.valueGzc,
+        practice: isPractice,
       });
       setPhase('caught');
-      onHuntSuccess(res.state, {
-        species,
-        weightGrams: res.caught.weightGrams,
-        valueGzc: res.caught.valueGzc,
-      });
+      if (!isPractice && res.state) {
+        onHuntSuccess(res.state, {
+          species,
+          weightGrams: res.caught.weightGrams,
+          valueGzc: res.caught.valueGzc,
+        });
+      } else {
+        onNotify('Acierto de práctica: sin gasto ni recompensa. El cupo diario se restablece a las 10:00.');
+      }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'El animal se escabulló');
       setMissReason('Se escapó entre la maleza.');
@@ -428,7 +456,7 @@ export function HuntingModal({
 
   const handleStartHunt = useCallback(async () => {
     if (!nearCabin || submitting) return;
-    if (huntGear.ammo <= 0) {
+    if (!isPracticeMode && huntGear.ammo <= 0) {
       onNotify(`No tienes balas. Compra cartuchos (${HUNTING_AMMO_UNIT_PRICE} GZC/bala) en la Armería de La Coracha.`);
       return;
     }
@@ -448,6 +476,9 @@ export function HuntingModal({
       activeTokenRef.current = started.token;
       rolledRef.current = started;
       setRolled(started);
+      if (started.practice) {
+        setHuntRemaining(0);
+      }
       if (started.huntingGear) {
         onHuntGearSyncRef.current?.(started.huntingGear);
       }
@@ -475,7 +506,7 @@ export function HuntingModal({
       setPhase('idle');
       onNotify(e instanceof Error ? e.message : 'No se pudo iniciar la cacería');
     }
-  }, [nearCabin, submitting, huntGear.ammo, clearTimersAndRaf, beginAimingLoop, onNotify]);
+  }, [nearCabin, submitting, isPracticeMode, huntGear.ammo, clearTimersAndRaf, beginAimingLoop, onNotify]);
 
   if (!open) return null;
 
@@ -614,17 +645,35 @@ export function HuntingModal({
                 )}
               </div>
 
+              {isPracticeMode && (
+                <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                  <div className="text-[11px] leading-snug">
+                    <p className="font-extrabold">Solo modo práctica · Límite diario alcanzado</p>
+                    <p className="mt-0.5 font-medium text-amber-900">
+                      Has alcanzado el máximo de {HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Puedes practicar gratis sin gastar balas ni escopeta y sin guardar capturas. El límite se restablece a las <strong>10:00</strong>.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
-                disabled={huntGear.ammo <= 0}
+                disabled={!isPracticeMode && huntGear.ammo <= 0}
                 onClick={() => void handleStartHunt()}
-                className="w-full rounded-xl bg-[#3F5A36] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#32492C] active:scale-[0.98] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
+                className={`w-full rounded-xl py-3.5 text-base font-extrabold text-white shadow-md active:scale-[0.98] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] ${
+                  isPracticeMode
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-[#3F5A36] hover:bg-[#32492C]'
+                }`}
               >
-                {huntGear.ammo <= 0
-                  ? 'Sin balas · Visita la Armería de La Coracha'
-                  : `Cargar ${Math.min(equippedShotgunDef.capacity, huntGear.ammo)} ${
-                      Math.min(equippedShotgunDef.capacity, huntGear.ammo) === 1 ? 'bala' : 'balas'
-                    } y entrar al bosque`}
+                {isPracticeMode
+                  ? 'Practicar caza (Gratis)'
+                  : huntGear.ammo <= 0
+                    ? 'Sin balas · Visita la Armería de La Coracha'
+                    : `Cargar ${Math.min(equippedShotgunDef.capacity, huntGear.ammo)} ${
+                        Math.min(equippedShotgunDef.capacity, huntGear.ammo) === 1 ? 'bala' : 'balas'
+                      } y entrar al bosque`}
               </button>
             </div>
           ) : phase === 'spotting' ? (
@@ -911,9 +960,11 @@ export function HuntingModal({
                   <Trophy className="h-4 w-4" style={{ color: rolled.species.rarityColor }} />
                   <span
                     className="text-xs font-black uppercase tracking-wider"
-                    style={{ color: rolled.species.rarityColor }}
+                    style={{ color: rolled.practice ? '#B45309' : rolled.species.rarityColor }}
                   >
-                    ¡Caza Exitosa ({rolled.species.rarityLabel})!
+                    {rolled.practice
+                      ? '¡Acierto de práctica!'
+                      : `¡Caza Exitosa (${rolled.species.rarityLabel})!`}
                   </span>
                 </div>
                 {rolled.species.eventTitle && (
@@ -943,14 +994,25 @@ export function HuntingModal({
                   </div>
                   <div className="rounded-xl bg-white/90 px-3 py-2">
                     <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">
-                      Valor La Coracha
+                      {rolled.practice ? 'Modo' : 'Valor La Coracha'}
                     </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
-                      <Coins className="h-3.5 w-3.5" />
-                      {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                    </span>
+                    {rolled.practice ? (
+                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-amber-700">
+                        Práctica (0 GZC)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
+                        <Coins className="h-3.5 w-3.5" />
+                        {rolled.valueGzc.toLocaleString('es-ES')} GZC
+                      </span>
+                    )}
                   </div>
                 </div>
+                {rolled.practice && (
+                  <p className="mt-2.5 rounded-lg bg-amber-100/90 px-2.5 py-1.5 text-[10px] font-bold text-amber-900">
+                    No se guarda en el inventario ni gasta equipo (límite diario hasta las 10:00).
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -959,16 +1021,18 @@ export function HuntingModal({
                   onClick={onClose}
                   className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
                 >
-                  Guardar en inventario
+                  {rolled.practice ? 'Salir' : 'Guardar en inventario'}
                 </button>
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleStartHunt()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#3F5A36] py-3 text-sm font-extrabold text-white"
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-extrabold text-white ${
+                    rolled.practice ? 'bg-amber-600' : 'bg-[#3F5A36]'
+                  }`}
                 >
                   <Sparkles className="h-4 w-4" />
-                  Seguir cazando
+                  {rolled.practice ? 'Seguir practicando' : 'Seguir cazando'}
                 </button>
               </div>
             </div>

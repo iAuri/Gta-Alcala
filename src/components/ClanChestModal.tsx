@@ -227,23 +227,20 @@ export const ClanChestModal: React.FC<Props> = ({
               )}
 
               {/* CTA */}
-              {phase === 'ready' && clanChest.available && openedFromMap && (
-                <button
-                  onClick={() => void handleOpen()}
-                  disabled={submitting}
-                  className="w-full py-3.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-sm transition disabled:opacity-60 min-h-[48px]"
-                >
-                  {submitting ? 'Abriendo Cofre de Clanes…' : 'Abrir Cofre de Clanes (Gratis)'}
-                </button>
-              )}
-              {phase === 'ready' && clanChest.available && !openedFromMap && (
-                <div className="rounded-xl bg-purple-500/15 border border-purple-400/40 px-4 py-3.5 text-center space-y-1">
-                  <div className="text-xs font-bold text-amber-200">
-                    ¡Cofre de Clanes disponible en el mapa!
-                  </div>
-                  <p className="text-[11px] text-purple-100/85">
-                    Búscalo por Alcalá (cofre morado con brillo dorado) y púlsalo allí para abrirlo.
-                  </p>
+              {phase === 'ready' && clanChest.available && (
+                <div className="space-y-1.5">
+                  <button
+                    onClick={() => void handleOpen()}
+                    disabled={submitting}
+                    className="w-full py-3.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-sm transition disabled:opacity-60 min-h-[48px]"
+                  >
+                    {submitting ? 'Abriendo Cofre de Clanes…' : 'Abrir Cofre de Clanes (Gratis)'}
+                  </button>
+                  {!openedFromMap && (
+                    <p className="text-[11px] text-purple-200/75 text-center">
+                      También puedes encontrarlo y abrirlo directamente en el mapa de Alcalá.
+                    </p>
+                  )}
                 </div>
               )}
               {phase === 'ready' && !clanChest.available && (

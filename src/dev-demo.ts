@@ -36,9 +36,12 @@ import {
   HUNTING_AMMO_PACKS,
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS_BY_SLUG,
+  FISH_DAILY_SELL_CAP,
   HUNT_DAILY_SELL_CAP,
+  getDailyResetWindow,
   HUNT_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
+  MEGALODON_SLUG,
   SEED_CLANS,
   SEED_EVENTS,
   SEED_MISSIONS,
@@ -151,14 +154,17 @@ interface DemoState {
   battles: ClanBattleEntry[];
   messages: ChatMessage[];
   nextId: number;
-  fishingSessions: Map<string, { speciesSlug: string; weightGrams: number; valueGzc: number }>;
+  fishingSessions: Map<string, { speciesSlug: string; weightGrams: number; valueGzc: number; practice?: boolean }>;
   huntingSessions: Map<
     string,
-    { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number }
+    { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number; practice?: boolean }
   >;
+  fishSoldToday: number;
+  fishSoldDayKey: string;
   huntSoldToday: number;
   huntSoldDayKey: string;
   highwayEarnedToday: number;
+  highwayDayKey: string;
   highwayBest: HighwayLeaderboardEntry | null;
   highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string }>;
 }
@@ -418,9 +424,12 @@ function createInitialDemoState(): DemoState {
     nextId: 100,
     fishingSessions: new Map(),
     huntingSessions: new Map(),
+    fishSoldToday: 0,
+    fishSoldDayKey: getDailyResetWindow().dayKey,
     huntSoldToday: 0,
-    huntSoldDayKey: new Date().toISOString().slice(0, 10),
+    huntSoldDayKey: getDailyResetWindow().dayKey,
     highwayEarnedToday: 0,
+    highwayDayKey: getDailyResetWindow().dayKey,
     highwayBest: null,
     highwaySessions: new Map(),
   };
@@ -463,6 +472,19 @@ function recordTx(type: string, amount: number, description: string) {
     createdAt: new Date().toISOString(),
   });
   if (demoState.transactions.length > 60) demoState.transactions.length = 60;
+}
+
+function demoTotalFunds(): number {
+  return demoState.balance + demoState.vaultBalance;
+}
+
+function debitDemoTotal(amount: number): boolean {
+  const cost = Math.max(0, amount);
+  if (demoTotalFunds() < cost) return false;
+  const fromCash = Math.min(demoState.balance, cost);
+  demoState.balance -= fromCash;
+  demoState.vaultBalance -= cost - fromCash;
+  return true;
 }
 
 function addXp(xp: number, prestige: number) {
@@ -661,11 +683,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'Esta maceta ya tiene una planta.' });
       return;
     }
-    if (demoState.balance < GROW_SEED_COST) {
+    if (!debitDemoTotal(GROW_SEED_COST)) {
       res.status(400).json({ error: `Necesitas ${GROW_SEED_COST} GZC.` });
       return;
     }
-    demoState.balance -= GROW_SEED_COST;
     demoState.totalSpent += GROW_SEED_COST;
     const now = new Date().toISOString();
     demoState.growPots[slotIndex] = {
@@ -809,11 +830,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: `Ya tienes el ${model.name} en tu garaje.` });
       return;
     }
-    if (demoState.balance < model.price) {
+    if (!debitDemoTotal(model.price)) {
       res.status(400).json({ error: `Necesitas ${model.price.toLocaleString('es-ES')} GZC.` });
       return;
     }
-    demoState.balance -= model.price;
     demoState.totalSpent += model.price;
     for (const c of demoState.cars) c.isActive = false;
     const car: PlayerCarInfo = {
@@ -868,55 +888,55 @@ export function createDevDemoRouter(): express.Router {
       const opt = CAR_PAINT_OPTIONS.find((p) => p.hex === value);
       if (!opt) { res.status(400).json({ error: 'Pintura inválida.' }); return; }
       cost = opt.price; label = `Pintura ${opt.name}`;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.paintColor = opt.hex;
     } else if (part === 'wheel') {
       const opt = CAR_WHEEL_STYLES.find((w) => w.id === value);
       if (!opt) { res.status(400).json({ error: 'Llanta inválida.' }); return; }
       cost = opt.price; label = `Llantas ${opt.name}`;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.wheelStyle = opt.id;
     } else if (part === 'rimColor') {
       const opt = CAR_RIM_COLORS.find((r) => r.hex === value);
       if (!opt) { res.status(400).json({ error: 'Color inválido.' }); return; }
       cost = opt.price; label = `Color llanta ${opt.name}`;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.rimColor = opt.hex;
     } else if (part === 'spoiler') {
       const opt = CAR_SPOILER_TIERS.find((s) => s.level === Number(value));
       if (!opt) { res.status(400).json({ error: 'Alerón inválido.' }); return; }
       cost = opt.price; label = opt.name;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.spoilerLevel = opt.level;
     } else if (part === 'neon') {
       const opt = CAR_NEON_OPTIONS.find((n) => n.hex === value);
       if (!opt) { res.status(400).json({ error: 'Neón inválido.' }); return; }
       cost = opt.price; label = `Neón ${opt.name}`;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.neonColor = opt.hex;
     } else if (part === 'tint') {
       const opt = CAR_TINT_TIERS.find((t) => t.level === Number(value));
       if (!opt) { res.status(400).json({ error: 'Tintado inválido.' }); return; }
       cost = opt.price; label = opt.name;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.tintLevel = opt.level;
     } else if (part === 'engine') {
       const opt = CAR_ENGINE_TIERS.find((e) => e.level === Number(value));
       if (!opt) { res.status(400).json({ error: 'Motor inválido.' }); return; }
       cost = opt.price; label = opt.name;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.engineLevel = opt.level;
     } else if (part === 'suspension') {
       const opt = CAR_SUSPENSION_TIERS.find((s) => s.level === Number(value));
       if (!opt) { res.status(400).json({ error: 'Suspensión inválida.' }); return; }
       cost = opt.price; label = opt.name;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.suspensionLevel = opt.level;
     } else if (part === 'exhaust') {
       const opt = CAR_EXHAUST_TIERS.find((ex) => ex.level === Number(value));
       if (!opt) { res.status(400).json({ error: 'Escape inválido.' }); return; }
       cost = opt.price; label = opt.name;
-      if (demoState.balance < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
+      if (demoTotalFunds() < cost) { res.status(400).json({ error: `Necesitas ${cost} GZC.` }); return; }
       car.exhaustLevel = opt.level;
     } else {
       res.status(400).json({ error: 'Pieza desconocida.' });
@@ -924,7 +944,7 @@ export function createDevDemoRouter(): express.Router {
     }
 
     if (cost > 0) {
-      demoState.balance -= cost;
+      debitDemoTotal(cost);
       demoState.totalSpent += cost;
       recordTx('car_tune', -cost, `Taller: ${label}`);
     }
@@ -1016,11 +1036,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(404).json({ error: 'Propiedad no encontrada.' });
       return;
     }
-    if (demoState.balance < prop.effectivePrice) {
+    if (!debitDemoTotal(prop.effectivePrice)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
     }
-    demoState.balance -= prop.effectivePrice;
     demoState.totalSpent += prop.effectivePrice;
     prop.ownerUserId = 1;
     prop.ownerName = demoState.profile.nickname;
@@ -1046,12 +1065,11 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'Nivel máximo alcanzado.' });
       return;
     }
-    if (demoState.balance < prop.upgradeCost) {
+    const cost = prop.upgradeCost;
+    if (!debitDemoTotal(cost)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
     }
-    const cost = prop.upgradeCost;
-    demoState.balance -= cost;
     demoState.totalSpent += cost;
     prop.level += 1;
     prop.totalInvested += cost;
@@ -1073,11 +1091,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'Máximo alcanzado.' });
       return;
     }
-    if (demoState.balance < item.effectivePrice) {
+    if (!debitDemoTotal(item.effectivePrice)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
     }
-    demoState.balance -= item.effectivePrice;
     demoState.totalSpent += item.effectivePrice;
     item.ownedQty += 1;
     recordTx('passive_item_buy', -item.effectivePrice, `Objeto pasivo: ${item.name}`);
@@ -1092,11 +1109,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(404).json({ error: 'Artículo no encontrado.' });
       return;
     }
-    if (demoState.balance < item.price) {
+    if (!debitDemoTotal(item.price)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
     }
-    demoState.balance -= item.price;
     demoState.totalSpent += item.price;
     if (item.effectType === 'ammo') {
       demoState.profile.ammo += Math.max(1, Number(item.effectValue) || 100);
@@ -1196,11 +1212,10 @@ export function createDevDemoRouter(): express.Router {
     const gameType = String(req.body?.gameType ?? 'ruleta');
     const betAmount = Math.max(10, Math.min(5000, Math.floor(Number(req.body?.betAmount) || 50)));
     const choice = String(req.body?.choice ?? 'rojo');
-    if (demoState.balance < betAmount) {
+    if (!debitDemoTotal(betAmount)) {
       res.status(400).json({ error: 'Saldo insuficiente para esa apuesta.' });
       return;
     }
-    demoState.balance -= betAmount;
     demoState.totalSpent += betAmount;
     const outcome = resolveSalonGame(gameType, betAmount, choice, DEFAULT_GAME_CONFIG);
     if (outcome.payout > 0) {
@@ -1239,11 +1254,10 @@ export function createDevDemoRouter(): express.Router {
     const pred = demoState.predictions.find((p) => p.id === Number(req.params.id));
     const amount = Math.floor(Number(req.body?.amount) || 0);
     const option = String(req.body?.option ?? '');
-    if (!pred || amount < 10 || demoState.balance < amount) {
+    if (!pred || amount < 10 || !debitDemoTotal(amount)) {
       res.status(400).json({ error: 'Apuesta no válida.' });
       return;
     }
-    demoState.balance -= amount;
     pred.myBets.push({ option, amount, settled: false, payout: 0 });
     res.json({ state: buildBootstrap() });
   });
@@ -1294,11 +1308,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: `No puedes acumular más de ${def.maxStackDurability} usos de ${def.name}.` });
       return;
     }
-    if (demoState.balance < def.price) {
+    if (!debitDemoTotal(def.price)) {
       res.status(400).json({ error: `Necesitas ${def.price.toLocaleString('es-ES')} GZC para comprar ${def.name}.` });
       return;
     }
-    demoState.balance -= def.price;
     demoState.totalSpent += def.price;
     const nextUses = currentUses + def.maxDurability;
     if (existing) {
@@ -1329,11 +1342,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: `No puedes llevar más de ${def.maxQuantity} uds. de ${def.name}.` });
       return;
     }
-    if (demoState.balance < def.packPrice) {
+    if (!debitDemoTotal(def.packPrice)) {
       res.status(400).json({ error: `Necesitas ${def.packPrice.toLocaleString('es-ES')} GZC para este pack de ${def.name}.` });
       return;
     }
-    demoState.balance -= def.packPrice;
     demoState.totalSpent += def.packPrice;
     const nextQty = currentQty + def.packSize;
     if (existing) {
@@ -1390,54 +1402,67 @@ export function createDevDemoRouter(): express.Router {
     res.json({ state: buildBootstrap() });
   });
 
+  const getDemoFishSoldToday = () => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.fishSoldDayKey !== dayKey) {
+      demoState.fishSoldDayKey = dayKey;
+      demoState.fishSoldToday = 0;
+    }
+    return demoState.fishSoldToday;
+  };
+
   router.post('/fishing/start', (_req, res) => {
+    const isPractice = getDemoFishSoldToday() >= FISH_DAILY_SELL_CAP;
     let activeRodSlug = demoState.fishingGear.equippedRodSlug;
     let activeHookSlug = demoState.fishingGear.equippedHookSlug;
     let brokeRodName: string | null = null;
     let ranOutHooksName: string | null = null;
 
-    const rodDef = FISHING_RODS_BY_SLUG.get(activeRodSlug) ?? FISHING_RODS_BY_SLUG.get(DEFAULT_FISHING_ROD_SLUG)!;
-    if (rodDef.maxDurability > 0) {
-      const owned = demoState.fishingGear.rods.find((r) => r.slug === rodDef.slug);
-      if (!owned || owned.usesLeft <= 0) {
-        activeRodSlug = DEFAULT_FISHING_ROD_SLUG;
-        demoState.fishingGear.equippedRodSlug = DEFAULT_FISHING_ROD_SLUG;
-      } else {
-        owned.usesLeft -= 1;
-        if (owned.usesLeft <= 0) {
+    if (!isPractice) {
+      const rodDef = FISHING_RODS_BY_SLUG.get(activeRodSlug) ?? FISHING_RODS_BY_SLUG.get(DEFAULT_FISHING_ROD_SLUG)!;
+      if (rodDef.maxDurability > 0) {
+        const owned = demoState.fishingGear.rods.find((r) => r.slug === rodDef.slug);
+        if (!owned || owned.usesLeft <= 0) {
+          activeRodSlug = DEFAULT_FISHING_ROD_SLUG;
           demoState.fishingGear.equippedRodSlug = DEFAULT_FISHING_ROD_SLUG;
-          brokeRodName = rodDef.name;
+        } else {
+          owned.usesLeft -= 1;
+          if (owned.usesLeft <= 0) {
+            demoState.fishingGear.equippedRodSlug = DEFAULT_FISHING_ROD_SLUG;
+            brokeRodName = rodDef.name;
+          }
         }
       }
-    }
 
-    const hookDef = FISHING_HOOKS_BY_SLUG.get(activeHookSlug) ?? FISHING_HOOKS_BY_SLUG.get(DEFAULT_FISHING_HOOK_SLUG)!;
-    if (hookDef.packSize > 0) {
-      const owned = demoState.fishingGear.hooks.find((h) => h.slug === hookDef.slug);
-      if (!owned || owned.quantity <= 0) {
-        activeHookSlug = DEFAULT_FISHING_HOOK_SLUG;
-        demoState.fishingGear.equippedHookSlug = DEFAULT_FISHING_HOOK_SLUG;
-      } else {
-        owned.quantity -= 1;
-        if (owned.quantity <= 0) {
+      const hookDef = FISHING_HOOKS_BY_SLUG.get(activeHookSlug) ?? FISHING_HOOKS_BY_SLUG.get(DEFAULT_FISHING_HOOK_SLUG)!;
+      if (hookDef.packSize > 0) {
+        const owned = demoState.fishingGear.hooks.find((h) => h.slug === hookDef.slug);
+        if (!owned || owned.quantity <= 0) {
+          activeHookSlug = DEFAULT_FISHING_HOOK_SLUG;
           demoState.fishingGear.equippedHookSlug = DEFAULT_FISHING_HOOK_SLUG;
-          ranOutHooksName = hookDef.name;
+        } else {
+          owned.quantity -= 1;
+          if (owned.quantity <= 0) {
+            demoState.fishingGear.equippedHookSlug = DEFAULT_FISHING_HOOK_SLUG;
+            ranOutHooksName = hookDef.name;
+          }
         }
       }
+
+      demoState.fishingGear.effectiveTier = getEffectiveFishingTier(
+        demoState.fishingGear.equippedRodSlug,
+        demoState.fishingGear.equippedHookSlug,
+      );
     }
 
-    demoState.fishingGear.effectiveTier = getEffectiveFishingTier(
-      demoState.fishingGear.equippedRodSlug,
-      demoState.fishingGear.equippedHookSlug,
-    );
-
-    const forceMegalodon = demoState.fishingGear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
+    const forceMegalodon = !isPractice && demoState.fishingGear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
     const roll = rollRandomFishCatch(activeRodSlug, activeHookSlug, { forceMegalodon });
     const token = crypto.randomUUID();
     demoState.fishingSessions.set(token, {
       speciesSlug: roll.species.slug,
       weightGrams: roll.weightGrams,
       valueGzc: roll.valueGzc,
+      practice: isPractice,
     });
     const gearSnapshot: PlayerFishingGearState = {
       equippedRodSlug: demoState.fishingGear.equippedRodSlug,
@@ -1460,6 +1485,7 @@ export function createDevDemoRouter(): express.Router {
       usedHookSlug: activeHookSlug,
       brokeRodName,
       ranOutHooksName,
+      practice: isPractice,
       fishingGear: gearSnapshot,
     });
   });
@@ -1474,6 +1500,15 @@ export function createDevDemoRouter(): express.Router {
     demoState.fishingSessions.delete(token);
     const caught = req.body?.caught === undefined ? true : Boolean(req.body?.caught);
     const species = FISH_SPECIES_BY_SLUG.get(session.speciesSlug);
+    if (session.practice) {
+      res.json({
+        caught: species
+          ? { species, weightGrams: session.weightGrams, valueGzc: 0 }
+          : caught,
+        practice: true,
+      });
+      return;
+    }
     if (caught && species) {
       const existing = demoState.fishInventory.find((f) => f.speciesSlug === session.speciesSlug);
       if (existing) {
@@ -1504,20 +1539,153 @@ export function createDevDemoRouter(): express.Router {
     });
   });
 
+  router.post('/fishing/miss', (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token : '';
+    const surrender = Boolean(req.body?.surrender);
+    let sessionIsMegalodon = false;
+    if (token) {
+      const session = demoState.fishingSessions.get(token);
+      if (session) {
+        sessionIsMegalodon = session.speciesSlug === MEGALODON_SLUG;
+        demoState.fishingSessions.delete(token);
+      }
+    }
+    if (
+      surrender &&
+      (sessionIsMegalodon || demoState.fishingGear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD)
+    ) {
+      demoState.fishingGear.castsSinceLegendary = 0;
+      demoState.fishingGear.megalodonReady = false;
+      const gearSnapshot: PlayerFishingGearState = {
+        equippedRodSlug: demoState.fishingGear.equippedRodSlug,
+        equippedHookSlug: demoState.fishingGear.equippedHookSlug,
+        effectiveTier: demoState.fishingGear.effectiveTier,
+        castsSinceLegendary: demoState.fishingGear.castsSinceLegendary,
+        megalodonReady: false,
+        rods: demoState.fishingGear.rods.map((r) => ({ ...r })),
+        hooks: demoState.fishingGear.hooks.map((h) => ({ ...h })),
+      };
+      res.json({ ok: true, surrenderedMegalodon: true, fishingGear: gearSnapshot });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/fishing/sell-status', (_req, res) => {
+    const earnedToday = getDemoFishSoldToday();
+    res.json({
+      earnedToday,
+      dailyCap: FISH_DAILY_SELL_CAP,
+      remaining: Math.max(0, FISH_DAILY_SELL_CAP - earnedToday),
+    });
+  });
+
   router.post('/fishing/sell', (req, res) => {
     const slug = typeof req.body?.speciesSlug === 'string' ? req.body.speciesSlug : null;
-    let earned = 0;
-    demoState.fishInventory = demoState.fishInventory.filter((f) => {
-      if (!slug || f.speciesSlug === slug) {
-        const fallback = FISH_SPECIES_BY_SLUG.get(f.speciesSlug)?.basePrice ?? 10;
-        earned += f.totalValueGzc || f.quantity * fallback;
-        return false;
+    const requestedQtyRaw = Number(req.body?.quantity);
+    const quantity = Number.isInteger(requestedQtyRaw) && requestedQtyRaw > 0 ? requestedQtyRaw : undefined;
+
+    const soldToday = getDemoFishSoldToday();
+    const remainingCap = Math.max(0, FISH_DAILY_SELL_CAP - soldToday);
+    if (remainingCap <= 0) {
+      res.status(400).json({
+        error: `Has alcanzado el límite diario de venta de pesca (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Puedes seguir pescando y vender el resto mañana.`,
+      });
+      return;
+    }
+
+    const targets = demoState.fishInventory.filter((f) => f.quantity > 0 && (!slug || f.speciesSlug === slug));
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No tienes peces para vender en La Coracha.' });
+      return;
+    }
+
+    let budget = remainingCap;
+    let soldCount = 0;
+    let totalGzc = 0;
+    let skippedCount = 0;
+    const nextInventory: PlayerFishEntry[] = [];
+
+    for (const f of demoState.fishInventory) {
+      if (f.quantity <= 0) continue;
+      if (slug && f.speciesSlug !== slug) {
+        nextInventory.push(f);
+        continue;
       }
-      return true;
+
+      const fallback = FISH_SPECIES_BY_SLUG.get(f.speciesSlug)?.basePrice ?? 10;
+      const stackVal = f.totalValueGzc || f.quantity * fallback;
+      const requestedQty = slug && quantity ? Math.min(f.quantity, quantity) : f.quantity;
+      const unitApprox = Math.max(1, Math.round(stackVal / f.quantity));
+
+      let sellQty = 0;
+      let payout = 0;
+      if (requestedQty >= f.quantity && stackVal <= budget) {
+        sellQty = f.quantity;
+        payout = stackVal;
+      } else {
+        const maxUnits = Math.min(requestedQty, Math.floor(budget / unitApprox));
+        if (maxUnits > 0) {
+          sellQty = maxUnits;
+          payout =
+            sellQty >= f.quantity
+              ? stackVal
+              : Math.max(1, Math.round((stackVal / f.quantity) * sellQty));
+          while (sellQty > 0 && payout > budget) {
+            sellQty -= 1;
+            payout =
+              sellQty <= 0
+                ? 0
+                : Math.max(1, Math.round((stackVal / f.quantity) * sellQty));
+          }
+        }
+      }
+
+      if (sellQty <= 0 || payout <= 0) {
+        skippedCount += requestedQty;
+        nextInventory.push(f);
+        continue;
+      }
+      if (sellQty < requestedQty) {
+        skippedCount += requestedQty - sellQty;
+      }
+
+      budget -= payout;
+      soldCount += sellQty;
+      totalGzc += payout;
+
+      const leftQty = f.quantity - sellQty;
+      if (leftQty > 0) {
+        nextInventory.push({
+          ...f,
+          quantity: leftQty,
+          totalValueGzc: Math.max(0, stackVal - payout),
+        });
+      }
+    }
+
+    if (soldCount <= 0 || totalGzc <= 0) {
+      res.status(400).json({
+        error: `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende peces más pequeños o vuelve mañana.`,
+      });
+      return;
+    }
+
+    demoState.fishInventory = nextInventory;
+    demoState.balance += totalGzc;
+    demoState.totalEarned += totalGzc;
+    demoState.fishSoldToday = soldToday + totalGzc;
+    const remaining = Math.max(0, FISH_DAILY_SELL_CAP - demoState.fishSoldToday);
+
+    res.json({
+      soldCount,
+      totalGzc,
+      skippedCount,
+      earnedToday: demoState.fishSoldToday,
+      dailyCap: FISH_DAILY_SELL_CAP,
+      remaining,
+      state: buildBootstrap(),
     });
-    demoState.balance += earned;
-    demoState.totalEarned += earned;
-    res.json({ earned, state: buildBootstrap() });
   });
 
   router.post('/hunting/gear/buy-shotgun', (req, res) => {
@@ -1533,11 +1701,10 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: `No puedes acumular más de ${def.maxStackDurability} usos de ${def.name}.` });
       return;
     }
-    if (demoState.balance < def.price) {
+    if (!debitDemoTotal(def.price)) {
       res.status(400).json({ error: `Necesitas ${def.price} GZC.` });
       return;
     }
-    demoState.balance -= def.price;
     demoState.totalSpent += def.price;
     const nextUses = currentUses + def.maxDurability;
     if (existing) {
@@ -1569,11 +1736,10 @@ export function createDevDemoRouter(): express.Router {
       return;
     }
     const cost = qty * HUNTING_AMMO_UNIT_PRICE;
-    if (demoState.balance < cost) {
+    if (!debitDemoTotal(cost)) {
       res.status(400).json({ error: `Necesitas ${cost} GZC.` });
       return;
     }
-    demoState.balance -= cost;
     demoState.totalSpent += cost;
     demoState.huntingGear.ammo += qty;
     res.json({ ok: true, ammo: demoState.huntingGear.ammo, cost, state: buildBootstrap() });
@@ -1596,8 +1762,18 @@ export function createDevDemoRouter(): express.Router {
     res.json({ ok: true, state: buildBootstrap() });
   });
 
+  const getDemoHuntSoldToday = (): number => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.huntSoldDayKey !== dayKey) {
+      demoState.huntSoldDayKey = dayKey;
+      demoState.huntSoldToday = 0;
+    }
+    return demoState.huntSoldToday;
+  };
+
   router.post('/hunting/start', (_req, res) => {
-    if (demoState.huntingGear.ammo <= 0) {
+    const isPractice = getDemoHuntSoldToday() >= HUNT_DAILY_SELL_CAP;
+    if (!isPractice && demoState.huntingGear.ammo <= 0) {
       res.status(400).json({
         error: 'No tienes balas. Compra cartuchos en la Armería de La Coracha.',
       });
@@ -1606,7 +1782,7 @@ export function createDevDemoRouter(): express.Router {
     let activeSlug = demoState.huntingGear.equippedShotgunSlug;
     let activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS_BY_SLUG.get(DEFAULT_HUNTING_SHOTGUN_SLUG)!;
     let brokeShotgunName: string | null = null;
-    if (activeDef.maxDurability > 0) {
+    if (!isPractice && activeDef.maxDurability > 0) {
       const owned = demoState.huntingGear.shotguns.find((s) => s.slug === activeDef.slug);
       if (!owned || owned.usesLeft <= 0) {
         activeSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
@@ -1625,8 +1801,12 @@ export function createDevDemoRouter(): express.Router {
         }
       }
     }
-    const loadedAmmo = Math.min(activeDef.capacity, demoState.huntingGear.ammo);
-    demoState.huntingGear.ammo -= loadedAmmo;
+    const loadedAmmo = isPractice
+      ? activeDef.capacity
+      : Math.min(activeDef.capacity, demoState.huntingGear.ammo);
+    if (!isPractice) {
+      demoState.huntingGear.ammo -= loadedAmmo;
+    }
     const roll = rollRandomHuntCatch();
     const token = crypto.randomUUID();
     demoState.huntingSessions.set(token, {
@@ -1634,6 +1814,7 @@ export function createDevDemoRouter(): express.Router {
       weightGrams: roll.weightGrams,
       valueGzc: roll.valueGzc,
       loadedAmmo,
+      practice: isPractice,
     });
     res.json({
       token,
@@ -1643,6 +1824,7 @@ export function createDevDemoRouter(): express.Router {
       loadedAmmo,
       usedShotgunSlug: activeSlug,
       brokeShotgunName,
+      practice: isPractice,
       huntingGear: {
         ...demoState.huntingGear,
         ownedShotgunSlugs: [...demoState.huntingGear.ownedShotgunSlugs],
@@ -1659,12 +1841,23 @@ export function createDevDemoRouter(): express.Router {
       return;
     }
     demoState.huntingSessions.delete(token);
+    const species = HUNT_SPECIES_BY_SLUG.get(session.speciesSlug);
+    if (session.practice) {
+      res.json({
+        caught: {
+          species,
+          weightGrams: session.weightGrams,
+          valueGzc: 0,
+        },
+        practice: true,
+      });
+      return;
+    }
     const shotsFired = Math.max(
       1,
       Math.min(session.loadedAmmo, Math.floor(Number(req.body?.shotsFired ?? 1))),
     );
     demoState.huntingGear.ammo += Math.max(0, session.loadedAmmo - shotsFired);
-    const species = HUNT_SPECIES_BY_SLUG.get(session.speciesSlug);
     if (species) {
       const existing = demoState.huntInventory.find((h) => h.speciesSlug === session.speciesSlug);
       if (existing) {
@@ -1695,11 +1888,13 @@ export function createDevDemoRouter(): express.Router {
     const session = demoState.huntingSessions.get(token);
     if (session) {
       demoState.huntingSessions.delete(token);
-      const shotsFired = Math.max(
-        0,
-        Math.min(session.loadedAmmo, Math.floor(Number(req.body?.shotsFired ?? session.loadedAmmo))),
-      );
-      demoState.huntingGear.ammo += Math.max(0, session.loadedAmmo - shotsFired);
+      if (!session.practice) {
+        const shotsFired = Math.max(
+          0,
+          Math.min(session.loadedAmmo, Math.floor(Number(req.body?.shotsFired ?? session.loadedAmmo))),
+        );
+        demoState.huntingGear.ammo += Math.max(0, session.loadedAmmo - shotsFired);
+      }
     }
     res.json({
       ok: true,
@@ -1710,15 +1905,6 @@ export function createDevDemoRouter(): express.Router {
       },
     });
   });
-
-  const getDemoHuntSoldToday = (): number => {
-    const dayKey = new Date().toISOString().slice(0, 10);
-    if (demoState.huntSoldDayKey !== dayKey) {
-      demoState.huntSoldDayKey = dayKey;
-      demoState.huntSoldToday = 0;
-    }
-    return demoState.huntSoldToday;
-  };
 
   router.get('/hunting/sell-status', (_req, res) => {
     const earnedToday = getDemoHuntSoldToday();
@@ -1863,11 +2049,10 @@ export function createDevDemoRouter(): express.Router {
 
   router.post('/church/donate', (req, res) => {
     const amount = Math.floor(Number(req.body?.amount) || 0);
-    if (amount < CHURCH_DONATION_MIN || amount > CHURCH_DONATION_MAX_SINGLE || demoState.balance < amount) {
+    if (amount < CHURCH_DONATION_MIN || amount > CHURCH_DONATION_MAX_SINGLE || !debitDemoTotal(amount)) {
       res.status(400).json({ error: 'Cantidad de donativo no válida.' });
       return;
     }
-    demoState.balance -= amount;
     demoState.totalSpent += amount;
     demoState.churchTotalDonated += amount;
     demoState.churchDonationsCount += 1;
@@ -1903,12 +2088,21 @@ export function createDevDemoRouter(): express.Router {
     res.json({ reward, state: buildBootstrap() });
   });
 
+  const getDemoHighwayEarnedToday = (): number => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.highwayDayKey !== dayKey) {
+      demoState.highwayDayKey = dayKey;
+      demoState.highwayEarnedToday = 0;
+    }
+    return demoState.highwayEarnedToday;
+  };
+
   router.get('/highway/leaderboard', (_req, res) => {
     const leaderboard = demoState.highwayBest ? [demoState.highwayBest] : [];
     res.json({
       leaderboard,
       personalBest: demoState.highwayBest,
-      earnedToday: demoState.highwayEarnedToday,
+      earnedToday: getDemoHighwayEarnedToday(),
       dailyCap: HIGHWAY_DAILY_GZC_CAP,
     });
   });
@@ -1932,7 +2126,7 @@ export function createDevDemoRouter(): express.Router {
       runToken,
       carId: ownedCar.id,
       modelSlug: ownedCar.modelSlug,
-      earnedToday: demoState.highwayEarnedToday,
+      earnedToday: getDemoHighwayEarnedToday(),
       dailyCap: HIGHWAY_DAILY_GZC_CAP,
     });
   });
@@ -1950,12 +2144,13 @@ export function createDevDemoRouter(): express.Router {
     const dodgedCount = Math.max(0, Math.floor(Number(req.body?.dodgedCount) || 0));
     const nearMissCount = Math.max(0, Math.floor(Number(req.body?.nearMissCount) || 0));
 
-    const remaining = Math.max(0, HIGHWAY_DAILY_GZC_CAP - demoState.highwayEarnedToday);
+    const earnedSoFar = getDemoHighwayEarnedToday();
+    const remaining = Math.max(0, HIGHWAY_DAILY_GZC_CAP - earnedSoFar);
     const rewardGzc = Math.min(remaining, computeHighwayRewardGzc(distanceMeters, dodgedCount, nearMissCount));
     if (rewardGzc > 0) {
       demoState.balance += rewardGzc;
       demoState.totalEarned += rewardGzc;
-      demoState.highwayEarnedToday += rewardGzc;
+      demoState.highwayEarnedToday = earnedSoFar + rewardGzc;
     }
 
     const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;

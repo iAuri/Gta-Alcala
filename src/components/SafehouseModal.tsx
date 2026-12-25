@@ -758,7 +758,7 @@ export const SafehouseModal: React.FC<Props> = ({
                       {pot.stage === 'empty' ? (
                         <button
                           type="button"
-                          disabled={anyBusy || wallet.balance < GROW_SEED_COST}
+                          disabled={anyBusy || wallet.balance + Number(wallet.vaultBalance ?? 0) < GROW_SEED_COST}
                           onClick={() => void onPlantPot(pot.slotIndex)}
                           className="w-full h-11 rounded-xl bg-[#3F5A36] hover:bg-[#4C6D41] disabled:bg-white/10 disabled:text-[#8F998A] text-white text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap"
                         >
@@ -998,7 +998,7 @@ export const SafehouseModal: React.FC<Props> = ({
             }}
             draft={draft}
             onSetDraft={setDraft}
-            balance={wallet.balance}
+            balance={wallet.balance + Number(wallet.vaultBalance ?? 0)}
             busyKey={busyKey}
             onInstallDraft={async (carId, d) => {
               if (!onUpgradeCar) return;

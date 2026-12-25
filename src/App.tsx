@@ -1381,15 +1381,42 @@ export default function App() {
         </nav>
 
         {/* Currency & utility controls */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={() => setTab('negocios')}
-            className="flex items-center gap-1.5 rounded-xl bg-[#FDF6E7] border border-[#E7D4A3] px-2.5 py-1.5 text-xs font-mono-num font-bold text-[#6E4D08] whitespace-nowrap min-h-[36px]"
-            title="GazulCoins y renta pasiva"
-          >
-            <Coins className="w-3.5 h-3.5 text-[#B88414] shrink-0" />
-            <span>{gameState.wallet.balance.toLocaleString('es-ES')} GZC</span>
-          </button>
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {(() => {
+            const cash = Number(gameState.wallet.balance ?? 0);
+            const vault = Number(gameState.wallet.vaultBalance ?? 0);
+            const total = cash + vault;
+            const fmtShort = (n: number) =>
+              Math.abs(n) >= 1_000_000
+                ? `${(n / 1_000_000).toFixed(1).replace('.', ',')}M`
+                : Math.abs(n) >= 10_000
+                  ? `${Math.round(n / 1_000)}k`
+                  : n.toLocaleString('es-ES');
+            return (
+              <button
+                onClick={() => setTab('negocios')}
+                className="flex items-center gap-1.5 sm:gap-2 rounded-xl bg-[#FDF6E7] border border-[#E7D4A3] px-2 sm:px-2.5 h-[36px] font-mono-num whitespace-nowrap shrink-0"
+                title={`Total: ${total.toLocaleString('es-ES')} GZC · Efectivo: ${cash.toLocaleString('es-ES')} GZC · Caja fuerte: ${vault.toLocaleString('es-ES')} GZC`}
+              >
+                <div className="flex items-center gap-1 text-[11px] sm:text-xs font-bold text-[#6E4D08] leading-none">
+                  <Coins className="w-3.5 h-3.5 text-[#B88414] shrink-0" />
+                  <span className="sm:hidden">{fmtShort(total)}</span>
+                  <span className="hidden sm:inline">{total.toLocaleString('es-ES')} GZC</span>
+                </div>
+                <span className="h-5 w-px bg-[#E7D4A3] shrink-0" aria-hidden="true" />
+                <div className="flex flex-col justify-center leading-[1.08] text-[9px] font-bold text-left">
+                  <span className="text-emerald-800">
+                    Ef: <span className="sm:hidden">{fmtShort(cash)}</span>
+                    <span className="hidden sm:inline">{cash.toLocaleString('es-ES')}</span>
+                  </span>
+                  <span className="text-amber-800">
+                    Cj: <span className="sm:hidden">{fmtShort(vault)}</span>
+                    <span className="hidden sm:inline">{vault.toLocaleString('es-ES')}</span>
+                  </span>
+                </div>
+              </button>
+            );
+          })()}
 
           <PWAInstallButton compact />
 

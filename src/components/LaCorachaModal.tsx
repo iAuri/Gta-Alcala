@@ -13,6 +13,7 @@ import {
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS,
   HUNTING_SHOTGUNS_BY_SLUG,
+  FISH_DAILY_SELL_CAP,
   HUNT_DAILY_SELL_CAP,
   HUNT_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
@@ -63,6 +64,15 @@ export function LaCorachaModal({
 }: LaCorachaModalProps) {
   const [activeTab, setActiveTab] = useState<LaCorachaTab>(defaultTab);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [fishSellStatus, setFishSellStatus] = useState<{
+    earnedToday: number;
+    dailyCap: number;
+    remaining: number;
+  }>({
+    earnedToday: 0,
+    dailyCap: FISH_DAILY_SELL_CAP,
+    remaining: FISH_DAILY_SELL_CAP,
+  });
   const [huntSellStatus, setHuntSellStatus] = useState<{
     earnedToday: number;
     dailyCap: number;
@@ -76,6 +86,23 @@ export function LaCorachaModal({
   useEffect(() => {
     if (open) {
       setActiveTab(defaultTab);
+      void authFetch('/api/fishing/sell-status')
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            earnedToday?: number;
+            dailyCap?: number;
+            remaining?: number;
+          };
+          const dailyCap = Number(data.dailyCap ?? FISH_DAILY_SELL_CAP);
+          const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+          setFishSellStatus({
+            earnedToday,
+            dailyCap,
+            remaining: Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)),
+          });
+        })
+        .catch(() => {});
       void authFetch('/api/hunting/sell-status')
         .then(async (res) => {
           if (!res.ok) return;
@@ -166,6 +193,15 @@ export function LaCorachaModal({
       if (!resRaw.ok) {
         throw new Error(res.error ?? 'No se pudo completar la venta');
       }
+      if (kind === 'fish' && typeof res.earnedToday === 'number') {
+        const dailyCap = Number(res.dailyCap ?? FISH_DAILY_SELL_CAP);
+        const earnedToday = Math.max(0, res.earnedToday);
+        setFishSellStatus({
+          earnedToday,
+          dailyCap,
+          remaining: Math.max(0, Number(res.remaining ?? dailyCap - earnedToday)),
+        });
+      }
       if (kind === 'hunt' && typeof res.earnedToday === 'number') {
         const dailyCap = Number(res.dailyCap ?? HUNT_DAILY_SELL_CAP);
         const earnedToday = Math.max(0, res.earnedToday);
@@ -177,9 +213,17 @@ export function LaCorachaModal({
       }
       sfx.coin();
       onSoldSuccess(res.state, { soldCount: res.soldCount, totalGzc: res.totalGzc });
-      if (kind === 'hunt' && (res.skippedCount ?? 0) > 0) {
+      if ((res.skippedCount ?? 0) > 0) {
+        const capLabel = kind === 'fish' ? FISH_DAILY_SELL_CAP : HUNT_DAILY_SELL_CAP;
+        const unitLabel = kind === 'fish'
+          ? (res.soldCount === 1 ? 'pez' : 'peces')
+          : (res.soldCount === 1 ? 'pieza' : 'piezas');
+        const bagLabel = kind === 'fish' ? 'cesto' : 'zurrón';
+        const verbLabel = kind === 'fish'
+          ? (res.soldCount === 1 ? 'Vendido' : 'Vendidos')
+          : (res.soldCount === 1 ? 'Vendida' : 'Vendidas');
         onNotify(
-          `Vendidas ${res.soldCount} ${res.soldCount === 1 ? 'pieza' : 'piezas'} (+${res.totalGzc.toLocaleString('es-ES')} GZC). ${res.skippedCount} siguen en tu zurrón por el límite diario de ${(res.dailyCap ?? HUNT_DAILY_SELL_CAP).toLocaleString('es-ES')} GZC.`,
+          `${verbLabel} ${res.soldCount} ${unitLabel} (+${res.totalGzc.toLocaleString('es-ES')} GZC). ${res.skippedCount} siguen en tu ${bagLabel} por el límite diario de ${(res.dailyCap ?? capLabel).toLocaleString('es-ES')} GZC.`,
         );
       }
     } catch (e) {
@@ -454,7 +498,7 @@ export function LaCorachaModal({
                 type="button"
                 disabled={
                   (activeTab === 'fish' ? totalFishCount : totalHuntCount) === 0 ||
-                  (activeTab === 'hunt' && huntSellStatus.remaining <= 0) ||
+                  (activeTab === 'fish' ? fishSellStatus.remaining : huntSellStatus.remaining) <= 0 ||
                   busySlug !== null
                 }
                 onClick={() => void sellItem(activeTab, null)}
@@ -463,42 +507,47 @@ export function LaCorachaModal({
                 <Coins className="h-3.5 w-3.5" />
                 {busySlug === `${activeTab}:ALL`
                   ? 'Vendiendo...'
-                  : activeTab === 'hunt' && huntSellStatus.remaining <= 0
+                  : (activeTab === 'fish' ? fishSellStatus.remaining : huntSellStatus.remaining) <= 0
                     ? 'Cupo lleno'
-                    : activeTab === 'hunt' && totalHuntGzc > huntSellStatus.remaining
+                    : (activeTab === 'fish' ? totalFishGzc : totalHuntGzc) >
+                        (activeTab === 'fish' ? fishSellStatus.remaining : huntSellStatus.remaining)
                       ? 'Vender hasta cupo'
                       : 'Vender todo'}
               </button>
             </div>
-            {activeTab === 'hunt' && (
-              <div className="rounded-xl border border-[#D8CBB8] bg-[#FAF8F5] px-3 py-2 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold">
-                  <span className={huntSellStatus.remaining <= 0 ? 'text-red-700' : 'text-[#3F5A36]'}>
-                    {huntSellStatus.remaining <= 0
-                      ? 'Límite diario alcanzado · Sigue cazando y vende mañana'
-                      : `Cupo diario de caza · Quedan ${huntSellStatus.remaining.toLocaleString('es-ES')} GZC`}
-                  </span>
-                  <span className="font-mono text-[#241E1A]">
-                    {huntSellStatus.earnedToday.toLocaleString('es-ES')} /{' '}
-                    {huntSellStatus.dailyCap.toLocaleString('es-ES')}
-                  </span>
+            {(() => {
+              const status = activeTab === 'fish' ? fishSellStatus : huntSellStatus;
+              const label = activeTab === 'fish' ? 'pesca' : 'caza';
+              return (
+                <div className="rounded-xl border border-[#D8CBB8] bg-[#FAF8F5] px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold">
+                    <span className={status.remaining <= 0 ? 'text-red-700' : 'text-[#3F5A36]'}>
+                      {status.remaining <= 0
+                        ? 'Límite diario alcanzado · Solo modo práctica hasta las 10:00'
+                        : `Cupo diario de ${label} · Quedan ${status.remaining.toLocaleString('es-ES')} GZC`}
+                    </span>
+                    <span className="font-mono text-[#241E1A]">
+                      {status.earnedToday.toLocaleString('es-ES')} /{' '}
+                      {status.dailyCap.toLocaleString('es-ES')}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E6DFD5]">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (status.earnedToday / Math.max(1, status.dailyCap)) * 100,
+                          ),
+                        )}%`,
+                        backgroundColor: status.remaining <= 0 ? '#DC2626' : '#3F5A36',
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E6DFD5]">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(
-                          (huntSellStatus.earnedToday / Math.max(1, huntSellStatus.dailyCap)) * 100,
-                        ),
-                      )}%`,
-                      backgroundColor: huntSellStatus.remaining <= 0 ? '#DC2626' : '#3F5A36',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         ) : activeTab === 'gear' ? (
           <div className="border-b border-[#E6DFD5] bg-white px-4 py-2.5 shrink-0 space-y-2">
@@ -600,6 +649,10 @@ export function LaCorachaModal({
             ) : (
               enrichedFish.map(({ entry, species }) => {
                 const unitAvg = Math.max(1, Math.round(entry.totalValueGzc / entry.quantity));
+                const capReached = fishSellStatus.remaining <= 0;
+                const exceedsUnit = !capReached && unitAvg > fishSellStatus.remaining;
+                const partialStack =
+                  !capReached && !exceedsUnit && entry.totalValueGzc > fishSellStatus.remaining;
                 return (
                   <div
                     key={species.slug}
@@ -630,22 +683,29 @@ export function LaCorachaModal({
                       <p className="text-[11px] font-semibold text-[#5C5147]">
                         x{entry.quantity} · Récord {formatFishWeight(entry.bestWeightGrams)}
                       </p>
+                      {exceedsUnit && (
+                        <p className="text-[10px] font-bold text-red-700">
+                          Supera tu cupo restante hoy
+                        </p>
+                      )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <button
                         type="button"
-                        disabled={busySlug !== null}
+                        disabled={busySlug !== null || capReached || exceedsUnit}
                         onClick={() => void sellItem('fish', species.slug)}
-                        className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:opacity-50"
+                        className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
                       >
-                        +{entry.totalValueGzc.toLocaleString('es-ES')} GZC
+                        {partialStack
+                          ? 'Vender cupo'
+                          : `+${entry.totalValueGzc.toLocaleString('es-ES')} GZC`}
                       </button>
                       {entry.quantity > 1 && (
                         <button
                           type="button"
-                          disabled={busySlug !== null}
+                          disabled={busySlug !== null || capReached || exceedsUnit}
                           onClick={() => void sellItem('fish', species.slug, 1)}
-                          className="text-[10px] font-bold text-[#6B5B45] underline"
+                          className="text-[10px] font-bold text-[#6B5B45] underline disabled:opacity-45"
                         >
                           Vender 1 (+{unitAvg})
                         </button>

@@ -554,7 +554,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita blanca con patio y sombra junto a La Coracha, rodeada de alcornoques y aire fresco.',
     humorTag: 'Con vistas a la sierra y wifi regulero, pero qué paz.',
     category: 'Vivienda',
-    basePrice: 1000,
+    basePrice: 3000,
     baseIncomePerHour: 6,
     prestigeReward: 25,
     unlockLevel: 1,
@@ -571,7 +571,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda acogedora al lado de la Fuente de la Salada, ideal para empezar con buen pie.',
     humorTag: 'Agua fresca a dos pasos y tertulia asegurada.',
     category: 'Vivienda',
-    basePrice: 1000,
+    basePrice: 3000,
     baseIncomePerHour: 6,
     prestigeReward: 25,
     unlockLevel: 1,
@@ -588,7 +588,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa típica de la nueva barriada de Los Larios en lo alto del noreste del pueblo.',
     humorTag: 'Estrenando barriada y con el mejor sol de la mañana.',
     category: 'Vivienda',
-    basePrice: 1000,
+    basePrice: 3000,
     baseIncomePerHour: 6,
     prestigeReward: 25,
     unlockLevel: 1,
@@ -605,7 +605,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita blanca junto a la famosa palmera alta de Los Larios, con sombra natural todo el día.',
     humorTag: 'Aquí no hace falta ventilador ni en pleno agosto.',
     category: 'Vivienda',
-    basePrice: 1800,
+    basePrice: 5400,
     baseIncomePerHour: 9,
     prestigeReward: 35,
     unlockLevel: 1,
@@ -622,7 +622,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa blanca muy querida en la Barriada Los Larios, justo al lado de la Casa de Los Larios y camino a la finca.',
     humorTag: 'Con buen patio, vecinos de confianza y café recién hecho.',
     category: 'Vivienda',
-    basePrice: 1500,
+    basePrice: 4500,
     baseIncomePerHour: 8,
     prestigeReward: 30,
     unlockLevel: 1,
@@ -656,7 +656,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda coqueta de fachada blanca y detalles azules a un paso de la piscina del barrio.',
     humorTag: 'Sales en chanclas y en diez segundos estás en el agua.',
     category: 'Vivienda',
-    basePrice: 4200,
+    basePrice: 12600,
     baseIncomePerHour: 18,
     prestigeReward: 65,
     unlockLevel: 2,
@@ -673,7 +673,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa amplia con azotea pintada de añil y vistas privilegiadas a la piscina y a Los Larios.',
     humorTag: 'La envidia del verano con la tumbona puesta desde mayo.',
     category: 'Vivienda',
-    basePrice: 6800,
+    basePrice: 20400,
     baseIncomePerHour: 28,
     prestigeReward: 95,
     unlockLevel: 3,
@@ -707,7 +707,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita acogedora junto a la pradera verde y las gradas del campo de fútbol.',
     humorTag: 'Se escuchan los goles antes de que entren por la tele.',
     category: 'Vivienda',
-    basePrice: 4800,
+    basePrice: 14400,
     baseIncomePerHour: 20,
     prestigeReward: 70,
     unlockLevel: 2,
@@ -724,7 +724,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda muy cotizada al otro lado del césped, punto de reunión después de cada pachanga.',
     humorTag: 'Quien pierde la tanda de penaltis paga los refrescos.',
     category: 'Vivienda',
-    basePrice: 7500,
+    basePrice: 22500,
     baseIncomePerHour: 30,
     prestigeReward: 105,
     unlockLevel: 3,
@@ -759,7 +759,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita sencilla y soleada inspirada en los miradores de roca de Alcalá, ideal para empezar a invertir.',
     humorTag: 'Buenas vistas, cero cuestas al volver y aire de la sierra.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 2,
@@ -776,7 +776,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda coqueta junto al sendero que baja hacia la vega del río Barbate.',
     humorTag: 'Se duerme con la ventana abierta escuchando el campo.',
     category: 'Vivienda',
-    basePrice: 18000,
+    basePrice: 54000,
     baseIncomePerHour: 68,
     prestigeReward: 215,
     unlockLevel: 2,
@@ -793,7 +793,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa blanca con patio andaluz en homenaje a uno de los rincones más conocidos del pueblo.',
     humorTag: 'Ideal para hacer pierna subiendo con las bolsas del súper.',
     category: 'Vivienda',
-    basePrice: 22000,
+    basePrice: 66000,
     baseIncomePerHour: 80,
     prestigeReward: 250,
     unlockLevel: 2,
@@ -810,7 +810,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda tradicional de muros gruesos y fresco natural dedicada al histórico Aljibe del Parque.',
     humorTag: 'En agosto no hace falta ni ventilador.',
     category: 'Vivienda',
-    basePrice: 28000,
+    basePrice: 84000,
     baseIncomePerHour: 96,
     prestigeReward: 300,
     unlockLevel: 3,
@@ -845,7 +845,7 @@ export const SEED_PROPERTIES = [
     description: 'Pequeña vivienda al abrigo de la campiña, perfecta como primera propiedad en las afueras.',
     humorTag: 'Tranquilidad absoluta y sitio de sobra para aparcar.',
     category: 'Vivienda',
-    basePrice: 16000,
+    basePrice: 48000,
     baseIncomePerHour: 62,
     prestigeReward: 195,
     unlockLevel: 2,
@@ -862,7 +862,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa luminosa con porche en honor a La Palmosa, lugar de encuentro y escapada cerca del pueblo.',
     humorTag: 'Si traes pan de pueblo y aceite, te adoptan los vecinos.',
     category: 'Vivienda',
-    basePrice: 20000,
+    basePrice: 60000,
     baseIncomePerHour: 74,
     prestigeReward: 230,
     unlockLevel: 2,
@@ -896,7 +896,7 @@ export const SEED_PROPERTIES = [
     description: 'Amplia casa rodeada de alcornocales dedicada a la famosa zona verde de La Sauceda.',
     humorTag: 'Ideal para desconectar del grupo de WhatsApp del clan.',
     category: 'Vivienda',
-    basePrice: 31000,
+    basePrice: 93000,
     baseIncomePerHour: 104,
     prestigeReward: 325,
     unlockLevel: 3,
@@ -931,7 +931,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda señorial en lo más alto de Alcalá junto a las murallas del Castillo.',
     humorTag: 'Desde la azotea vigilas a todo el pueblo con prismáticos.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -948,7 +948,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa tradicional encalada en el entorno de la Plaza Alta, fresca todo el verano.',
     humorTag: 'Buena sombra incluso en agosto gaditano.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -965,7 +965,7 @@ export const SEED_PROPERTIES = [
     description: 'Amplia vivienda junto a San Jorge con vistas panorámicas a toda la sierra.',
     humorTag: 'Las campanadas te despiertan gratis cada mañana.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -982,7 +982,7 @@ export const SEED_PROPERTIES = [
     description: 'Pequeña y coqueta casita en el costado oeste de la Plaza Alta, ideal para empezar.',
     humorTag: 'Compacta, barata y con más solera que el ayuntamiento.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -999,7 +999,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda histórica con fachada blanca en plena bajada desde la Plaza Alta.',
     humorTag: 'Aquí no falta ambiente en Semana Santa ni un día.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1016,7 +1016,7 @@ export const SEED_PROPERTIES = [
     description: 'Casona de dos plantas en la emblemática Calle Alta con patio de macetas.',
     humorTag: 'De aquí salen los mejores pestiños de la manzana.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -1033,7 +1033,7 @@ export const SEED_PROPERTIES = [
     description: 'Rinconcito tranquilo en el corazón del casco antiguo de Alcalá.',
     humorTag: 'Silencio, cal blanca y cero atascos.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1050,7 +1050,7 @@ export const SEED_PROPERTIES = [
     description: 'Casona céntrica muy cotizada en la calle principal que une la Alameda y el Castillo.',
     humorTag: 'Por tu puerta pasa medio pueblo todos los días.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -1067,7 +1067,7 @@ export const SEED_PROPERTIES = [
     description: 'Acogedora casa vecinal entre callejuelas empedradas del casco histórico.',
     humorTag: 'Aquí los vecinos se conocen hasta el turno de la panadería.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1084,7 +1084,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda económica a un paso de la Iglesia de la Victoria y la Alameda.',
     humorTag: 'Pequeñita pero en el mismísimo centro.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1101,7 +1101,7 @@ export const SEED_PROPERTIES = [
     description: 'Prestigiosa vivienda en el Paseo de la Playa a pocos metros del Salón de Juegos.',
     humorTag: 'Sales de casa y ya hueles los churros de la Alameda.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -1118,7 +1118,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa blanca muy luminosa junto al eje comercial y el Mercado de Abastos.',
     humorTag: 'A dos minutos de la confitería y de los bares.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1135,7 +1135,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita práctica en la zona comercial, perfecta para no perderse ni un chollo.',
     humorTag: 'Haces la compra en zapatillas de estar por casa.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1152,7 +1152,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda tradicional con balcones en el corazón de la zona comercial.',
     humorTag: 'El mejor balcón para ver pasar las carrozas de feria.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1169,7 +1169,7 @@ export const SEED_PROPERTIES = [
     description: 'Casona esquinera con fachada amplia en pleno cruce comercial del pueblo.',
     humorTag: 'Cruce estratégico entre la tienda, el bar y el parque.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -1186,7 +1186,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita acogedora en la zona sur de la Alameda de la Cruz.',
     humorTag: 'Económica, céntrica y con vistas a la fuente.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1203,7 +1203,7 @@ export const SEED_PROPERTIES = [
     description: 'Caserío amplio y soleado junto a la dehesa y el ganado de las Afueras Rurales.',
     humorTag: 'Porche enorme para barbacoas de domingo con el clan.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -1220,7 +1220,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda rústica de muros anchos junto a la Vereda de las Fincas.',
     humorTag: 'Con huerto incluido y aire limpio de la campiña.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1237,7 +1237,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita blanca muy soleada a la entrada de la Barriada Los Larios.',
     humorTag: 'Estrenando barrio y cerca del camino a Domingo.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1254,7 +1254,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda familiar en la Barriada Los Larios camino hacia la Finca de Domingo.',
     humorTag: 'Ideal para ver la puesta de sol sobre Los Larios.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1271,7 +1271,7 @@ export const SEED_PROPERTIES = [
     description: 'Vivienda fresca con tejas añil en la zona norte del Barrio Blancaazul.',
     humorTag: 'La más asequible del barrio de la piscina.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1288,7 +1288,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa blanca y azul con terraza orientada a las tardes tranquilas de Blancaazul.',
     humorTag: 'Con toallas secándose al sol todo el verano.',
     category: 'Vivienda',
-    basePrice: 10000,
+    basePrice: 30000,
     baseIncomePerHour: 42,
     prestigeReward: 135,
     unlockLevel: 1,
@@ -1305,7 +1305,7 @@ export const SEED_PROPERTIES = [
     description: 'Casita verde-blanca al borde del césped en el Barrio El Prado.',
     humorTag: 'Escuchas el pitido final desde el sofá.',
     category: 'Vivienda',
-    basePrice: 5000,
+    basePrice: 15000,
     baseIncomePerHour: 22,
     prestigeReward: 75,
     unlockLevel: 1,
@@ -1322,7 +1322,7 @@ export const SEED_PROPERTIES = [
     description: 'Casa amplia frente al sector este del campo de fútbol de El Prado.',
     humorTag: 'Aquí vienen a celebrar el tercer tiempo todo el equipo.',
     category: 'Vivienda',
-    basePrice: 15000,
+    basePrice: 45000,
     baseIncomePerHour: 58,
     prestigeReward: 185,
     unlockLevel: 1,
@@ -2872,7 +2872,88 @@ export interface HuntSpeciesDef {
 }
 
 export const HUNT_MAX_SHOTS = 2;
+export const FISH_DAILY_SELL_CAP = 10000;
 export const HUNT_DAILY_SELL_CAP = 10000;
+export const DAILY_RESET_HOUR = 10;
+export const DAILY_RESET_TIMEZONE = 'Europe/Madrid';
+
+function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const h = get('hour') % 24;
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), h, get('minute'), get('second'));
+  return asUtc - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+/**
+ * Returns the start Date of the active daily window (most recent 10:00 Europe/Madrid),
+ * the next reset Date, and a stable dayKey (YYYY-MM-DD of that window start).
+ */
+export function getDailyResetWindow(
+  now: Date = new Date(),
+  resetHour: number = DAILY_RESET_HOUR,
+  timeZone: string = DAILY_RESET_TIMEZONE,
+): { start: Date; nextReset: Date; dayKey: string } {
+  const localParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const get = (type: string) => Number(localParts.find((p) => p.type === type)?.value ?? 0);
+  const y = get('year');
+  const m = get('month');
+  const d = get('day');
+
+  const guessUtc = new Date(Date.UTC(y, m - 1, d, resetHour, 0, 0));
+  const offsetToday = getTimeZoneOffsetMs(guessUtc, timeZone);
+  const todayResetMs = Date.UTC(y, m - 1, d, resetHour, 0, 0) - offsetToday;
+
+  const startMs = now.getTime() >= todayResetMs
+    ? todayResetMs
+    : (() => {
+        const ydayGuess = new Date(Date.UTC(y, m - 1, d - 1, resetHour, 0, 0));
+        return Date.UTC(y, m - 1, d - 1, resetHour, 0, 0) - getTimeZoneOffsetMs(ydayGuess, timeZone);
+      })();
+
+  const start = new Date(startMs);
+  const startLocal = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(start);
+  const sy = startLocal.find((p) => p.type === 'year')?.value ?? '0000';
+  const sm = startLocal.find((p) => p.type === 'month')?.value ?? '01';
+  const sd = startLocal.find((p) => p.type === 'day')?.value ?? '01';
+
+  const nParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(startMs + 28 * 3600 * 1000));
+  const ny = Number(nParts.find((p) => p.type === 'year')?.value ?? y);
+  const nm = Number(nParts.find((p) => p.type === 'month')?.value ?? m);
+  const nd = Number(nParts.find((p) => p.type === 'day')?.value ?? d);
+  const nextGuess = new Date(Date.UTC(ny, nm - 1, nd, resetHour, 0, 0));
+  const nextReset = new Date(Date.UTC(ny, nm - 1, nd, resetHour, 0, 0) - getTimeZoneOffsetMs(nextGuess, timeZone));
+
+  return {
+    start,
+    nextReset,
+    dayKey: `${sy}-${sm}-${sd}`,
+  };
+}
 
 export const HUNT_SPECIES: HuntSpeciesDef[] = [
   // COMÚN

@@ -84,6 +84,7 @@ export const PropertiesPanel: React.FC<Props> = ({
 }) => {
   const [tab, setTab] = useState<'propiedades' | 'pasivos' | 'mias'>('propiedades');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
+  const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
 
   const myProps = properties.filter((p) => p.ownerUserId === profile.userId);
   const filteredProps =
@@ -167,7 +168,7 @@ export const PropertiesPanel: React.FC<Props> = ({
             {passiveItems.map((item) => {
               const maxed = item.ownedQty >= item.maxOwned;
               const locked = profile.level < item.unlockLevel;
-              const canAfford = wallet.balance >= item.effectivePrice;
+              const canAfford = totalFunds >= item.effectivePrice;
 
               return (
                 <div
@@ -356,7 +357,7 @@ export const PropertiesPanel: React.FC<Props> = ({
                           )}
                           <button
                             onClick={() => onUpgradeProperty(p.id)}
-                            disabled={!p.upgradeCost || wallet.balance < p.upgradeCost || busyKey === `upg-${p.id}`}
+                            disabled={!p.upgradeCost || totalFunds < p.upgradeCost || busyKey === `upg-${p.id}`}
                             className="flex-1 px-4 py-2 rounded-xl bg-[#3F5A36] text-white text-xs font-semibold hover:bg-[#32492B] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[40px] whitespace-nowrap"
                           >
                             {!p.upgradeCost
@@ -373,7 +374,7 @@ export const PropertiesPanel: React.FC<Props> = ({
                       ) : (
                         <button
                           onClick={() => onBuyProperty(p.id)}
-                          disabled={locked || wallet.balance < p.effectivePrice || busyKey === `buy-${p.id}`}
+                          disabled={locked || totalFunds < p.effectivePrice || busyKey === `buy-${p.id}`}
                           className="flex-1 px-4 py-2 rounded-xl bg-[#C2522C] text-white text-xs font-semibold hover:bg-[#A64220] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[40px] flex items-center justify-center gap-1 whitespace-nowrap"
                         >
                           {locked && <Lock className="w-3.5 h-3.5" />}

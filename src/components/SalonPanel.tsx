@@ -205,7 +205,7 @@ export const SalonPanel: React.FC<Props> = ({
                 </div>
               )}
               <div className="font-mono-num text-xs sm:text-sm font-bold text-[#3F5A36]">
-                Saldo: {wallet.balance.toLocaleString('es-ES')} GZC
+                Saldo: {(wallet.balance + Number(wallet.vaultBalance ?? 0)).toLocaleString('es-ES')} GZC
               </div>
             </div>
 
@@ -359,7 +359,7 @@ export const SalonPanel: React.FC<Props> = ({
             {/* Play button */}
             <button
               onClick={() => void handlePlay()}
-              disabled={playing || wallet.balance < betAmount}
+              disabled={playing || wallet.balance + Number(wallet.vaultBalance ?? 0) < betAmount}
               className="w-full py-3.5 rounded-xl bg-[#C2522C] text-white text-base font-bold hover:bg-[#A64220] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[48px]"
             >
               {playing

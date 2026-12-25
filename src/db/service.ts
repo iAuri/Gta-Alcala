@@ -73,6 +73,7 @@ import {
   computeLevelFromXp,
   computeTitleFromPrestige,
   getChurchRankTitle,
+  getDailyResetWindow,
   getEffectiveFishingTier,
   getPropertyMaxLevel,
   propertyIncomeAtLevel,
@@ -111,7 +112,7 @@ import type {
 import { ensureSeedData } from './seed.ts';
 
 function todayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getDailyResetWindow().dayKey;
 }
 
 function weekKey(): string {

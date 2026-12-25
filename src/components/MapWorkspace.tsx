@@ -236,6 +236,8 @@ export const MapWorkspace: React.FC<Props> = ({
   const [selectedLandmark, setSelectedLandmark] = useState<(typeof LANDMARKS)[number] | null>(null);
   const [selectedChest, setSelectedChest] = useState<ChestInfo | null>(null);
   const [clanChestModalMode, setClanChestModalMode] = useState<'hud' | 'map' | null>(null);
+  const [clanMenuOpen, setClanMenuOpen] = useState(false);
+  const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
   const [platformerOpen, setPlatformerOpen] = useState(false);
   const [fairgroundOpen, setFairgroundOpen] = useState(false);
   const [churchOpen, setChurchOpen] = useState(false);
@@ -929,55 +931,48 @@ export const MapWorkspace: React.FC<Props> = ({
                   <Gift className="w-3 h-3 text-[#0E7490]" />
                   <span>{chests.filter((c) => c.kind === 'hourly' && !c.available).length}/{chests.filter((c) => c.kind === 'hourly').length}</span>
                 </div>
-                <div className="flex items-center gap-0.5" title="Cofre de Clanes">
+                <div className="flex items-center gap-0.5" title="Cofre de Clanes abierto / total">
                   <Shield className={`w-3 h-3 ${clanChest.available ? 'text-purple-600' : 'text-slate-400'}`} />
-                  <span>{clanChest.available ? '1/1' : '0/1'}</span>
+                  <span>{clanChest.available ? '0/1' : '1/1'}</span>
                 </div>
               </div>
 
               {/* Small dropdown toggle for Clan Chest inside health box */}
               <div className="relative">
-                {(() => {
-                  const [clanMenuOpen, setClanMenuOpen] = useState(false);
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          sfx.tap();
-                          setClanMenuOpen((v) => !v);
-                        }}
-                        className="w-4 h-4 rounded hover:bg-purple-100 text-purple-600 flex items-center justify-center transition"
-                        title="Abrir cofre de clanes"
-                        aria-label="Abrir cofre de clanes"
-                      >
-                        <ChevronDown className={`w-3 h-3 transition-transform ${clanMenuOpen ? 'rotate-180' : ''}`} />
-                      </button>
-                      {clanMenuOpen && (
-                        <div className="absolute top-full right-0 mt-1 w-44 rounded-xl bg-white border border-[#E7E0D3] shadow-xl p-1.5 space-y-1 z-30">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              sfx.tap();
-                              setClanMenuOpen(false);
-                              setClanChestModalMode('hud');
-                            }}
-                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 transition flex items-center justify-between"
-                          >
-                            <span className="flex items-center gap-1">
-                              <Shield className="w-3 h-3" />
-                              Abrir Cofre
-                            </span>
-                            <span className="text-[9px] font-mono-num font-normal text-purple-600">
-                              {clanChest.available ? '¡Listo!' : clanChestCooldownLabel || 'Espera'}
-                            </span>
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    sfx.tap();
+                    setClanMenuOpen((v) => !v);
+                  }}
+                  className="w-4 h-4 rounded hover:bg-purple-100 text-purple-600 flex items-center justify-center transition"
+                  title="Abrir cofre de clanes"
+                  aria-label="Abrir cofre de clanes"
+                >
+                  <ChevronDown className={`w-3 h-3 transition-transform ${clanMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {clanMenuOpen && (
+                  <div className="absolute top-full right-0 mt-1 w-44 rounded-xl bg-white border border-[#E7E0D3] shadow-xl p-1.5 space-y-1 z-30">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        setClanMenuOpen(false);
+                        setClanChestModalMode('hud');
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 transition flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-1">
+                        <Shield className="w-3 h-3" />
+                        Abrir Cofre
+                      </span>
+                      <span className="text-[9px] font-mono-num font-normal text-purple-600">
+                        {clanChest.available ? '¡Listo!' : clanChestCooldownLabel || 'Espera'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1382,7 +1377,7 @@ export const MapWorkspace: React.FC<Props> = ({
                     onClick={() => onUpgradeProperty(selectedProp.id)}
                     disabled={
                       !selectedProp.upgradeCost ||
-                      wallet.balance < selectedProp.upgradeCost ||
+                      totalFunds < selectedProp.upgradeCost ||
                       busyKey === `upg-${selectedProp.id}`
                     }
                     className="px-4 py-3 rounded-xl bg-[#3F5A36] text-white text-xs font-bold hover:bg-[#32492B] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[44px] whitespace-nowrap"
@@ -1401,7 +1396,7 @@ export const MapWorkspace: React.FC<Props> = ({
                   onClick={() => onBuyProperty(selectedProp.id)}
                   disabled={
                     isLocked ||
-                    wallet.balance < selectedProp.effectivePrice ||
+                    totalFunds < selectedProp.effectivePrice ||
                     busyKey === `buy-${selectedProp.id}`
                   }
                   className="px-5 py-3 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition flex items-center gap-1.5 min-h-[44px]"
@@ -1543,7 +1538,7 @@ export const MapWorkspace: React.FC<Props> = ({
       {churchOpen && (
         <ChurchModal
           churchName={activeChurchName}
-          balance={wallet.balance}
+          balance={totalFunds}
           currentUserId={profile.userId}
           onClose={() => setChurchOpen(false)}
           onRefreshState={() => onRefreshState?.()}
@@ -1600,7 +1595,7 @@ export const MapWorkspace: React.FC<Props> = ({
         huntInventory={huntInventory}
         fishingGear={fishingGear}
         huntingGear={huntingGear}
-        balance={wallet.balance}
+        balance={totalFunds}
         defaultTab={laCorachaDefaultTab}
         onClose={() => setLaCorachaOpen(false)}
         onSoldSuccess={(nextState, summary) => {
@@ -1616,7 +1611,7 @@ export const MapWorkspace: React.FC<Props> = ({
       {/* Concesionario de Alcalá */}
       <DealershipModal
         open={dealershipOpen}
-        balance={wallet.balance}
+        balance={totalFunds}
         ownedCars={cars}
         busyKey={busyKey}
         onBuyCar={async (slug) => {

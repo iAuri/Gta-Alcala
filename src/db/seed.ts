@@ -84,15 +84,19 @@ export async function ensureSeedData(): Promise<void> {
           })
           .onConflictDoNothing({ target: properties.slug });
 
-        if (NEW_SOUTH_SLUGS.has(p.slug)) {
+        if (NEW_SOUTH_SLUGS.has(p.slug) || p.category === 'Vivienda') {
           await db
             .update(properties)
             .set({
               basePrice: p.basePrice,
-              baseIncomePerHour: p.baseIncomePerHour,
-              prestigeReward: p.prestigeReward,
-              unlockLevel: p.unlockLevel,
-              humorTag: p.humorTag,
+              ...(NEW_SOUTH_SLUGS.has(p.slug)
+                ? {
+                    baseIncomePerHour: p.baseIncomePerHour,
+                    prestigeReward: p.prestigeReward,
+                    unlockLevel: p.unlockLevel,
+                    humorTag: p.humorTag,
+                  }
+                : {}),
             })
             .where(and(eq(properties.slug, p.slug), isNull(properties.ownerUserId)));
         }

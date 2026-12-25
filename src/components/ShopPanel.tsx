@@ -63,6 +63,7 @@ export const ShopPanel: React.FC<Props> = ({
   onBuyPassiveItem,
 }) => {
   const [cat, setCat] = useState<'todas' | 'pasivos' | 'armas' | 'ropa' | 'economia' | 'clan'>('pasivos');
+  const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
 
   const filteredShop =
     cat === 'todas' ? shopItems : shopItems.filter((item) => item.category === cat);
@@ -77,7 +78,7 @@ export const ShopPanel: React.FC<Props> = ({
           </p>
         </div>
         <div className="font-mono-num text-sm font-bold text-[#3F5A36]">
-          Disponible: {wallet.balance.toLocaleString('es-ES')} GZC
+          Disponible: {totalFunds.toLocaleString('es-ES')} GZC
         </div>
       </div>
 
@@ -108,7 +109,7 @@ export const ShopPanel: React.FC<Props> = ({
           {passiveItems.map((item) => {
             const maxed = item.ownedQty >= item.maxOwned;
             const locked = profile.level < item.unlockLevel;
-            const canAfford = wallet.balance >= item.effectivePrice;
+            const canAfford = totalFunds >= item.effectivePrice;
 
             return (
               <div
@@ -146,7 +147,7 @@ export const ShopPanel: React.FC<Props> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredShop.map((item) => {
             const isConsumable = item.effectType === 'clan_restore' || item.effectType === 'ammo';
-            const canAfford = wallet.balance >= item.price;
+            const canAfford = totalFunds >= item.price;
 
             return (
               <div

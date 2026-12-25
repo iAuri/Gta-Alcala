@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Anchor, Coins, RotateCcw, ShoppingBag, Sparkles, Trophy, Waves, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Anchor, Coins, Flag, RotateCcw, ShoppingBag, Sparkles, Trophy, Waves, Wrench, X } from 'lucide-react';
 import {
   FISHING_HOOKS,
   FISHING_HOOKS_BY_SLUG,
   FISHING_RARITY_PROBS_BY_TIER,
   FISHING_RODS,
   FISHING_RODS_BY_SLUG,
+  FISH_DAILY_SELL_CAP,
   FISH_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
@@ -50,6 +51,7 @@ interface RolledCatchResponse {
   ranOutHooksName?: string | null;
   isMegalodon?: boolean;
   fishingGear?: PlayerFishingGearState;
+  practice?: boolean;
 }
 
 interface FishingModalProps {
@@ -86,6 +88,10 @@ export function FishingModal({
   const [rolled, setRolled] = useState<RolledCatchResponse | null>(null);
   const [missReason, setMissReason] = useState<string>('El pez rompió el sedal.');
   const [submitting, setSubmitting] = useState(false);
+  const [surrendering, setSurrendering] = useState(false);
+  const [surrenderedUi, setSurrenderedUi] = useState(false);
+  const [fishRemaining, setFishRemaining] = useState<number>(FISH_DAILY_SELL_CAP);
+  const isPracticeMode = fishRemaining <= 0;
 
   // Interactive 60fps reel mini-game refs + synced render state
   const holdingRef = useRef(false);
@@ -100,6 +106,7 @@ export function FishingModal({
   const biteTimerRef = useRef<number | null>(null);
   const biteExpireRef = useRef<number | null>(null);
   const activeTokenRef = useRef<string | null>(null);
+  const lastTokenRef = useRef<string | null>(null);
   const rolledRef = useRef<RolledCatchResponse | null>(null);
   const shakeTimerRef = useRef<number | null>(null);
 
@@ -131,13 +138,35 @@ export function FishingModal({
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    let cancelled = false;
+    if (open) {
+      void authFetch('/api/fishing/sell-status')
+        .then(async (res) => {
+          if (!res.ok || cancelled) return;
+          const data = (await res.json()) as {
+            earnedToday?: number;
+            dailyCap?: number;
+            remaining?: number;
+          };
+          if (cancelled) return;
+          const dailyCap = Number(data.dailyCap ?? FISH_DAILY_SELL_CAP);
+          const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+          setFishRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
+        })
+        .catch(() => {});
+    } else {
       clearTimersAndRaf();
       setPhase('idle');
       setRolled(null);
       rolledRef.current = null;
+      lastTokenRef.current = null;
+      setSurrenderedUi(false);
+      setSurrendering(false);
     }
-    return () => clearTimersAndRaf();
+    return () => {
+      cancelled = true;
+      clearTimersAndRaf();
+    };
   }, [open, clearTimersAndRaf]);
 
   const finishMiss = useCallback(
@@ -146,6 +175,7 @@ export function FishingModal({
       const token = activeTokenRef.current;
       activeTokenRef.current = null;
       sfx.fishEscape();
+      setSurrenderedUi(false);
       setMissReason(reason);
       setPhase('escaped');
       if (token) {
@@ -154,6 +184,46 @@ export function FishingModal({
     },
     [clearTimersAndRaf],
   );
+
+  const handleSurrenderMegalodon = useCallback(async (stayIdle = false) => {
+    if (surrendering) return;
+    clearTimersAndRaf();
+    const token = activeTokenRef.current ?? lastTokenRef.current ?? undefined;
+    activeTokenRef.current = null;
+    setSurrendering(true);
+    try {
+      const res = await postJson<{
+        ok: boolean;
+        surrenderedMegalodon?: boolean;
+        fishingGear?: PlayerFishingGearState;
+      }>('/api/fishing/miss', {
+        ...(token ? { token } : {}),
+        surrender: true,
+      });
+      if (res.fishingGear) {
+        onGearStateSync?.(res.fishingGear);
+      }
+      sfx.fishEscape();
+      if (stayIdle) {
+        setRolled(null);
+        rolledRef.current = null;
+        lastTokenRef.current = null;
+        setSurrenderedUi(false);
+        setPhase('idle');
+      } else {
+        setSurrenderedUi(true);
+        setMissReason(
+          'Te rendiste y soltaste al Megalodón Abismal. La racha se reinicia y ya puedes pescar normalmente.',
+        );
+        setPhase('escaped');
+      }
+      onNotify('Te rendiste frente al Megalodón. Puedes volver a pescar normalmente.');
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : 'No se pudo cancelar el encuentro');
+    } finally {
+      setSurrendering(false);
+    }
+  }, [surrendering, clearTimersAndRaf, onGearStateSync, onNotify]);
 
   const finishCaught = useCallback(async () => {
     clearTimersAndRaf();
@@ -166,10 +236,12 @@ export function FishingModal({
     try {
       const res = await postJson<{
         caught: { species: FishSpeciesDef; weightGrams: number; valueGzc: number };
-        state: BootstrapResponse;
+        practice?: boolean;
+        state?: BootstrapResponse;
       }>('/api/fishing/complete', { token });
       const species = FISH_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
       const caughtMegalodon = species.slug === MEGALODON_SLUG;
+      const isPractice = Boolean(res.practice);
       if (caughtMegalodon) {
         sfx.megalodonCatch();
       } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
@@ -183,13 +255,18 @@ export function FishingModal({
         weightGrams: res.caught.weightGrams,
         valueGzc: res.caught.valueGzc,
         isMegalodon: caughtMegalodon,
+        practice: isPractice,
       });
       setPhase('caught');
-      onCatchSuccess(res.state, {
-        species,
-        weightGrams: res.caught.weightGrams,
-        valueGzc: res.caught.valueGzc,
-      });
+      if (!isPractice && res.state) {
+        onCatchSuccess(res.state, {
+          species,
+          weightGrams: res.caught.weightGrams,
+          valueGzc: res.caught.valueGzc,
+        });
+      } else {
+        onNotify('Captura de práctica: sin gasto ni recompensa. El cupo diario se restablece a las 10:00.');
+      }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'Se escapó en el último tirón');
       setMissReason('Se soltó del anzuelo justo en la orilla.');
@@ -309,13 +386,19 @@ export function FishingModal({
     setPhase('casting');
     setRolled(null);
     rolledRef.current = null;
+    setSurrenderedUi(false);
+    setSurrendering(false);
     sfx.waterCast();
 
     try {
       const started = await postJson<RolledCatchResponse>('/api/fishing/start');
       activeTokenRef.current = started.token;
+      lastTokenRef.current = started.token;
       rolledRef.current = started;
       setRolled(started);
+      if (started.practice) {
+        setFishRemaining(0);
+      }
 
       if (started.fishingGear) {
         onGearStateSync?.(started.fishingGear);
@@ -538,6 +621,17 @@ export function FishingModal({
                       style={{ width: `${pityPct}%` }}
                     />
                   </div>
+                  {gear.megalodonReady && (
+                    <button
+                      type="button"
+                      disabled={surrendering}
+                      onClick={() => void handleSurrenderMegalodon(true)}
+                      className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300/60 bg-black/35 py-1.5 text-[10px] font-extrabold text-amber-100 hover:bg-black/50 disabled:opacity-50"
+                    >
+                      <Flag className="h-3 w-3" />
+                      {surrendering ? 'Soltando...' : 'Rendirse y saltar al Megalodón (reiniciar racha)'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -585,12 +679,28 @@ export function FishingModal({
                 )}
               </div>
 
+              {isPracticeMode && (
+                <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                  <div className="text-[11px] leading-snug">
+                    <p className="font-extrabold">Solo modo práctica · Límite diario alcanzado</p>
+                    <p className="mt-0.5 font-medium text-amber-900">
+                      Has alcanzado el máximo de {FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Puedes practicar gratis sin gastar caña ni anzuelos y sin guardar capturas. El límite se restablece a las <strong>10:00</strong>.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleCast()}
-                className="w-full rounded-xl bg-[#0E7490] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#0C5E75] active:scale-[0.98]"
+                className={`w-full rounded-xl py-3.5 text-base font-extrabold text-white shadow-md active:scale-[0.98] ${
+                  isPracticeMode
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-[#0E7490] hover:bg-[#0C5E75]'
+                }`}
               >
-                Lanzar caña
+                {isPracticeMode ? 'Practicar pesca (Gratis)' : 'Lanzar caña'}
               </button>
             </div>
           ) : phase === 'casting' ? (
@@ -665,6 +775,17 @@ export function FishingModal({
               >
                 Cancelar lance
               </button>
+              {isMegalodonActive && (
+                <button
+                  type="button"
+                  disabled={surrendering}
+                  onClick={() => void handleSurrenderMegalodon()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
+                </button>
+              )}
             </div>
           ) : phase === 'bite' ? (
             <div className="space-y-3">
@@ -697,6 +818,17 @@ export function FishingModal({
                   {isMegalodonActive ? '¡CLÁVALO YA! (O ESPACIO)' : 'TOCA AQUÍ AHORA (O ESPACIO)'}
                 </span>
               </button>
+              {isMegalodonActive && (
+                <button
+                  type="button"
+                  disabled={surrendering}
+                  onClick={() => void handleSurrenderMegalodon()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
+                </button>
+              )}
             </div>
           ) : phase === 'reeling' && activeSpecies ? (
             <div className="space-y-3">
@@ -850,6 +982,17 @@ export function FishingModal({
                   ? '¡MANTÉN PULSADO! DOMA AL MEGALODÓN'
                   : 'MANTÉN PULSADO PARA SUBIR EL VERDE'}
               </button>
+              {isMegalodonActive && (
+                <button
+                  type="button"
+                  disabled={surrendering}
+                  onClick={() => void handleSurrenderMegalodon()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
+                </button>
+              )}
             </div>
           ) : phase === 'caught' && rolled ? (
             <div className="space-y-3 text-center">
@@ -897,15 +1040,18 @@ export function FishingModal({
                   <span
                     className="text-xs font-black uppercase tracking-wider"
                     style={{
-                      color:
-                        rolled.species.slug === MEGALODON_SLUG
+                      color: rolled.practice
+                        ? '#B45309'
+                        : rolled.species.slug === MEGALODON_SLUG
                           ? '#FACC15'
                           : rolled.species.rarityColor,
                     }}
                   >
-                    {rolled.species.slug === MEGALODON_SLUG
-                      ? '¡JEFE ABISMAL DERROTADO!'
-                      : `¡Captura ${rolled.species.rarityLabel}!`}
+                    {rolled.practice
+                      ? '¡Captura de práctica!'
+                      : rolled.species.slug === MEGALODON_SLUG
+                        ? '¡JEFE ABISMAL DERROTADO!'
+                        : `¡Captura ${rolled.species.rarityLabel}!`}
                   </span>
                 </div>
                 <div
@@ -946,14 +1092,25 @@ export function FishingModal({
                   </div>
                   <div className="rounded-xl bg-white/95 px-3 py-2">
                     <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">
-                      Valor La Coracha
+                      {rolled.practice ? 'Modo' : 'Valor La Coracha'}
                     </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
-                      <Coins className="h-3.5 w-3.5" />
-                      {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                    </span>
+                    {rolled.practice ? (
+                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-amber-700">
+                        Práctica (0 GZC)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
+                        <Coins className="h-3.5 w-3.5" />
+                        {rolled.valueGzc.toLocaleString('es-ES')} GZC
+                      </span>
+                    )}
                   </div>
                 </div>
+                {rolled.practice && (
+                  <p className="relative mt-2.5 rounded-lg bg-amber-100/90 px-2.5 py-1.5 text-[10px] font-bold text-amber-900">
+                    No se guarda en el cesto ni gasta equipo (límite diario hasta las 10:00).
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -962,25 +1119,40 @@ export function FishingModal({
                   onClick={onClose}
                   className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
                 >
-                  Guardar en cesta
+                  {rolled.practice ? 'Salir' : 'Guardar en cesta'}
                 </button>
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleCast()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0E7490] py-3 text-sm font-extrabold text-white"
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-extrabold text-white ${
+                    rolled.practice ? 'bg-amber-600' : 'bg-[#0E7490]'
+                  }`}
                 >
                   <Sparkles className="h-4 w-4" />
-                  Volver a lanzar
+                  {rolled.practice ? 'Seguir practicando' : 'Volver a lanzar'}
                 </button>
               </div>
             </div>
           ) : (
             <div className="space-y-3 text-center">
               <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
-                <p className="text-lg font-extrabold text-red-900">¡Se escapó!</p>
+                <p className="text-lg font-extrabold text-red-900">
+                  {surrenderedUi ? 'Te rendiste' : '¡Se escapó!'}
+                </p>
                 <p className="mt-1 text-xs font-semibold text-red-700">{missReason}</p>
               </div>
+              {isMegalodonActive && !surrenderedUi && (
+                <button
+                  type="button"
+                  disabled={surrendering}
+                  onClick={() => void handleSurrenderMegalodon()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-100 py-2.5 text-sm font-extrabold text-red-800 hover:bg-red-200 disabled:opacity-50"
+                >
+                  <Flag className="h-4 w-4" />
+                  {surrendering ? 'Soltando...' : 'Rendirse (reiniciar racha y volver a pescar)'}
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -995,7 +1167,7 @@ export function FishingModal({
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0E7490] py-3 text-sm font-extrabold text-white"
                 >
                   <RotateCcw className="h-4 w-4" />
-                  Reintentar
+                  {surrenderedUi ? 'Seguir pescando' : 'Reintentar'}
                 </button>
               </div>
             </div>

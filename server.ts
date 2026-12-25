@@ -101,7 +101,9 @@ import {
   GROW_POT_COUNT,
   GROW_SEED_COST,
   GROW_TOTAL_MS,
+  FISH_DAILY_SELL_CAP,
   HUNT_DAILY_SELL_CAP,
+  getDailyResetWindow,
   HUNT_SPECIES_BY_SLUG,
   HUNTING_AMMO_MAX_STOCK,
   HUNTING_AMMO_PACKS,
@@ -864,6 +866,27 @@ app.post('/api/platformer/complete', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+// Helper: atomically debit cash first, taking any shortfall from vaultBalance.
+// Vault deposits and combat death penalties remain strictly cash-only.
+async function debitTotalFunds(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  userId: number,
+  amount: number,
+  now: Date = new Date(),
+) {
+  const [updated] = await tx
+    .update(wallets)
+    .set({
+      balance: sql`GREATEST(0, ${wallets.balance} - ${amount})`,
+      vaultBalance: sql`${wallets.vaultBalance} - GREATEST(0, ${amount} - ${wallets.balance})`,
+      totalSpent: sql`${wallets.totalSpent} + ${amount}`,
+      updatedAt: now,
+    })
+    .where(and(eq(wallets.userId, userId), sql`(${wallets.balance} + ${wallets.vaultBalance}) >= ${amount}`))
+    .returning();
+  return updated ?? null;
+}
+
 // 5. Properties: Buy & Upgrade
 app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -897,15 +920,7 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
       }
 
       const price = Math.round(prop.basePrice * cfg.inflationMultiplier * (1 - discountPct / 100));
-      const [updatedWallet] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${price}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, price)))
-        .returning();
+      const updatedWallet = await debitTotalFunds(tx, user.id, price);
 
       if (!updatedWallet) {
         throw Object.assign(
@@ -985,15 +1000,7 @@ app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, re
       const inflated = Math.round(prop.basePrice * cfg.inflationMultiplier);
       const cost = propertyUpgradeCost(inflated, prop.level);
 
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${cost}`,
-          totalSpent: sql`${wallets.totalSpent} + ${cost}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, cost);
 
       if (!w) {
         throw Object.assign(
@@ -1104,15 +1111,7 @@ app.post('/api/safehouse/pots/plant', requireAuth, async (req: AuthRequest, res)
         throw Object.assign(new Error('Esta maceta ya tiene una planta.'), { status: 400 });
       }
 
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${GROW_SEED_COST}`,
-          totalSpent: sql`${wallets.totalSpent} + ${GROW_SEED_COST}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, GROW_SEED_COST)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, GROW_SEED_COST);
 
       if (!w) {
         throw Object.assign(
@@ -1472,15 +1471,7 @@ app.post('/api/cars/buy', requireAuth, async (req: AuthRequest, res) => {
         throw Object.assign(new Error(`Ya tienes el ${model.name} en tu garaje.`), { status: 400 });
       }
 
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${model.price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${model.price}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, model.price)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, model.price);
 
       if (!w) {
         throw Object.assign(
@@ -1686,15 +1677,7 @@ app.post('/api/cars/:id/upgrade', requireAuth, async (req: AuthRequest, res) => 
 
       let balanceAfter = 0;
       if (cost > 0) {
-        const [w] = await tx
-          .update(wallets)
-          .set({
-            balance: sql`${wallets.balance} - ${cost}`,
-            totalSpent: sql`${wallets.totalSpent} + ${cost}`,
-            updatedAt: new Date(),
-          })
-          .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
-          .returning();
+        const w = await debitTotalFunds(tx, user.id, cost);
 
         if (!w) {
           throw Object.assign(
@@ -1781,15 +1764,7 @@ app.post('/api/passive-items/:id/buy', requireAuth, async (req: AuthRequest, res
       }
 
       const price = Math.round(item.price * cfg.inflationMultiplier * (1 - discountPct / 100));
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${price}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, price)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, price);
 
       if (!w) {
         throw Object.assign(
@@ -1854,15 +1829,7 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
         }
       }
 
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${item.price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${item.price}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, item.price)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, item.price);
 
       if (!w) {
         throw Object.assign(
@@ -2083,6 +2050,7 @@ const fishingSessions = new Map<
     minFightMs: number;
     startedAt: number;
     used: boolean;
+    practice?: boolean;
   }
 >();
 const lastFishingCastAt = new Map<number, number>();
@@ -2118,15 +2086,7 @@ app.post('/api/fishing/gear/buy-rod', requireAuth, async (req: AuthRequest, res)
         );
       }
 
-      const [debited] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${def.price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
-          updatedAt: now,
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.price)))
-        .returning();
+      const debited = await debitTotalFunds(tx, user.id, def.price, now);
 
       if (!debited) {
         throw Object.assign(
@@ -2217,15 +2177,7 @@ app.post('/api/fishing/gear/buy-hook', requireAuth, async (req: AuthRequest, res
         );
       }
 
-      const [debited] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${def.packPrice}`,
-          totalSpent: sql`${wallets.totalSpent} + ${def.packPrice}`,
-          updatedAt: now,
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.packPrice)))
-        .returning();
+      const debited = await debitTotalFunds(tx, user.id, def.packPrice, now);
 
       if (!debited) {
         throw Object.assign(
@@ -2364,101 +2316,119 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const soldToday = await getFishSoldToday(user.id);
+    const isPractice = soldToday >= FISH_DAILY_SELL_CAP;
     const now = new Date();
-    const wear = await db.transaction(async (tx) => {
-      const [gearRow] = await tx
-        .select()
-        .from(playerFishingGear)
-        .where(eq(playerFishingGear.userId, user.id))
-        .limit(1);
 
-      let activeRodSlug = gearRow?.equippedRodSlug ?? DEFAULT_FISHING_ROD_SLUG;
-      let activeHookSlug = gearRow?.equippedHookSlug ?? DEFAULT_FISHING_HOOK_SLUG;
-      let nextEquippedRod = activeRodSlug;
-      let nextEquippedHook = activeHookSlug;
-      let brokeRodName: string | null = null;
-      let ranOutHooksName: string | null = null;
+    const wear = isPractice
+      ? await (async () => {
+          const [gearRow] = await db
+            .select()
+            .from(playerFishingGear)
+            .where(eq(playerFishingGear.userId, user.id))
+            .limit(1);
+          return {
+            activeRodSlug: gearRow?.equippedRodSlug ?? DEFAULT_FISHING_ROD_SLUG,
+            activeHookSlug: gearRow?.equippedHookSlug ?? DEFAULT_FISHING_HOOK_SLUG,
+            brokeRodName: null as string | null,
+            ranOutHooksName: null as string | null,
+            castsSinceLegendary: gearRow?.castsSinceLegendary ?? 0,
+          };
+        })()
+      : await db.transaction(async (tx) => {
+          const [gearRow] = await tx
+            .select()
+            .from(playerFishingGear)
+            .where(eq(playerFishingGear.userId, user.id))
+            .limit(1);
 
-      // Consume 1 rod durability use atomically
-      const rodDef = FISHING_RODS_BY_SLUG.get(activeRodSlug) ?? FISHING_RODS_BY_SLUG.get(DEFAULT_FISHING_ROD_SLUG)!;
-      if (rodDef.maxDurability > 0) {
-        const [updatedRod] = await tx
-          .update(playerFishingRods)
-          .set({
-            usesLeft: sql`${playerFishingRods.usesLeft} - 1`,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(playerFishingRods.userId, user.id),
-              eq(playerFishingRods.rodSlug, rodDef.slug),
-              gte(playerFishingRods.usesLeft, 1),
-            ),
-          )
-          .returning();
+          let activeRodSlug = gearRow?.equippedRodSlug ?? DEFAULT_FISHING_ROD_SLUG;
+          let activeHookSlug = gearRow?.equippedHookSlug ?? DEFAULT_FISHING_HOOK_SLUG;
+          let nextEquippedRod = activeRodSlug;
+          let nextEquippedHook = activeHookSlug;
+          let brokeRodName: string | null = null;
+          let ranOutHooksName: string | null = null;
 
-        if (!updatedRod) {
-          activeRodSlug = DEFAULT_FISHING_ROD_SLUG;
-          nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
-        } else if (updatedRod.usesLeft <= 0) {
-          nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
-          brokeRodName = rodDef.name;
-        }
-      }
+          // Consume 1 rod durability use atomically
+          const rodDef = FISHING_RODS_BY_SLUG.get(activeRodSlug) ?? FISHING_RODS_BY_SLUG.get(DEFAULT_FISHING_ROD_SLUG)!;
+          if (rodDef.maxDurability > 0) {
+            const [updatedRod] = await tx
+              .update(playerFishingRods)
+              .set({
+                usesLeft: sql`${playerFishingRods.usesLeft} - 1`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(playerFishingRods.userId, user.id),
+                  eq(playerFishingRods.rodSlug, rodDef.slug),
+                  gte(playerFishingRods.usesLeft, 1),
+                ),
+              )
+              .returning();
 
-      // Consume 1 hook atomically
-      const hookDef = FISHING_HOOKS_BY_SLUG.get(activeHookSlug) ?? FISHING_HOOKS_BY_SLUG.get(DEFAULT_FISHING_HOOK_SLUG)!;
-      if (hookDef.packSize > 0) {
-        const [updatedHook] = await tx
-          .update(playerFishingHooks)
-          .set({
-            quantity: sql`${playerFishingHooks.quantity} - 1`,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(playerFishingHooks.userId, user.id),
-              eq(playerFishingHooks.hookSlug, hookDef.slug),
-              gte(playerFishingHooks.quantity, 1),
-            ),
-          )
-          .returning();
+            if (!updatedRod) {
+              activeRodSlug = DEFAULT_FISHING_ROD_SLUG;
+              nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
+            } else if (updatedRod.usesLeft <= 0) {
+              nextEquippedRod = DEFAULT_FISHING_ROD_SLUG;
+              brokeRodName = rodDef.name;
+            }
+          }
 
-        if (!updatedHook) {
-          activeHookSlug = DEFAULT_FISHING_HOOK_SLUG;
-          nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
-        } else if (updatedHook.quantity <= 0) {
-          nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
-          ranOutHooksName = hookDef.name;
-        }
-      }
+          // Consume 1 hook atomically
+          const hookDef = FISHING_HOOKS_BY_SLUG.get(activeHookSlug) ?? FISHING_HOOKS_BY_SLUG.get(DEFAULT_FISHING_HOOK_SLUG)!;
+          if (hookDef.packSize > 0) {
+            const [updatedHook] = await tx
+              .update(playerFishingHooks)
+              .set({
+                quantity: sql`${playerFishingHooks.quantity} - 1`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(playerFishingHooks.userId, user.id),
+                  eq(playerFishingHooks.hookSlug, hookDef.slug),
+                  gte(playerFishingHooks.quantity, 1),
+                ),
+              )
+              .returning();
 
-      if (nextEquippedRod !== gearRow?.equippedRodSlug || nextEquippedHook !== gearRow?.equippedHookSlug) {
-        await tx
-          .insert(playerFishingGear)
-          .values({
-            userId: user.id,
-            equippedRodSlug: nextEquippedRod,
-            equippedHookSlug: nextEquippedHook,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: playerFishingGear.userId,
-            set: { equippedRodSlug: nextEquippedRod, equippedHookSlug: nextEquippedHook, updatedAt: now },
-          });
-      }
+            if (!updatedHook) {
+              activeHookSlug = DEFAULT_FISHING_HOOK_SLUG;
+              nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
+            } else if (updatedHook.quantity <= 0) {
+              nextEquippedHook = DEFAULT_FISHING_HOOK_SLUG;
+              ranOutHooksName = hookDef.name;
+            }
+          }
 
-      const castsSinceLegendary = gearRow?.castsSinceLegendary ?? 0;
-      return {
-        activeRodSlug,
-        activeHookSlug,
-        brokeRodName,
-        ranOutHooksName,
-        castsSinceLegendary,
-      };
-    });
+          if (nextEquippedRod !== gearRow?.equippedRodSlug || nextEquippedHook !== gearRow?.equippedHookSlug) {
+            await tx
+              .insert(playerFishingGear)
+              .values({
+                userId: user.id,
+                equippedRodSlug: nextEquippedRod,
+                equippedHookSlug: nextEquippedHook,
+                updatedAt: now,
+              })
+              .onConflictDoUpdate({
+                target: playerFishingGear.userId,
+                set: { equippedRodSlug: nextEquippedRod, equippedHookSlug: nextEquippedHook, updatedAt: now },
+              });
+          }
 
-    const forceMegalodon = wear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
+          const castsSinceLegendary = gearRow?.castsSinceLegendary ?? 0;
+          return {
+            activeRodSlug,
+            activeHookSlug,
+            brokeRodName,
+            ranOutHooksName,
+            castsSinceLegendary,
+          };
+        });
+
+    const forceMegalodon = !isPractice && wear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
     const catchRoll = rollRandomFishCatch(wear.activeRodSlug, wear.activeHookSlug, {
       forceMegalodon,
     });
@@ -2475,6 +2445,7 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
       minFightMs,
       startedAt: nowMs,
       used: false,
+      practice: isPractice,
     });
 
     if (fishingSessions.size > 600) {
@@ -2497,6 +2468,7 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
       brokeRodName: wear.brokeRodName,
       ranOutHooksName: wear.ranOutHooksName,
       isMegalodon: catchRoll.isMegalodon,
+      practice: isPractice,
       fishingGear,
     });
   } catch (error) {
@@ -2526,6 +2498,18 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
     const species = FISH_SPECIES_BY_SLUG.get(session.speciesSlug);
     if (!species) {
       res.status(400).json({ error: 'Especie desconocida.' });
+      return;
+    }
+
+    if (session.practice) {
+      res.json({
+        caught: {
+          species,
+          weightGrams: session.weightGrams,
+          valueGzc: 0,
+        },
+        practice: true,
+      });
       return;
     }
 
@@ -2621,17 +2605,84 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
 
 app.post('/api/fishing/miss', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const parsed = z.object({ token: z.string().min(8).max(80) }).safeParse(req.body);
-    if (parsed.success) {
+    const parsed = z
+      .object({
+        token: z.string().min(8).max(80).optional(),
+        surrender: z.boolean().optional(),
+      })
+      .safeParse(req.body);
+    const user = await loadAccount(req);
+    let sessionIsMegalodon = false;
+    if (parsed.success && parsed.data.token) {
       const s = fishingSessions.get(parsed.data.token);
-      const user = await loadAccount(req);
       if (s && s.userId === user.id) {
+        sessionIsMegalodon = s.speciesSlug === MEGALODON_SLUG;
         s.used = true;
+      }
+    }
+    if (parsed.success && parsed.data.surrender) {
+      const [gearRow] = await db
+        .select()
+        .from(playerFishingGear)
+        .where(eq(playerFishingGear.userId, user.id))
+        .limit(1);
+      const canResetMegalodon =
+        sessionIsMegalodon || (gearRow?.castsSinceLegendary ?? 0) >= MEGALODON_PITY_THRESHOLD;
+      if (canResetMegalodon) {
+        const now = new Date();
+        await db
+          .insert(playerFishingGear)
+          .values({
+            userId: user.id,
+            equippedRodSlug: DEFAULT_FISHING_ROD_SLUG,
+            equippedHookSlug: DEFAULT_FISHING_HOOK_SLUG,
+            castsSinceLegendary: 0,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: playerFishingGear.userId,
+            set: {
+              castsSinceLegendary: 0,
+              updatedAt: now,
+            },
+          });
+        const fishingGear = await fetchPlayerFishingGear(user.id);
+        res.json({ ok: true, surrenderedMegalodon: true, fishingGear });
+        return;
       }
     }
     res.json({ ok: true });
   } catch (error) {
     handleError(res, error, 'Error cerrando intento de pesca.');
+  }
+});
+
+async function getFishSoldToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'fish_sale'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+app.get('/api/fishing/sell-status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const earnedToday = await getFishSoldToday(user.id);
+    const remaining = Math.max(0, FISH_DAILY_SELL_CAP - earnedToday);
+    res.json({ earnedToday, dailyCap: FISH_DAILY_SELL_CAP, remaining });
+  } catch (error) {
+    handleError(res, error, 'No se pudo consultar el límite diario de pesca.');
   }
 });
 
@@ -2653,6 +2704,17 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
     const now = new Date();
 
     const sale = await db.transaction(async (tx) => {
+      const soldToday = await getFishSoldToday(user.id, tx);
+      const remainingCap = Math.max(0, FISH_DAILY_SELL_CAP - soldToday);
+      if (remainingCap <= 0) {
+        throw Object.assign(
+          new Error(
+            `Has alcanzado el límite diario de venta de pesca (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Puedes seguir pescando y vender el resto mañana.`,
+          ),
+          { status: 400 },
+        );
+      }
+
       const rows = await tx
         .select()
         .from(playerFish)
@@ -2667,19 +2729,50 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
         throw Object.assign(new Error('No tienes peces para vender en La Coracha.'), { status: 400 });
       }
 
+      let budget = remainingCap;
       let soldCount = 0;
       let totalGzc = 0;
+      let skippedCount = 0;
 
       for (const row of nonEmpty) {
-        const sellQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
-        if (sellQty <= 0) continue;
+        const requestedQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
+        if (requestedQty <= 0) continue;
 
         const stackVal = Number(row.totalValueGzc ?? 0);
-        const payout =
-          sellQty >= row.quantity
-            ? stackVal
-            : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+        const unitApprox = Math.max(1, Math.round(stackVal / row.quantity));
 
+        let sellQty = 0;
+        let payout = 0;
+        if (requestedQty >= row.quantity && stackVal <= budget) {
+          sellQty = row.quantity;
+          payout = stackVal;
+        } else {
+          const maxUnits = Math.min(requestedQty, Math.floor(budget / unitApprox));
+          if (maxUnits > 0) {
+            sellQty = maxUnits;
+            payout =
+              sellQty >= row.quantity
+                ? stackVal
+                : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+            while (sellQty > 0 && payout > budget) {
+              sellQty -= 1;
+              payout =
+                sellQty <= 0
+                  ? 0
+                  : Math.max(1, Math.round((stackVal / row.quantity) * sellQty));
+            }
+          }
+        }
+
+        if (sellQty <= 0 || payout <= 0) {
+          skippedCount += requestedQty;
+          continue;
+        }
+        if (sellQty < requestedQty) {
+          skippedCount += requestedQty - sellQty;
+        }
+
+        budget -= payout;
         soldCount += sellQty;
         totalGzc += payout;
 
@@ -2699,7 +2792,12 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
       }
 
       if (soldCount <= 0 || totalGzc <= 0) {
-        throw Object.assign(new Error('No se pudo calcular la venta de peces.'), { status: 400 });
+        throw Object.assign(
+          new Error(
+            `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende peces más pequeños o vuelve mañana.`,
+          ),
+          { status: 400 },
+        );
       }
 
       const [updatedWallet] = await tx
@@ -2721,7 +2819,15 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
         refId: speciesSlug ?? 'all-fish',
       });
 
-      return { soldCount, totalGzc };
+      const earnedToday = soldToday + totalGzc;
+      return {
+        soldCount,
+        totalGzc,
+        skippedCount,
+        earnedToday,
+        dailyCap: FISH_DAILY_SELL_CAP,
+        remaining: Math.max(0, FISH_DAILY_SELL_CAP - earnedToday),
+      };
     });
 
     await advanceMissionProgress(user.id, 'earn_gzc', sale.totalGzc);
@@ -2745,6 +2851,7 @@ const huntingSessions = new Map<
     loadedAmmo: number;
     startedAt: number;
     used: boolean;
+    practice?: boolean;
   }
 >();
 
@@ -2784,15 +2891,7 @@ app.post('/api/hunting/gear/buy-shotgun', requireAuth, async (req: AuthRequest, 
         );
       }
 
-      const [updatedWallet] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${def.price}`,
-          totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
-          updatedAt: now,
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.price)))
-        .returning();
+      const updatedWallet = await debitTotalFunds(tx, user.id, def.price, now);
 
       if (!updatedWallet) {
         throw Object.assign(
@@ -2904,15 +3003,7 @@ app.post('/api/hunting/gear/buy-ammo', requireAuth, async (req: AuthRequest, res
         );
       }
 
-      const [updatedWallet] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${cost}`,
-          totalSpent: sql`${wallets.totalSpent} + ${cost}`,
-          updatedAt: now,
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, cost)))
-        .returning();
+      const updatedWallet = await debitTotalFunds(tx, user.id, cost, now);
 
       if (!updatedWallet) {
         throw Object.assign(
@@ -3007,73 +3098,91 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
     const user = await loadAccount(req);
     const now = new Date();
 
-    // Ensure hunting gear row exists, consume 1 shotgun use (if finite), and atomically reserve loaded bullets
+    // Ensure hunting gear row exists
     await fetchPlayerHuntingGear(user.id);
-    const startResult = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(playerHuntingGear)
-        .where(eq(playerHuntingGear.userId, user.id))
-        .limit(1);
+    const soldToday = await getHuntSoldToday(user.id);
+    const isPractice = soldToday >= HUNT_DAILY_SELL_CAP;
 
-      const available = Math.max(0, row?.ammo ?? 0);
-      if (available <= 0) {
-        throw Object.assign(
-          new Error('No tienes balas. Compra cartuchos en la Tienda de Caza de La Coracha.'),
-          { status: 400 },
-        );
-      }
+    const startResult = isPractice
+      ? await (async () => {
+          const [row] = await db
+            .select()
+            .from(playerHuntingGear)
+            .where(eq(playerHuntingGear.userId, user.id))
+            .limit(1);
+          const activeSlug = row?.equippedShotgunSlug ?? DEFAULT_HUNTING_SHOTGUN_SLUG;
+          const activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS[0];
+          return {
+            loadedAmmo: activeDef.capacity,
+            usedShotgunSlug: activeSlug,
+            brokeShotgunName: null as string | null,
+          };
+        })()
+      : await db.transaction(async (tx) => {
+          const [row] = await tx
+            .select()
+            .from(playerHuntingGear)
+            .where(eq(playerHuntingGear.userId, user.id))
+            .limit(1);
 
-      let activeSlug = row?.equippedShotgunSlug ?? DEFAULT_HUNTING_SHOTGUN_SLUG;
-      let activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS[0];
-      let brokeShotgunName: string | null = null;
-      let shouldResetEquipped = false;
+          const available = Math.max(0, row?.ammo ?? 0);
+          if (available <= 0) {
+            throw Object.assign(
+              new Error('No tienes balas. Compra cartuchos en la Tienda de Caza de La Coracha.'),
+              { status: 400 },
+            );
+          }
 
-      if (activeDef.maxDurability > 0) {
-        const [decremented] = await tx
-          .update(playerHuntingShotguns)
-          .set({
-            usesLeft: sql`${playerHuntingShotguns.usesLeft} - 1`,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(playerHuntingShotguns.userId, user.id),
-              eq(playerHuntingShotguns.shotgunSlug, activeDef.slug),
-              gte(playerHuntingShotguns.usesLeft, 1),
-            ),
-          )
-          .returning();
+          let activeSlug = row?.equippedShotgunSlug ?? DEFAULT_HUNTING_SHOTGUN_SLUG;
+          let activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS[0];
+          let brokeShotgunName: string | null = null;
+          let shouldResetEquipped = false;
 
-        if (!decremented) {
-          activeSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
-          activeDef = HUNTING_SHOTGUNS[0];
-          shouldResetEquipped = true;
-        } else if (decremented.usesLeft <= 0) {
-          brokeShotgunName = activeDef.name;
-          shouldResetEquipped = true;
-        }
-      }
+          if (activeDef.maxDurability > 0) {
+            const [decremented] = await tx
+              .update(playerHuntingShotguns)
+              .set({
+                usesLeft: sql`${playerHuntingShotguns.usesLeft} - 1`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(playerHuntingShotguns.userId, user.id),
+                  eq(playerHuntingShotguns.shotgunSlug, activeDef.slug),
+                  gte(playerHuntingShotguns.usesLeft, 1),
+                ),
+              )
+              .returning();
 
-      const toLoad = Math.min(activeDef.capacity, available);
-      const [updated] = await tx
-        .update(playerHuntingGear)
-        .set({
-          ammo: sql`${playerHuntingGear.ammo} - ${toLoad}`,
-          ...(shouldResetEquipped ? { equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG } : {}),
-          updatedAt: now,
-        })
-        .where(and(eq(playerHuntingGear.userId, user.id), gte(playerHuntingGear.ammo, toLoad)))
-        .returning();
+            if (!decremented) {
+              activeSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
+              activeDef = HUNTING_SHOTGUNS[0];
+              shouldResetEquipped = true;
+            } else if (decremented.usesLeft <= 0) {
+              brokeShotgunName = activeDef.name;
+              shouldResetEquipped = true;
+            }
+          }
 
-      if (!updated) {
-        throw Object.assign(
-          new Error('No tienes balas suficientes. Compra cartuchos en La Coracha.'),
-          { status: 400 },
-        );
-      }
-      return { loadedAmmo: toLoad, usedShotgunSlug: activeSlug, brokeShotgunName };
-    });
+          const toLoad = Math.min(activeDef.capacity, available);
+          const [updated] = await tx
+            .update(playerHuntingGear)
+            .set({
+              ammo: sql`${playerHuntingGear.ammo} - ${toLoad}`,
+              ...(shouldResetEquipped ? { equippedShotgunSlug: DEFAULT_HUNTING_SHOTGUN_SLUG } : {}),
+              updatedAt: now,
+            })
+            .where(and(eq(playerHuntingGear.userId, user.id), gte(playerHuntingGear.ammo, toLoad)))
+            .returning();
+
+          if (!updated) {
+            throw Object.assign(
+              new Error('No tienes balas suficientes. Compra cartuchos en La Coracha.'),
+              { status: 400 },
+            );
+          }
+          return { loadedAmmo: toLoad, usedShotgunSlug: activeSlug, brokeShotgunName };
+        });
 
     const huntRoll = rollRandomHuntCatch();
     const token = crypto.randomUUID();
@@ -3085,6 +3194,7 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       loadedAmmo: startResult.loadedAmmo,
       startedAt: Date.now(),
       used: false,
+      practice: isPractice,
     });
 
     if (huntingSessions.size > 600) {
@@ -3103,6 +3213,7 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       loadedAmmo: startResult.loadedAmmo,
       usedShotgunSlug: startResult.usedShotgunSlug,
       brokeShotgunName: startResult.brokeShotgunName,
+      practice: isPractice,
       huntingGear,
     });
   } catch (error) {
@@ -3137,6 +3248,18 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
     const species = HUNT_SPECIES_BY_SLUG.get(session.speciesSlug);
     if (!species) {
       res.status(400).json({ error: 'Especie cinegética desconocida.' });
+      return;
+    }
+
+    if (session.practice) {
+      res.json({
+        caught: {
+          species,
+          weightGrams: session.weightGrams,
+          valueGzc: 0,
+        },
+        practice: true,
+      });
       return;
     }
 
@@ -3216,16 +3339,18 @@ app.post('/api/hunting/miss', requireAuth, async (req: AuthRequest, res) => {
       const user = await loadAccount(req);
       if (s && !s.used && s.userId === user.id) {
         s.used = true;
-        const shotsFired = Math.max(0, Math.min(s.loadedAmmo, parsed.data.shotsFired ?? s.loadedAmmo));
-        const refundAmmo = Math.max(0, s.loadedAmmo - shotsFired);
-        if (refundAmmo > 0) {
-          await db
-            .update(playerHuntingGear)
-            .set({
-              ammo: sql`${playerHuntingGear.ammo} + ${refundAmmo}`,
-              updatedAt: new Date(),
-            })
-            .where(eq(playerHuntingGear.userId, user.id));
+        if (!s.practice) {
+          const shotsFired = Math.max(0, Math.min(s.loadedAmmo, parsed.data.shotsFired ?? s.loadedAmmo));
+          const refundAmmo = Math.max(0, s.loadedAmmo - shotsFired);
+          if (refundAmmo > 0) {
+            await db
+              .update(playerHuntingGear)
+              .set({
+                ammo: sql`${playerHuntingGear.ammo} + ${refundAmmo}`,
+                updatedAt: new Date(),
+              })
+              .where(eq(playerHuntingGear.userId, user.id));
+          }
         }
         huntingGear = await fetchPlayerHuntingGear(user.id);
       }
@@ -3240,8 +3365,7 @@ async function getHuntSoldToday(
   userId: number,
   client: Pick<typeof db, 'select'> = db,
 ): Promise<number> {
-  const startOfDay = new Date();
-  startOfDay.setUTCHours(0, 0, 0, 0);
+  const { start: startOfDay } = getDailyResetWindow();
   const [row] = await client
     .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
     .from(transactions)
@@ -3425,8 +3549,7 @@ const fairgroundRuns = new Map<string, { userId: number; rideId: string; started
 const fairgroundLastReward = new Map<number, number>();
 
 async function getChurchDonatedToday(userId: number): Promise<number> {
-  const startOfDay = new Date();
-  startOfDay.setUTCHours(0, 0, 0, 0);
+  const { start: startOfDay } = getDailyResetWindow();
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
     .from(transactions)
@@ -3497,8 +3620,7 @@ app.post('/api/church/donate', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const { amount, churchName } = parsed.data;
-    const startOfDay = new Date();
-    startOfDay.setUTCHours(0, 0, 0, 0);
+    const { start: startOfDay } = getDailyResetWindow();
 
     await db.transaction(async (tx) => {
       const [todayRow] = await tx
@@ -3518,20 +3640,12 @@ app.post('/api/church/donate', requireAuth, async (req: AuthRequest, res) => {
         );
       }
 
-      const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
-      if (!wallet || wallet.balance < amount) {
+      const debitedWallet = await debitTotalFunds(tx, user.id, amount);
+      if (!debitedWallet) {
         throw new Error('No tienes suficientes GazulCoins para realizar esta ofrenda.');
       }
 
-      const nextBalance = wallet.balance - amount;
-      await tx
-        .update(wallets)
-        .set({
-          balance: nextBalance,
-          totalSpent: wallet.totalSpent + amount,
-          updatedAt: new Date(),
-        })
-        .where(eq(wallets.userId, user.id));
+      const nextBalance = debitedWallet.balance;
 
       const [existing] = await tx
         .select()
@@ -3581,8 +3695,7 @@ app.post('/api/church/donate', requireAuth, async (req: AuthRequest, res) => {
 });
 
 async function getFairgroundEarnedToday(userId: number): Promise<number> {
-  const startOfDay = new Date();
-  startOfDay.setUTCHours(0, 0, 0, 0);
+  const { start: startOfDay } = getDailyResetWindow();
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
     .from(transactions)
@@ -3761,8 +3874,7 @@ const highwayRuns = new Map<
 const highwayLastStartByUser = new Map<number, number>();
 
 async function getHighwayEarnedToday(userId: number): Promise<number> {
-  const startOfDay = new Date();
-  startOfDay.setUTCHours(0, 0, 0, 0);
+  const { start: startOfDay } = getDailyResetWindow();
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
     .from(transactions)
@@ -4117,15 +4229,7 @@ app.post('/api/salon/play', requireAuth, async (req: AuthRequest, res) => {
     const outcome = resolveSalonGame(gameType, betAmount, choice, cfg);
 
     const txResult = await db.transaction(async (tx) => {
-      const [debited] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${betAmount}`,
-          totalSpent: sql`${wallets.totalSpent} + ${betAmount}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, betAmount)))
-        .returning();
+      const debited = await debitTotalFunds(tx, user.id, betAmount);
 
       if (!debited) {
         throw Object.assign(new Error('No tienes suficientes GazulCoins para esta apuesta.'), { status: 400 });
@@ -4284,15 +4388,7 @@ app.post('/api/salon/predictions/:id/bet', requireAuth, async (req: AuthRequest,
       if (!options.includes(parsed.data.option)) {
         throw Object.assign(new Error('Opción no válida.'), { status: 400 });
       }
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${parsed.data.amount}`,
-          totalSpent: sql`${wallets.totalSpent} + ${parsed.data.amount}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, parsed.data.amount)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, parsed.data.amount);
       if (!w) {
         throw Object.assign(new Error('Saldo insuficiente en GazulCoins.'), { status: 400 });
       }
@@ -4397,15 +4493,7 @@ app.post('/api/clans/:id/challenge', requireAuth, async (req: AuthRequest, res) 
       if (!atk || !def) throw Object.assign(new Error('Clan inválido.'), { status: 404 });
 
       const entryCost = challengeType === 'torneo' ? 250 : challengeType === 'reto' ? 120 : 60;
-      const [w] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} - ${entryCost}`,
-          totalSpent: sql`${wallets.totalSpent} + ${entryCost}`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, entryCost)))
-        .returning();
+      const w = await debitTotalFunds(tx, user.id, entryCost);
       if (!w) {
         throw Object.assign(
           new Error(`Necesitas ${entryCost} GZC para inscribir este desafío.`),
