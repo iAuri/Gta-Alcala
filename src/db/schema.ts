@@ -84,6 +84,7 @@ export const wallets = pgTable('wallets', {
     .notNull()
     .unique(),
   balance: bigint('balance', { mode: 'number' }).notNull().default(1000),
+  vaultBalance: bigint('vault_balance', { mode: 'number' }).notNull().default(0),
   lastIncomeCollectedAt: timestamp('last_income_collected_at').defaultNow().notNull(),
   incomeCapHours: integer('income_cap_hours').notNull().default(24),
   incomeMultiplierPct: integer('income_multiplier_pct').notNull().default(100),

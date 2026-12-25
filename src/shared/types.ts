@@ -30,6 +30,7 @@ export interface PlayerProfile {
 
 export interface WalletInfo {
   balance: number;
+  vaultBalance: number;
   lastIncomeCollectedAt: string;
   incomeCapHours: number;
   incomeMultiplierPct: number;
@@ -374,6 +375,8 @@ export interface RankingEntry {
   title: string;
   value: number;
   extra?: string;
+  cashBalance?: number;
+  vaultBalance?: number;
   incomePerHour?: number;
   incomeBreakdown?: IncomeBreakdown;
 }

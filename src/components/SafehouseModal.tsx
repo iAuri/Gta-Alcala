@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDownToLine,
   ArrowLeft,
+  ArrowUpFromLine,
+  Banknote,
   BedDouble,
   Car,
   Check,
@@ -11,6 +14,7 @@ import {
   Lock,
   Paintbrush,
   Scissors,
+  ShieldCheck,
   Sparkles,
   Sprout,
   Vault,
@@ -86,6 +90,8 @@ interface Props {
     part: TuningDraft['part'],
     value: string | number | null,
   ) => Promise<void>;
+  onDepositVault?: (amount: number) => Promise<boolean>;
+  onWithdrawVault?: (amount: number) => Promise<boolean>;
 }
 
 function formatDuration(ms: number): string {
@@ -328,18 +334,24 @@ export const SafehouseModal: React.FC<Props> = ({
   onHarvestPot,
   onSelectCar,
   onUpgradeCar,
+  onDepositVault,
+  onWithdrawVault,
 }) => {
-  const [view, setView] = useState<'hub' | 'grow' | 'garage'>('hub');
+  const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>('hub');
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [wateringSlot, setWateringSlot] = useState<number | null>(null);
   const [selectedCarId, setSelectedCarId] = useState<number | null>(null);
   const [workshopTab, setWorkshopTab] = useState<WorkshopCategory>('paint');
   const [draft, setDraft] = useState<TuningDraft | null>(null);
+  const [vaultMode, setVaultMode] = useState<'deposit' | 'withdraw'>('deposit');
+  const [vaultInput, setVaultInput] = useState<string>('');
 
   useEffect(() => {
     if (!open) return;
     setView('hub');
     setDraft(null);
+    setVaultInput('');
+    setVaultMode('deposit');
     const timer = window.setInterval(() => setClockNow(Date.now()), 15000);
     return () => window.clearInterval(timer);
   }, [open]);
@@ -427,21 +439,30 @@ export const SafehouseModal: React.FC<Props> = ({
                 ? 'Cuarto de cultivo'
                 : view === 'garage'
                   ? 'Taller de coches'
-                  : property.name}
+                  : view === 'vault'
+                    ? 'Caja fuerte privada'
+                    : property.name}
             </h2>
             <p className="text-xs text-[#B7BEB0] truncate">
               {view === 'grow'
                 ? `${property.name} · 3 macetas interiores`
                 : view === 'garage'
                   ? `${property.name} · Personalización y mecánica`
-                  : `Piso franco · ${zoneMeta?.name ?? property.zone}`}
+                  : view === 'vault'
+                    ? `${property.name} · Dinero protegido ante muertes y robos`
+                    : `Piso franco · ${zoneMeta?.name ?? property.zone}`}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          <div className="hidden sm:flex items-center gap-4 text-xs font-mono-num text-[#D7DDD0]">
+          <div className="hidden sm:flex items-center gap-3 text-xs font-mono-num text-[#D7DDD0]">
             <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
+            <span aria-hidden="true" className="text-white/25">·</span>
+            <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
+            </span>
             <span aria-hidden="true" className="text-white/25">·</span>
             <span className="text-amber-300 font-semibold">
               {profile.pollenGrams}g polen
@@ -461,10 +482,13 @@ export const SafehouseModal: React.FC<Props> = ({
         </div>
       </header>
 
-      {/* Mobile compact balance & pollen strip */}
-      <div className="sm:hidden shrink-0 flex items-center justify-between px-4 py-2 bg-[#1A1E18] border-b border-white/5 text-xs font-mono-num text-[#D7DDD0]">
-        <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
-        <span className="text-amber-300 font-semibold">Polen en inventario: {profile.pollenGrams}g</span>
+      {/* Mobile compact balance & vault strip */}
+      <div className="sm:hidden shrink-0 flex items-center justify-between gap-2 px-4 py-2 bg-[#1A1E18] border-b border-white/5 text-[11px] font-mono-num text-[#D7DDD0]">
+        <span>Efectivo: {wallet.balance.toLocaleString('es-ES')}</span>
+        <span className="text-emerald-300 font-semibold">
+          Caja: {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
+        </span>
+        <span className="text-amber-300 font-semibold">{profile.pollenGrams}g</span>
       </div>
 
       {/* Main Content */}
@@ -540,24 +564,32 @@ export const SafehouseModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Upcoming activity 2 */}
-              <div className="rounded-2xl bg-[#1C201B] border border-white/10 p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[156px] opacity-70">
+              {/* Active activity: Caja fuerte privada */}
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.tap();
+                  setVaultInput('');
+                  setVaultMode('deposit');
+                  setView('vault');
+                }}
+                className="group text-left rounded-2xl bg-[#1A2622] hover:bg-[#21312C] border border-emerald-500/45 p-5 sm:p-6 transition flex flex-col justify-between gap-4 min-h-[156px]"
+              >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/10 text-[#C4CCC0]">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
                     <Vault className="h-6 w-6" />
                   </div>
-                  <span className="flex items-center gap-1 text-xs text-[#9EA899]">
-                    <Lock className="h-3.5 w-3.5" />
-                    Próximamente
+                  <span className="font-mono-num text-xs font-semibold text-emerald-300">
+                    {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')} GZC
                   </span>
                 </div>
                 <div>
                   <h3 className="font-display text-xl font-bold text-white">Caja fuerte privada</h3>
-                  <p className="text-sm text-[#9EA899] mt-1 leading-relaxed">
-                    Espacio reservado para guardar GazulCoins a salvo dentro de tu casa.
+                  <p className="text-sm text-[#BFD0C9] mt-1 leading-relaxed">
+                    Guarda tus GazulCoins bajo llave para protegerlos de robos y muertes en la calle.
                   </p>
                 </div>
-              </div>
+              </button>
 
               {/* Active activity 2: Taller de coches */}
               <button
@@ -784,6 +816,172 @@ export const SafehouseModal: React.FC<Props> = ({
               .
             </div>
           </div>
+        ) : view === 'vault' ? (
+          (() => {
+            const cash = Math.max(0, Number(wallet.balance ?? 0));
+            const vault = Math.max(0, Number(wallet.vaultBalance ?? 0));
+            const totalWealth = cash + vault;
+            const maxAvailable = vaultMode === 'deposit' ? cash : vault;
+            const parsedAmount = Math.floor(Number(vaultInput.replace(/[^0-9]/g, '')));
+            const validAmount = Number.isFinite(parsedAmount) && parsedAmount >= 1 && parsedAmount <= maxAvailable;
+            const isVaultBusy = busyKey === 'vault-deposit' || busyKey === 'vault-withdraw';
+
+            const handleVaultSubmit = async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (!validAmount || isVaultBusy) return;
+              const ok =
+                vaultMode === 'deposit'
+                  ? await onDepositVault?.(parsedAmount)
+                  : await onWithdrawVault?.(parsedAmount);
+              if (ok) {
+                setVaultInput('');
+              }
+            };
+
+            const setFraction = (pct: number) => {
+              sfx.tap();
+              const next = pct === 1 ? maxAvailable : Math.floor(maxAvailable * pct);
+              setVaultInput(next > 0 ? String(next) : '');
+            };
+
+            return (
+              <div className="max-w-2xl mx-auto space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="rounded-2xl border border-amber-500/35 bg-[#24201A] p-5 space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                      <Banknote className="h-4 w-4" />
+                      <span>En efectivo (fuera)</span>
+                    </div>
+                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
+                      {cash.toLocaleString('es-ES')} <span className="text-sm text-[#B7BEB0]">GZC</span>
+                    </div>
+                    <p className="text-[11px] text-[#C8C0B4]">
+                      Expuesto: si te matan en la calle pierdes el 25% de tu efectivo.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-emerald-500/45 bg-[#192823] p-5 space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>En caja fuerte (protegido)</span>
+                    </div>
+                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
+                      {vault.toLocaleString('es-ES')} <span className="text-sm text-[#A7C4B9]">GZC</span>
+                    </div>
+                    <p className="text-[11px] text-[#B7D1C6]">
+                      100% a salvo: no te lo pueden robar ni se pierde al morir.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white/5 border border-white/10 px-4 py-2.5 flex items-center justify-between text-xs">
+                  <span className="text-[#C4CCC0]">Patrimonio total (efectivo + caja fuerte)</span>
+                  <span className="font-mono-num font-bold text-white">
+                    {totalWealth.toLocaleString('es-ES')} GZC
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleVaultSubmit(e)}
+                  className="rounded-2xl border border-white/10 bg-[#1D211B] p-5 space-y-4"
+                >
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/30 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        setVaultMode('deposit');
+                        setVaultInput('');
+                      }}
+                      className={`inline-flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs font-bold transition ${
+                        vaultMode === 'deposit'
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-[#B7BEB0] hover:text-white'
+                      }`}
+                    >
+                      <ArrowDownToLine className="h-4 w-4" />
+                      Guardar dinero
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        setVaultMode('withdraw');
+                        setVaultInput('');
+                      }}
+                      className={`inline-flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs font-bold transition ${
+                        vaultMode === 'withdraw'
+                          ? 'bg-amber-600 text-white shadow'
+                          : 'text-[#B7BEB0] hover:text-white'
+                      }`}
+                    >
+                      <ArrowUpFromLine className="h-4 w-4" />
+                      Sacar dinero
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-[#C4CCC0]">
+                      <span>
+                        {vaultMode === 'deposit'
+                          ? 'Cantidad a guardar en la caja'
+                          : 'Cantidad a retirar al efectivo'}
+                      </span>
+                      <span className="font-mono-num text-[#9EA899]">
+                        Máx: {maxAvailable.toLocaleString('es-ES')} GZC
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={vaultInput}
+                      onChange={(e) => setVaultInput(e.target.value.replace(/[^0-9]/g, ''))}
+                      placeholder="0"
+                      className="w-full rounded-xl border border-white/15 bg-black/30 px-4 py-3 text-xl font-mono-num font-bold text-white outline-none focus:border-emerald-400"
+                    />
+                    <div className="grid grid-cols-4 gap-2">
+                      {[
+                        { label: '25%', frac: 0.25 },
+                        { label: '50%', frac: 0.5 },
+                        { label: '75%', frac: 0.75 },
+                        { label: 'Todo', frac: 1 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          disabled={maxAvailable <= 0}
+                          onClick={() => setFraction(opt.frac)}
+                          className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 py-2 text-xs font-semibold text-[#E5E9E2] disabled:opacity-40 transition"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!validAmount || isVaultBusy}
+                    className={`w-full rounded-xl py-3.5 text-sm font-extrabold text-white transition disabled:opacity-40 ${
+                      vaultMode === 'deposit'
+                        ? 'bg-emerald-600 hover:bg-emerald-500'
+                        : 'bg-amber-600 hover:bg-amber-500'
+                    }`}
+                  >
+                    {isVaultBusy
+                      ? 'Procesando...'
+                      : vaultMode === 'deposit'
+                        ? `Guardar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC en la caja fuerte`
+                        : `Sacar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC al efectivo`}
+                  </button>
+                </form>
+
+                <p className="text-center text-xs text-[#9EA899]">
+                  Tu patrimonio total (efectivo + caja fuerte) aparece desglosado en el Ranking del pueblo.
+                </p>
+              </div>
+            );
+          })()
         ) : (
           <CarWorkshopView
             cars={cars}

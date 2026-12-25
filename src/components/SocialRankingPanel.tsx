@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, Gauge, ReceiptText, Send, TrendingUp, Trophy, Users } from 'lucide-react';
+import { Banknote, ChevronDown, Gauge, ReceiptText, Send, ShieldCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { CAR_MODELS_BY_SLUG } from '../shared/constants.ts';
 import type {
@@ -312,6 +312,25 @@ export const SocialRankingPanel: React.FC<Props> = ({
                           )}
                         </div>
                       </div>
+
+                      {rankTab === 'richest' && (
+                        <div className="mt-2 ml-10 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-num font-semibold">
+                          <span
+                            className="inline-flex items-center gap-1 text-[#92400E]"
+                            title="Dinero en efectivo (fuera de la caja fuerte)"
+                          >
+                            <Banknote className="w-3.5 h-3.5 shrink-0" />
+                            Efectivo: {Number(row.cashBalance ?? 0).toLocaleString('es-ES')} GZC
+                          </span>
+                          <span
+                            className="inline-flex items-center gap-1 text-[#166534]"
+                            title="Dinero protegido dentro de la caja fuerte"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            Caja fuerte: {Number(row.vaultBalance ?? 0).toLocaleString('es-ES')} GZC
+                          </span>
+                        </div>
+                      )}
 
                       {isExpanded && bd && (
                         <div className="mt-3 ml-0 sm:ml-10 rounded-xl bg-[#FAF7F0] border border-[#E7E0D3] p-3.5 space-y-3 text-xs">

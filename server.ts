@@ -1337,6 +1337,111 @@ app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res
   }
 });
 
+// 5b-2. Caja fuerte privada en Piso Franco (protege GZC de robos y muertes)
+const vaultAmountSchema = z.object({
+  amount: z.number().int().min(1).max(1_000_000_000),
+});
+
+app.post('/api/safehouse/vault/deposit', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = vaultAmountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Cantidad inválida para guardar en la caja fuerte.' });
+      return;
+    }
+    const { amount } = parsed.data;
+    const user = await loadAccount(req);
+
+    await db.transaction(async (tx) => {
+      const [prof] = await tx
+        .select({ safehousePropertyId: profiles.safehousePropertyId })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!prof?.safehousePropertyId) {
+        throw Object.assign(new Error('Necesitas establecer una casa (piso franco) para usar la caja fuerte.'), { status: 400 });
+      }
+
+      const [updatedW] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${amount}`,
+          vaultBalance: sql`${wallets.vaultBalance} + ${amount}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), sql`${wallets.balance} >= ${amount}`))
+        .returning();
+      if (!updatedW) {
+        throw Object.assign(new Error('No llevas suficiente efectivo para guardar esa cantidad.'), { status: 400 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'vault_deposit',
+        amount: -amount,
+        balanceAfter: updatedW.balance,
+        description: `Ingreso en caja fuerte privada (${amount.toLocaleString('es-ES')} GZC a salvo)`,
+        refId: 'safehouse-vault',
+      });
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, deposited: amount, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el dinero en la caja fuerte.');
+  }
+});
+
+app.post('/api/safehouse/vault/withdraw', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = vaultAmountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Cantidad inválida para retirar de la caja fuerte.' });
+      return;
+    }
+    const { amount } = parsed.data;
+    const user = await loadAccount(req);
+
+    await db.transaction(async (tx) => {
+      const [prof] = await tx
+        .select({ safehousePropertyId: profiles.safehousePropertyId })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!prof?.safehousePropertyId) {
+        throw Object.assign(new Error('Necesitas establecer una casa (piso franco) para usar la caja fuerte.'), { status: 400 });
+      }
+
+      const [updatedW] = await tx
+        .update(wallets)
+        .set({
+          vaultBalance: sql`${wallets.vaultBalance} - ${amount}`,
+          balance: sql`${wallets.balance} + ${amount}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), sql`${wallets.vaultBalance} >= ${amount}`))
+        .returning();
+      if (!updatedW) {
+        throw Object.assign(new Error('No tienes tanto dinero dentro de la caja fuerte.'), { status: 400 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'vault_withdraw',
+        amount,
+        balanceAfter: updatedW.balance,
+        description: `Retirada de caja fuerte privada (+${amount.toLocaleString('es-ES')} GZC a efectivo)`,
+        refId: 'safehouse-vault',
+      });
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, withdrawn: amount, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo retirar el dinero de la caja fuerte.');
+  }
+});
+
 // 5c. Concesionario & Taller de coches en Piso Franco
 const buyCarSchema = z.object({
   modelSlug: z.string().min(1).max(60),
@@ -1923,7 +2028,7 @@ app.post('/api/combat/death', requireAuth, async (req: AuthRequest, res) => {
         type: 'combat_death',
         amount: -penalty,
         balanceAfter: finalBalance,
-        description: `Derrota en combate contra los vecinos (-25% GZC)`,
+        description: `Derrota en combate (-25% del efectivo; caja fuerte a salvo)`,
       });
     }
 
@@ -4564,6 +4669,7 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       .select({
         profile: profiles,
         balance: wallets.balance,
+        vaultBalance: wallets.vaultBalance,
         incomeMultiplierPct: wallets.incomeMultiplierPct,
         createdAt: users.createdAt,
       })
@@ -4721,15 +4827,23 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
         title: row.profile.title,
         value,
         extra,
+        cashBalance: Number(row.balance ?? 0),
+        vaultBalance: Number(row.vaultBalance ?? 0),
         incomePerHour: breakdown?.totalPerHour ?? 0,
         incomeBreakdown: breakdown,
       };
     };
 
     const richest = [...allProfiles]
-      .sort((a, b) => b.balance - a.balance)
+      .sort(
+        (a, b) =>
+          Number(b.balance ?? 0) + Number(b.vaultBalance ?? 0) -
+          (Number(a.balance ?? 0) + Number(a.vaultBalance ?? 0)),
+      )
       .slice(0, 20)
-      .map((r, i) => mapEntry(r, i, r.balance, 'GZC'));
+      .map((r, i) =>
+        mapEntry(r, i, Number(r.balance ?? 0) + Number(r.vaultBalance ?? 0), 'GZC'),
+      );
 
     const mostProps = [...allProfiles]
       .sort((a, b) => (pCountMap.get(b.profile.userId)?.count ?? 0) - (pCountMap.get(a.profile.userId)?.count ?? 0))
@@ -6003,6 +6117,20 @@ async function startServer() {
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
+  }
+
+async function ensureVaultBalanceColumn() {
+  try {
+    await db.execute(
+      sql`ALTER TABLE wallets ADD COLUMN IF NOT EXISTS vault_balance bigint NOT NULL DEFAULT 0`,
+    );
+  } catch (err) {
+    console.error('[SCHEMA] Error ensuring wallets.vault_balance column:', err);
+  }
+}
+
+  if (process.env['SQL_HOST']) {
+    await ensureVaultBalanceColumn();
   }
 
   server.listen(PORT, '0.0.0.0', () => {

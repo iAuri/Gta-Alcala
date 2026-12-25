@@ -61,6 +61,14 @@ export default function App() {
   const [tab, setTab] = useState<TabId>('mapa');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'info' } | null>(null);
+  const [joinNotice, setJoinNotice] = useState<{
+    id: number;
+    name: string;
+    clanColor: string | null;
+  } | null>(null);
+  const joinNoticeTimerRef = useRef<number | null>(null);
+  const recentJoinUidRef = useRef<Map<string, number>>(new Map());
+  const joinSeqRef = useRef(0);
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
   const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
@@ -342,6 +350,21 @@ export default function App() {
                   ? prev.map((x) => (x.uid === p.uid ? p : x))
                   : [...prev, p],
               );
+              if (p.uid !== activeUid && p.nickname) {
+                const nowMs = Date.now();
+                const lastNotified = recentJoinUidRef.current.get(p.uid) ?? 0;
+                if (nowMs - lastNotified > 12_000) {
+                  recentJoinUidRef.current.set(p.uid, nowMs);
+                  const id = ++joinSeqRef.current;
+                  setJoinNotice({ id, name: p.nickname, clanColor: p.clanColor ?? null });
+                  if (joinNoticeTimerRef.current !== null) {
+                    window.clearTimeout(joinNoticeTimerRef.current);
+                  }
+                  joinNoticeTimerRef.current = window.setTimeout(() => {
+                    setJoinNotice((cur) => (cur?.id === id ? null : cur));
+                  }, 3800);
+                }
+              }
             } else if (msg.type === 'player:left' && typeof msg.uid === 'string') {
               setOnlinePlayers((prev) => prev.filter((x) => x.uid !== msg.uid));
             } else if (msg.type === 'player:activity' && typeof msg.uid === 'string') {
@@ -789,6 +812,54 @@ export default function App() {
       setGameState(data.state as BootstrapResponse);
       showToast(`¡Cosechaste ${data.grams}g de polen! Guardado en tu inventario.`, 'ok');
       return Number(data.grams ?? 0);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDepositVault = async (amount: number): Promise<boolean> => {
+    setBusyKey('vault-deposit');
+    try {
+      const res = await authFetch('/api/safehouse/vault/deposit', {
+        method: 'POST',
+        body: JSON.stringify({ amount }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo guardar en la caja fuerte.', 'err');
+        return false;
+      }
+      sfx.buy();
+      setGameState(data.state as BootstrapResponse);
+      showToast(
+        `Guardaste ${Number(data.deposited ?? amount).toLocaleString('es-ES')} GZC en tu caja fuerte.`,
+        'ok',
+      );
+      return true;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleWithdrawVault = async (amount: number): Promise<boolean> => {
+    setBusyKey('vault-withdraw');
+    try {
+      const res = await authFetch('/api/safehouse/vault/withdraw', {
+        method: 'POST',
+        body: JSON.stringify({ amount }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo retirar de la caja fuerte.', 'err');
+        return false;
+      }
+      sfx.coin();
+      setGameState(data.state as BootstrapResponse);
+      showToast(
+        `Retiraste ${Number(data.withdrawn ?? amount).toLocaleString('es-ES')} GZC a tu efectivo.`,
+        'ok',
+      );
+      return true;
     } finally {
       setBusyKey(null);
     }
@@ -1565,6 +1636,8 @@ export default function App() {
         onHarvestPot={handleHarvestPot}
         onSelectCar={handleSelectCar}
         onUpgradeCar={handleUpgradeCar}
+        onDepositVault={handleDepositVault}
+        onWithdrawVault={handleWithdrawVault}
       />
 
       {/* Patch Notes / What's New Popup */}
@@ -1581,10 +1654,28 @@ export default function App() {
         />
       )}
 
+      {/* Global player-joined notification (visible above all modals for ~3.8s) */}
+      {joinNotice && (
+        <div
+          key={joinNotice.id}
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[9999] max-w-[90vw] rounded-2xl border border-emerald-400/70 bg-[#162219]/95 px-4 py-2.5 text-xs font-extrabold text-white shadow-2xl backdrop-blur-sm flex items-center gap-2.5"
+        >
+          <span
+            className="h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white/30"
+            style={{ backgroundColor: joinNotice.clanColor || '#34D399' }}
+          />
+          <span className="truncate">
+            <span className="text-emerald-300">{joinNotice.name}</span> se ha conectado al mundo
+          </span>
+        </div>
+      )}
+
       {/* Toast notification */}
       {toast && (
         <div
-          className={`fixed top-16 right-4 z-50 max-w-xs rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border ${
+          className={`fixed top-16 right-4 z-[9990] max-w-xs rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border ${
             toast.tone === 'ok'
               ? 'bg-[#3F5A36] text-white border-[#32492B]'
               : toast.tone === 'err'

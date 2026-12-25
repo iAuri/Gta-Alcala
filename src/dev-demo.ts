@@ -117,6 +117,7 @@ export const isDevDemoMode =
 interface DemoState {
   profile: PlayerProfile;
   balance: number;
+  vaultBalance: number;
   totalEarned: number;
   totalSpent: number;
   lastIncomeCollectedAt: string;
@@ -361,6 +362,7 @@ function createInitialDemoState(): DemoState {
       lastDailyClaimAt: null,
     },
     balance: 25000,
+    vaultBalance: 0,
     totalEarned: 25000,
     totalSpent: 0,
     lastIncomeCollectedAt: new Date(Date.now() - 3600_000).toISOString(),
@@ -513,6 +515,7 @@ function computeWallet(): WalletInfo {
   );
   return {
     balance: demoState.balance,
+    vaultBalance: demoState.vaultBalance,
     lastIncomeCollectedAt: demoState.lastIncomeCollectedAt,
     incomeCapHours: demoState.incomeCapHours,
     incomeMultiplierPct: demoState.incomeMultiplierPct,
@@ -739,6 +742,60 @@ export function createDevDemoRouter(): express.Router {
     demoState.balance += earned;
     demoState.totalEarned += earned;
     res.json({ ok: true, grams, unitPrice, earned, npcName, state: buildBootstrap() });
+  });
+
+  router.post('/safehouse/vault/deposit', (req, res) => {
+    const amount = Math.floor(Number(req.body?.amount));
+    if (!Number.isFinite(amount) || amount < 1) {
+      res.status(400).json({ error: 'Cantidad inválida.' });
+      return;
+    }
+    if (!demoState.profile.safehousePropertyId) {
+      res.status(400).json({ error: 'Necesitas establecer una casa (piso franco) para usar la caja fuerte.' });
+      return;
+    }
+    if (demoState.balance < amount) {
+      res.status(400).json({ error: 'No llevas suficiente efectivo.' });
+      return;
+    }
+    demoState.balance -= amount;
+    demoState.vaultBalance += amount;
+    demoState.transactions.unshift({
+      id: demoState.nextId++,
+      type: 'vault_deposit',
+      amount: -amount,
+      balanceAfter: demoState.balance,
+      description: `Ingreso en caja fuerte privada (${amount.toLocaleString('es-ES')} GZC a salvo)`,
+      createdAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, deposited: amount, state: buildBootstrap() });
+  });
+
+  router.post('/safehouse/vault/withdraw', (req, res) => {
+    const amount = Math.floor(Number(req.body?.amount));
+    if (!Number.isFinite(amount) || amount < 1) {
+      res.status(400).json({ error: 'Cantidad inválida.' });
+      return;
+    }
+    if (!demoState.profile.safehousePropertyId) {
+      res.status(400).json({ error: 'Necesitas establecer una casa (piso franco) para usar la caja fuerte.' });
+      return;
+    }
+    if (demoState.vaultBalance < amount) {
+      res.status(400).json({ error: 'No tienes tanto dinero dentro de la caja fuerte.' });
+      return;
+    }
+    demoState.vaultBalance -= amount;
+    demoState.balance += amount;
+    demoState.transactions.unshift({
+      id: demoState.nextId++,
+      type: 'vault_withdraw',
+      amount,
+      balanceAfter: demoState.balance,
+      description: `Retirada de caja fuerte privada (+${amount.toLocaleString('es-ES')} GZC a efectivo)`,
+      createdAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, withdrawn: amount, state: buildBootstrap() });
   });
 
   router.post('/cars/buy', (req, res) => {
@@ -1957,6 +2014,34 @@ export function createDevDemoRouter(): express.Router {
   router.get('/rankings', (_req, res) => {
     const wallet = computeWallet();
     const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
+    const clanIncomeBonusPct = clan?.bonusType === 'income' ? clan.bonusPct : 0;
+    const propsList = demoState.properties
+      .filter((p) => p.ownerUserId === 1)
+      .map((p) => ({ name: p.name, level: p.level, incomePerHour: p.currentIncomePerHour }))
+      .sort((a, b) => b.incomePerHour - a.incomePerHour);
+    const passivesList = demoState.passiveItems
+      .filter((it) => it.ownedQty > 0)
+      .map((it) => ({ name: it.name, qty: it.ownedQty, incomePerHour: it.incomePerHour * it.ownedQty }))
+      .sort((a, b) => b.incomePerHour - a.incomePerHour);
+    const cosmeticsList = demoState.clanCosmetics
+      .filter((c) => c.quantity > 0 && c.incomePerHour > 0)
+      .map((c) => ({ name: c.name, qty: c.quantity, incomePerHour: c.incomePerHour * c.quantity }))
+      .sort((a, b) => b.incomePerHour - a.incomePerHour);
+    const churchRank = demoState.churchTotalDonated >= CHURCH_RANK_MIN_DONATION ? 1 : null;
+    const incomeBreakdown = {
+      totalPerHour: wallet.effectiveTotalIncomePerHour,
+      propertiesBasePerHour: wallet.propertiesIncomePerHour,
+      propertiesBonusPct: demoState.incomeMultiplierPct + clanIncomeBonusPct,
+      passiveItemsBasePerHour: wallet.passiveItemsIncomePerHour,
+      clanCosmeticsBasePerHour: wallet.clanCosmeticsIncomePerHour,
+      churchBasePerHour: computeChurchBasePerHour(demoState.churchTotalDonated),
+      churchRankBonusPerHour: computeChurchRankBonusPerHour(churchRank, demoState.churchTotalDonated),
+      churchRank,
+      eventBonusPct: 0,
+      properties: propsList,
+      passiveItems: passivesList,
+      clanCosmetics: cosmeticsList,
+    };
     const entry = (value: number, extra?: string) => [
       {
         rank: 1,
@@ -1967,11 +2052,14 @@ export function createDevDemoRouter(): express.Router {
         title: demoState.profile.title,
         value,
         extra,
+        cashBalance: demoState.balance,
+        vaultBalance: demoState.vaultBalance,
         incomePerHour: wallet.effectiveTotalIncomePerHour,
+        incomeBreakdown,
       },
     ];
     res.json({
-      richest: entry(demoState.balance, 'GZC'),
+      richest: entry(demoState.balance + demoState.vaultBalance, 'GZC'),
       mostProps: entry(demoState.profile.propertiesBoughtCount, 'propiedades'),
       highestLevel: entry(demoState.profile.level, `Nv. (${demoState.profile.xp} XP)`),
       mostBetWins: entry(demoState.profile.totalBetsWon, 'victorias'),

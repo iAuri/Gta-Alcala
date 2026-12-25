@@ -517,6 +517,7 @@ export async function computeWalletInfo(
 
   return {
     balance: wallet.balance,
+    vaultBalance: Number(wallet.vaultBalance ?? 0),
     lastIncomeCollectedAt: wallet.lastIncomeCollectedAt.toISOString(),
     incomeCapHours: wallet.incomeCapHours,
     incomeMultiplierPct: wallet.incomeMultiplierPct,
