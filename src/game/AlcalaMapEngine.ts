@@ -3,6 +3,8 @@ import {
   CAR_MODELS_BY_SLUG,
   computeEffectiveCarStats,
   getLakeContourRadius,
+  HIGHWAY_ENTRY_RADIUS,
+  HIGHWAY_SPOT,
   isNearFishingSpot,
   isNearHuntingSpot,
   isPointInLakeWater,
@@ -345,13 +347,21 @@ interface CarEntity3D {
   steerTurnRate: number;
   mode: 'cruise' | 'driven' | 'parked';
   isPersonal?: boolean;
+  personalCarId?: number;
   appearanceSig?: string;
   exhaustTimer: number;
   mesh: THREE.Group;
 }
 
 export interface VehicleHudState {
-  drivingCar: { id: number; name: string; color: string; speedKmh: number } | null;
+  drivingCar: {
+    id: number;
+    name: string;
+    color: string;
+    speedKmh: number;
+    isOwned: boolean;
+    personalCarId: number | null;
+  } | null;
   nearbyCar: { id: number; name: string; color: string; isParked: boolean } | null;
 }
 
@@ -370,6 +380,8 @@ export interface MapCallbacks {
   onSelectClanChest: (chest: ClanChestInfo) => void;
   onOpenPlatformer: () => void;
   onOpenFairground?: () => void;
+  onOpenHighway?: () => void;
+  onHighwayProximityChange?: (near: boolean) => void;
   onOpenFishing?: (nearPier: boolean) => void;
   onFishingProximityChange?: (near: boolean) => void;
   onOpenHunting?: (nearCabin: boolean) => void;
@@ -401,7 +413,7 @@ export interface MapCallbacks {
 const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange' | 'palm' }[] = [
   { x: 160, y: 740, r: 28, kind: 'cork' },
   { x: 220, y: 820, r: 32, kind: 'cork' },
-  { x: 145, y: 910, r: 30, kind: 'cork' },
+  { x: 185, y: 1085, r: 28, kind: 'cork' },
   { x: 320, y: 960, r: 28, kind: 'cork' },
   { x: 410, y: 1040, r: 32, kind: 'cork' },
   { x: 540, y: 980, r: 26, kind: 'cork' },
@@ -547,6 +559,7 @@ export class AlcalaMapEngine {
   private lastFishingNear = false;
   private forestAnimator: ((elapsed: number) => void) | null = null;
   private lastHuntingNear = false;
+  private lastHighwayNear = false;
   private palmCrowns: THREE.Group[] = [];
 
   private selfAvatar: AvatarRig | null = null;
@@ -1092,6 +1105,22 @@ export class AlcalaMapEngine {
           maxX: lm.x + 66,
           minY: lm.y - 44,
           maxY: lm.y + 44,
+        });
+      } else if (lm.id === 'autovia-a375') {
+        // Keep the central 3-lane highway start wide open for driving onto; collide only along North/South guardrails
+        list.push({
+          kind: 'box',
+          minX: lm.x - 96,
+          maxX: lm.x + 42,
+          minY: lm.y - 49,
+          maxY: lm.y - 40,
+        });
+        list.push({
+          kind: 'box',
+          minX: lm.x - 96,
+          maxX: lm.x + 42,
+          minY: lm.y + 40,
+          maxY: lm.y + 49,
         });
       } else {
         list.push({
@@ -1962,7 +1991,16 @@ export class AlcalaMapEngine {
     this.lastSpeedEmitAt = now;
     this.callbacks.onVehicleStateChange?.({
       drivingCar: driven
-        ? { id: driven.id, name: driven.name, color: driven.color, speedKmh }
+        ? {
+            id: driven.id,
+            name: driven.name,
+            color: driven.color,
+            speedKmh,
+            isOwned: Boolean(driven.isPersonal),
+            personalCarId: driven.isPersonal
+              ? (driven.personalCarId ?? Math.max(1, driven.id - 100000))
+              : null,
+          }
         : null,
       nearbyCar: nearby
         ? { id: nearby.id, name: nearby.name, color: nearby.color, isParked: nearby.mode === 'parked' }
@@ -2188,6 +2226,7 @@ export class AlcalaMapEngine {
       steerTurnRate: stats.steerTurnRate,
       mode: 'parked',
       isPersonal: true,
+      personalCarId: car.id,
       appearanceSig: this.getCarSignature(car),
       exhaustTimer: 0,
       mesh,
@@ -2830,6 +2869,13 @@ export class AlcalaMapEngine {
     if (nearHunting !== this.lastHuntingNear) {
       this.lastHuntingNear = nearHunting;
       this.callbacks.onHuntingProximityChange?.(nearHunting);
+    }
+
+    const nearHighway =
+      Math.hypot(this.playerX - HIGHWAY_SPOT.x, this.playerY - HIGHWAY_SPOT.y) <= HIGHWAY_ENTRY_RADIUS;
+    if (nearHighway !== this.lastHighwayNear) {
+      this.lastHighwayNear = nearHighway;
+      this.callbacks.onHighwayProximityChange?.(nearHighway);
     }
 
     let closestNpc: NpcEntity3D | null = null;

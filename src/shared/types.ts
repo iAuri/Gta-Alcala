@@ -618,3 +618,31 @@ export interface BootstrapResponse {
   dailyAvailable: boolean;
   unreadNotice?: string;
 }
+
+export interface HighwayLeaderboardEntry {
+  rank: number;
+  userId: number;
+  name: string;
+  clanSlug: string | null;
+  clanColor: string | null;
+  title: string;
+  bestDistanceMeters: number;
+  bestTopSpeedKmh: number;
+  carModelSlug: string;
+  carPaintColor: string;
+  totalRuns: number;
+  totalDodged: number;
+}
+
+export interface HighwayFinishResult {
+  ok: boolean;
+  rewardGzc: number;
+  xpGained: number;
+  prestigeGained: number;
+  isNewRecord: boolean;
+  personalBest: HighwayLeaderboardEntry | null;
+  leaderboard: HighwayLeaderboardEntry[];
+  dailyRemainingGzc: number;
+  state?: BootstrapResponse;
+}
+

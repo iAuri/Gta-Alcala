@@ -42,6 +42,7 @@ import { SocialRankingPanel } from './components/SocialRankingPanel.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { SafehouseModal } from './components/SafehouseModal.tsx';
+import { PatchNotesModal } from './components/PatchNotesModal.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
@@ -63,6 +64,7 @@ export default function App() {
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
   const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
+  const [showPatchNotes, setShowPatchNotes] = useState(false);
 
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -193,6 +195,17 @@ export default function App() {
           setBootError(null);
           setGameState(boot);
           visitedRef.current = new Set(boot.profile.visitedZones);
+
+          // Check localStorage patch version to show update popup to returning users
+          try {
+            const seenVersion = localStorage.getItem('alcala_seen_patch');
+            if (seenVersion !== 'v2.8-autovia') {
+              setShowPatchNotes(true);
+            }
+          } catch {
+            setShowPatchNotes(true);
+          }
+
           return;
         } catch (err) {
           window.clearTimeout(timeoutId);
@@ -1537,6 +1550,20 @@ export default function App() {
         onSelectCar={handleSelectCar}
         onUpgradeCar={handleUpgradeCar}
       />
+
+      {/* Patch Notes / What's New Popup */}
+      {showPatchNotes && (
+        <PatchNotesModal
+          onClose={() => {
+            try {
+              localStorage.setItem('alcala_seen_patch', 'v2.8-autovia');
+            } catch {
+              // ignore
+            }
+            setShowPatchNotes(false);
+          }}
+        />
+      )}
 
       {/* Toast notification */}
       {toast && (

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ReceiptText, Send, TrendingUp, Trophy, Users } from 'lucide-react';
+import { ChevronDown, Gauge, ReceiptText, Send, TrendingUp, Trophy, Users } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
+import { CAR_MODELS_BY_SLUG } from '../shared/constants.ts';
 import type {
   ChatMessage,
   ClanInfo,
+  HighwayLeaderboardEntry,
   OnlinePlayer,
   PlayerProfile,
   RankingEntry,
@@ -28,12 +30,14 @@ interface RankingsPayload {
   bestBusiness: RankingEntry[];
   mostPrestige: RankingEntry[];
   mostVeteran: RankingEntry[];
+  highwayTop?: HighwayLeaderboardEntry[];
 }
 
 type RankTab =
   | 'richest'
   | 'mostProps'
   | 'topClans'
+  | 'highwayTop'
   | 'highestLevel'
   | 'mostBetWins'
   | 'bestBusiness'
@@ -101,6 +105,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
 
   const rankTabs: { id: RankTab; label: string }[] = [
     { id: 'richest', label: 'Más rico' },
+    { id: 'highwayTop', label: 'Autovía' },
     { id: 'mostProps', label: 'Propiedades' },
     { id: 'topClans', label: 'Clanes' },
     { id: 'highestLevel', label: 'Nivel' },
@@ -111,7 +116,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
   ];
 
   const activeRows =
-    rankings && rankTab !== 'topClans' ? rankings[rankTab] : [];
+    rankings && rankTab !== 'topClans' && rankTab !== 'highwayTop' ? rankings[rankTab] : [];
 
   return (
     <div className="space-y-5">
@@ -190,6 +195,60 @@ export const SocialRankingPanel: React.FC<Props> = ({
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : rankTab === 'highwayTop' ? (
+              <div className="divide-y divide-[#F0EAE0]">
+                {(!rankings.highwayTop || rankings.highwayTop.length === 0) ? (
+                  <div className="p-8 text-center text-sm text-[#6B5B45]">
+                    Todavía nadie ha marcado distancia en la Autovía de Alcalá. ¡Conduce tu coche propio por el acceso oeste!
+                  </div>
+                ) : (
+                  rankings.highwayTop.map((row) => {
+                    const modelDef = CAR_MODELS_BY_SLUG.get(row.carModelSlug);
+                    return (
+                      <div
+                        key={row.userId}
+                        className={`px-5 py-3.5 flex items-center justify-between gap-3 ${
+                          row.userId === profile.userId ? 'bg-[#EDF3EB]/60' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="font-mono-num w-7 text-sm font-bold text-[#6B5B45] shrink-0">
+                            #{row.rank}
+                          </span>
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-[#241E1A]/20 shrink-0"
+                            style={{ backgroundColor: row.carPaintColor }}
+                            title={modelDef?.name ?? row.carModelSlug}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-[#241E1A] flex items-center gap-2">
+                              <span className="truncate">{row.name}</span>
+                              {row.userId === profile.userId && (
+                                <span className="text-[11px] font-medium text-[#3F5A36] shrink-0">
+                                  (Tú)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-[#6B5B45] truncate">
+                              {modelDef?.name ?? row.carModelSlug} · Punta {row.bestTopSpeedKmh} km/h
+                              {row.clanSlug ? ` · Clan ${row.clanSlug}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono-num text-sm font-bold text-[#241E1A] flex items-center justify-end gap-1 whitespace-nowrap">
+                            <Gauge className="w-3.5 h-3.5 text-[#C2522C]" />
+                            <span>{row.bestDistanceMeters.toLocaleString('es-ES')} m</span>
+                          </div>
+                          <div className="text-[11px] text-[#6B5B45] font-mono-num">
+                            {row.totalRuns} {row.totalRuns === 1 ? 'carrera' : 'carreras'} · {row.totalDodged} esquivados
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#F0EAE0]">

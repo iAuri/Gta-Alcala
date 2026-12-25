@@ -7,6 +7,7 @@ import {
   Crosshair,
   Flame,
   Gamepad2,
+  Gauge,
   Gift,
   Heart,
   Home,
@@ -27,6 +28,7 @@ import { AlcalaMapEngine, type VehicleHudState } from '../game/AlcalaMapEngine.t
 import {
   CONCESIONARIO_SPOT,
   FAIRGROUND_SPOT,
+  HIGHWAY_SPOT,
   HUNTING_CABIN_SPOT,
   LAKE_CENTER,
   getPropertyMaxLevel,
@@ -68,6 +70,7 @@ import { ChurchModal } from './ChurchModal.tsx';
 import { DealershipModal } from './DealershipModal.tsx';
 import { FairgroundModal } from './FairgroundModal.tsx';
 import { FishingModal } from './FishingModal.tsx';
+import { HighwayModal } from './HighwayModal.tsx';
 import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
@@ -237,8 +240,10 @@ export const MapWorkspace: React.FC<Props> = ({
   >('fish');
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [dealershipOpen, setDealershipOpen] = useState(false);
+  const [highwayOpen, setHighwayOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
   const [nearForest, setNearForest] = useState(false);
+  const [nearHighway, setNearHighway] = useState(false);
   const [nearNpc, setNearNpc] = useState<{ id: number; name: string } | null>(null);
   const [sellPollenOpen, setSellPollenOpen] = useState(false);
   const [activeChurchName, setActiveChurchName] = useState('Iglesia de la Victoria');
@@ -252,6 +257,32 @@ export const MapWorkspace: React.FC<Props> = ({
     drivingCar: null,
     nearbyCar: null,
   });
+  const vehicleHudRef = useRef(vehicleHud);
+  vehicleHudRef.current = vehicleHud;
+  const nearHighwayRef = useRef(nearHighway);
+  nearHighwayRef.current = nearHighway;
+
+  const tryEnterHighway = () => {
+    const driving = vehicleHudRef.current.drivingCar;
+    if (!driving) {
+      sfx.lose();
+      onNotify?.('Solo puedes entrar a la Autovía conduciendo tu coche en propiedad (no a pie).');
+      return;
+    }
+    if (!driving.isOwned || !driving.personalCarId) {
+      sfx.lose();
+      onNotify?.('Prohibidos coches robados: genera y conduce tu propio coche desde la Mochila.');
+      return;
+    }
+    if (!nearHighwayRef.current) {
+      sfx.tap();
+      engineRef.current?.focusCoordinates(HIGHWAY_SPOT.x, HIGHWAY_SPOT.y);
+      onNotify?.('Conduce tu coche propio hasta la entrada de la Autovía al oeste para salir.');
+      return;
+    }
+    sfx.tap();
+    setHighwayOpen(true);
+  };
 
   useEffect(() => {
     if (typeof profile.ammo === 'number') {
@@ -296,7 +327,7 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [shopItems]);
 
   useEffect(() => {
-    const modalOpen =
+    const fullscreenOpaqueModal =
       platformerOpen ||
       fairgroundOpen ||
       churchOpen ||
@@ -305,11 +336,14 @@ export const MapWorkspace: React.FC<Props> = ({
       laCorachaOpen ||
       inventoryOpen ||
       dealershipOpen ||
+      highwayOpen;
+    const modalOpen =
+      fullscreenOpaqueModal ||
       sellPollenOpen ||
       Boolean(selectedChest) ||
       Boolean(clanChestModalMode);
     engineRef.current?.setInputPaused(!isActive || modalOpen);
-    engineRef.current?.setRenderPaused(!isActive);
+    engineRef.current?.setRenderPaused(!isActive || fullscreenOpaqueModal);
   }, [
     isActive,
     platformerOpen,
@@ -320,35 +354,39 @@ export const MapWorkspace: React.FC<Props> = ({
     laCorachaOpen,
     inventoryOpen,
     dealershipOpen,
+    highwayOpen,
     sellPollenOpen,
     selectedChest,
     clanChestModalMode,
   ]);
 
   useEffect(() => {
-    const modalActivity = fishingOpen
-      ? 'Pescando'
-      : huntingOpen
-        ? 'Cazando'
-        : laCorachaOpen
-          ? 'En La Coracha'
-          : inventoryOpen
-            ? 'En Inventario'
-            : dealershipOpen
-              ? 'En Concesionario'
-              : churchOpen
-                ? 'En la Iglesia'
-                : fairgroundOpen
-                  ? 'En Atracciones'
-                  : platformerOpen
-                    ? 'En Mundos'
-                    : selectedChest || clanChestModalMode
-                      ? 'Abriendo cofre'
-                      : selectedProp
-                        ? 'Viendo negocio'
-                        : null;
+    const modalActivity = highwayOpen
+      ? 'En la Autovía'
+      : fishingOpen
+        ? 'Pescando'
+        : huntingOpen
+          ? 'Cazando'
+          : laCorachaOpen
+            ? 'En La Coracha'
+            : inventoryOpen
+              ? 'En Inventario'
+              : dealershipOpen
+                ? 'En Concesionario'
+                : churchOpen
+                  ? 'En la Iglesia'
+                  : fairgroundOpen
+                    ? 'En Atracciones'
+                    : platformerOpen
+                      ? 'En Mundos'
+                      : selectedChest || clanChestModalMode
+                        ? 'Abriendo cofre'
+                        : selectedProp
+                          ? 'Viendo negocio'
+                          : null;
     onModalActivityChange?.(modalActivity);
   }, [
+    highwayOpen,
     fishingOpen,
     huntingOpen,
     laCorachaOpen,
@@ -389,6 +427,7 @@ export const MapWorkspace: React.FC<Props> = ({
         laCorachaOpen ||
         inventoryOpen ||
         dealershipOpen ||
+        highwayOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
         Boolean(selectedProp)
@@ -410,6 +449,13 @@ export const MapWorkspace: React.FC<Props> = ({
           setHuntingOpen(true);
         } else if (nearNpc && pollenCount > 0) {
           setSellPollenOpen(true);
+        } else if (nearHighway) {
+          tryEnterHighway();
+        }
+      } else if (e.key.toLowerCase() === 'g') {
+        if (nearHighway) {
+          e.preventDefault();
+          tryEnterHighway();
         }
       } else if (e.key.toLowerCase() === 'h') {
         if (vehicleHud.drivingCar) {
@@ -427,6 +473,7 @@ export const MapWorkspace: React.FC<Props> = ({
     vehicleHud,
     nearLake,
     nearForest,
+    nearHighway,
     nearNpc,
     pollenCount,
     platformerOpen,
@@ -437,6 +484,7 @@ export const MapWorkspace: React.FC<Props> = ({
     laCorachaOpen,
     inventoryOpen,
     dealershipOpen,
+    highwayOpen,
     selectedChest,
     clanChestModalMode,
     selectedProp,
@@ -489,6 +537,11 @@ export const MapWorkspace: React.FC<Props> = ({
           setDealershipOpen(true);
           return;
         }
+        if (lm.id === 'autovia-a375') {
+          setSelectedLandmark(null);
+          tryEnterHighway();
+          return;
+        }
         setSelectedLandmark(lm);
         if (lm.id === 'salon-juegos') {
           onOpenSalon();
@@ -521,6 +574,16 @@ export const MapWorkspace: React.FC<Props> = ({
         setClanChestModalMode(null);
         setPlatformerOpen(false);
         setFairgroundOpen(true);
+      },
+      onOpenHighway: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        tryEnterHighway();
+      },
+      onHighwayProximityChange: (near) => {
+        setNearHighway(near);
       },
       onOpenFishing: (near) => {
         setSelectedProp(null);
@@ -775,6 +838,7 @@ export const MapWorkspace: React.FC<Props> = ({
                             { name: 'Cazar en el bosque', subtitle: 'Pinar / Cabaña', x: HUNTING_CABIN_SPOT.x, y: HUNTING_CABIN_SPOT.y },
                             { name: 'Atracciones', subtitle: 'Parque', x: FAIRGROUND_SPOT.x, y: FAIRGROUND_SPOT.y },
                             { name: 'Concesionario', subtitle: 'Coches de lujo', x: CONCESIONARIO_SPOT.x, y: CONCESIONARIO_SPOT.y },
+                            { name: 'Autovía (+200 km/h)', subtitle: 'Solo coche propio', x: HIGHWAY_SPOT.x, y: HIGHWAY_SPOT.y },
                           ].map((act) => (
                             <button
                               key={act.name}
@@ -1032,6 +1096,33 @@ export const MapWorkspace: React.FC<Props> = ({
               </span>
             </button>
           ) : null}
+
+          {nearHighway && (
+            <button
+              type="button"
+              onClick={tryEnterHighway}
+              className={`pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl text-white text-xs font-extrabold shadow-xl border flex items-center gap-2 transition active:scale-95 whitespace-nowrap ${
+                vehicleHud.drivingCar?.isOwned
+                  ? 'bg-gradient-to-r from-blue-600 to-emerald-600 hover:brightness-110 border-emerald-300/70'
+                  : 'bg-gradient-to-r from-rose-700 to-amber-700 hover:brightness-110 border-amber-300/50'
+              }`}
+              title="Autovía de Alcalá · Solo acceso con coche en propiedad (tecla G)"
+            >
+              <Gauge className="w-4 h-4 shrink-0" />
+              <span>
+                {vehicleHud.drivingCar?.isOwned
+                  ? 'Entrar a la Autovía (+200 km/h)'
+                  : vehicleHud.drivingCar
+                    ? 'Autovía: prohibido coche robado'
+                    : 'Autovía: requiere tu coche propio'}
+              </span>
+              {vehicleHud.drivingCar?.isOwned && (
+                <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                  [G]
+                </span>
+              )}
+            </button>
+          )}
 
           {wallet.pendingIncome > 0 && (
             <button
@@ -1515,6 +1606,18 @@ export const MapWorkspace: React.FC<Props> = ({
         }}
         onClose={() => setDealershipOpen(false)}
       />
+
+      {/* Autovía de Alcalá (+200 km/h 3 carriles 1ª persona) */}
+      {highwayOpen && (
+        <HighwayModal
+          drivingCar={vehicleHud.drivingCar}
+          ownedCars={cars}
+          currentUserId={profile.userId}
+          onClose={() => setHighwayOpen(false)}
+          onApplyState={(next) => onApplyState?.(next)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Inventario en cuadrículas sin deslizar */}
       <InventoryModal

@@ -16,6 +16,7 @@ import {
   events,
   gameConfig,
   gameHistory,
+  highwayRecords,
   inventory,
   messages,
   missionProgress,
@@ -108,12 +109,15 @@ import {
   HUNTING_SHOTGUNS,
   HUNTING_SHOTGUNS_BY_SLUG,
   HOURLY_CHEST_RESPAWN_HOURS,
+  HIGHWAY_COOLDOWN_SECONDS,
+  HIGHWAY_DAILY_GZC_CAP,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
   TOWN_NPC_NAMES,
   computeAdvancedPotState,
+  computeHighwayRewardGzc,
   formatFishWeight,
   getPropertyMaxLevel,
   isHourlyChestSlot,
@@ -122,7 +126,7 @@ import {
   rollRandomHuntCatch,
 } from './src/shared/constants.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
-import type { OnlinePlayer, PlatformerCoopRoomInfo } from './src/shared/types.ts';
+import type { HighwayLeaderboardEntry, OnlinePlayer, PlatformerCoopRoomInfo } from './src/shared/types.ts';
 import {
   DEMO_TOKEN,
   DEMO_UID,
@@ -3551,6 +3555,337 @@ app.post('/api/fairground/finish', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+// 7d. Autovía de Alcalá (200+ km/h first-person racing — strictly owned cars only)
+const highwayRuns = new Map<
+  string,
+  {
+    userId: number;
+    carId: number;
+    modelSlug: string;
+    paintColor: string;
+    startedAt: number;
+    used: boolean;
+  }
+>();
+const highwayLastStartByUser = new Map<number, number>();
+
+async function getHighwayEarnedToday(userId: number): Promise<number> {
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'highway_reward'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function fetchHighwayLeaderboard(limit = 20): Promise<HighwayLeaderboardEntry[]> {
+  const rows = await db
+    .select({
+      record: highwayRecords,
+      nickname: profiles.nickname,
+      title: profiles.title,
+      clanId: profiles.clanId,
+    })
+    .from(highwayRecords)
+    .innerJoin(profiles, eq(highwayRecords.userId, profiles.userId))
+    .orderBy(desc(highwayRecords.bestDistanceMeters), desc(highwayRecords.bestTopSpeedKmh))
+    .limit(limit);
+
+  const allClans = await fetchEnrichedClans();
+  const clanMap = new Map(allClans.map((c) => [c.id, c]));
+
+  return rows.map((row, idx) => {
+    const clan = row.clanId ? clanMap.get(row.clanId) : undefined;
+    return {
+      rank: idx + 1,
+      userId: row.record.userId,
+      name: row.nickname,
+      clanSlug: clan?.slug ?? null,
+      clanColor: clan?.color ?? null,
+      title: row.title,
+      bestDistanceMeters: row.record.bestDistanceMeters,
+      bestTopSpeedKmh: row.record.bestTopSpeedKmh,
+      carModelSlug: row.record.carModelSlug,
+      carPaintColor: row.record.carPaintColor,
+      totalRuns: row.record.totalRuns,
+      totalDodged: row.record.totalDodged,
+    };
+  });
+}
+
+app.get('/api/highway/leaderboard', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [leaderboard, earnedToday] = await Promise.all([
+      fetchHighwayLeaderboard(25),
+      getHighwayEarnedToday(user.id),
+    ]);
+    let personalBest = leaderboard.find((e) => e.userId === user.id) ?? null;
+    if (!personalBest) {
+      const [mine] = await db
+        .select({
+          record: highwayRecords,
+          nickname: profiles.nickname,
+          title: profiles.title,
+        })
+        .from(highwayRecords)
+        .innerJoin(profiles, eq(highwayRecords.userId, profiles.userId))
+        .where(eq(highwayRecords.userId, user.id))
+        .limit(1);
+      if (mine) {
+        const [{ count }] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(highwayRecords)
+          .where(sql`${highwayRecords.bestDistanceMeters} > ${mine.record.bestDistanceMeters}`);
+        personalBest = {
+          rank: Number(count ?? 0) + 1,
+          userId: user.id,
+          name: mine.nickname,
+          clanSlug: null,
+          clanColor: null,
+          title: mine.title,
+          bestDistanceMeters: mine.record.bestDistanceMeters,
+          bestTopSpeedKmh: mine.record.bestTopSpeedKmh,
+          carModelSlug: mine.record.carModelSlug,
+          carPaintColor: mine.record.carPaintColor,
+          totalRuns: mine.record.totalRuns,
+          totalDodged: mine.record.totalDodged,
+        };
+      }
+    }
+    res.json({
+      leaderboard,
+      personalBest,
+      earnedToday,
+      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar el ranking de la Autovía.');
+  }
+});
+
+app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        carId: z.number().int().positive(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(403).json({
+        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+      });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const [ownedCar] = await db
+      .select()
+      .from(playerCars)
+      .where(and(eq(playerCars.id, parsed.data.carId), eq(playerCars.userId, user.id)))
+      .limit(1);
+
+    if (!ownedCar) {
+      res.status(403).json({
+        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+      });
+      return;
+    }
+
+    const lastStart = highwayLastStartByUser.get(user.id) ?? 0;
+    const elapsedSec = (Date.now() - lastStart) / 1000;
+    if (elapsedSec < HIGHWAY_COOLDOWN_SECONDS) {
+      const waitLeft = Math.ceil(HIGHWAY_COOLDOWN_SECONDS - elapsedSec);
+      res.status(429).json({
+        error: `Calentando neumáticos: espera ${waitLeft}s antes de salir otra vez.`,
+      });
+      return;
+    }
+
+    highwayLastStartByUser.set(user.id, Date.now());
+    const runToken = crypto.randomUUID();
+    highwayRuns.set(runToken, {
+      userId: user.id,
+      carId: ownedCar.id,
+      modelSlug: ownedCar.modelSlug,
+      paintColor: ownedCar.paintColor,
+      startedAt: Date.now(),
+      used: false,
+    });
+
+    if (highwayRuns.size > 400) {
+      const cutoff = Date.now() - 25 * 60 * 1000;
+      for (const [k, v] of highwayRuns.entries()) {
+        if (v.startedAt < cutoff || v.used) highwayRuns.delete(k);
+      }
+    }
+
+    const earnedToday = await getHighwayEarnedToday(user.id);
+    res.json({
+      runToken,
+      carId: ownedCar.id,
+      modelSlug: ownedCar.modelSlug,
+      earnedToday,
+      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la carrera en la Autovía.');
+  }
+});
+
+app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        runToken: z.string().min(8).max(120),
+        distanceMeters: z.number().int().min(0).max(250000),
+        topSpeedKmh: z.number().int().min(0).max(460),
+        dodgedCount: z.number().int().min(0).max(5000),
+        nearMissCount: z.number().int().min(0).max(2000),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de carrera no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const run = highwayRuns.get(parsed.data.runToken);
+    if (!run || run.used || run.userId !== user.id) {
+      res.status(400).json({ error: 'Sesión de Autovía caducada o ya registrada.' });
+      return;
+    }
+    run.used = true;
+
+    const serverElapsedSec = Math.max(0.5, (Date.now() - run.startedAt) / 1000);
+    // Max plausible speed ~420 km/h (117 m/s) + 3s grace buffer
+    const maxPlausibleMeters = Math.ceil((serverElapsedSec + 3) * 120);
+    const validatedDistance = Math.min(parsed.data.distanceMeters, maxPlausibleMeters);
+    const validatedTopSpeed = Math.min(parsed.data.topSpeedKmh, 440);
+    const validatedDodged = Math.min(parsed.data.dodgedCount, Math.ceil(validatedDistance / 12) + 5);
+    const validatedNearMiss = Math.min(parsed.data.nearMissCount, validatedDodged + 5);
+
+    const [carRow] = await db
+      .select()
+      .from(playerCars)
+      .where(and(eq(playerCars.id, run.carId), eq(playerCars.userId, user.id)))
+      .limit(1);
+    const modelSlug = carRow?.modelSlug ?? run.modelSlug;
+    const paintColor = carRow?.paintColor ?? run.paintColor;
+
+    const earnedToday = await getHighwayEarnedToday(user.id);
+    const remainingCap = Math.max(0, HIGHWAY_DAILY_GZC_CAP - earnedToday);
+    const rawReward = computeHighwayRewardGzc(validatedDistance, validatedDodged, validatedNearMiss);
+    const rewardGzc = Math.min(rawReward, remainingCap);
+
+    let isNewRecord = false;
+
+    await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(highwayRecords)
+        .where(eq(highwayRecords.userId, user.id))
+        .limit(1);
+
+      if (!existing) {
+        isNewRecord = validatedDistance > 0;
+        await tx.insert(highwayRecords).values({
+          userId: user.id,
+          bestDistanceMeters: validatedDistance,
+          bestTopSpeedKmh: validatedTopSpeed,
+          carModelSlug: modelSlug,
+          carPaintColor: paintColor,
+          totalRuns: 1,
+          totalDodged: validatedDodged,
+          bestAt: new Date(),
+          updatedAt: new Date(),
+        });
+      } else {
+        isNewRecord =
+          validatedDistance > existing.bestDistanceMeters ||
+          (validatedDistance === existing.bestDistanceMeters &&
+            validatedTopSpeed > existing.bestTopSpeedKmh);
+        await tx
+          .update(highwayRecords)
+          .set({
+            bestDistanceMeters: isNewRecord ? validatedDistance : existing.bestDistanceMeters,
+            bestTopSpeedKmh: isNewRecord
+              ? Math.max(existing.bestTopSpeedKmh, validatedTopSpeed)
+              : Math.max(existing.bestTopSpeedKmh, validatedTopSpeed),
+            carModelSlug: isNewRecord ? modelSlug : existing.carModelSlug,
+            carPaintColor: isNewRecord ? paintColor : existing.carPaintColor,
+            bestAt: isNewRecord ? new Date() : existing.bestAt,
+            totalRuns: existing.totalRuns + 1,
+            totalDodged: existing.totalDodged + validatedDodged,
+            updatedAt: new Date(),
+          })
+          .where(eq(highwayRecords.userId, user.id));
+      }
+
+      if (rewardGzc > 0) {
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${rewardGzc}`,
+            totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'highway_reward',
+          amount: rewardGzc,
+          balanceAfter: updatedWallet.balance,
+          description: `Autovía de Alcalá: ${validatedDistance.toLocaleString('es-ES')} m (${validatedTopSpeed} km/h)`,
+          refId: `highway-${modelSlug}`,
+        });
+      }
+    });
+
+    const xpGained = Math.min(120, Math.floor(validatedDistance / 160));
+    const prestigeGained =
+      isNewRecord && validatedDistance >= 1000
+        ? Math.min(35, Math.floor(validatedDistance / 500))
+        : Math.floor(validatedDistance / 1400);
+
+    if (xpGained > 0 || prestigeGained > 0) {
+      await addXpAndPrestige(user.id, xpGained, prestigeGained);
+    }
+    if (rewardGzc > 0) {
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const [leaderboard, state] = await Promise.all([
+      fetchHighwayLeaderboard(25),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    const personalBest = leaderboard.find((e) => e.userId === user.id) ?? null;
+
+    res.json({
+      ok: true,
+      rewardGzc,
+      xpGained,
+      prestigeGained,
+      isNewRecord,
+      personalBest,
+      leaderboard,
+      dailyRemainingGzc: Math.max(0, remainingCap - rewardGzc),
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error guardando la marca en la Autovía.');
+  }
+});
+
 // 8. Salón de Juegos (Server-authoritative CSPRNG betting)
 const salonSchema = z.object({
   gameType: z.enum(['ruleta', 'moneda', 'tombola', 'dados', 'galgos', 'rasca', 'poquer']),
@@ -4351,6 +4686,7 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       );
 
     const topClans = [...allClans].sort((a, b) => b.xp - a.xp || b.territoriesCount - a.territoriesCount);
+    const highwayTop = await fetchHighwayLeaderboard(20);
 
     res.json({
       richest,
@@ -4361,6 +4697,7 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       bestBusiness,
       mostPrestige,
       mostVeteran,
+      highwayTop,
     });
   } catch (error) {
     handleError(res, error, 'Error cargando rankings.');

@@ -1661,6 +1661,46 @@ function makeDealershipSignTexture(): THREE.CanvasTexture {
   });
 }
 
+function makeHighwayGantryTexture(): THREE.CanvasTexture {
+  return makeCustomTex(512, 160, (ctx, w, h) => {
+    ctx.fillStyle = '#0B3B8C';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+
+    // Spanish Autovía red-orange route badge "A-375"
+    ctx.fillStyle = '#2563EB';
+    ctx.fillRect(22, 22, 118, 42);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(22, 22, 118, 42);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('A-375', 81, 44);
+
+    // Top destination label
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillText('AUTOVÍA DE ALCALÁ', 154, 44);
+
+    // Divider bar
+    ctx.fillStyle = '#FACC15';
+    ctx.fillRect(22, 76, w - 44, 3);
+
+    // Rule & speed line
+    ctx.fillStyle = '#86EFAC';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SOLO COCHE EN PROPIEDAD · +200 KM/H', w / 2, 108);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = 'bold 17px system-ui, sans-serif';
+    ctx.fillText('PROHIBIDOS COCHES ROBADOS · 3 CARRILES', w / 2, 136);
+  });
+}
+
 function createSmallCypress(x: number, z: number, height: number): THREE.Group {
   const g = new THREE.Group();
   g.position.set(x, 0.26, z);
@@ -1698,28 +1738,31 @@ export function createLandmarkGroup(
   const isFountain = lm.id === 'fuente-salada';
   const isLaCoracha = lm.id === 'la-coracha';
   const isDealership = lm.id === 'concesionario';
+  const isHighway = lm.id === 'autovia-a375';
   const isNaturalZone = lm.zone === 'zona-natural';
   const isChurch = lm.id === 'iglesia-san-jorge' || lm.id === 'iglesia-victoria';
 
-  // Fitted stone courtyard/foundation pad under every landmark
-  const stonePad = new THREE.Mesh(
-    new THREE.BoxGeometry(
-      isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
-      0.26,
-      isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
-    ),
-    new THREE.MeshStandardMaterial({
-      color: isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
-      map: isDealership ? undefined : isNaturalZone ? textures.stone : textures.townStone,
-      bumpMap: isDealership ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
-      bumpScale: 0.14,
-      roughness: isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
-      metalness: isDealership ? 0.18 : 0,
-    }),
-  );
-  stonePad.position.y = 0.13;
-  stonePad.receiveShadow = true;
-  group.add(stonePad);
+  // Fitted stone courtyard/foundation pad under landmarks (skipped for highway tarmac)
+  if (!isHighway) {
+    const stonePad = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
+        0.26,
+        isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
+      ),
+      new THREE.MeshStandardMaterial({
+        color: isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
+        map: isDealership ? undefined : isNaturalZone ? textures.stone : textures.townStone,
+        bumpMap: isDealership ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
+        bumpScale: 0.14,
+        roughness: isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
+        metalness: isDealership ? 0.18 : 0,
+      }),
+    );
+    stonePad.position.y = 0.13;
+    stonePad.receiveShadow = true;
+    group.add(stonePad);
+  }
 
   if (isSalon) {
     // =========================================================================
@@ -2621,6 +2664,160 @@ export function createLandmarkGroup(
       (floorBeam.material as THREE.MeshBasicMaterial).opacity =
         0.22 + Math.sin(elapsed * 2.5) * 0.12;
     };
+  } else if (isHighway) {
+    // =========================================================================
+    // AUTOVÍA DE ALCALÁ (A-375) — 3-Lane Westbound Highway Start & Toll Gantry
+    // =========================================================================
+    const embankmentMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.92 });
+    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.86, metalness: 0.05 });
+    const shoulderMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88 });
+    const whiteLineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const amberPaintMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.28 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 });
+
+    // Raised earth & gravel bed extending smoothly from the meadow off the western border
+    const roadBed = new THREE.Mesh(new THREE.BoxGeometry(15.4, 0.22, 7.6), embankmentMat);
+    roadBed.position.set(-4.0, 0.09, 0);
+    roadBed.receiveShadow = true;
+    group.add(roadBed);
+
+    // 3-lane main asphalt surface (width 6.6m -> lanes at z = -2.0, 0, +2.0)
+    const asphalt = new THREE.Mesh(new THREE.BoxGeometry(15.0, 0.08, 6.7), asphaltMat);
+    asphalt.position.set(-3.9, 0.21, 0);
+    asphalt.receiveShadow = true;
+    group.add(asphalt);
+
+    // East approach apron connecting smoothly with the green meadow
+    const entryApron = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.06, 6.2), shoulderMat);
+    entryApron.position.set(3.9, 0.17, 0);
+    entryApron.receiveShadow = true;
+    group.add(entryApron);
+
+    // Solid white edge lines along both shoulders
+    for (const sz of [-3.05, 3.05]) {
+      const edgeLine = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.02, 0.12), whiteLineMat);
+      edgeLine.position.set(-3.9, 0.255, sz);
+      group.add(edgeLine);
+    }
+
+    // Dashed lane dividers separating the 3 lanes (z = -1.02 & +1.02)
+    for (const dz of [-1.02, 1.02]) {
+      for (let xPos = 2.4; xPos >= -10.8; xPos -= 1.65) {
+        const dash = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.02, 0.11), whiteLineMat);
+        dash.position.set(xPos, 0.255, dz);
+        group.add(dash);
+      }
+    }
+
+    // Painted westbound chevron entry markers on each lane
+    for (const lz of [-2.02, 0, 2.02]) {
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.02, 0.16), amberPaintMat);
+      stem.position.set(1.8, 0.258, lz);
+      const wing1 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.02, 0.14), amberPaintMat);
+      wing1.position.set(1.38, 0.258, lz - 0.18);
+      wing1.rotation.y = Math.PI / 4;
+      const wing2 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.02, 0.14), amberPaintMat);
+      wing2.position.set(1.38, 0.258, lz + 0.18);
+      wing2.rotation.y = -Math.PI / 4;
+      group.add(stem, wing1, wing2);
+    }
+
+    // Glowing green sensor strip right under the toll gantry
+    const entryPadMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const entryPad = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 6.0), entryPadMat);
+    entryPad.rotation.x = -Math.PI / 2;
+    entryPad.position.set(0.4, 0.265, 0);
+    group.add(entryPad);
+
+    // Metallic Armco crash guardrails along North & South shoulders
+    for (const gz of [-3.48, 3.48]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.24, 0.12), steelMat);
+      rail.position.set(-3.9, 0.66, gz);
+      rail.castShadow = true;
+      group.add(rail);
+      for (let px = 3.2; px >= -11.0; px -= 1.8) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.14), darkSteelMat);
+        post.position.set(px, 0.44, gz);
+        group.add(post);
+      }
+    }
+
+    // Overhead Highway Gantry Portal at x = 0.4
+    for (const pz of [-3.65, 3.65]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 4.15, 10), steelMat);
+      col.position.set(0.4, 2.1, pz);
+      col.castShadow = true;
+      const baseFoot = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.35, 0.65), darkSteelMat);
+      baseFoot.position.set(0.4, 0.28, pz);
+      group.add(col, baseFoot);
+    }
+    const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 7.8), steelMat);
+    crossBeam.position.set(0.4, 4.05, 0);
+    crossBeam.castShadow = true;
+    const lowerBeam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 7.6), darkSteelMat);
+    lowerBeam.position.set(0.4, 3.68, 0);
+    group.add(crossBeam, lowerBeam);
+
+    // Big Blue Spanish Autovía Sign Board mounted onto the gantry facing East (+X)
+    const signBacking = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.55, 5.2), darkSteelMat);
+    signBacking.position.set(0.68, 4.1, 0);
+    const gantryTex = makeHighwayGantryTexture();
+    const signFront = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.05, 1.45),
+      new THREE.MeshBasicMaterial({ map: gantryTex }),
+    );
+    signFront.position.set(0.79, 4.1, 0);
+    signFront.rotation.y = Math.PI / 2;
+    const signBack = signFront.clone();
+    signBack.position.set(0.57, 4.1, 0);
+    signBack.rotation.y = -Math.PI / 2;
+    group.add(signBacking, signFront, signBack);
+
+    // Twin overhead green/amber beacon pods
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 2.0,
+    });
+    const beaconMatAmber = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.8,
+    });
+    for (const bz of [-2.9, 2.9]) {
+      const pod = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), beaconMat);
+      pod.position.set(0.72, 4.88, bz);
+      const pod2 = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), beaconMatAmber);
+      pod2.position.set(0.72, 3.22, bz);
+      group.add(pod, pod2);
+    }
+
+    // Highway streetlights along the western deck
+    for (const lx of [-3.5, -8.5]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.4, 8), darkSteelMat);
+      pole.position.set(lx, 1.85, -3.55);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 1.1), darkSteelMat);
+      arm.position.set(lx, 3.5, -3.05);
+      const lamp = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.08, 0.22),
+        new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
+      );
+      lamp.position.set(lx, 3.44, -2.58);
+      group.add(pole, arm, lamp);
+    }
+
+    animate = (elapsed: number) => {
+      entryPadMat.opacity = 0.28 + Math.sin(elapsed * 3.4) * 0.18;
+      beaconMat.emissiveIntensity = 1.4 + Math.sin(elapsed * 4.5) * 0.8;
+      beaconMatAmber.emissiveIntensity = 1.2 + Math.cos(elapsed * 4.5) * 0.8;
+    };
   } else {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(3.8, 2.5, 3.2),
@@ -2649,19 +2846,19 @@ export function createLandmarkGroup(
   }
 
   const label = createLabelSprite(lm.name, {
-    bg: isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
-    border: isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
+    bg: isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
+    border: isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
     color: '#FFFFFF',
     scale: 0.025,
   });
-  label.position.set(0, isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
+  label.position.set(isHighway ? 0.5 : 0, isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
   group.add(label);
 
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
+    new THREE.BoxGeometry(isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.y = isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2;
+  hitProxy.position.set(isHighway ? -1.8 : 0, isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
   hitProxy.layers.set(1);
   hitProxy.userData = { kind: 'landmark', landmark: lm };
   group.add(hitProxy);

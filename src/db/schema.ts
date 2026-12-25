@@ -546,3 +546,23 @@ export const playerCars = pgTable(
   (table) => [uniqueIndex('player_cars_user_model_idx').on(table.userId, table.modelSlug)],
 );
 
+export const highwayRecords = pgTable(
+  'highway_records',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    bestDistanceMeters: integer('best_distance_meters').notNull().default(0),
+    bestTopSpeedKmh: integer('best_top_speed_kmh').notNull().default(0),
+    carModelSlug: text('car_model_slug').notNull(),
+    carPaintColor: text('car_paint_color').notNull(),
+    totalRuns: integer('total_runs').notNull().default(0),
+    totalDodged: integer('total_dodged').notNull().default(0),
+    bestAt: timestamp('best_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('highway_records_user_idx').on(table.userId)],
+);
+
+

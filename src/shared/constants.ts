@@ -1812,9 +1812,14 @@ export const LANDMARKS = [
   { id: 'mirador-alcornocales', name: 'Mirador Los Alcornocales', zone: 'zona-natural' as ZoneId, x: 250, y: 980, humor: 'Vistas espectaculares de la sierra de Cádiz.' },
   { id: 'cabana-caza', name: 'Cabaña de Caza del Pinar', zone: 'zona-natural' as ZoneId, x: 650, y: 1340, humor: 'Puesto de guardia forestal y reserva de caza del pinar.' },
   { id: 'concesionario', name: 'Concesionario de Alcalá', zone: 'feria' as ZoneId, x: 1530, y: 855, humor: 'Cristaleras de lujo y motores rugiendo: desde un Citroën clásico hasta un Lamborghini.' },
+  { id: 'autovia-a375', name: 'Autovía de Alcalá', zone: 'zona-natural' as ZoneId, x: 118, y: 970, humor: 'Asfalto a más de 200 km/h. Solo acceso con tu propio coche en propiedad (prohibidos coches robados).' },
 ];
 
 export const CONCESIONARIO_SPOT = { x: 1530, y: 855 };
+export const HIGHWAY_SPOT = { x: 118, y: 970 };
+export const HIGHWAY_ENTRY_RADIUS = 98;
+export const HIGHWAY_DAILY_GZC_CAP = 3000;
+export const HIGHWAY_COOLDOWN_SECONDS = 4;
 
 export const DAILY_CHEST_COUNT = 6;
 export const HOURLY_CHEST_COUNT = 3;
@@ -3492,4 +3497,15 @@ export function computeEffectiveCarStats(
     steerTurnRate: 9.5 + suspTier.turnBonus,
   };
 }
+
+export function computeHighwayRewardGzc(
+  distanceMeters: number,
+  dodgedCount: number,
+  nearMissCount: number,
+): number {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 150) return 0;
+  const raw = Math.round(distanceMeters / 65 + dodgedCount * 2.5 + nearMissCount * 4);
+  return Math.max(0, Math.min(450, raw));
+}
+
 

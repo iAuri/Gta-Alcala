@@ -29,6 +29,7 @@ import {
   FISHING_RODS_BY_SLUG,
   FISH_SPECIES_BY_SLUG,
   HOURLY_CHEST_RESPAWN_HOURS,
+  HIGHWAY_DAILY_GZC_CAP,
   HUMOR_QUOTES,
   DEFAULT_HUNTING_SHOTGUN_SLUG,
   HUNTING_AMMO_MAX_STOCK,
@@ -46,6 +47,7 @@ import {
   SEED_SHOP_ITEMS,
   computeChurchBasePerHour,
   computeChurchRankBonusPerHour,
+  computeHighwayRewardGzc,
   computeLevelFromXp,
   computeTitleFromPrestige,
   createDefaultFishingGearState,
@@ -86,6 +88,7 @@ import type {
   GameEventInfo,
   GameHistoryEntry,
   GrowPotInfo,
+  HighwayLeaderboardEntry,
   MissionInfo,
   OnlinePlayer,
   PassiveItemInfo,
@@ -151,6 +154,9 @@ interface DemoState {
     string,
     { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number }
   >;
+  highwayEarnedToday: number;
+  highwayBest: HighwayLeaderboardEntry | null;
+  highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string }>;
 }
 
 function createInitialDemoState(): DemoState {
@@ -407,6 +413,9 @@ function createInitialDemoState(): DemoState {
     nextId: 100,
     fishingSessions: new Map(),
     huntingSessions: new Map(),
+    highwayEarnedToday: 0,
+    highwayBest: null,
+    highwaySessions: new Map(),
   };
 }
 
@@ -1722,6 +1731,102 @@ export function createDevDemoRouter(): express.Router {
     res.json({ reward, state: buildBootstrap() });
   });
 
+  router.get('/highway/leaderboard', (_req, res) => {
+    const leaderboard = demoState.highwayBest ? [demoState.highwayBest] : [];
+    res.json({
+      leaderboard,
+      personalBest: demoState.highwayBest,
+      earnedToday: demoState.highwayEarnedToday,
+      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+    });
+  });
+
+  router.post('/highway/start', (req, res) => {
+    const carId = Number(req.body?.carId);
+    const ownedCar = demoState.cars.find((c) => c.id === carId);
+    if (!ownedCar) {
+      res.status(403).json({
+        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+      });
+      return;
+    }
+    const runToken = crypto.randomUUID();
+    demoState.highwaySessions.set(runToken, {
+      carId: ownedCar.id,
+      modelSlug: ownedCar.modelSlug,
+      paintColor: ownedCar.paintColor,
+    });
+    res.json({
+      runToken,
+      carId: ownedCar.id,
+      modelSlug: ownedCar.modelSlug,
+      earnedToday: demoState.highwayEarnedToday,
+      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+    });
+  });
+
+  router.post('/highway/finish', (req, res) => {
+    const runToken = String(req.body?.runToken ?? '');
+    const run = demoState.highwaySessions.get(runToken);
+    if (!run) {
+      res.status(400).json({ error: 'Sesión de Autovía caducada.' });
+      return;
+    }
+    demoState.highwaySessions.delete(runToken);
+    const distanceMeters = Math.max(0, Math.floor(Number(req.body?.distanceMeters) || 0));
+    const topSpeedKmh = Math.max(0, Math.floor(Number(req.body?.topSpeedKmh) || 0));
+    const dodgedCount = Math.max(0, Math.floor(Number(req.body?.dodgedCount) || 0));
+    const nearMissCount = Math.max(0, Math.floor(Number(req.body?.nearMissCount) || 0));
+
+    const remaining = Math.max(0, HIGHWAY_DAILY_GZC_CAP - demoState.highwayEarnedToday);
+    const rewardGzc = Math.min(remaining, computeHighwayRewardGzc(distanceMeters, dodgedCount, nearMissCount));
+    if (rewardGzc > 0) {
+      demoState.balance += rewardGzc;
+      demoState.totalEarned += rewardGzc;
+      demoState.highwayEarnedToday += rewardGzc;
+    }
+
+    const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
+    const prev = demoState.highwayBest;
+    const isNewRecord =
+      !prev ||
+      distanceMeters > prev.bestDistanceMeters ||
+      (distanceMeters === prev.bestDistanceMeters && topSpeedKmh > prev.bestTopSpeedKmh);
+    demoState.highwayBest = {
+      rank: 1,
+      userId: 1,
+      name: demoState.profile.nickname,
+      clanSlug: clan?.slug ?? null,
+      clanColor: clan?.color ?? null,
+      title: demoState.profile.title,
+      bestDistanceMeters: isNewRecord ? distanceMeters : (prev?.bestDistanceMeters ?? 0),
+      bestTopSpeedKmh: Math.max(prev?.bestTopSpeedKmh ?? 0, topSpeedKmh),
+      carModelSlug: isNewRecord ? run.modelSlug : (prev?.carModelSlug ?? run.modelSlug),
+      carPaintColor: isNewRecord ? run.paintColor : (prev?.carPaintColor ?? run.paintColor),
+      totalRuns: (prev?.totalRuns ?? 0) + 1,
+      totalDodged: (prev?.totalDodged ?? 0) + dodgedCount,
+    };
+
+    const xpGained = Math.min(120, Math.floor(distanceMeters / 160));
+    demoState.profile.xp += xpGained;
+    demoState.profile.level = computeLevelFromXp(demoState.profile.xp);
+    const prestigeGained = isNewRecord && distanceMeters >= 1000 ? Math.min(35, Math.floor(distanceMeters / 500)) : 0;
+    demoState.profile.prestige += prestigeGained;
+    demoState.profile.title = computeTitleFromPrestige(demoState.profile.prestige);
+
+    res.json({
+      ok: true,
+      rewardGzc,
+      xpGained,
+      prestigeGained,
+      isNewRecord,
+      personalBest: demoState.highwayBest,
+      leaderboard: demoState.highwayBest ? [demoState.highwayBest] : [],
+      dailyRemainingGzc: Math.max(0, remaining - rewardGzc),
+      state: buildBootstrap(),
+    });
+  });
+
   router.post('/combat/death', (_req, res) => {
     const penalty = Math.round(demoState.balance * 0.25);
     demoState.balance = Math.max(0, demoState.balance - penalty);
@@ -1737,7 +1842,7 @@ export function createDevDemoRouter(): express.Router {
   router.get('/rankings', (_req, res) => {
     const wallet = computeWallet();
     const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
-    const entry = (value: number) => [
+    const entry = (value: number, extra?: string) => [
       {
         rank: 1,
         userId: 1,
@@ -1746,22 +1851,20 @@ export function createDevDemoRouter(): express.Router {
         clanColor: clan?.color ?? null,
         title: demoState.profile.title,
         value,
+        extra,
         incomePerHour: wallet.effectiveTotalIncomePerHour,
       },
     ];
     res.json({
-      rich: entry(demoState.balance),
-      prestige: entry(demoState.profile.prestige),
-      income: entry(wallet.effectiveTotalIncomePerHour),
-      properties: entry(demoState.profile.propertiesBoughtCount),
-      clans: demoState.clans.map((c, idx) => ({
-        rank: idx + 1,
-        id: c.id,
-        name: c.name,
-        color: c.color,
-        winsCount: c.winsCount,
-        level: c.level,
-      })),
+      richest: entry(demoState.balance, 'GZC'),
+      mostProps: entry(demoState.profile.propertiesBoughtCount, 'propiedades'),
+      highestLevel: entry(demoState.profile.level, `Nv. (${demoState.profile.xp} XP)`),
+      mostBetWins: entry(demoState.profile.totalBetsWon, 'victorias'),
+      bestBusiness: entry(wallet.propertiesIncomePerHour, 'Demo'),
+      mostPrestige: entry(demoState.profile.prestige, 'prestigio'),
+      mostVeteran: entry(1, 'días'),
+      topClans: demoState.clans,
+      highwayTop: demoState.highwayBest ? [demoState.highwayBest] : [],
     });
   });
 
