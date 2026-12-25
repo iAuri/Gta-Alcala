@@ -6,7 +6,12 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+export const isDatabaseConfigured = Boolean(process.env['SQL_HOST']);
+
 export const createPool = () => {
+  if (!isDatabaseConfigured) {
+    return null;
+  }
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
@@ -43,5 +48,36 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
+type DbInstance = ReturnType<typeof drizzle<typeof schema>>;
+
+function createMockDb(): DbInstance {
+  console.warn('[AI Studio] SQL_HOST not set — database offline stub active.');
+  const createChain = (): unknown => {
+    const fn = () => createChain();
+    return new Proxy(fn, {
+      get(_target, prop) {
+        if (prop === 'then') {
+          return (resolve: (value: unknown) => void) => resolve([]);
+        }
+        if (prop === 'catch' || prop === 'finally') {
+          return () => Promise.resolve([]);
+        }
+        return fn;
+      },
+      apply() {
+        return createChain();
+      },
+    });
+  };
+  return new Proxy({} as DbInstance, {
+    get(_target, prop) {
+      if (prop === 'transaction') {
+        return async (cb: (tx: DbInstance) => Promise<unknown>) => cb(createMockDb());
+      }
+      return () => createChain();
+    },
+  });
+}
+
 const pool = createPool();
-export const db = drizzle(pool, { schema });
+export const db: DbInstance = pool ? drizzle(pool, { schema }) : createMockDb();

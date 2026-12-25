@@ -81,6 +81,13 @@ import {
 } from './src/shared/constants.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
 import type { OnlinePlayer, PlatformerCoopRoomInfo } from './src/shared/types.ts';
+import {
+  DEMO_TOKEN,
+  DEMO_UID,
+  createDevDemoRouter,
+  getDemoOnlinePlayer,
+  isDevDemoMode,
+} from './src/dev-demo.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
 const isProd = process.env['NODE_ENV'] === 'production';
@@ -164,8 +171,28 @@ function cleanupPlayerCoopRooms(uid: string) {
 
 // Health endpoint
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    databaseConfigured: Boolean(process.env['SQL_HOST']),
+    demoMode: isDevDemoMode,
+  });
 });
+
+if (isDevDemoMode) {
+  console.warn('[AI Studio] SQL_HOST not set in dev — local demo mode enabled.');
+  app.use('/api', createDevDemoRouter());
+} else {
+  app.use('/api', (_req, res, next) => {
+    if (!process.env['SQL_HOST']) {
+      res.status(503).json({
+        error:
+          'Base de datos PostgreSQL no conectada. Provisiona Cloud SQL desde el menú de integraciones para jugar y guardar progreso.',
+      });
+      return;
+    }
+    next();
+  });
+}
 
 // Middleware to ensure DB account exists and is not suspended
 async function loadAccount(req: AuthRequest) {
@@ -3519,6 +3546,17 @@ wss.on('connection', (ws) => {
       const msg = JSON.parse(String(raw)) as Record<string, unknown>;
 
       if (msg.type === 'auth' && typeof msg.token === 'string') {
+        if (isDevDemoMode && msg.token === DEMO_TOKEN) {
+          authedUid = DEMO_UID;
+          const player = getDemoOnlinePlayer();
+          liveClients.set(DEMO_UID, { ws, player, deadUntil: 0 });
+          const roomPlayers = [...liveClients.values()]
+            .filter((c) => c.player.roomCode === player.roomCode)
+            .map((c) => c.player);
+          ws.send(JSON.stringify({ type: 'presence:init', players: roomPlayers }));
+          ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
+          return;
+        }
         const decoded = await adminAuth.verifyIdToken(msg.token);
         const user = await getOrCreateUserAccount(
           decoded.uid,
@@ -4077,7 +4115,9 @@ async function startServer() {
     });
   }
 
-  await runMercedesTombolaRollbackOnce();
+  if (process.env['SQL_HOST']) {
+    await runMercedesTombolaRollbackOnce();
+  }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);

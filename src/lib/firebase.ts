@@ -7,9 +7,24 @@ export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOut = () => signOut(auth);
+
+let demoAuthToken: string | null = null;
+export const setDemoAuthToken = (token: string | null) => {
+  demoAuthToken = token;
+};
+
+export const logOut = () => {
+  if (demoAuthToken) {
+    demoAuthToken = null;
+    return Promise.resolve();
+  }
+  return signOut(auth);
+};
 
 export async function getCurrentIdToken(): Promise<string> {
+  if (demoAuthToken) {
+    return demoAuthToken;
+  }
   await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) {

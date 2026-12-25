@@ -169,7 +169,7 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
     }
 
     // Blend rich pine needle carpet & woodland loam for Pinar de Caza
-    const wForest = gauss(px, py, HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 130, 95);
+    const wForest = gauss(px, py, HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 158, 112);
     if (wForest > 0.04) {
       const soilBlend = gauss(px, py, HUNTING_CABIN_SPOT.x, HUNTING_CABIN_SPOT.y, 45, 35);
       tmp.lerp(soilBlend > 0.3 ? cForestSoil : cPineNeedles, Math.min(0.88, wForest * 1.1));
@@ -3525,35 +3525,27 @@ export function createRealisticForestGroup(
   // --- 1. Andalusian Stone Pines (Pinus pinea / Pino piñonero) ---
   // Coordinates in map pixels relative to HUNTING_FOREST_CENTER [650, 1360]
   const pineOffsets: [number, number, number, number][] = [
-    // [dx, dy, trunkHeight, crownRadius]
-    [-68, -48, 5.2, 3.4],
-    [-46, -72, 5.6, 3.7],
-    [-22, -68, 4.8, 3.2],
-    [26, -72, 5.4, 3.5],
-    [58, -58, 5.0, 3.3],
-    [82, -36, 4.6, 3.1],
-    [-86, -18, 5.3, 3.5],
-    [-62, 4, 5.8, 3.8],
-    [-76, 34, 5.0, 3.3],
-    [-52, 62, 5.5, 3.6],
-    [-32, 82, 4.9, 3.2],
-    [-12, 68, 5.7, 3.7],
-    [22, 76, 5.3, 3.5],
-    [56, 66, 5.1, 3.4],
-    [76, 46, 5.6, 3.7],
-    [92, 16, 4.7, 3.1],
-    [86, -16, 5.4, 3.6],
-    [52, -26, 4.8, 3.2],
-    [-38, -26, 4.6, 3.0],
-    [38, -32, 4.7, 3.1],
-    [-42, 32, 5.2, 3.4],
-    [36, 36, 5.0, 3.3],
-    [-16, 42, 5.4, 3.6],
-    [16, 46, 5.2, 3.5],
-    [-72, -42, 4.8, 3.2],
-    [72, -42, 5.1, 3.4],
-    [-84, 12, 5.3, 3.5],
-    [84, 32, 4.9, 3.3],
+    // [dx, dy, trunkHeight, crownRadius] — generously spaced across the Pinar
+    [-142, -88, 5.1, 3.3],
+    [-92, -108, 5.5, 3.5],
+    [-34, -102, 4.9, 3.2],
+    [32, -106, 5.4, 3.5],
+    [94, -98, 5.0, 3.3],
+    [146, -72, 4.8, 3.1],
+    [-148, -28, 5.4, 3.5],
+    [-94, -46, 5.2, 3.4],
+    [88, -42, 5.1, 3.3],
+    [142, -12, 5.5, 3.6],
+    [-118, 22, 5.0, 3.3],
+    [-64, 18, 5.7, 3.6],
+    [62, 20, 5.3, 3.4],
+    [122, 38, 4.9, 3.2],
+    [-142, 72, 5.2, 3.4],
+    [-82, 74, 5.4, 3.5],
+    [-22, 68, 5.1, 3.3],
+    [34, 78, 5.6, 3.6],
+    [92, 74, 5.0, 3.3],
+    [148, 80, 4.8, 3.1],
   ];
 
   for (let i = 0; i < pineOffsets.length; i++) {

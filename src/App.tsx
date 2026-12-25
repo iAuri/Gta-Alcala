@@ -14,7 +14,14 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { auth, authFetch, getCurrentIdToken, logOut, signInWithGoogle } from './lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  getCurrentIdToken,
+  logOut,
+  setDemoAuthToken,
+  signInWithGoogle,
+} from './lib/firebase.ts';
 import { GAME_ASSETS } from './lib/assets.ts';
 import { isSoundEnabled, setMusicScene, setSoundEnabled, sfx } from './lib/audio.ts';
 import type {
@@ -41,8 +48,13 @@ type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 
 export default function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [demoAvailable, setDemoAvailable] = useState(false);
+  const [demoSession, setDemoSession] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [gameState, setGameState] = useState<BootstrapResponse | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const activeUid = demoSession ? 'demo-local-user' : authUser?.uid ?? null;
 
   const [tab, setTab] = useState<TabId>('mapa');
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -67,6 +79,30 @@ export default function App() {
     window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 3800);
+  }, []);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Este dominio (${window.location.hostname}) no está autorizado en Firebase Authentication. Añádelo en Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError(null);
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('El navegador bloqueó la ventana de Google. Permite ventanas emergentes e inténtalo de nuevo.');
+      } else {
+        setAuthError('No se pudo iniciar sesión con Google. Inténtalo de nuevo.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
   }, []);
 
   const loadBootstrap = useCallback(async () => {
@@ -124,25 +160,64 @@ export default function App() {
     }
   }, []);
 
+  // Check whether server is running in local dev demo mode (never true with SQL_HOST or in production)
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { demoMode?: boolean } | null) => {
+        if (!cancelled && data?.demoMode === true) {
+          setDemoAvailable(true);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleEnterDemo = useCallback(() => {
+    setAuthError(null);
+    setDemoAuthToken('demo-local-token');
+    setDemoSession(true);
+    void loadBootstrap();
+    void loadMessages();
+  }, [loadBootstrap, loadMessages]);
+
+  const handleLogout = useCallback(async () => {
+    if (demoSession) {
+      setDemoAuthToken(null);
+      setDemoSession(false);
+      setGameState(null);
+      wsRef.current?.close();
+      return;
+    }
+    await logOut();
+  }, [demoSession]);
+
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthLoading(false);
       if (user) {
+        setDemoAuthToken(null);
+        setDemoSession(false);
         void loadBootstrap();
         void loadMessages();
-      } else {
+      } else if (!demoSession) {
         setGameState(null);
         wsRef.current?.close();
       }
     });
     return () => unsub();
-  }, [loadBootstrap, loadMessages]);
+  }, [demoSession, loadBootstrap, loadMessages]);
 
   // Real-time WebSocket multiplayer sync
   useEffect(() => {
-    if (!authUser || !gameState) return;
+    if (!activeUid || !gameState) return;
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
 
@@ -210,10 +285,10 @@ export default function App() {
               }
             } else if (typeof msg.type === 'string' && msg.type.startsWith('combat:')) {
               if (msg.type === 'combat:killed' && typeof msg.killerName === 'string' && typeof msg.victimName === 'string') {
-                if (msg.killerUid === authUser.uid) {
+                if (msg.killerUid === activeUid) {
                   sfx.coin();
                   showToast(`💀 ¡Eliminaste a ${msg.victimName}!`, 'ok');
-                } else if (msg.victimUid !== authUser.uid) {
+                } else if (msg.victimUid !== activeUid) {
                   showToast(`⚔️ ${msg.killerName} eliminó a ${msg.victimName}`, 'info');
                 }
               }
@@ -242,23 +317,23 @@ export default function App() {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [authUser, gameState?.user.id]);
+  }, [activeUid, gameState?.user.id]);
 
   // Passive income tick preview refresh every 60s
   useEffect(() => {
-    if (!authUser) return;
+    if (!activeUid) return;
     const t = window.setInterval(() => void loadBootstrap(), 60000);
     return () => window.clearInterval(t);
-  }, [authUser, loadBootstrap]);
+  }, [activeUid, loadBootstrap]);
 
   // Sync chill procedural soundtrack with current game screen
   useEffect(() => {
-    if (!authUser || !gameState) {
+    if (!activeUid || !gameState) {
       setMusicScene(null);
       return;
     }
     setMusicScene(tab === 'mapa' ? 'map' : 'lounge');
-  }, [authUser, gameState, tab]);
+  }, [activeUid, gameState, tab]);
 
   const toggleSound = () => {
     const next = !soundOn;
@@ -290,8 +365,8 @@ export default function App() {
         body: JSON.stringify({ zone }),
       }).then(async (res) => {
         if (res.ok) {
-          const data = (await res.json()) as { state: BootstrapResponse };
-          setGameState(data.state);
+          const data = (await res.json()) as { state?: BootstrapResponse };
+          if (data?.state) setGameState(data.state);
         }
       });
     }
@@ -754,7 +829,7 @@ export default function App() {
   }
 
   // 2. Sign-in hero screen
-  if (!authUser) {
+  if (!activeUid) {
     return (
       <div className="min-h-screen bg-[#F7F3EB] flex flex-col">
         <OfflineIndicator />
@@ -809,12 +884,33 @@ export default function App() {
             </div>
 
             <div className="space-y-3 pt-1">
+              {demoAvailable && (
+                <button
+                  onClick={handleEnterDemo}
+                  className="w-full py-3.5 px-5 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] transition shadow-sm min-h-[48px]"
+                >
+                  Entrar en modo demo (local)
+                </button>
+              )}
               <button
-                onClick={() => void signInWithGoogle()}
-                className="w-full py-3.5 px-5 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] transition shadow-sm min-h-[48px]"
+                onClick={() => void handleSignIn()}
+                disabled={signingIn}
+                className={`w-full py-3.5 px-5 rounded-xl text-sm font-bold disabled:opacity-60 transition shadow-sm min-h-[48px] ${
+                  demoAvailable
+                    ? 'bg-white text-[#241E1A] border border-[#D8CFC0] hover:bg-[#F7F3EB]'
+                    : 'bg-[#C2522C] text-white hover:bg-[#A64220]'
+                }`}
               >
-                Entrar con Google
+                {signingIn ? 'Abriendo Google…' : 'Entrar con Google'}
               </button>
+              {authError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#E7B5A5] bg-[#FDF1EC] px-3.5 py-2.5 text-xs text-[#8A2F16] leading-relaxed"
+                >
+                  {authError}
+                </p>
+              )}
               <div className="flex items-center justify-center">
                 <PWAInstallButton />
               </div>
@@ -924,7 +1020,7 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => void logOut()}
+            onClick={() => void handleLogout()}
             className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center"
             aria-label="Cerrar sesión"
           >
@@ -947,7 +1043,7 @@ export default function App() {
             fishInventory={gameState.fishInventory}
             huntInventory={gameState.huntInventory ?? []}
             platformerProgress={gameState.platformerProgress}
-            myUid={authUser.uid}
+            myUid={activeUid}
             coopRooms={coopRooms}
             remotePlayers={onlinePlayers}
             humorQuotes={gameState.humorQuotes}
