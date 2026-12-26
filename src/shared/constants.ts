@@ -10,6 +10,7 @@ import type {
   GrowPotStage,
   PlayerCarInfo,
   PlayerFishingGearState,
+  SeaVesselDef,
 } from './types.ts';
 
 export type ZoneId =
@@ -41,6 +42,29 @@ export const WORLD_MIN_X = -820;
 export const WORLD_MAX_X = 2050;
 export const WORLD_MIN_Y = -760;
 export const WORLD_MAX_Y = 2240;
+
+/**
+ * Generous safety margin beyond active biome bounds for multiplayer WebSocket
+ * position syncing so server relays never create invisible walls as new biomes expand.
+ */
+export const WORLD_SYNC_PADDING = 4000;
+
+export function getWorldBounds(extraPadding = 0) {
+  return {
+    minX: WORLD_MIN_X - extraPadding,
+    maxX: WORLD_MAX_X + extraPadding,
+    minY: WORLD_MIN_Y - extraPadding,
+    maxY: WORLD_MAX_Y + extraPadding,
+  };
+}
+
+export function clampWorldBroadcastPosition(x: number, y: number): { x: number; y: number } {
+  const bounds = getWorldBounds(WORLD_SYNC_PADDING);
+  return {
+    x: Math.max(bounds.minX, Math.min(bounds.maxX, Math.round(x * 10) / 10)),
+    y: Math.max(bounds.minY, Math.min(bounds.maxY, Math.round(y * 10) / 10)),
+  };
+}
 
 export const INITIAL_ADMIN_EMAIL = 'AURI.EL.XULO.2015@gmail.com'.toLowerCase();
 
@@ -1901,8 +1925,8 @@ export const SEED_PREDICTIONS = [
 ];
 
 export const DEFAULT_GAME_CONFIG = {
-  maxBet: 5000,
-  minBet: 10,
+  maxBet: 1000000,
+  minBet: 1,
   inflationMultiplier: 1.0,
   rouletteZeroHouseEdge: true,
   dailyRewardBase: 300,
@@ -1921,8 +1945,9 @@ export const LANDMARKS = [
   { id: 'cabana-caza', name: 'Cabaña de Caza del Pinar', zone: 'zona-natural' as ZoneId, x: 435, y: 1510, humor: 'Puesto de guardia forestal y reserva de caza del pinar.' },
   { id: 'concesionario', name: 'Concesionario de Alcalá', zone: 'plaza-alta' as ZoneId, x: 138, y: 185, humor: 'Cristaleras de lujo y motores rugiendo: desde un Citroën clásico hasta un Lamborghini.' },
   { id: 'autovia-a375', name: 'Autovía de Alcalá', zone: 'zona-natural' as ZoneId, x: 118, y: 970, humor: 'Asfalto a más de 200 km/h. Solo acceso con tu propio coche en propiedad (prohibidos coches robados).' },
-  { id: 'mina-sierra', name: 'Mina de la Sierra (Próximamente)', zone: 'plaza-alta' as ZoneId, x: 520, y: -495, humor: 'PRÓXIMAMENTE: Excava en las galerías de la sierra para extraer oro, esmeraldas, rubíes y minerales preciosos para venderlos en el pueblo.' },
-  { id: 'muelle-alta-mar', name: 'Muelle de Alta Mar (Próximamente)', zone: 'zona-natural' as ZoneId, x: -292, y: 520, humor: 'PRÓXIMAMENTE: Pesca en alta mar con barcos propios, surf sobre las olas y cañas profesionales. ¡Cuidado con el tiburón si entras al agua!' },
+  { id: 'mina-sierra', name: 'Mina de la Sierra', zone: 'plaza-alta' as ZoneId, x: 520, y: -495, humor: 'Cueva 3D compartida en primera persona. Pica piedra para encontrar bronce, hierro, plata, oro, esmeraldas, rubíes, diamantes y amatistas. Se reinicia cada día a las 10:00 h.' },
+  { id: 'muelle-alta-mar', name: 'Muelle de Alta Mar', zone: 'zona-natural' as ZoneId, x: -292, y: 520, humor: 'Puerto náutico abierto en 3D: compra barcos, motos de agua o tablas, salta olas sobre el Atlántico y esquiva al tiburón compartido.' },
+  { id: 'playa-sur', name: 'Playa del Sur & Club Surf', zone: 'zona-natural' as ZoneId, x: -165, y: 1280, humor: 'Arena dorada, chiringuito y rompiente del sur para coger olas en tabla de surf, moto de agua o embarcación propia.' },
   { id: 'pinar-profundo', name: 'Gran Pinar del Sur', zone: 'zona-natural' as ZoneId, x: 690, y: 1850, humor: 'Bosque profundo de pinos piñoneros, senderos naturales, puentes de madera y aire fresco al sur de Alcalá.' },
 ];
 
@@ -1932,6 +1957,8 @@ export const MINE_SPOT = { x: 520, y: -495 } as const;
 export const OCEAN_PIER_LAND = { x: -205, y: 520 } as const;
 export const OCEAN_PIER_TIP = { x: -380, y: 520 } as const;
 export const OCEAN_PIER_HALF_WIDTH = 16;
+export const SOUTH_BEACH_CLUB_SPOT = { x: -165, y: 1280 } as const;
+export const SHARK_HOME_POS = { x: -465, y: 520 } as const;
 export const SOUTH_PINE_SPOT = { x: 690, y: 1850 } as const;
 
 export const PURCHASABLE_CABIN_SPOTS: {
@@ -1972,6 +1999,7 @@ export const HIGHWAY_ENTRY_RADIUS = 98;
 export const HIGHWAY_DAILY_GZC_CAP = 3000;
 export const HIGHWAY_COOLDOWN_SECONDS = 4;
 export const WALK_DAILY_GZC_CAP = 1000;
+export const COMBAT_KILL_REWARD_GZC = 20;
 export const PLATFORMER_DAILY_GZC_CAP = 3000;
 export const POLLEN_DAILY_SELL_CAP = 4000;
 export const CLAN_BATTLE_DAILY_CAP = 2500;
@@ -3110,6 +3138,64 @@ export function getDailyResetWindow(
   };
 }
 
+/**
+ * Returns the start Date of the active weekly window (most recent Monday 10:00 Europe/Madrid),
+ * the next Monday 10:00 reset Date, and a stable weekKey (YYYY-MM-DD of that Monday).
+ */
+export function getWeeklyResetWindow(
+  now: Date = new Date(),
+  resetHour: number = DAILY_RESET_HOUR,
+  timeZone: string = DAILY_RESET_TIMEZONE,
+): { start: Date; nextReset: Date; weekKey: string } {
+  const { start: dailyStart } = getDailyResetWindow(now, resetHour, timeZone);
+  const weekdayStr = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    weekday: 'short',
+  }).format(dailyStart);
+  const map: Record<string, number> = {
+    Mon: 0,
+    Tue: 1,
+    Wed: 2,
+    Thu: 3,
+    Fri: 4,
+    Sat: 5,
+    Sun: 6,
+  };
+  const daysSinceMonday = map[weekdayStr] ?? 0;
+
+  const monLocalParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(dailyStart.getTime() - daysSinceMonday * 86_400_000));
+  const get = (type: string) => Number(monLocalParts.find((p) => p.type === type)?.value ?? 0);
+  const my = get('year');
+  const mm = get('month');
+  const md = get('day');
+
+  const guessMon = new Date(Date.UTC(my, mm - 1, md, resetHour, 0, 0));
+  const start = new Date(Date.UTC(my, mm - 1, md, resetHour, 0, 0) - getTimeZoneOffsetMs(guessMon, timeZone));
+
+  const nextParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(start.getTime() + 7 * 86_400_000 + 4 * 3_600_000));
+  const ny = Number(nextParts.find((p) => p.type === 'year')?.value ?? my);
+  const nm = Number(nextParts.find((p) => p.type === 'month')?.value ?? mm);
+  const nd = Number(nextParts.find((p) => p.type === 'day')?.value ?? md + 7);
+  const guessNext = new Date(Date.UTC(ny, nm - 1, nd, resetHour, 0, 0));
+  const nextReset = new Date(Date.UTC(ny, nm - 1, nd, resetHour, 0, 0) - getTimeZoneOffsetMs(guessNext, timeZone));
+
+  return {
+    start,
+    nextReset,
+    weekKey: `${String(my).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(md).padStart(2, '0')}`,
+  };
+}
+
 export const HUNT_SPECIES: HuntSpeciesDef[] = [
   // COMÚN
   {
@@ -3569,11 +3655,48 @@ export const GROW_POT_COUNT = 3;
 export const GROW_TOTAL_MS = 5 * 60 * 60 * 1000; // 5 hours total growth
 export const GROW_WATER_DURATION_MS = 2.5 * 60 * 60 * 1000; // water lasts 2.5 hours
 export const GROW_SEED_COST = 40; // GZC per seed planted
-export const GROW_POLLEN_YIELD_MIN = 3;
-export const GROW_POLLEN_YIELD_MAX = 6;
-export const POLLEN_MIN_SELL_PRICE = 55; // GZC per gram
-export const POLLEN_MAX_SELL_PRICE = 85; // GZC per gram
+export const GROW_POLLEN_YIELD_MIN = 5;
+export const GROW_POLLEN_YIELD_MAX = 7;
+export const POLLEN_MIN_SELL_PRICE = 115; // GZC per gram
+export const POLLEN_MAX_SELL_PRICE = 165; // GZC per gram
 export const GROW_WATER_THRESHOLD_PCT = 85; // button enabled below 85%
+
+/**
+ * Computes a deterministic daily pollen buy offer (GZC/g) for each town NPC.
+ * Resets daily at 10:00 h (Europe/Madrid) via `getDailyResetWindow().dayKey`,
+ * ensuring the UI offer and server payout match exactly while spreading offers
+ * from frugal neighbors to generous buyers.
+ */
+export function getNpcPollenUnitPrice(
+  npcId: number,
+  dayKey: string = getDailyResetWindow().dayKey,
+): number {
+  const safeCount = Math.max(1, TOWN_NPC_NAMES.length);
+  const idx = ((Math.floor(Number(npcId) || 0) % safeCount) + safeCount) % safeCount;
+  // Deterministic hash of the dayKey so daily rotations spread across all 12 neighbors
+  let seed = 2166136261;
+  for (let i = 0; i < dayKey.length; i++) {
+    seed ^= dayKey.charCodeAt(i);
+    seed = Math.imul(seed, 16777619) >>> 0;
+  }
+  const offset = seed % safeCount;
+  // Permute slot evenly (5 is coprime to 12) so every day covers the full min..max spectrum
+  const rank = (idx * 5 + offset) % safeCount;
+  const t = safeCount > 1 ? rank / (safeCount - 1) : 0.5;
+  const base = POLLEN_MIN_SELL_PRICE + t * (POLLEN_MAX_SELL_PRICE - POLLEN_MIN_SELL_PRICE);
+  return Math.max(
+    POLLEN_MIN_SELL_PRICE,
+    Math.min(POLLEN_MAX_SELL_PRICE, Math.round(base)),
+  );
+}
+
+export function getPollenOfferTier(unitPrice: number): 'low' | 'mid' | 'high' {
+  const span = Math.max(1, POLLEN_MAX_SELL_PRICE - POLLEN_MIN_SELL_PRICE);
+  const ratio = (unitPrice - POLLEN_MIN_SELL_PRICE) / span;
+  if (ratio >= 0.67) return 'high';
+  if (ratio <= 0.33) return 'low';
+  return 'mid';
+}
 
 export const TOWN_NPC_NAMES = [
   'Curro',
@@ -3927,14 +4050,292 @@ export function computeEffectiveCarStats(
   };
 }
 
+export interface CarHighwayBonus {
+  tier: number;
+  tierLabel: string;
+  multiplier: number;
+  bonusPctLabel: string;
+  maxRunReward: number;
+  dailyCap: number;
+}
+
+export const CAR_HIGHWAY_TIERS: Record<string, CarHighwayBonus> = {
+  'citroen-saxo': {
+    tier: 1,
+    tierLabel: 'Gama Inicial',
+    multiplier: 0.85,
+    bonusPctLabel: '-15% (Gama baja)',
+    maxRunReward: 380,
+    dailyCap: 2500,
+  },
+  'renault-clio': {
+    tier: 2,
+    tierLabel: 'Gama Compacta',
+    multiplier: 1.0,
+    bonusPctLabel: 'Base (x1.00)',
+    maxRunReward: 450,
+    dailyCap: 2900,
+  },
+  'seat-leon-fr': {
+    tier: 3,
+    tierLabel: 'Gama Sport',
+    multiplier: 1.15,
+    bonusPctLabel: '+15% GZC',
+    maxRunReward: 520,
+    dailyCap: 3300,
+  },
+  'vw-golf-gti': {
+    tier: 4,
+    tierLabel: 'Gama GTI',
+    multiplier: 1.3,
+    bonusPctLabel: '+30% GZC',
+    maxRunReward: 590,
+    dailyCap: 3700,
+  },
+  'bmw-m3': {
+    tier: 5,
+    tierLabel: 'Gama Berlina M',
+    multiplier: 1.45,
+    bonusPctLabel: '+45% GZC',
+    maxRunReward: 660,
+    dailyCap: 4100,
+  },
+  'porsche-911': {
+    tier: 6,
+    tierLabel: 'Gama Supercoche',
+    multiplier: 1.65,
+    bonusPctLabel: '+65% GZC',
+    maxRunReward: 750,
+    dailyCap: 4600,
+  },
+  'lamborghini-huracan': {
+    tier: 7,
+    tierLabel: 'Gama Hipercoche',
+    multiplier: 1.85,
+    bonusPctLabel: '+85% GZC',
+    maxRunReward: 840,
+    dailyCap: 5200,
+  },
+};
+
+export function getCarHighwayBonus(modelSlug?: string | null): CarHighwayBonus {
+  if (modelSlug && CAR_HIGHWAY_TIERS[modelSlug]) {
+    return CAR_HIGHWAY_TIERS[modelSlug];
+  }
+  return {
+    tier: 2,
+    tierLabel: 'Estándar',
+    multiplier: 1.0,
+    bonusPctLabel: 'Base (x1.00)',
+    maxRunReward: 450,
+    dailyCap: HIGHWAY_DAILY_GZC_CAP,
+  };
+}
+
 export function computeHighwayRewardGzc(
   distanceMeters: number,
   dodgedCount: number,
   nearMissCount: number,
+  modelSlug?: string | null,
+  elapsedSec = 0,
 ): number {
-  if (!Number.isFinite(distanceMeters) || distanceMeters < 150) return 0;
-  const raw = Math.round(distanceMeters / 65 + dodgedCount * 2.5 + nearMissCount * 4);
-  return Math.max(0, Math.min(450, raw));
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 100) return 0;
+  const bonus = getCarHighwayBonus(modelSlug);
+  const safeTime = Math.max(
+    0,
+    Math.min(Number.isFinite(elapsedSec) ? elapsedSec : 0, distanceMeters / 36 + 2),
+  );
+  const distanceBase = distanceMeters / 20; // 50 GZC base per km
+  const longRunBonus = Math.max(0, (distanceMeters - 1000) / 35); // extra per km past 1 km
+  const timeBonus = safeTime * 1.5; // +1.5 GZC per active second driven
+  const raw =
+    (distanceBase + longRunBonus + timeBonus + dodgedCount * 3.5 + nearMissCount * 6) *
+    bonus.multiplier;
+  return Math.max(0, Math.min(bonus.maxRunReward, Math.round(raw)));
+}
+
+/**
+ * Computes vehicle mechanical wear and fuel consumption strictly proportional to kilometers driven.
+ * Crashing right at the start (<80 m) costs 0%, early crashes (~150-300 m) only 1-2%,
+ * while full ~2.3-2.5 km runs consume ~16-18% (~5-6 long runs to empty).
+ */
+export function computeHighwayWearAndFuel(distanceMeters: number): {
+  wearLostPct: number;
+  fuelLostPct: number;
+} {
+  const safeDist = Math.max(0, Number.isFinite(distanceMeters) ? distanceMeters : 0);
+  if (safeDist < 80) {
+    return { wearLostPct: 0, fuelLostPct: 0 };
+  }
+  const km = safeDist / 1000;
+  const wearLostPct = Math.min(45, Math.max(1, Math.round(km * 6.8)));
+  const fuelLostPct = Math.min(45, Math.max(1, Math.round(km * 7.4)));
+  return { wearLostPct, fuelLostPct };
+}
+
+/**
+ * Computes repair and refueling cost in GZC strictly proportional to missing % and car tier.
+ */
+export function computeCarServiceCost(
+  modelSlug: string | null | undefined,
+  conditionPct: number,
+  fuelPct: number,
+): {
+  repairCost: number;
+  refuelCost: number;
+  fullCost: number;
+  needsRepair: boolean;
+  needsRefuel: boolean;
+} {
+  const bonus = getCarHighwayBonus(modelSlug);
+  const tierIndex = Math.max(0, bonus.tier - 1);
+  const fullRepairBase = 120 + tierIndex * 55;
+  const fullRefuelBase = 80 + tierIndex * 30;
+
+  const missingCond = Math.max(0, Math.min(100, 100 - Math.round(conditionPct)));
+  const missingFuel = Math.max(0, Math.min(100, 100 - Math.round(fuelPct)));
+
+  const repairCost = missingCond > 0 ? Math.max(1, Math.round((fullRepairBase * missingCond) / 100)) : 0;
+  const refuelCost = missingFuel > 0 ? Math.max(1, Math.round((fullRefuelBase * missingFuel) / 100)) : 0;
+
+  return {
+    repairCost,
+    refuelCost,
+    fullCost: repairCost + refuelCost,
+    needsRepair: missingCond > 0,
+    needsRefuel: missingFuel > 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Playa del Sur & Muelle de Alta Mar: Barcos, Motos de Agua & Surf 3D
+// Economy balanced with daily limits proportional to vessel tier (10:00 h reset)
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_SEA_VESSEL_SLUG = 'tabla-surf';
+export const SEA_BASE_DAILY_CAP = 2600;
+export const SEA_VOYAGE_COOLDOWN_SECONDS = 8;
+
+export const SEA_VESSELS: SeaVesselDef[] = [
+  {
+    slug: 'tabla-surf',
+    name: 'Tabla de Surf Clásica',
+    category: 'surf',
+    tier: 1,
+    price: 0,
+    speed: 235,
+    turnRate: 5.2,
+    waveJumpPower: 1.0,
+    sharkImmune: false,
+    hullColor: '#06B6D4',
+    accentColor: '#FEF08A',
+    multiplier: 1.0,
+    maxRunReward: 280,
+    dailyCap: 2200,
+    description: 'Tabla ligera gratuita de la Playa del Sur. Perfecta para cabalgar la rompiente y saltar crestas.',
+  },
+  {
+    slug: 'tabla-pro',
+    name: 'Tabla Pro Twin-Fin',
+    category: 'surf',
+    tier: 2,
+    price: 1500,
+    speed: 278,
+    turnRate: 6.2,
+    waveJumpPower: 1.28,
+    sharkImmune: false,
+    hullColor: '#F97316',
+    accentColor: '#FFFFFF',
+    multiplier: 1.25,
+    maxRunReward: 360,
+    dailyCap: 2800,
+    description: 'Fibra de carbono con doble quilla. Mayor impulso aéreo en saltos sobre las olas (+25% GZC).',
+  },
+  {
+    slug: 'moto-agua',
+    name: 'Moto de Agua Turbo',
+    category: 'jetski',
+    tier: 3,
+    price: 5500,
+    speed: 342,
+    turnRate: 5.5,
+    waveJumpPower: 1.18,
+    sharkImmune: true,
+    hullColor: '#0EA5E9',
+    accentColor: '#FACC15',
+    multiplier: 1.5,
+    maxRunReward: 460,
+    dailyCap: 3500,
+    description: 'Turbina deportiva muy veloz y ágil entre boyas. Protege del tiburón en el mar del mapa (+50% GZC).',
+  },
+  {
+    slug: 'barco-pesca',
+    name: 'Barco Pesquero Gazul',
+    category: 'boat',
+    tier: 4,
+    price: 14000,
+    speed: 305,
+    turnRate: 4.1,
+    waveJumpPower: 0.92,
+    sharkImmune: true,
+    hullColor: '#F8FAFC',
+    accentColor: '#0369A1',
+    multiplier: 1.85,
+    maxRunReward: 580,
+    dailyCap: 4400,
+    description: 'Casco marinero con radar de cardúmenes dorados y máxima estabilidad en oleaje (+85% GZC).',
+  },
+  {
+    slug: 'yate-altura',
+    name: 'Yate Deportivo de Altura',
+    category: 'boat',
+    tier: 5,
+    price: 32000,
+    speed: 378,
+    turnRate: 4.7,
+    waveJumpPower: 1.12,
+    sharkImmune: true,
+    hullColor: '#FEFCE8',
+    accentColor: '#B91C1C',
+    multiplier: 2.25,
+    maxRunReward: 720,
+    dailyCap: 5400,
+    description: 'Embarcación insignia del puerto de Alcalá: potencia bimotor, estela imperial y tope diario superior (+125% GZC).',
+  },
+];
+
+export const SEA_VESSELS_BY_SLUG = new Map(SEA_VESSELS.map((v) => [v.slug, v]));
+
+export function getSeaVesselDef(slug?: string | null): SeaVesselDef {
+  return SEA_VESSELS_BY_SLUG.get(slug ?? DEFAULT_SEA_VESSEL_SLUG) ?? SEA_VESSELS[0];
+}
+
+export function computeSeaVoyageRewardGzc(params: {
+  distanceMeters: number;
+  rings: number;
+  fishCaught: number;
+  tricks: number;
+  durationSec: number;
+  vesselSlug?: string | null;
+}): number {
+  const vessel = getSeaVesselDef(params.vesselSlug);
+  const safeDist = Math.max(0, Math.min(4500, Number.isFinite(params.distanceMeters) ? params.distanceMeters : 0));
+  const safeRings = Math.max(0, Math.min(40, Math.round(params.rings || 0)));
+  const safeFish = Math.max(0, Math.min(35, Math.round(params.fishCaught || 0)));
+  const safeTricks = Math.max(0, Math.min(30, Math.round(params.tricks || 0)));
+  const safeDur = Math.max(0, Math.min(90, Number.isFinite(params.durationSec) ? params.durationSec : 0));
+
+  if (safeDist < 60 && safeRings === 0 && safeFish === 0) return 0;
+
+  const baseRaw =
+    safeDist * 0.11 +
+    safeRings * 14 +
+    safeFish * 20 +
+    safeTricks * 16 +
+    Math.min(45, safeDur) * 1.4;
+
+  const scaled = Math.round(baseRaw * vessel.multiplier);
+  return Math.max(0, Math.min(vessel.maxRunReward, scaled));
 }
 
 

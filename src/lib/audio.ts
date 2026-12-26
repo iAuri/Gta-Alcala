@@ -163,6 +163,20 @@ export const sfx = {
     playTone(620, 0.06, 'square', 0.035, 0);
     playTone(920, 0.08, 'triangle', 0.04, 0.04);
   },
+  mineClink: () => {
+    playTone(170 + Math.random() * 55, 0.045, 'triangle', 0.042, 0);
+    playTone(760 + Math.random() * 240, 0.035, 'square', 0.015, 0.008);
+  },
+  mineBreak: () => {
+    playTone(125, 0.09, 'sawtooth', 0.055, 0);
+    playTone(92, 0.11, 'triangle', 0.065, 0.025);
+    playTone(260, 0.06, 'square', 0.022, 0.04);
+  },
+  mineRareOre: () => {
+    playTone(659.25, 0.1, 'triangle', 0.065, 0);
+    playTone(987.77, 0.12, 'sine', 0.07, 0.05);
+    playTone(1318.5, 0.22, 'sine', 0.075, 0.11);
+  },
   hurt: () => {
     playTone(240, 0.12, 'sawtooth', 0.055, 0);
     playTone(145, 0.18, 'sawtooth', 0.05, 0.09);

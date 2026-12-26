@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   CAR_MODELS_BY_SLUG,
+  COMBAT_KILL_REWARD_GZC,
   computeEffectiveCarStats,
   getLakeContourRadius,
   getOceanShoreX,
@@ -16,6 +17,10 @@ import {
   LAKE_CENTER,
   LANDMARKS,
   MINE_SPOT,
+  OCEAN_PIER_LAND,
+  OCEAN_PIER_TIP,
+  SHARK_HOME_POS,
+  SOUTH_BEACH_CLUB_SPOT,
   STREET_SIGNS,
   TOWN_NPC_NAMES,
   WORLD_HEIGHT,
@@ -25,12 +30,14 @@ import {
   WORLD_MIN_Y,
   WORLD_WIDTH,
   ZONES,
+  getSeaVesselDef,
   type ZoneId,
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import type {
   ChestInfo,
   ClanChestInfo,
+  OceanSharkState,
   OnlinePlayer,
   PlayerCarInfo,
   PlayerProfile,
@@ -38,6 +45,7 @@ import type {
 } from '../shared/types.ts';
 import {
   createNorthMountainsAndMineBiome,
+  createSeaVesselMesh3D,
   createSouthDeepPineForestBiome,
   createWestBeachAndOceanBiome,
   getOceanWaveHeight,
@@ -64,6 +72,7 @@ import {
   WORLD_SCALE,
   type PropertyVisualHandles,
 } from './alcalaModels3D.ts';
+import { createPremiumCar3D } from './showroomCars3D.ts';
 import {
   createAvatarRig,
   createLabelSprite,
@@ -391,6 +400,14 @@ export interface VehicleHudState {
   nearbyCar: { id: number; name: string; color: string; isParked: boolean } | null;
 }
 
+export interface SeaHudState {
+  ridingVesselSlug: string | null;
+  ridingVesselName: string | null;
+  speedKmh: number;
+  sharkImmune: boolean;
+  nearLaunchSpot: boolean;
+}
+
 type Collider2D =
   | { kind: 'box'; minX: number; maxX: number; minY: number; maxY: number }
   | { kind: 'circle'; cx: number; cy: number; r: number };
@@ -412,6 +429,9 @@ export interface MapCallbacks {
   onFishingProximityChange?: (near: boolean) => void;
   onOpenHunting?: (nearCabin: boolean) => void;
   onHuntingProximityChange?: (near: boolean) => void;
+  onOpenSeaPort?: (nearCoast: boolean) => void;
+  onSeaProximityChange?: (near: boolean) => void;
+  onSeaStateChange?: (state: SeaHudState) => void;
   onNpcProximityChange?: (npc: { id: number; name: string } | null) => void;
   onPlayerMove: (
     x: number,
@@ -423,10 +443,13 @@ export interface MapCallbacks {
       carColor?: string | null;
       carName?: string | null;
       carHeading?: number;
+      vesselSlug?: string | null;
+      vesselHeading?: number;
       saveNow?: boolean;
     },
   ) => void;
   onWalkSecond: () => void;
+  onNpcKilled?: (method: 'car' | 'weapon') => void;
   onHealthChange?: (hp: number, maxHp: number) => void;
   onPlayerDied?: () => void;
   onLocalShot?: (payload: { x: number; y: number; angle: number; weaponType: string }) => void;
@@ -502,6 +525,10 @@ interface RemoteAvatarEntry {
   carHeading: number;
   targetCarHeading: number;
   carMesh: THREE.Group | null;
+  vesselSlug: string | null;
+  vesselHeading: number;
+  targetVesselHeading: number;
+  vesselMesh: THREE.Group | null;
   lastDirectMoveAt: number;
   activity: string | null;
 }
@@ -587,12 +614,30 @@ export class AlcalaMapEngine {
   private palmCrowns: THREE.Group[] = [];
   private oceanAnimator: ((elapsed: number) => void) | null = null;
   private sharkUpdater: ((px: number, py: number, yaw: number, elapsed: number, chasing: boolean) => void) | null = null;
-  private sharkX = -455;
-  private sharkY = 520;
+  private sharkX: number = Number(SHARK_HOME_POS.x);
+  private sharkY: number = Number(SHARK_HOME_POS.y);
   private sharkYaw = 0;
   private sharkCooldown = 0;
+  private hasServerShark = false;
+  private serverSharkTarget: { x: number; y: number; yaw: number; chasing: boolean } = {
+    x: Number(SHARK_HOME_POS.x),
+    y: Number(SHARK_HOME_POS.y),
+    yaw: 0,
+    chasing: false,
+  };
   private wasInOcean = false;
   private oceanWarnShown = false;
+
+  private ridingVesselSlug: string | null = null;
+  private vesselMesh: THREE.Group | null = null;
+  private vesselWakeMesh: THREE.Mesh | null = null;
+  private vesselHeading = Math.PI;
+  private vesselSpeed = 0;
+  private vesselJumpY = 0;
+  private vesselJumpVel = 0;
+  private lastSeaNear = false;
+  private lastSeaHudSig = '';
+  private lastSeaHudAt = 0;
 
   private selfAvatar: AvatarRig | null = null;
   private selfAppearanceKey = '';
@@ -614,6 +659,7 @@ export class AlcalaMapEngine {
   private lastVehicleSig = '';
   private lastSpeedEmitAt = 0;
   private lastNearNpcId: number | null = null;
+  private talkingNpcId: number | null = null;
   private npcHitCooldowns = new Map<number, number>();
   private remoteCarCooldowns = new Map<string, number>();
   private staticColliders: Collider2D[] = [];
@@ -1261,8 +1307,8 @@ export class AlcalaMapEngine {
           minY: lm.y + 40,
           maxY: lm.y + 49,
         });
-      } else if (lm.id === 'muelle-alta-mar' || lm.id === 'pinar-profundo') {
-        // Sea pier deck & forest trails remain fully walkable
+      } else if (lm.id === 'muelle-alta-mar' || lm.id === 'playa-sur' || lm.id === 'pinar-profundo') {
+        // Sea pier deck, beach shoreline & forest trails remain fully walkable
         continue;
       } else if (lm.id === 'mina-sierra') {
         // Block only the rocky mine cliffside behind the gravel forecourt
@@ -1564,6 +1610,37 @@ export class AlcalaMapEngine {
     }
   }
 
+  private updateRemoteEntryVessel(
+    entry: RemoteAvatarEntry,
+    vesselSlug: string | null,
+    vesselHeading?: number,
+  ) {
+    const nextSlug = vesselSlug ?? null;
+    if (entry.vesselSlug !== nextSlug) {
+      if (entry.vesselMesh) {
+        this.remotePlayersGroup.remove(entry.vesselMesh);
+        disposeObject3D(entry.vesselMesh);
+        entry.vesselMesh = null;
+      }
+      entry.vesselSlug = nextSlug;
+      if (nextSlug) {
+        const built = createSeaVesselMesh3D(nextSlug, this.studio.isSoftwareGl);
+        const def = getSeaVesselDef(nextSlug);
+        built.group.scale.setScalar(def.category === 'surf' ? 0.95 : 0.84);
+        entry.vesselMesh = built.group;
+        if (typeof vesselHeading === 'number') {
+          entry.vesselHeading = vesselHeading;
+          entry.targetVesselHeading = vesselHeading;
+        }
+        entry.vesselMesh.rotation.y = -entry.vesselHeading + Math.PI / 2;
+        this.remotePlayersGroup.add(entry.vesselMesh);
+      }
+    }
+    if (typeof vesselHeading === 'number') {
+      entry.targetVesselHeading = vesselHeading;
+    }
+  }
+
   private syncRemotePlayers() {
     const activeIds = new Set<number>();
     const myId = this.profile?.userId ?? -1;
@@ -1602,6 +1679,10 @@ export class AlcalaMapEngine {
           carHeading: rp.carHeading ?? 0,
           targetCarHeading: rp.carHeading ?? 0,
           carMesh: null,
+          vesselSlug: null,
+          vesselHeading: rp.vesselHeading ?? 0,
+          targetVesselHeading: rp.vesselHeading ?? 0,
+          vesselMesh: null,
           lastDirectMoveAt: 0,
           activity: rpActivity,
         };
@@ -1636,6 +1717,7 @@ export class AlcalaMapEngine {
         if (typeof rp.yaw === 'number') entry.targetYaw = rp.yaw;
         if (typeof rp.hp === 'number') entry.hp = rp.hp;
         this.updateRemoteEntryCar(entry, rp.carId ?? null, rp.carColor ?? null, rp.carHeading);
+        this.updateRemoteEntryVessel(entry, rp.vesselSlug ?? null, rp.vesselHeading);
       }
     }
 
@@ -1653,6 +1735,10 @@ export class AlcalaMapEngine {
           this.remotePlayersGroup.remove(entry.carMesh);
           disposeObject3D(entry.carMesh);
         }
+        if (entry.vesselMesh) {
+          this.remotePlayersGroup.remove(entry.vesselMesh);
+          disposeObject3D(entry.vesselMesh);
+        }
         this.remoteAvatars.delete(uid);
       }
     }
@@ -1667,6 +1753,8 @@ export class AlcalaMapEngine {
     carColor?: string | null;
     carName?: string | null;
     carHeading?: number;
+    vesselSlug?: string | null;
+    vesselHeading?: number;
   }) {
     if (this.myUid && msg.uid === this.myUid) return;
     for (const entry of this.remoteAvatars.values()) {
@@ -1680,6 +1768,11 @@ export class AlcalaMapEngine {
       } else if (typeof msg.carHeading === 'number') {
         entry.targetCarHeading = msg.carHeading;
       }
+      if (msg.vesselSlug !== undefined) {
+        this.updateRemoteEntryVessel(entry, msg.vesselSlug ?? null, msg.vesselHeading);
+      } else if (typeof msg.vesselHeading === 'number') {
+        entry.targetVesselHeading = msg.vesselHeading;
+      }
       // Keep remotePlayers array coords fresh too
       const rp = this.remotePlayers.find((p) => p.uid === msg.uid);
       if (rp) {
@@ -1692,9 +1785,58 @@ export class AlcalaMapEngine {
           rp.carName = msg.carName ?? null;
         }
         if (typeof msg.carHeading === 'number') rp.carHeading = msg.carHeading;
+        if (msg.vesselSlug !== undefined) rp.vesselSlug = msg.vesselSlug ?? null;
+        if (typeof msg.vesselHeading === 'number') rp.vesselHeading = msg.vesselHeading;
       }
       break;
     }
+  }
+
+  public applyServerSharkState(shark: OceanSharkState) {
+    this.hasServerShark = true;
+    this.serverSharkTarget = {
+      x: shark.x,
+      y: shark.y,
+      yaw: shark.yaw,
+      chasing: shark.chasing,
+    };
+  }
+
+  public applyServerSharkBite(msg: {
+    targetUid: string;
+    damage: number;
+    hp: number;
+    x: number;
+    y: number;
+  }) {
+    const waveY = getOceanWaveHeight(to3DX(msg.x), to3DZ(msg.y), this.elapsed) + 0.35;
+    this.spawnMuzzleFlash(msg.x, msg.y, waveY, 0, 1.25, true);
+
+    if (this.myUid && msg.targetUid === this.myUid) {
+      this.playerHp = Math.max(0, Math.min(this.playerMaxHp, msg.hp));
+      this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+      sfx.lose();
+      const biteSpr = createLabelSprite(`🦈 ¡TIBURÓN! -${msg.damage} HP`, {
+        bg: '#991B1B',
+        border: '#FCA5A5',
+        color: '#FFFFFF',
+        scale: 0.025,
+      });
+      biteSpr.position.set(to3DX(this.playerX), 2.5, to3DZ(this.playerY));
+      this.popupsGroup.add(biteSpr);
+      this.popups.push({ sprite: biteSpr, age: 0, ttl: 1.5 });
+      return;
+    }
+
+    const biteSpr = createLabelSprite(`🦈 ¡MORDISCO!`, {
+      bg: '#991B1B',
+      border: '#FCA5A5',
+      color: '#FFFFFF',
+      scale: 0.022,
+    });
+    biteSpr.position.set(to3DX(msg.x), 2.5, to3DZ(msg.y));
+    this.popupsGroup.add(biteSpr);
+    this.popups.push({ sprite: biteSpr, age: 0, ttl: 1.3 });
   }
 
   public applyRemotePlayerActivity(uid: string, activity: string | null) {
@@ -1804,7 +1946,9 @@ export class AlcalaMapEngine {
 
       const isMyKill = Boolean(this.myUid && msg.killerUid === this.myUid);
       const spr = createLabelSprite(
-        isMyKill ? `🏆 ¡Eliminaste a ${msg.victimName}!` : `💀 ¡${msg.victimName} eliminado!`,
+        isMyKill
+          ? `🏆 ¡Eliminaste a ${msg.victimName}! +${COMBAT_KILL_REWARD_GZC} GZC`
+          : `💀 ¡${msg.victimName} eliminado!`,
         {
           bg: isMyKill ? '#991B1B' : '#1E293B',
           border: isMyKill ? '#FDE047' : '#94A3B8',
@@ -2187,6 +2331,10 @@ export class AlcalaMapEngine {
     }
   }
 
+  public setTalkingNpcId(npcId: number | null) {
+    this.talkingNpcId = npcId;
+  }
+
   public setRenderPaused(paused: boolean) {
     if (this.renderPaused === paused) return;
     this.renderPaused = paused;
@@ -2291,6 +2439,145 @@ export class AlcalaMapEngine {
     return true;
   }
 
+  private isNearSeaLaunchSpot(): boolean {
+    return (
+      Math.hypot(this.playerX - OCEAN_PIER_TIP.x, this.playerY - OCEAN_PIER_LAND.y) < 120 ||
+      Math.hypot(this.playerX - OCEAN_PIER_LAND.x, this.playerY - OCEAN_PIER_LAND.y) < 120 ||
+      Math.hypot(this.playerX - SOUTH_BEACH_CLUB_SPOT.x, this.playerY - SOUTH_BEACH_CLUB_SPOT.y) < 135
+    );
+  }
+
+  private emitSeaHud(force = false) {
+    const def = this.ridingVesselSlug ? getSeaVesselDef(this.ridingVesselSlug) : null;
+    const speedKmh = def
+      ? Math.round((this.vesselSpeed / def.speed) * (def.tier * 24 + 28))
+      : 0;
+    const nearLaunch = this.drivenCarId === null && this.isNearSeaLaunchSpot();
+    const sig = `${this.ridingVesselSlug ?? 'none'}|${nearLaunch ? 1 : 0}`;
+    const now = performance.now();
+    if (!force && sig === this.lastSeaHudSig && (!def || now - this.lastSeaHudAt < 120)) {
+      return;
+    }
+    this.lastSeaHudSig = sig;
+    this.lastSeaHudAt = now;
+    this.callbacks.onSeaStateChange?.({
+      ridingVesselSlug: def?.slug ?? null,
+      ridingVesselName: def?.name ?? null,
+      speedKmh,
+      sharkImmune: Boolean(def?.sharkImmune),
+      nearLaunchSpot: nearLaunch,
+    });
+  }
+
+  public launchSeaVessel(vesselSlug: string): boolean {
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+    if (this.vesselMesh) {
+      this.scene.remove(this.vesselMesh);
+      disposeObject3D(this.vesselMesh);
+      this.vesselMesh = null;
+      this.vesselWakeMesh = null;
+    }
+
+    const def = getSeaVesselDef(vesselSlug);
+    const built = createSeaVesselMesh3D(def.slug, this.studio.isSoftwareGl);
+    built.group.scale.setScalar(def.category === 'surf' ? 0.95 : 0.84);
+    this.vesselMesh = built.group;
+    this.vesselWakeMesh = built.wakeMesh;
+    this.ridingVesselSlug = def.slug;
+    this.vesselSpeed = 0;
+    this.vesselJumpY = 0;
+    this.vesselJumpVel = 0;
+    this.vesselHeading = Math.PI;
+
+    // Place in nearby open surf if not already offshore
+    if (!isPointInOceanWater(this.playerX, this.playerY)) {
+      if (this.playerY > 880) {
+        const launchY = SOUTH_BEACH_CLUB_SPOT.y;
+        this.playerX = getOceanShoreX(launchY) - 48;
+        this.playerY = launchY;
+      } else {
+        this.playerX = OCEAN_PIER_TIP.x - 42;
+        this.playerY = OCEAN_PIER_LAND.y;
+      }
+    }
+
+    this.camX = this.playerX;
+    this.camY = this.playerY;
+    this.followPlayer = true;
+    this.scene.add(this.vesselMesh);
+
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = def.category === 'surf';
+      if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = false;
+      this.selfAvatar.labelSlot.position.y = def.category === 'surf' ? 3.25 : 2.55;
+    }
+
+    sfx.tap();
+    const pop = createLabelSprite(`⛵ ¡Navegando: ${def.name}!`, {
+      bg: '#0C4A6E',
+      border: '#38BDF8',
+      color: '#FFFFFF',
+      scale: 0.025,
+    });
+    pop.position.set(to3DX(this.playerX), 3.4, to3DZ(this.playerY));
+    this.popupsGroup.add(pop);
+    this.popups.push({ sprite: pop, age: 0, ttl: 1.7 });
+
+    this.emitMoveIfNeeded(true);
+    this.emitSeaHud(true);
+    return true;
+  }
+
+  public dismountSeaVessel(teleportToShore = true): boolean {
+    if (!this.ridingVesselSlug) return false;
+    this.ridingVesselSlug = null;
+    this.vesselSpeed = 0;
+    this.vesselJumpY = 0;
+    this.vesselJumpVel = 0;
+
+    if (this.vesselMesh) {
+      this.scene.remove(this.vesselMesh);
+      disposeObject3D(this.vesselMesh);
+      this.vesselMesh = null;
+      this.vesselWakeMesh = null;
+    }
+
+    if (teleportToShore) {
+      if (this.playerY > 920) {
+        this.playerX = SOUTH_BEACH_CLUB_SPOT.x - 18;
+        this.playerY = SOUTH_BEACH_CLUB_SPOT.y;
+      } else {
+        this.playerX = OCEAN_PIER_TIP.x + 12;
+        this.playerY = OCEAN_PIER_LAND.y;
+      }
+      this.followPlayer = true;
+      this.camX = this.playerX;
+      this.camY = this.playerY;
+    }
+
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = true;
+      if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = true;
+      this.selfAvatar.labelSlot.position.y = 3.18;
+    }
+
+    sfx.tap();
+    this.emitMoveIfNeeded(true);
+    this.emitSeaHud(true);
+    return true;
+  }
+
+  public jumpSeaWave(): void {
+    if (!this.ridingVesselSlug || this.vesselJumpY > 0.04) return;
+    const def = getSeaVesselDef(this.ridingVesselSlug);
+    this.vesselJumpVel = 6.2 * def.waveJumpPower;
+    sfx.tap();
+  }
+
   public exitDrivenCar(): boolean {
     if (this.drivenCarId === null) return false;
     const car = this.cars.find((c) => c.id === this.drivenCarId);
@@ -2365,7 +2652,8 @@ export class AlcalaMapEngine {
       if (!model) continue;
 
       const stats = computeEffectiveCarStats(model, matched);
-      const nextMesh = createCar3D(matched.paintColor, {
+      const nextMesh = createPremiumCar3D(matched.paintColor, {
+        modelSlug: model.slug,
         style: model.style,
         wheelStyle: matched.wheelStyle,
         rimColor: matched.rimColor,
@@ -2440,7 +2728,8 @@ export class AlcalaMapEngine {
     }
 
     const stats = computeEffectiveCarStats(model, car);
-    const mesh = createCar3D(car.paintColor, {
+    const mesh = createPremiumCar3D(car.paintColor, {
+      modelSlug: model.slug,
       style: model.style,
       wheelStyle: car.wheelStyle,
       rimColor: car.rimColor,
@@ -2583,6 +2872,9 @@ export class AlcalaMapEngine {
     if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       this.keys.add(k);
       this.followPlayer = true;
+    } else if (k === ' ' && this.ridingVesselSlug) {
+      e.preventDefault();
+      this.jumpSeaWave();
     } else if (k === 'q') {
       this.rotateCamera(-Math.PI / 8);
     } else if (k === 'e') {
@@ -2759,6 +3051,11 @@ export class AlcalaMapEngine {
           carColor: drivenCar ? drivenCar.color : null,
           carName: drivenCar ? drivenCar.name : null,
           carHeading: drivenCar ? Math.round(drivenCar.headingRad * 1000) / 1000 : undefined,
+          vesselSlug: drivenCar ? null : this.ridingVesselSlug,
+          vesselHeading:
+            !drivenCar && this.ridingVesselSlug
+              ? Math.round(this.vesselHeading * 1000) / 1000
+              : undefined,
           ...(saveNow ? { saveNow: true } : {}),
         },
       );
@@ -2940,7 +3237,7 @@ export class AlcalaMapEngine {
                 npc.speed = npc.baseSpeed;
                 npc.rig.group.visible = false;
                 npc.respawnTimer = 9 + Math.random() * 6;
-                const deadSpr = createLabelSprite('¡Eliminado! +15 GZC', {
+                const deadSpr = createLabelSprite(`¡Eliminado! +${COMBAT_KILL_REWARD_GZC} GZC`, {
                   bg: '#1E293B',
                   color: '#38BDF8',
                   scale: 0.024,
@@ -2952,7 +3249,7 @@ export class AlcalaMapEngine {
                 );
                 this.popupsGroup.add(deadSpr);
                 this.popups.push({ sprite: deadSpr, age: 0, ttl: 1.2 });
-                this.callbacks.onWalkSecond();
+                this.callbacks.onNpcKilled?.('car');
               }
             }
           }
@@ -3015,6 +3312,85 @@ export class AlcalaMapEngine {
           to3DZ(this.playerY),
         );
       }
+    } else if (this.ridingVesselSlug && this.vesselMesh) {
+      const def = getSeaVesselDef(this.ridingVesselSlug);
+      if (moving) {
+        const cosY = Math.cos(this.camYaw);
+        const sinY = Math.sin(this.camYaw);
+        const mx = sx * cosY + sy * sinY;
+        const my = -sx * sinY + sy * cosY;
+        const targetHeading = Math.atan2(my, mx);
+        const angleDiff = Math.atan2(
+          Math.sin(targetHeading - this.vesselHeading),
+          Math.cos(targetHeading - this.vesselHeading),
+        );
+        const maxTurn = def.turnRate * dt;
+        this.vesselHeading += Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
+        this.vesselSpeed = THREE.MathUtils.lerp(this.vesselSpeed, def.speed * Math.min(1, mag), Math.min(1, dt * 4.5));
+        this.vesselMesh.rotation.z = THREE.MathUtils.lerp(
+          this.vesselMesh.rotation.z,
+          Math.max(-0.26, Math.min(0.26, angleDiff * 0.38)),
+          Math.min(1, dt * 9),
+        );
+      } else {
+        this.vesselSpeed = Math.max(0, this.vesselSpeed - 340 * dt);
+        this.vesselMesh.rotation.z = THREE.MathUtils.lerp(this.vesselMesh.rotation.z, 0, Math.min(1, dt * 7));
+      }
+
+      if (this.vesselJumpY > 0 || this.vesselJumpVel !== 0) {
+        this.vesselJumpVel -= 18 * dt;
+        this.vesselJumpY += this.vesselJumpVel * dt;
+        if (this.vesselJumpY <= 0) {
+          this.vesselJumpY = 0;
+          this.vesselJumpVel = 0;
+        }
+      }
+
+      if (this.vesselSpeed > 2) {
+        const nextX = Math.max(WORLD_MIN_X + 55, this.playerX + Math.cos(this.vesselHeading) * this.vesselSpeed * dt);
+        const nextY = Math.max(
+          WORLD_MIN_Y + 60,
+          Math.min(WORLD_MAX_Y - 60, this.playerY + Math.sin(this.vesselHeading) * this.vesselSpeed * dt),
+        );
+        const maxOceanX = getOceanShoreX(nextY) - 18;
+        this.playerX = Math.min(maxOceanX, nextX);
+        this.playerY = nextY;
+        this.playerYaw = Math.atan2(Math.cos(this.vesselHeading), Math.sin(this.vesselHeading));
+        this.emitMoveIfNeeded(false);
+        this.walkAccumSec += dt * 1.2;
+        if (this.walkAccumSec >= 1.0) {
+          this.walkAccumSec -= 1.0;
+          this.spawnWalkPopup();
+          this.callbacks.onWalkSecond();
+        }
+      }
+
+      const wx = to3DX(this.playerX);
+      const wz = to3DZ(this.playerY);
+      const waterY = getOceanWaveHeight(wx, wz, this.elapsed);
+      this.vesselMesh.position.set(wx, waterY - 0.04 + this.vesselJumpY, wz);
+      this.vesselMesh.rotation.y = -this.vesselHeading + Math.PI / 2;
+      this.vesselMesh.rotation.x =
+        this.vesselJumpY > 0.05
+          ? -Math.min(0.32, this.vesselJumpVel * 0.045)
+          : (this.vesselSpeed > 20 ? -0.07 : 0) + Math.sin(this.elapsed * 2.1) * 0.035;
+      if (this.vesselWakeMesh) {
+        this.vesselWakeMesh.visible = this.vesselSpeed > 18 && this.vesselJumpY < 0.22;
+        const wMat = this.vesselWakeMesh.material as THREE.MeshBasicMaterial;
+        wMat.opacity = 0.2 + Math.min(0.55, (this.vesselSpeed / def.speed) * 0.55);
+      }
+
+      if (this.selfAvatar) {
+        this.selfAvatar.group.visible = true;
+        this.selfAvatar.bodyPivot.visible = def.category === 'surf';
+        if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = false;
+        this.selfAvatar.labelSlot.position.y = def.category === 'surf' ? 3.25 : 2.55;
+        this.selfAvatar.group.position.set(wx, waterY + 0.14 + this.vesselJumpY, wz);
+        if (def.category === 'surf') {
+          this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+        }
+      }
+      this.wasInOcean = true;
     } else {
       const onOceanPier = isPointOnOceanPier(this.playerX, this.playerY, 16);
       const inOceanWater = !onOceanPier && isPointInOceanWater(this.playerX, this.playerY);
@@ -3089,7 +3465,7 @@ export class AlcalaMapEngine {
       }
     }
 
-    // Smooth 60fps remote player interpolation, walk/swim cycles, & driven cars
+    // Smooth 60fps remote player interpolation, walk/swim cycles, driven cars & sea vessels
     const remotelyDrivenCarIds = new Set<number>();
     for (const entry of this.remoteAvatars.values()) {
       const prevX = entry.curX;
@@ -3106,21 +3482,34 @@ export class AlcalaMapEngine {
       const speedPerSec = dt > 0 ? movedDist / dt : 0;
       const isMoving = speedPerSec > 8;
       const inCar = entry.carId !== null && entry.carMesh !== null;
-      const rpOnPier = !inCar && (isPointOnLakePier(entry.curX, entry.curY, 16) || isPointOnOceanPier(entry.curX, entry.curY, 16));
-      const rpInOcean = !inCar && !rpOnPier && isPointInOceanWater(entry.curX, entry.curY);
-      const terrainY = rpInOcean
-        ? Math.max(
-            getTerrainHeight(entry.curX, entry.curY),
-            getOceanWaveHeight(to3DX(entry.curX), to3DZ(entry.curY), this.elapsed) - 1.15,
-          )
-        : rpOnPier
-          ? Math.max(0.55, getTerrainHeight(entry.curX, entry.curY))
-          : getTerrainHeight(entry.curX, entry.curY);
+      const inVessel = !inCar && entry.vesselSlug !== null && entry.vesselMesh !== null;
+      const vesselDef = inVessel && entry.vesselSlug ? getSeaVesselDef(entry.vesselSlug) : null;
+      const rpOnPier =
+        !inCar &&
+        !inVessel &&
+        (isPointOnLakePier(entry.curX, entry.curY, 16) || isPointOnOceanPier(entry.curX, entry.curY, 16));
+      const rpInOcean = !inCar && !inVessel && !rpOnPier && isPointInOceanWater(entry.curX, entry.curY);
+      const oceanWaveY = getOceanWaveHeight(to3DX(entry.curX), to3DZ(entry.curY), this.elapsed);
+      const terrainY = inVessel
+        ? oceanWaveY + 0.14
+        : rpInOcean
+          ? Math.max(getTerrainHeight(entry.curX, entry.curY), oceanWaveY - 1.15)
+          : rpOnPier
+            ? Math.max(0.55, getTerrainHeight(entry.curX, entry.curY))
+            : getTerrainHeight(entry.curX, entry.curY);
 
       entry.rig.group.position.set(to3DX(entry.curX), terrainY, to3DZ(entry.curY));
-      entry.rig.bodyPivot.visible = !inCar;
+      entry.rig.bodyPivot.visible = !inCar && (!inVessel || vesselDef?.category === 'surf');
       if (entry.rig.selfRing) entry.rig.selfRing.visible = false;
-      entry.rig.labelSlot.position.y = inCar ? 2.15 : rpInOcean ? 2.55 : 3.18;
+      entry.rig.labelSlot.position.y = inCar
+        ? 2.15
+        : inVessel
+          ? vesselDef?.category === 'surf'
+            ? 3.25
+            : 2.55
+          : rpInOcean
+            ? 2.55
+            : 3.18;
 
       if (inCar && entry.carMesh && entry.carId !== null) {
         remotelyDrivenCarIds.add(entry.carId);
@@ -3133,6 +3522,19 @@ export class AlcalaMapEngine {
         entry.carMesh.rotation.y = -entry.carHeading;
         entry.carMesh.rotation.z = Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
         entry.carMesh.rotation.x = isMoving ? -0.02 : 0;
+      } else if (inVessel && entry.vesselMesh) {
+        const vDiff = Math.atan2(
+          Math.sin(entry.targetVesselHeading - entry.vesselHeading),
+          Math.cos(entry.targetVesselHeading - entry.vesselHeading),
+        );
+        entry.vesselHeading += vDiff * Math.min(1, 14 * dt);
+        entry.vesselMesh.position.set(to3DX(entry.curX), oceanWaveY - 0.04, to3DZ(entry.curY));
+        entry.vesselMesh.rotation.y = -entry.vesselHeading + Math.PI / 2;
+        entry.vesselMesh.rotation.z = Math.max(-0.22, Math.min(0.22, vDiff * 0.3));
+        entry.vesselMesh.rotation.x = isMoving ? -0.05 : 0;
+        if (vesselDef?.category === 'surf') {
+          entry.rig.animateWalk(this.elapsed, false, entry.curYaw);
+        }
       } else if (rpInOcean) {
         entry.rig.animateSwim(this.elapsed, isMoving, entry.curYaw);
       } else {
@@ -3141,6 +3543,13 @@ export class AlcalaMapEngine {
     }
 
     this.emitVehicleHud(false);
+    this.emitSeaHud(false);
+
+    const nearSea = this.drivenCarId === null && this.isNearSeaLaunchSpot();
+    if (nearSea !== this.lastSeaNear) {
+      this.lastSeaNear = nearSea;
+      this.callbacks.onSeaProximityChange?.(nearSea);
+    }
 
     const nearFishing = this.drivenCarId === null && isNearFishingSpot(this.playerX, this.playerY);
     if (nearFishing !== this.lastFishingNear) {
@@ -3265,84 +3674,105 @@ export class AlcalaMapEngine {
     this.oceanAnimator?.(this.elapsed);
 
     if (this.sharkUpdater) {
-      if (this.sharkCooldown > 0) this.sharkCooldown = Math.max(0, this.sharkCooldown - dt);
-      const swimmerInWater =
-        this.drivenCarId === null && isPointInOceanWater(this.playerX, this.playerY);
-
-      if (swimmerInWater) {
-        const dxS = this.playerX - this.sharkX;
-        const dyS = this.playerY - this.sharkY;
-        const distS = Math.hypot(dxS, dyS) || 1;
-        const chaseSpeed = this.sharkCooldown > 0 ? 118 : 162;
-        let dirX = dxS / distS;
-        let dirY = dyS / distS;
-
-        if (this.sharkCooldown > 0) {
-          const perpX = -dyS / distS;
-          const perpY = dxS / distS;
-          const radialPull = distS > 52 ? 0.45 : distS < 28 ? -0.35 : 0.1;
-          dirX = perpX * 0.85 + (dxS / distS) * radialPull;
-          dirY = perpY * 0.85 + (dyS / distS) * radialPull;
-          const dm = Math.hypot(dirX, dirY) || 1;
-          dirX /= dm;
-          dirY /= dm;
-        }
-
-        const candX = Math.max(WORLD_MIN_X + 55, this.sharkX + dirX * chaseSpeed * dt);
-        const candY = Math.max(
-          WORLD_MIN_Y + 60,
-          Math.min(WORLD_MAX_Y - 60, this.sharkY + dirY * chaseSpeed * dt),
+      if (this.hasServerShark) {
+        this.sharkX = THREE.MathUtils.damp(this.sharkX, this.serverSharkTarget.x, 12, dt);
+        this.sharkY = THREE.MathUtils.damp(this.sharkY, this.serverSharkTarget.y, 12, dt);
+        const sYawDiff = Math.atan2(
+          Math.sin(this.serverSharkTarget.yaw - this.sharkYaw),
+          Math.cos(this.serverSharkTarget.yaw - this.sharkYaw),
         );
-        this.sharkX = Math.min(getOceanShoreX(candY) - 16, candX);
-        this.sharkY = candY;
-        this.sharkYaw = Math.atan2(dirX, dirY);
-
-        // Bite takes half of max HP (50%) and shark keeps pursuing relentlessly afterward
-        if (distS < 22 && this.sharkCooldown <= 0) {
-          const biteDmg = Math.max(1, Math.round(this.playerMaxHp * 0.5));
-          this.playerHp = Math.max(0, this.playerHp - biteDmg);
-          this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
-          this.sharkCooldown = 2.6;
-          sfx.lose();
-
-          this.spawnMuzzleFlash(
-            this.playerX,
-            this.playerY,
-            getOceanWaveHeight(to3DX(this.playerX), to3DZ(this.playerY), this.elapsed) + 0.35,
-            0,
-            1.25,
-            true,
-          );
-          const biteSpr = createLabelSprite(`🦈 ¡TIBURÓN! -${biteDmg} HP`, {
-            bg: '#991B1B',
-            border: '#FCA5A5',
-            color: '#FFFFFF',
-            scale: 0.025,
-          });
-          biteSpr.position.set(to3DX(this.playerX), 2.4, to3DZ(this.playerY));
-          this.popupsGroup.add(biteSpr);
-          this.popups.push({ sprite: biteSpr, age: 0, ttl: 1.5 });
-
-          if (this.playerHp <= 0) {
-            this.handlePlayerDeath();
-          }
-        }
+        this.sharkYaw += sYawDiff * Math.min(1, 12 * dt);
+        this.sharkUpdater(
+          this.sharkX,
+          this.sharkY,
+          this.sharkYaw,
+          this.elapsed,
+          this.serverSharkTarget.chasing,
+        );
       } else {
-        const patrolT = this.elapsed * 0.32;
-        const targetPx = -465 + Math.cos(patrolT) * 95;
-        const targetPy = 520 + Math.sin(patrolT * 0.7) * 290;
-        const dxP = targetPx - this.sharkX;
-        const dyP = targetPy - this.sharkY;
-        const distP = Math.hypot(dxP, dyP) || 1;
-        const stepP = Math.min(distP, 68 * dt);
-        const nxP = dxP / distP;
-        const nyP = dyP / distP;
-        this.sharkX = Math.min(getOceanShoreX(this.sharkY) - 22, this.sharkX + nxP * stepP);
-        this.sharkY += nyP * stepP;
-        this.sharkYaw = Math.atan2(nxP, nyP);
-      }
+        if (this.sharkCooldown > 0) this.sharkCooldown = Math.max(0, this.sharkCooldown - dt);
+        const vesselImmune = Boolean(
+          this.ridingVesselSlug && getSeaVesselDef(this.ridingVesselSlug).sharkImmune,
+        );
+        const swimmerInWater =
+          this.drivenCarId === null &&
+          !vesselImmune &&
+          isPointInOceanWater(this.playerX, this.playerY);
 
-      this.sharkUpdater(this.sharkX, this.sharkY, this.sharkYaw, this.elapsed, swimmerInWater);
+        if (swimmerInWater) {
+          const dxS = this.playerX - this.sharkX;
+          const dyS = this.playerY - this.sharkY;
+          const distS = Math.hypot(dxS, dyS) || 1;
+          const chaseSpeed = this.sharkCooldown > 0 ? 118 : 162;
+          let dirX = dxS / distS;
+          let dirY = dyS / distS;
+
+          if (this.sharkCooldown > 0) {
+            const perpX = -dyS / distS;
+            const perpY = dxS / distS;
+            const radialPull = distS > 52 ? 0.45 : distS < 28 ? -0.35 : 0.1;
+            dirX = perpX * 0.85 + (dxS / distS) * radialPull;
+            dirY = perpY * 0.85 + (dyS / distS) * radialPull;
+            const dm = Math.hypot(dirX, dirY) || 1;
+            dirX /= dm;
+            dirY /= dm;
+          }
+
+          const candX = Math.max(WORLD_MIN_X + 55, this.sharkX + dirX * chaseSpeed * dt);
+          const candY = Math.max(
+            WORLD_MIN_Y + 60,
+            Math.min(WORLD_MAX_Y - 60, this.sharkY + dirY * chaseSpeed * dt),
+          );
+          this.sharkX = Math.min(getOceanShoreX(candY) - 16, candX);
+          this.sharkY = candY;
+          this.sharkYaw = Math.atan2(dirX, dirY);
+
+          if (distS < 22 && this.sharkCooldown <= 0) {
+            const biteDmg = Math.max(1, Math.round(this.playerMaxHp * 0.5));
+            this.playerHp = Math.max(0, this.playerHp - biteDmg);
+            this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+            this.sharkCooldown = 2.6;
+            sfx.lose();
+
+            this.spawnMuzzleFlash(
+              this.playerX,
+              this.playerY,
+              getOceanWaveHeight(to3DX(this.playerX), to3DZ(this.playerY), this.elapsed) + 0.35,
+              0,
+              1.25,
+              true,
+            );
+            const biteSpr = createLabelSprite(`🦈 ¡TIBURÓN! -${biteDmg} HP`, {
+              bg: '#991B1B',
+              border: '#FCA5A5',
+              color: '#FFFFFF',
+              scale: 0.025,
+            });
+            biteSpr.position.set(to3DX(this.playerX), 2.4, to3DZ(this.playerY));
+            this.popupsGroup.add(biteSpr);
+            this.popups.push({ sprite: biteSpr, age: 0, ttl: 1.5 });
+
+            if (this.playerHp <= 0) {
+              this.handlePlayerDeath();
+            }
+          }
+        } else {
+          const patrolT = this.elapsed * 0.32;
+          const targetPx = SHARK_HOME_POS.x + Math.cos(patrolT) * 95;
+          const targetPy = SHARK_HOME_POS.y + Math.sin(patrolT * 0.7) * 290;
+          const dxP = targetPx - this.sharkX;
+          const dyP = targetPy - this.sharkY;
+          const distP = Math.hypot(dxP, dyP) || 1;
+          const stepP = Math.min(distP, 68 * dt);
+          const nxP = dxP / distP;
+          const nyP = dyP / distP;
+          this.sharkX = Math.min(getOceanShoreX(this.sharkY) - 22, this.sharkX + nxP * stepP);
+          this.sharkY += nyP * stepP;
+          this.sharkYaw = Math.atan2(nxP, nyP);
+        }
+
+        this.sharkUpdater(this.sharkX, this.sharkY, this.sharkYaw, this.elapsed, swimmerInWater);
+      }
     }
 
     for (let i = 0; i < this.palmCrowns.length; i++) {
@@ -3486,6 +3916,15 @@ export class AlcalaMapEngine {
         }
       } else {
         npc.speed = npc.baseSpeed;
+      }
+
+      // Pause neighbor and turn to face player while selling pollen
+      if (!npc.isAggro && this.talkingNpcId === npc.id) {
+        const faceYaw = Math.atan2(this.playerX - npc.x, this.playerY - npc.y);
+        npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
+        npc.rig.animateWalk(this.elapsed + npc.id, false, faceYaw);
+        npc.bubble.visible = true;
+        continue;
       }
 
       const dx = npc.tx - npc.x;
@@ -3675,7 +4114,7 @@ export class AlcalaMapEngine {
               npc.speed = npc.baseSpeed;
               npc.rig.group.visible = false;
               npc.respawnTimer = 9 + Math.random() * 6;
-              const deadSpr = createLabelSprite('¡Eliminado! +15 GZC', {
+              const deadSpr = createLabelSprite(`¡Eliminado! +${COMBAT_KILL_REWARD_GZC} GZC`, {
                 bg: '#1E293B',
                 color: '#38BDF8',
                 scale: 0.024,
@@ -3683,7 +4122,7 @@ export class AlcalaMapEngine {
               deadSpr.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y) + 3.8, to3DZ(npc.y));
               this.popupsGroup.add(deadSpr);
               this.popups.push({ sprite: deadSpr, age: 0, ttl: 1.2 });
-              this.callbacks.onWalkSecond();
+              this.callbacks.onNpcKilled?.('weapon');
             }
             break;
           }
@@ -3769,18 +4208,23 @@ export class AlcalaMapEngine {
     if (this.drivenCarId !== null) {
       this.exitDrivenCar();
     }
+    if (this.ridingVesselSlug) {
+      this.dismountSeaVessel(false);
+    }
     this.playerHp = this.playerMaxHp;
     this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
 
-    // Respawn next to Alameda fountain & reset offshore shark pursuit
+    // Respawn next to Alameda fountain & reset local offshore shark state if offline
     this.playerX = 930;
     this.playerY = 620;
     this.camX = 930;
     this.camY = 620;
     this.followPlayer = true;
     this.wasInOcean = false;
-    this.sharkX = -455;
-    this.sharkY = 520;
+    if (!this.hasServerShark) {
+      this.sharkX = SHARK_HOME_POS.x;
+      this.sharkY = SHARK_HOME_POS.y;
+    }
     this.sharkCooldown = 0;
     this.emitMoveIfNeeded(true);
 

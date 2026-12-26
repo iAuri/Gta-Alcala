@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { and, desc, eq, gt, gte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -20,6 +20,7 @@ import {
   highwayRecords,
   inventory,
   messages,
+  mineMinedBlocks,
   missionProgress,
   missions,
   passiveItems,
@@ -36,12 +37,15 @@ import {
   playerHunt,
   playerHuntingGear,
   playerHuntingShotguns,
+  playerMiningState,
   playerPassiveItems,
+  playerSeaVessels,
   predictionBets,
   predictions,
   privateRooms,
   profiles,
   properties,
+  seaVoyageRecords,
   shopItems,
   transactions,
   users,
@@ -105,6 +109,7 @@ import {
   FISH_DAILY_SELL_CAP,
   HUNT_DAILY_SELL_CAP,
   getDailyResetWindow,
+  getWeeklyResetWindow,
   HUNT_SPECIES_BY_SLUG,
   HUNTING_AMMO_MAX_STOCK,
   HUNTING_AMMO_PACKS,
@@ -116,6 +121,7 @@ import {
   HIGHWAY_COOLDOWN_SECONDS,
   HIGHWAY_DAILY_GZC_CAP,
   WALK_DAILY_GZC_CAP,
+  COMBAT_KILL_REWARD_GZC,
   PLATFORMER_DAILY_GZC_CAP,
   POLLEN_DAILY_SELL_CAP,
   CLAN_BATTLE_DAILY_CAP,
@@ -124,21 +130,67 @@ import {
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
   TOWN_NPC_NAMES,
+  SHARK_HOME_POS,
+  SEA_VESSELS,
+  SEA_VESSELS_BY_SLUG,
+  DEFAULT_SEA_VESSEL_SLUG,
+  SEA_VOYAGE_COOLDOWN_SECONDS,
+  WORLD_MIN_X,
+  WORLD_MIN_Y,
+  WORLD_MAX_Y,
+  clampWorldBroadcastPosition,
   computeAdvancedPotState,
+  computeCarServiceCost,
   computeHighwayRewardGzc,
+  computeHighwayWearAndFuel,
+  computeSeaVoyageRewardGzc,
   formatFishWeight,
+  getCarHighwayBonus,
+  getNpcPollenUnitPrice,
+  getOceanShoreX,
   getPropertyMaxLevel,
+  getSeaVesselDef,
   isHourlyChestSlot,
+  isPointInOceanWater,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
   rollRandomHuntCatch,
 } from './src/shared/constants.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
-import type { HighwayLeaderboardEntry, OnlinePlayer, PlatformerCoopRoomInfo } from './src/shared/types.ts';
+import {
+  MINE_BOUNDS,
+  MINE_DAILY_SELL_CAP,
+  MINE_ORES_BY_TYPE,
+  MINE_PICKAXES_BY_SLUG,
+  MINE_SPAWN_POS,
+  computeBreakDurationSeconds,
+  getBaseBlockAt,
+  getOreInventoryTotalValue,
+  isMineBedrock,
+  isMineInBounds,
+  isMineSafeZoneProtectedBlock,
+  isMineableBlock,
+  type MineOreType,
+  type MinePickaxeSlug,
+} from './src/shared/mine.ts';
+import type {
+  HighwayLeaderboardEntry,
+  MinePlayerStateInfo,
+  MineRemotePlayer,
+  MineWeeklyRankingEntry,
+  MineWeeklyRankingResponse,
+  OceanSharkState,
+  OnlinePlayer,
+  PlatformerCoopRoomInfo,
+  PlayerSeaVesselInfo,
+  SeaLeaderboardEntry,
+  SeaPortStateResponse,
+} from './src/shared/types.ts';
 import {
   DEMO_TOKEN,
   DEMO_UID,
   createDevDemoRouter,
+  creditDemoCombatKill,
   getDemoOnlinePlayer,
   isDevDemoMode,
 } from './src/dev-demo.ts';
@@ -157,6 +209,46 @@ interface WsClient {
   deadUntil?: number;
 }
 const liveClients = new Map<string, WsClient>();
+
+interface RoomSharkRuntime {
+  x: number;
+  y: number;
+  yaw: number;
+  chasing: boolean;
+  targetUid: string | null;
+  cooldownSec: number;
+  patrolPhase: number;
+  lastBroadcastAt: number;
+}
+const roomSharks = new Map<string, RoomSharkRuntime>();
+
+function getOrInitRoomShark(roomCode: string): RoomSharkRuntime {
+  let shark = roomSharks.get(roomCode);
+  if (!shark) {
+    shark = {
+      x: SHARK_HOME_POS.x,
+      y: SHARK_HOME_POS.y,
+      yaw: 0,
+      chasing: false,
+      targetUid: null,
+      cooldownSec: 0,
+      patrolPhase: 0,
+      lastBroadcastAt: 0,
+    };
+    roomSharks.set(roomCode, shark);
+  }
+  return shark;
+}
+
+function toSharkPayload(shark: RoomSharkRuntime): OceanSharkState {
+  return {
+    x: Math.round(shark.x * 10) / 10,
+    y: Math.round(shark.y * 10) / 10,
+    yaw: Math.round(shark.yaw * 1000) / 1000,
+    chasing: shark.chasing,
+    targetUid: shark.targetUid,
+  };
+}
 
 function broadcastToRoom(roomCode: string, payload: Record<string, unknown>, excludeUid?: string) {
   const data = JSON.stringify(payload);
@@ -221,6 +313,262 @@ function cleanupPlayerCoopRooms(uid: string) {
   if (changed) {
     broadcastCoopRooms();
   }
+}
+
+// Active shared players inside "Mina de la Sierra" 3D excavation cave
+const minePlayers = new Map<string, MineRemotePlayer>();
+const lastMineBreakByUid = new Map<string, number>();
+
+function broadcastMine(payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    if (minePlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+function parseOwnedPickaxes(raw: string): string[] {
+  try {
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      const set = new Set<string>(['madera']);
+      for (const s of arr) {
+        if (typeof s === 'string' && MINE_PICKAXES_BY_SLUG.has(s as MinePickaxeSlug)) {
+          set.add(s);
+        }
+      }
+      return [...set];
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return ['madera'];
+}
+
+function parseOresJson(raw: string): Record<string, number> {
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (
+          typeof v === 'number' &&
+          Number.isFinite(v) &&
+          v > 0 &&
+          MINE_ORES_BY_TYPE.has(k as MineOreType)
+        ) {
+          out[k] = Math.floor(v);
+        }
+      }
+      return out;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return {};
+}
+
+function parsePickaxeUsesJson(raw: string | null | undefined, owned: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  let parsed: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj as Record<string, unknown>;
+      }
+    } catch {
+      parsed = {};
+    }
+  }
+  for (const slug of owned) {
+    const def = MINE_PICKAXES_BY_SLUG.get(slug as MinePickaxeSlug);
+    if (!def) continue;
+    const val = parsed[slug];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      out[slug] = Math.min(def.maxUses, Math.floor(val));
+    } else {
+      out[slug] = def.maxUses;
+    }
+  }
+  return out;
+}
+
+function toMinePlayerStateInfo(row: {
+  equippedPickaxe: string;
+  ownedPickaxesJson: string;
+  pickaxeUsesJson?: string | null;
+  oresJson: string;
+  totalBlocksMined: number;
+}): MinePlayerStateInfo {
+  const owned = parseOwnedPickaxes(row.ownedPickaxesJson);
+  const equipped = owned.includes(row.equippedPickaxe) ? row.equippedPickaxe : 'madera';
+  return {
+    equippedPickaxe: equipped,
+    ownedPickaxes: owned,
+    pickaxeUses: parsePickaxeUsesJson(row.pickaxeUsesJson, owned),
+    ores: parseOresJson(row.oresJson),
+    totalBlocksMined: Math.max(0, row.totalBlocksMined ?? 0),
+  };
+}
+
+async function getOrCreateMiningState(
+  userId: number,
+  client: Pick<typeof db, 'select' | 'insert'> = db,
+) {
+  const [existing] = await client
+    .select()
+    .from(playerMiningState)
+    .where(eq(playerMiningState.userId, userId))
+    .limit(1);
+  if (existing) return existing;
+  await client.insert(playerMiningState).values({ userId }).onConflictDoNothing();
+  const [created] = await client
+    .select()
+    .from(playerMiningState)
+    .where(eq(playerMiningState.userId, userId))
+    .limit(1);
+  return created!;
+}
+
+async function getMineSoldToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'mine_sale'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function getFishInventoryValue(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${playerFish.totalValueGzc}), 0)::bigint` })
+    .from(playerFish)
+    .where(and(eq(playerFish.userId, userId), gt(playerFish.quantity, 0)));
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function getHuntInventoryValue(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${playerHunt.totalValueGzc}), 0)::bigint` })
+    .from(playerHunt)
+    .where(and(eq(playerHunt.userId, userId), gt(playerHunt.quantity, 0)));
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function getPollenInventoryMinValue(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const [row] = await client
+    .select({ pollenGrams: profiles.pollenGrams })
+    .from(profiles)
+    .where(eq(profiles.userId, userId))
+    .limit(1);
+  return Math.max(0, Number(row?.pollenGrams ?? 0)) * POLLEN_MIN_SELL_PRICE;
+}
+
+async function getMineWeeklyRanking(
+  currentUserId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<MineWeeklyRankingResponse> {
+  const { start, nextReset, weekKey } = getWeeklyResetWindow();
+  const totalExpr = sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint`;
+  const countExpr = sql<number>`count(*)::int`;
+
+  const rows = await client
+    .select({
+      userId: transactions.userId,
+      nickname: profiles.nickname,
+      totalSoldGzc: totalExpr,
+      salesCount: countExpr,
+    })
+    .from(transactions)
+    .leftJoin(profiles, eq(profiles.userId, transactions.userId))
+    .where(and(eq(transactions.type, 'mine_sale'), gte(transactions.createdAt, start)))
+    .groupBy(transactions.userId, profiles.nickname)
+    .orderBy(desc(totalExpr), desc(countExpr), asc(profiles.nickname))
+    .limit(50);
+
+  const entries: MineWeeklyRankingEntry[] = rows.map((row, idx) => ({
+    rank: idx + 1,
+    userId: row.userId,
+    nickname: row.nickname?.trim() || 'Minero',
+    totalSoldGzc: Math.max(0, Number(row.totalSoldGzc ?? 0)),
+    salesCount: Math.max(0, Number(row.salesCount ?? 0)),
+    isCurrentUser: row.userId === currentUserId,
+  }));
+
+  let myEntry: MineWeeklyRankingEntry | null = entries.find((e) => e.isCurrentUser) ?? null;
+  if (!myEntry) {
+    const [myAgg] = await client
+      .select({
+        userId: transactions.userId,
+        nickname: profiles.nickname,
+        totalSoldGzc: totalExpr,
+        salesCount: countExpr,
+      })
+      .from(transactions)
+      .leftJoin(profiles, eq(profiles.userId, transactions.userId))
+      .where(
+        and(
+          eq(transactions.userId, currentUserId),
+          eq(transactions.type, 'mine_sale'),
+          gte(transactions.createdAt, start),
+        ),
+      )
+      .groupBy(transactions.userId, profiles.nickname);
+
+    const myTotal = Math.max(0, Number(myAgg?.totalSoldGzc ?? 0));
+    if (myAgg && myTotal > 0) {
+      const [higherRow] = await client
+        .select({
+          higherCount: sql<number>`count(*)::int`,
+        })
+        .from(
+          sql`(
+            select ${transactions.userId} as uid, coalesce(sum(${transactions.amount}), 0)::bigint as total
+            from ${transactions}
+            where ${transactions.type} = 'mine_sale' and ${transactions.createdAt} >= ${start}
+            group by ${transactions.userId}
+            having coalesce(sum(${transactions.amount}), 0)::bigint > ${myTotal}
+          ) as ranked_miners`,
+        );
+      myEntry = {
+        rank: Number(higherRow?.higherCount ?? 0) + 1,
+        userId: currentUserId,
+        nickname: myAgg.nickname?.trim() || 'Minero',
+        totalSoldGzc: myTotal,
+        salesCount: Math.max(0, Number(myAgg.salesCount ?? 0)),
+        isCurrentUser: true,
+      };
+    }
+  }
+
+  return {
+    weekKey,
+    weekStartIso: start.toISOString(),
+    nextResetIso: nextReset.toISOString(),
+    entries,
+    myEntry,
+  };
 }
 
 // Health endpoint
@@ -1194,6 +1542,24 @@ app.post('/api/safehouse/pots/plant', requireAuth, async (req: AuthRequest, res)
         throw Object.assign(new Error('Esta maceta ya tiene una planta.'), { status: 400 });
       }
 
+      const [pollenSoldToday, pollenInvVal] = await Promise.all([
+        getPollenSoldToday(user.id, tx),
+        getPollenInventoryMinValue(user.id, tx),
+      ]);
+      const pollenRemaining = Math.max(0, POLLEN_DAILY_SELL_CAP - pollenSoldToday);
+      if (pollenRemaining <= 0) {
+        throw Object.assign(
+          new Error(`Ya alcanzaste el cupo diario de polen (${POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00 h.`),
+          { status: 400 },
+        );
+      }
+      if (pollenInvVal >= pollenRemaining) {
+        throw Object.assign(
+          new Error('Ya tienes suficiente polen para completar el cupo diario de 4.000 GZC. Véndelo en el pueblo antes de plantar más.'),
+          { status: 400 },
+        );
+      }
+
       const w = await debitTotalFunds(tx, user.id, GROW_SEED_COST);
 
       if (!w) {
@@ -1321,6 +1687,21 @@ app.post('/api/safehouse/pots/harvest', requireAuth, async (req: AuthRequest, re
         throw Object.assign(new Error('La planta todavía no ha terminado de crecer.'), { status: 400 });
       }
 
+      const [soldToday, pollenInvVal] = await Promise.all([
+        getPollenSoldToday(user.id, tx),
+        getPollenInventoryMinValue(user.id, tx),
+      ]);
+      const remaining = Math.max(0, POLLEN_DAILY_SELL_CAP - soldToday);
+      if (remaining <= 0 || pollenInvVal >= remaining) {
+        return {
+          practice: true as const,
+          capReadyToSell: remaining > 0 && pollenInvVal >= remaining,
+          grams: 0,
+          soldToday,
+          inventoryValue: pollenInvVal,
+        };
+      }
+
       const grams = crypto.randomInt(GROW_POLLEN_YIELD_MIN, GROW_POLLEN_YIELD_MAX + 1);
 
       await tx
@@ -1343,12 +1724,38 @@ app.post('/api/safehouse/pots/harvest', requireAuth, async (req: AuthRequest, re
         })
         .where(eq(profiles.userId, user.id));
 
-      return grams;
+      return { practice: false as const, capReadyToSell: false, grams, soldToday, inventoryValue: pollenInvVal + grams * POLLEN_MIN_SELL_PRICE };
     });
+
+    if (harvested.practice) {
+      const state = await getBootstrapState(user.uid, user.email);
+      res.json({
+        ok: true,
+        practice: true,
+        capReadyToSell: harvested.capReadyToSell,
+        inventoryValue: harvested.inventoryValue,
+        grams: 0,
+        earnedToday: harvested.soldToday,
+        dailyCap: POLLEN_DAILY_SELL_CAP,
+        remaining: Math.max(0, POLLEN_DAILY_SELL_CAP - harvested.soldToday),
+        state,
+      });
+      return;
+    }
 
     await addXpAndPrestige(user.id, 30, 12);
     const state = await getBootstrapState(user.uid, user.email);
-    res.json({ ok: true, grams: harvested, state });
+    res.json({
+      ok: true,
+      practice: false,
+      capReadyToSell: false,
+      inventoryValue: harvested.inventoryValue,
+      grams: harvested.grams,
+      earnedToday: harvested.soldToday,
+      dailyCap: POLLEN_DAILY_SELL_CAP,
+      remaining: Math.max(0, POLLEN_DAILY_SELL_CAP - harvested.soldToday),
+      state,
+    });
   } catch (error) {
     handleError(res, error, 'No se pudo cosechar la planta.');
   }
@@ -1376,6 +1783,28 @@ async function getPollenSoldToday(
     );
   return Math.max(0, Number(row?.total ?? 0));
 }
+
+app.get('/api/safehouse/pollen/status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [earnedToday, inventoryValue] = await Promise.all([
+      getPollenSoldToday(user.id),
+      getPollenInventoryMinValue(user.id),
+    ]);
+    const remaining = Math.max(0, POLLEN_DAILY_SELL_CAP - earnedToday);
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
+    res.json({
+      earnedToday,
+      dailyCap: POLLEN_DAILY_SELL_CAP,
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo consultar el límite diario de polen.');
+  }
+});
 
 app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -1413,10 +1842,16 @@ app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res
         throw Object.assign(new Error('No llevas suficiente polen en el inventario.'), { status: 400 });
       }
 
-      const unitPrice = crypto.randomInt(POLLEN_MIN_SELL_PRICE, POLLEN_MAX_SELL_PRICE + 1);
-      const maxGramsUnderCap = Math.max(1, Math.floor(remainingCap / unitPrice));
-      const gramsToSell = Math.min(grams, maxGramsUnderCap);
-      const earned = unitPrice * gramsToSell;
+      const unitPrice = getNpcPollenUnitPrice(typeof npcId === 'number' && npcId >= 0 ? npcId : 0);
+      const requestedValue = unitPrice * grams;
+      const gramsToSell =
+        requestedValue <= remainingCap
+          ? grams
+          : Math.min(grams, Math.max(1, Math.ceil(remainingCap / unitPrice)));
+      const earned =
+        requestedValue <= remainingCap
+          ? requestedValue
+          : Math.min(remainingCap, unitPrice * gramsToSell);
 
       const [updatedProfile] = await tx
         .update(profiles)
@@ -1630,6 +2065,8 @@ app.post('/api/cars/buy', requireAuth, async (req: AuthRequest, res) => {
           engineLevel: 1,
           suspensionLevel: 1,
           exhaustLevel: 1,
+          conditionPct: 100,
+          fuelPct: 100,
           isActive: true,
         })
         .returning();
@@ -1847,6 +2284,107 @@ app.post('/api/cars/:id/upgrade', requireAuth, async (req: AuthRequest, res) => 
     res.json({ ok: true, car: updatedInfo.updated, label: updatedInfo.label, state });
   } catch (error) {
     handleError(res, error, 'No se pudo instalar la mejora.');
+  }
+});
+
+const carServiceSchema = z.object({
+  action: z.enum(['repair', 'refuel', 'full']),
+});
+
+app.post('/api/cars/:id/service', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const carId = Number(req.params.id);
+    if (!Number.isInteger(carId) || carId <= 0) {
+      res.status(400).json({ error: 'Coche inválido.' });
+      return;
+    }
+    const parsed = carServiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Acción de mantenimiento inválida.' });
+      return;
+    }
+    const { action } = parsed.data;
+    const user = await loadAccount(req);
+
+    const out = await db.transaction(async (tx) => {
+      const [car] = await tx
+        .select()
+        .from(playerCars)
+        .where(and(eq(playerCars.id, carId), eq(playerCars.userId, user.id)))
+        .limit(1);
+
+      if (!car) {
+        throw Object.assign(new Error('Ese coche no está en tu garaje.'), { status: 404 });
+      }
+
+      const curCond = Math.max(0, Math.min(100, Number(car.conditionPct ?? 100)));
+      const curFuel = Math.max(0, Math.min(100, Number(car.fuelPct ?? 100)));
+      const costs = computeCarServiceCost(car.modelSlug, curCond, curFuel);
+
+      const cost =
+        action === 'repair'
+          ? costs.repairCost
+          : action === 'refuel'
+            ? costs.refuelCost
+            : costs.fullCost;
+
+      if (cost <= 0) {
+        throw Object.assign(
+          new Error(
+            action === 'repair'
+              ? 'Este coche no necesita reparación.'
+              : action === 'refuel'
+                ? 'El depósito de gasolina ya está lleno.'
+                : 'El coche ya está al 100% de mecánica y gasolina.',
+          ),
+          { status: 400 },
+        );
+      }
+
+      const w = await debitTotalFunds(tx, user.id, cost);
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para realizar este mantenimiento.`),
+          { status: 400 },
+        );
+      }
+
+      const nextCond = action === 'repair' || action === 'full' ? 100 : curCond;
+      const nextFuel = action === 'refuel' || action === 'full' ? 100 : curFuel;
+      const model = CAR_MODELS_BY_SLUG.get(car.modelSlug);
+      const label =
+        action === 'repair'
+          ? 'Reparación completa'
+          : action === 'refuel'
+            ? 'Depósito lleno de gasolina'
+            : 'Reparación y gasolina al 100%';
+
+      const [updated] = await tx
+        .update(playerCars)
+        .set({
+          conditionPct: nextCond,
+          fuelPct: nextFuel,
+          updatedAt: new Date(),
+        })
+        .where(eq(playerCars.id, car.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'car_service',
+        amount: -cost,
+        balanceAfter: w.balance,
+        description: `${label} (${model?.name ?? car.modelSlug})`,
+        refId: `${car.modelSlug}-${action}`,
+      });
+
+      return { updated, cost, label };
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, car: out.updated, cost: out.cost, label: out.label, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo realizar el mantenimiento del coche.');
   }
 });
 
@@ -2170,6 +2708,54 @@ app.post('/api/combat/ammo/consume', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+// 7b-2b. Unlimited +20 GZC reward per kill with car or firearm
+app.post('/api/combat/kill-reward', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ method: z.enum(['car', 'weapon']).default('weapon') }).safeParse(req.body ?? {});
+    const method = parsed.success ? parsed.data.method : 'weapon';
+    const user = await loadAccount(req);
+    const now = new Date();
+    const reward = COMBAT_KILL_REWARD_GZC;
+
+    const updatedWallet = await db.transaction(async (tx) => {
+      const [wallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${reward}`,
+          totalEarned: sql`${wallets.totalEarned} + ${reward}`,
+          updatedAt: now,
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx
+        .update(profiles)
+        .set({ lastSeenAt: now })
+        .where(eq(profiles.userId, user.id));
+
+      if (wallet) {
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'combat_kill',
+          amount: reward,
+          balanceAfter: wallet.balance,
+          description:
+            method === 'car'
+              ? `Eliminación con coche (+${reward} GZC)`
+              : `Eliminación con arma (+${reward} GZC)`,
+        });
+      }
+
+      return wallet;
+    });
+
+    await advanceMissionProgress(user.id, 'earn_gzc', reward);
+    res.json({ earned: reward, balance: updatedWallet?.balance ?? 0 });
+  } catch (error) {
+    handleError(res, error, 'No se pudo acreditar la recompensa por eliminación.');
+  }
+});
+
 // 7b-3. Fishing sessions (server-rolled catch targets + gear wear/hooks + anti-abuse + La Coracha market)
 const fishingSessions = new Map<
   string,
@@ -2447,8 +3033,34 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const soldToday = await getFishSoldToday(user.id);
-    const isPractice = soldToday >= FISH_DAILY_SELL_CAP;
+    const [soldToday, fishInvValue] = await Promise.all([
+      getFishSoldToday(user.id),
+      getFishInventoryValue(user.id),
+    ]);
+    const remainingBefore = Math.max(0, FISH_DAILY_SELL_CAP - soldToday);
+    if (remainingBefore <= 0) {
+      res.status(400).json({
+        error: `Ya has alcanzado el cupo diario de pesca (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). No puedes pescar ni guardar más hasta las 10:00 h.`,
+        capBlocked: true,
+        capReadyToSell: false,
+        soldToday,
+        remaining: 0,
+        inventoryValue: fishInvValue,
+      });
+      return;
+    }
+    if (fishInvValue >= remainingBefore) {
+      res.status(400).json({
+        error: 'Ya tienes suficientes peces para completar el cupo diario de 10.000 GZC. Véndelos en La Coracha antes de seguir pescando.',
+        capBlocked: true,
+        capReadyToSell: true,
+        soldToday,
+        remaining: remainingBefore,
+        inventoryValue: fishInvValue,
+      });
+      return;
+    }
+    const isPractice = false;
     const now = new Date();
 
     const wear = isPractice
@@ -2600,6 +3212,8 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
       ranOutHooksName: wear.ranOutHooksName,
       isMegalodon: catchRoll.isMegalodon,
       practice: isPractice,
+      soldToday,
+      remaining: Math.max(0, FISH_DAILY_SELL_CAP - soldToday),
       fishingGear,
     });
   } catch (error) {
@@ -2632,7 +3246,14 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
       return;
     }
 
-    if (session.practice) {
+    const [soldTodayNow, fishInvValueNow] = await Promise.all([
+      getFishSoldToday(user.id),
+      getFishInventoryValue(user.id),
+    ]);
+    const remainingNow = Math.max(0, FISH_DAILY_SELL_CAP - soldTodayNow);
+    const capReadyNow = remainingNow > 0 && fishInvValueNow >= remainingNow;
+    const isPracticeNow = session.practice || remainingNow <= 0 || capReadyNow;
+    if (isPracticeNow) {
       res.json({
         caught: {
           species,
@@ -2640,6 +3261,10 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
           valueGzc: 0,
         },
         practice: true,
+        capReadyToSell: capReadyNow,
+        inventoryValue: fishInvValueNow,
+        soldToday: soldTodayNow,
+        remaining: remainingNow,
       });
       return;
     }
@@ -2720,13 +3345,21 @@ app.post('/api/fishing/complete', requireAuth, async (req: AuthRequest, res) => 
       });
     }
 
-    const state = await getBootstrapState(user.uid, user.email);
+    const [state, updatedFishInv] = await Promise.all([
+      getBootstrapState(user.uid, user.email),
+      getFishInventoryValue(user.id),
+    ]);
+    const capReadyAfter = remainingNow > 0 && updatedFishInv >= remainingNow;
     res.json({
       caught: {
         species,
         weightGrams: session.weightGrams,
         valueGzc: session.valueGzc,
       },
+      practice: false,
+      remaining: remainingNow,
+      inventoryValue: updatedFishInv,
+      capReadyToSell: capReadyAfter,
       state,
     });
   } catch (error) {
@@ -2809,9 +3442,20 @@ async function getFishSoldToday(
 app.get('/api/fishing/sell-status', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
-    const earnedToday = await getFishSoldToday(user.id);
+    const [earnedToday, inventoryValue] = await Promise.all([
+      getFishSoldToday(user.id),
+      getFishInventoryValue(user.id),
+    ]);
     const remaining = Math.max(0, FISH_DAILY_SELL_CAP - earnedToday);
-    res.json({ earnedToday, dailyCap: FISH_DAILY_SELL_CAP, remaining });
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
+    res.json({
+      earnedToday,
+      dailyCap: FISH_DAILY_SELL_CAP,
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
+    });
   } catch (error) {
     handleError(res, error, 'No se pudo consultar el límite diario de pesca.');
   }
@@ -2864,6 +3508,7 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
       let soldCount = 0;
       let totalGzc = 0;
       let skippedCount = 0;
+      const leftoverRows: Array<{ row: (typeof nonEmpty)[number]; requestedLeft: number; stackVal: number }> = [];
 
       for (const row of nonEmpty) {
         const requestedQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
@@ -2895,12 +3540,10 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
           }
         }
 
+        const requestedLeft = requestedQty - sellQty;
         if (sellQty <= 0 || payout <= 0) {
-          skippedCount += requestedQty;
+          leftoverRows.push({ row, requestedLeft: requestedQty, stackVal });
           continue;
-        }
-        if (sellQty < requestedQty) {
-          skippedCount += requestedQty - sellQty;
         }
 
         budget -= payout;
@@ -2908,6 +3551,7 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
         totalGzc += payout;
 
         const leftQty = row.quantity - sellQty;
+        const leftVal = Math.max(0, stackVal - payout);
         if (leftQty <= 0) {
           await tx.delete(playerFish).where(eq(playerFish.id, row.id));
         } else {
@@ -2915,18 +3559,57 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
             .update(playerFish)
             .set({
               quantity: leftQty,
-              totalValueGzc: Math.max(0, stackVal - payout),
+              totalValueGzc: leftVal,
               updatedAt: now,
             })
             .where(eq(playerFish.id, row.id));
+          if (requestedLeft > 0) {
+            leftoverRows.push({
+              row: { ...row, quantity: leftQty, totalValueGzc: leftVal },
+              requestedLeft,
+              stackVal: leftVal,
+            });
+          }
         }
+      }
+
+      // Exact-cap top-up: if budget > 0 remains (e.g. 9,980 / 10,000), consume 1 cheapest
+      // requested fish for exactly `budget` GZC so the player NEVER gets stuck short of 10,000.
+      if (budget > 0 && leftoverRows.length > 0) {
+        leftoverRows.sort((a, b) => {
+          const ua = a.stackVal / Math.max(1, a.row.quantity);
+          const ub = b.stackVal / Math.max(1, b.row.quantity);
+          return ua - ub;
+        });
+        const topUp = leftoverRows[0];
+        const payout = budget;
+        budget = 0;
+        soldCount += 1;
+        totalGzc += payout;
+        const leftQty = topUp.row.quantity - 1;
+        const leftVal = Math.max(0, topUp.stackVal - Math.max(1, Math.round(topUp.stackVal / Math.max(1, topUp.row.quantity))));
+        if (leftQty <= 0) {
+          await tx.delete(playerFish).where(eq(playerFish.id, topUp.row.id));
+        } else {
+          await tx
+            .update(playerFish)
+            .set({
+              quantity: leftQty,
+              totalValueGzc: leftVal,
+              updatedAt: now,
+            })
+            .where(eq(playerFish.id, topUp.row.id));
+        }
+        topUp.requestedLeft = Math.max(0, topUp.requestedLeft - 1);
+      }
+
+      for (const lr of leftoverRows) {
+        skippedCount += lr.requestedLeft;
       }
 
       if (soldCount <= 0 || totalGzc <= 0) {
         throw Object.assign(
-          new Error(
-            `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende peces más pequeños o vuelve mañana.`,
-          ),
+          new Error('No tienes peces válidos para vender.'),
           { status: 400 },
         );
       }
@@ -2951,13 +3634,18 @@ app.post('/api/fishing/sell', requireAuth, async (req: AuthRequest, res) => {
       });
 
       const earnedToday = soldToday + totalGzc;
+      const remaining = Math.max(0, FISH_DAILY_SELL_CAP - earnedToday);
+      const inventoryValue = await getFishInventoryValue(user.id, tx);
       return {
         soldCount,
         totalGzc,
         skippedCount,
         earnedToday,
         dailyCap: FISH_DAILY_SELL_CAP,
-        remaining: Math.max(0, FISH_DAILY_SELL_CAP - earnedToday),
+        remaining,
+        inventoryValue,
+        capReadyToSell: remaining > 0 && inventoryValue >= remaining,
+        hitCap: remaining <= 0,
       };
     });
 
@@ -3231,8 +3919,34 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
 
     // Ensure hunting gear row exists
     await fetchPlayerHuntingGear(user.id);
-    const soldToday = await getHuntSoldToday(user.id);
-    const isPractice = soldToday >= HUNT_DAILY_SELL_CAP;
+    const [soldToday, huntInvValue] = await Promise.all([
+      getHuntSoldToday(user.id),
+      getHuntInventoryValue(user.id),
+    ]);
+    const remainingBefore = Math.max(0, HUNT_DAILY_SELL_CAP - soldToday);
+    if (remainingBefore <= 0) {
+      res.status(400).json({
+        error: `Ya has alcanzado el cupo diario de caza (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). No puedes cazar ni guardar más hasta las 10:00 h.`,
+        capBlocked: true,
+        capReadyToSell: false,
+        soldToday,
+        remaining: 0,
+        inventoryValue: huntInvValue,
+      });
+      return;
+    }
+    if (huntInvValue >= remainingBefore) {
+      res.status(400).json({
+        error: 'Ya tienes suficientes piezas para completar el cupo diario de 10.000 GZC. Véndelas en La Coracha antes de seguir cazando.',
+        capBlocked: true,
+        capReadyToSell: true,
+        soldToday,
+        remaining: remainingBefore,
+        inventoryValue: huntInvValue,
+      });
+      return;
+    }
+    const isPractice = false;
 
     const startResult = isPractice
       ? await (async () => {
@@ -3345,6 +4059,8 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       usedShotgunSlug: startResult.usedShotgunSlug,
       brokeShotgunName: startResult.brokeShotgunName,
       practice: isPractice,
+      soldToday,
+      remaining: Math.max(0, HUNT_DAILY_SELL_CAP - soldToday),
       huntingGear,
     });
   } catch (error) {
@@ -3382,7 +4098,25 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
       return;
     }
 
-    if (session.practice) {
+    const [soldTodayNow, huntInvValueNow] = await Promise.all([
+      getHuntSoldToday(user.id),
+      getHuntInventoryValue(user.id),
+    ]);
+    const remainingNow = Math.max(0, HUNT_DAILY_SELL_CAP - soldTodayNow);
+    const capReadyNow = remainingNow > 0 && huntInvValueNow >= remainingNow;
+    const isPracticeNow = session.practice || remainingNow <= 0 || capReadyNow;
+    if (isPracticeNow) {
+      let huntingGear = undefined;
+      if (!session.practice && session.loadedAmmo > 0) {
+        await db
+          .update(playerHuntingGear)
+          .set({
+            ammo: sql`${playerHuntingGear.ammo} + ${session.loadedAmmo}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(playerHuntingGear.userId, user.id));
+        huntingGear = await fetchPlayerHuntingGear(user.id);
+      }
       res.json({
         caught: {
           species,
@@ -3390,6 +4124,11 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
           valueGzc: 0,
         },
         practice: true,
+        capReadyToSell: capReadyNow,
+        inventoryValue: huntInvValueNow,
+        soldToday: soldTodayNow,
+        remaining: remainingNow,
+        ...(huntingGear ? { huntingGear } : {}),
       });
       return;
     }
@@ -3442,13 +4181,21 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
       });
     }
 
-    const state = await getBootstrapState(user.uid, user.email);
+    const [state, updatedHuntInv] = await Promise.all([
+      getBootstrapState(user.uid, user.email),
+      getHuntInventoryValue(user.id),
+    ]);
+    const capReadyAfter = remainingNow > 0 && updatedHuntInv >= remainingNow;
     res.json({
       caught: {
         species,
         weightGrams: session.weightGrams,
         valueGzc: session.valueGzc,
       },
+      practice: false,
+      remaining: remainingNow,
+      inventoryValue: updatedHuntInv,
+      capReadyToSell: capReadyAfter,
       state,
     });
   } catch (error) {
@@ -3513,9 +4260,20 @@ async function getHuntSoldToday(
 app.get('/api/hunting/sell-status', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
-    const earnedToday = await getHuntSoldToday(user.id);
+    const [earnedToday, inventoryValue] = await Promise.all([
+      getHuntSoldToday(user.id),
+      getHuntInventoryValue(user.id),
+    ]);
     const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday);
-    res.json({ earnedToday, dailyCap: HUNT_DAILY_SELL_CAP, remaining });
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
+    res.json({
+      earnedToday,
+      dailyCap: HUNT_DAILY_SELL_CAP,
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
+    });
   } catch (error) {
     handleError(res, error, 'No se pudo consultar el límite diario de caza.');
   }
@@ -3568,6 +4326,7 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
       let soldCount = 0;
       let totalGzc = 0;
       let skippedCount = 0;
+      const leftoverRows: Array<{ row: (typeof nonEmpty)[number]; requestedLeft: number; stackVal: number }> = [];
 
       for (const row of nonEmpty) {
         const requestedQty = speciesSlug && quantity ? Math.min(row.quantity, quantity) : row.quantity;
@@ -3599,12 +4358,10 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
           }
         }
 
+        const requestedLeft = requestedQty - sellQty;
         if (sellQty <= 0 || payout <= 0) {
-          skippedCount += requestedQty;
+          leftoverRows.push({ row, requestedLeft: requestedQty, stackVal });
           continue;
-        }
-        if (sellQty < requestedQty) {
-          skippedCount += requestedQty - sellQty;
         }
 
         budget -= payout;
@@ -3612,6 +4369,7 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
         totalGzc += payout;
 
         const leftQty = row.quantity - sellQty;
+        const leftVal = Math.max(0, stackVal - payout);
         if (leftQty <= 0) {
           await tx.delete(playerHunt).where(eq(playerHunt.id, row.id));
         } else {
@@ -3619,18 +4377,57 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
             .update(playerHunt)
             .set({
               quantity: leftQty,
-              totalValueGzc: Math.max(0, stackVal - payout),
+              totalValueGzc: leftVal,
               updatedAt: now,
             })
             .where(eq(playerHunt.id, row.id));
+          if (requestedLeft > 0) {
+            leftoverRows.push({
+              row: { ...row, quantity: leftQty, totalValueGzc: leftVal },
+              requestedLeft,
+              stackVal: leftVal,
+            });
+          }
         }
+      }
+
+      // Exact-cap top-up: if budget > 0 remains (e.g. 9,980 / 10,000), consume 1 cheapest
+      // requested piece for exactly `budget` GZC so the player reaches 10,000 cleanly.
+      if (budget > 0 && leftoverRows.length > 0) {
+        leftoverRows.sort((a, b) => {
+          const ua = a.stackVal / Math.max(1, a.row.quantity);
+          const ub = b.stackVal / Math.max(1, b.row.quantity);
+          return ua - ub;
+        });
+        const topUp = leftoverRows[0];
+        const payout = budget;
+        budget = 0;
+        soldCount += 1;
+        totalGzc += payout;
+        const leftQty = topUp.row.quantity - 1;
+        const leftVal = Math.max(0, topUp.stackVal - Math.max(1, Math.round(topUp.stackVal / Math.max(1, topUp.row.quantity))));
+        if (leftQty <= 0) {
+          await tx.delete(playerHunt).where(eq(playerHunt.id, topUp.row.id));
+        } else {
+          await tx
+            .update(playerHunt)
+            .set({
+              quantity: leftQty,
+              totalValueGzc: leftVal,
+              updatedAt: now,
+            })
+            .where(eq(playerHunt.id, topUp.row.id));
+        }
+        topUp.requestedLeft = Math.max(0, topUp.requestedLeft - 1);
+      }
+
+      for (const lr of leftoverRows) {
+        skippedCount += lr.requestedLeft;
       }
 
       if (soldCount <= 0 || totalGzc <= 0) {
         throw Object.assign(
-          new Error(
-            `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende piezas más pequeñas o vuelve mañana.`,
-          ),
+          new Error('No tienes piezas de caza válidas para vender.'),
           { status: 400 },
         );
       }
@@ -3655,13 +4452,18 @@ app.post('/api/hunting/sell', requireAuth, async (req: AuthRequest, res) => {
       });
 
       const earnedToday = soldToday + totalGzc;
+      const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday);
+      const inventoryValue = await getHuntInventoryValue(user.id, tx);
       return {
         soldCount,
         totalGzc,
         skippedCount,
         earnedToday,
         dailyCap: HUNT_DAILY_SELL_CAP,
-        remaining: Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday),
+        remaining,
+        inventoryValue,
+        capReadyToSell: remaining > 0 && inventoryValue >= remaining,
+        hitCap: remaining <= 0,
       };
     });
 
@@ -4057,10 +4859,32 @@ async function fetchHighwayLeaderboard(limit = 20): Promise<HighwayLeaderboardEn
 app.get('/api/highway/leaderboard', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
-    const [leaderboard, earnedToday] = await Promise.all([
+    const reqCarId = Number(req.query.carId);
+    const [leaderboard, earnedToday, userCars] = await Promise.all([
       fetchHighwayLeaderboard(25),
       getHighwayEarnedToday(user.id),
+      db.select().from(playerCars).where(eq(playerCars.userId, user.id)),
     ]);
+    const requestedCar =
+      Number.isInteger(reqCarId) && reqCarId > 0
+        ? userCars.find((c) => c.id === reqCarId)
+        : undefined;
+    const referenceCar =
+      requestedCar ??
+      userCars.find((c) => c.isActive) ??
+      [...userCars].sort(
+        (a, b) => getCarHighwayBonus(b.modelSlug).tier - getCarHighwayBonus(a.modelSlug).tier,
+      )[0];
+    const carBonus = referenceCar
+      ? getCarHighwayBonus(referenceCar.modelSlug)
+      : {
+          tier: 0,
+          tierLabel: 'Sin coche',
+          multiplier: 1,
+          bonusPctLabel: 'Requiere coche propio',
+          maxRunReward: 450,
+          dailyCap: HIGHWAY_DAILY_GZC_CAP,
+        };
     let personalBest = leaderboard.find((e) => e.userId === user.id) ?? null;
     if (!personalBest) {
       const [mine] = await db
@@ -4098,7 +4922,9 @@ app.get('/api/highway/leaderboard', requireAuth, async (req: AuthRequest, res) =
       leaderboard,
       personalBest,
       earnedToday,
-      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+      dailyCap: carBonus.dailyCap,
+      rewardMultiplier: carBonus.multiplier,
+      carBonusPctLabel: carBonus.bonusPctLabel,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo cargar el ranking de la Autovía.');
@@ -4133,6 +4959,27 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    const curCond = Math.max(0, Math.min(100, Number(ownedCar.conditionPct ?? 100)));
+    const curFuel = Math.max(0, Math.min(100, Number(ownedCar.fuelPct ?? 100)));
+    if (curCond <= 0 && curFuel <= 0) {
+      res.status(400).json({
+        error: 'Tu coche está averiado (0%) y sin gasolina (0%). Repáralo y reposta antes de entrar a la Autovía.',
+      });
+      return;
+    }
+    if (curCond <= 0) {
+      res.status(400).json({
+        error: 'Tu coche necesita reparación (0% de estado). Repáralo antes de volver a la Autovía.',
+      });
+      return;
+    }
+    if (curFuel <= 0) {
+      res.status(400).json({
+        error: 'Tu coche se ha quedado sin gasolina (0%). Reposta antes de volver a la Autovía.',
+      });
+      return;
+    }
+
     const lastStart = highwayLastStartByUser.get(user.id) ?? 0;
     const elapsedSec = (Date.now() - lastStart) / 1000;
     if (elapsedSec < HIGHWAY_COOLDOWN_SECONDS) {
@@ -4161,13 +5008,20 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const earnedToday = await getHighwayEarnedToday(user.id);
+    const [earnedToday, carBonus] = await Promise.all([
+      getHighwayEarnedToday(user.id),
+      Promise.resolve(getCarHighwayBonus(ownedCar.modelSlug)),
+    ]);
     res.json({
       runToken,
       carId: ownedCar.id,
       modelSlug: ownedCar.modelSlug,
+      conditionPct: curCond,
+      fuelPct: curFuel,
       earnedToday,
-      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+      dailyCap: carBonus.dailyCap,
+      rewardMultiplier: carBonus.multiplier,
+      maxRunReward: carBonus.maxRunReward,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la carrera en la Autovía.');
@@ -4215,13 +5069,37 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
     const paintColor = carRow?.paintColor ?? run.paintColor;
 
     const earnedToday = await getHighwayEarnedToday(user.id);
-    const remainingCap = Math.max(0, HIGHWAY_DAILY_GZC_CAP - earnedToday);
-    const rawReward = computeHighwayRewardGzc(validatedDistance, validatedDodged, validatedNearMiss);
+    const carBonus = getCarHighwayBonus(modelSlug);
+    const remainingCap = Math.max(0, carBonus.dailyCap - earnedToday);
+    const rawReward = computeHighwayRewardGzc(
+      validatedDistance,
+      validatedDodged,
+      validatedNearMiss,
+      modelSlug,
+      serverElapsedSec,
+    );
     const rewardGzc = Math.min(rawReward, remainingCap);
+
+    const { wearLostPct, fuelLostPct } = computeHighwayWearAndFuel(validatedDistance);
+    const prevCond = Math.max(0, Math.min(100, Number(carRow?.conditionPct ?? 100)));
+    const prevFuel = Math.max(0, Math.min(100, Number(carRow?.fuelPct ?? 100)));
+    const nextCond = Math.max(0, prevCond - wearLostPct);
+    const nextFuel = Math.max(0, prevFuel - fuelLostPct);
 
     let isNewRecord = false;
 
     await db.transaction(async (tx) => {
+      if (carRow) {
+        await tx
+          .update(playerCars)
+          .set({
+            conditionPct: nextCond,
+            fuelPct: nextFuel,
+            updatedAt: new Date(),
+          })
+          .where(eq(playerCars.id, carRow.id));
+      }
+
       const [existing] = await tx
         .select()
         .from(highwayRecords)
@@ -4312,7 +5190,14 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
       isNewRecord,
       personalBest,
       leaderboard,
+      dailyCap: carBonus.dailyCap,
       dailyRemainingGzc: Math.max(0, remainingCap - rewardGzc),
+      rewardMultiplier: carBonus.multiplier,
+      carBonusPctLabel: carBonus.bonusPctLabel,
+      carConditionPct: nextCond,
+      carFuelPct: nextFuel,
+      wearLostPct,
+      fuelLostPct,
       state,
     });
   } catch (error) {
@@ -4320,10 +5205,623 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// 7e. Playa del Sur & Muelle de Alta Mar: Barcos, Motos de Agua & Surf 3D
+const seaLastCompleteByUser = new Map<number, number>();
+let seaTablesReady = false;
+
+interface MemoryVessel {
+  id: number;
+  userId: number;
+  modelSlug: string;
+  paintColor: string;
+  isActive: boolean;
+  purchasedAt: Date;
+}
+
+interface MemoryVoyageRecord {
+  id: number;
+  userId: number;
+  bestScore: number;
+  bestDistanceMeters: number;
+  totalVoyages: number;
+  vesselSlug: string;
+  bestAt: Date;
+  updatedAt: Date;
+}
+
+const memoryVesselsStore = new Map<number, MemoryVessel[]>();
+const memoryVoyageRecordsStore = new Map<number, MemoryVoyageRecord>();
+
+async function ensureSeaTables() {
+  if (seaTablesReady || !process.env['SQL_HOST']) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS player_sea_vessels (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id),
+        model_slug text NOT NULL,
+        paint_color text NOT NULL,
+        is_active boolean NOT NULL DEFAULT true,
+        purchased_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS player_sea_vessels_user_model_idx
+      ON player_sea_vessels (user_id, model_slug)
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS sea_voyage_records (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id),
+        best_score integer NOT NULL DEFAULT 0,
+        best_distance_meters integer NOT NULL DEFAULT 0,
+        total_voyages integer NOT NULL DEFAULT 0,
+        vessel_slug text NOT NULL DEFAULT 'tabla-surf',
+        best_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS sea_voyage_records_user_idx
+      ON sea_voyage_records (user_id)
+    `);
+    seaTablesReady = true;
+  } catch {
+    seaTablesReady = false;
+  }
+}
+
+async function getSeaEarnedToday(userId: number): Promise<number> {
+  try {
+    const { start: startOfDay } = getDailyResetWindow();
+    const [row] = await db
+      .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.type, 'sea_voyage'),
+          gte(transactions.createdAt, startOfDay),
+        ),
+      );
+    return Math.max(0, Number(row?.total ?? 0));
+  } catch {
+    return 0;
+  }
+}
+
+async function ensureStarterSeaVessel(userId: number) {
+  try {
+    await ensureSeaTables();
+    if (!seaTablesReady) throw new Error('Sea tables not ready');
+    const existing = await db
+      .select()
+      .from(playerSeaVessels)
+      .where(eq(playerSeaVessels.userId, userId));
+    if (!existing.some((v) => v.modelSlug === DEFAULT_SEA_VESSEL_SLUG)) {
+      const def = getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG);
+      await db
+        .insert(playerSeaVessels)
+        .values({
+          userId,
+          modelSlug: def.slug,
+          paintColor: def.hullColor,
+          isActive: existing.length === 0,
+        })
+        .onConflictDoNothing();
+    }
+  } catch {
+    // Fallback to memory
+    let list = memoryVesselsStore.get(userId);
+    if (!list || list.length === 0) {
+      const def = getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG);
+      list = [{
+        id: userId * 100 + 1,
+        userId,
+        modelSlug: def.slug,
+        paintColor: def.hullColor,
+        isActive: true,
+        purchasedAt: new Date(),
+      }];
+      memoryVesselsStore.set(userId, list);
+    }
+  }
+}
+
+async function buildSeaPortState(userId: number): Promise<SeaPortStateResponse> {
+  await ensureStarterSeaVessel(userId);
+  let rows: Array<{ id: number; userId: number; modelSlug: string; paintColor: string; isActive: boolean; purchasedAt: Date }> = [];
+  let myRecord: { bestScore: number; bestDistanceMeters: number; totalVoyages: number; vesselSlug: string } | undefined = undefined;
+  let leaderboard: SeaLeaderboardEntry[] = [];
+  let walletBalance = 0;
+
+  try {
+    const [dbRows, earnedTodayVal, walletRes, dbRecord, leaderboardRows] = await Promise.all([
+      db.select().from(playerSeaVessels).where(eq(playerSeaVessels.userId, userId)).orderBy(asc(playerSeaVessels.id)),
+      getSeaEarnedToday(userId),
+      db.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, userId)).limit(1),
+      db.select().from(seaVoyageRecords).where(eq(seaVoyageRecords.userId, userId)).limit(1),
+      db.select({ record: seaVoyageRecords, nickname: profiles.nickname })
+        .from(seaVoyageRecords)
+        .innerJoin(profiles, eq(seaVoyageRecords.userId, profiles.userId))
+        .orderBy(desc(seaVoyageRecords.bestScore), desc(seaVoyageRecords.bestDistanceMeters))
+        .limit(20),
+    ]);
+    rows = dbRows;
+    myRecord = dbRecord[0];
+    walletBalance = Number(walletRes[0]?.balance ?? 0);
+    leaderboard = leaderboardRows.map((entry, idx) => ({
+      rank: idx + 1,
+      userId: entry.record.userId,
+      nickname: entry.nickname,
+      bestScore: entry.record.bestScore,
+      bestDistanceMeters: entry.record.bestDistanceMeters,
+      totalVoyages: entry.record.totalVoyages,
+      vesselSlug: entry.record.vesselSlug,
+      isCurrentUser: entry.record.userId === userId,
+    }));
+  } catch {
+    // Memory fallback
+    rows = memoryVesselsStore.get(userId) ?? [{
+      id: userId * 100 + 1,
+      userId,
+      modelSlug: DEFAULT_SEA_VESSEL_SLUG,
+      paintColor: getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG).hullColor,
+      isActive: true,
+      purchasedAt: new Date(),
+    }];
+    const memRec = memoryVoyageRecordsStore.get(userId);
+    myRecord = memRec ? { bestScore: memRec.bestScore, bestDistanceMeters: memRec.bestDistanceMeters, totalVoyages: memRec.totalVoyages, vesselSlug: memRec.vesselSlug } : undefined;
+    try {
+      const [w] = await db.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, userId)).limit(1);
+      walletBalance = Number(w?.balance ?? 0);
+    } catch {
+      walletBalance = 0;
+    }
+  }
+
+  const earnedToday = await getSeaEarnedToday(userId);
+  const ownedVessels: PlayerSeaVesselInfo[] = rows.map((r) => ({
+    id: r.id,
+    modelSlug: r.modelSlug,
+    paintColor: r.paintColor,
+    isActive: r.isActive,
+    purchasedAt: r.purchasedAt instanceof Date ? r.purchasedAt.toISOString() : new Date().toISOString(),
+  }));
+
+  let activeRow = ownedVessels.find((v) => v.isActive) ?? ownedVessels[0];
+  if (!activeRow) {
+    activeRow = {
+      id: 0,
+      modelSlug: DEFAULT_SEA_VESSEL_SLUG,
+      paintColor: getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG).hullColor,
+      isActive: true,
+      purchasedAt: new Date().toISOString(),
+    };
+  }
+  const activeDef = getSeaVesselDef(activeRow.modelSlug);
+  const { nextReset } = getDailyResetWindow();
+  const nextResetIso = nextReset.toISOString();
+  const lastAt = seaLastCompleteByUser.get(userId) ?? 0;
+  const cooldownLeftSec = Math.max(
+    0,
+    Math.ceil(SEA_VOYAGE_COOLDOWN_SECONDS - (Date.now() - lastAt) / 1000),
+  );
+
+  return {
+    vessels: SEA_VESSELS,
+    ownedVessels,
+    activeVesselSlug: activeDef.slug,
+    earnedToday,
+    dailyCap: activeDef.dailyCap,
+    remainingCap: Math.max(0, activeDef.dailyCap - earnedToday),
+    bestScore: myRecord?.bestScore ?? 0,
+    bestDistanceMeters: myRecord?.bestDistanceMeters ?? 0,
+    totalVoyages: myRecord?.totalVoyages ?? 0,
+    cooldownLeftSec,
+    nextResetIso,
+    balance: walletBalance,
+    leaderboard,
+  };
+}
+
+app.get('/api/sea/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const seaState = await buildSeaPortState(user.id);
+    res.json(seaState);
+  } catch (error) {
+    handleError(res, error, 'Error cargando el Puerto de Alta Mar.');
+  }
+});
+
+app.post('/api/sea/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const modelSlug = String(req.body?.modelSlug ?? '');
+    const def = SEA_VESSELS_BY_SLUG.get(modelSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Embarcación o tabla no encontrada.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    await ensureStarterSeaVessel(user.id);
+
+    let isOwned = false;
+    try {
+      const existing = await db
+        .select()
+        .from(playerSeaVessels)
+        .where(and(eq(playerSeaVessels.userId, user.id), eq(playerSeaVessels.modelSlug, def.slug)))
+        .limit(1);
+      isOwned = existing.length > 0;
+    } catch {
+      const ownedList = memoryVesselsStore.get(user.id) ?? [];
+      isOwned = ownedList.some((v) => v.modelSlug === def.slug);
+    }
+
+    if (isOwned) {
+      res.status(400).json({ error: 'Ya tienes esta embarcación en tu amarre.' });
+      return;
+    }
+
+    try {
+      await db.transaction(async (tx) => {
+        const [wallet] = await tx
+          .select()
+          .from(wallets)
+          .where(eq(wallets.userId, user.id))
+          .limit(1);
+        if (!wallet || wallet.balance < def.price) {
+          throw Object.assign(new Error(`Necesitas ${def.price.toLocaleString('es-ES')} GZC para adquirir ${def.name}.`), {
+            status: 400,
+          });
+        }
+
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} - ${def.price}`,
+            totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+
+        await tx
+          .update(playerSeaVessels)
+          .set({ isActive: false })
+          .where(eq(playerSeaVessels.userId, user.id));
+
+        await tx.insert(playerSeaVessels).values({
+          userId: user.id,
+          modelSlug: def.slug,
+          paintColor: def.hullColor,
+          isActive: true,
+        });
+
+        if (def.price > 0) {
+          await tx.insert(transactions).values({
+            userId: user.id,
+            type: 'sea_vessel_buy',
+            amount: -def.price,
+            balanceAfter: updatedWallet.balance,
+            description: `Muelle de Alta Mar: ${def.name}`,
+            refId: def.slug,
+          });
+        }
+      });
+    } catch {
+      // Memory fallback for buy
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!wallet || wallet.balance < def.price) {
+        res.status(400).json({ error: `Necesitas ${def.price.toLocaleString('es-ES')} GZC para adquirir ${def.name}.` });
+        return;
+      }
+      await db.update(wallets).set({ balance: wallet.balance - def.price, totalSpent: wallet.totalSpent + def.price }).where(eq(wallets.userId, user.id));
+      
+      const list = memoryVesselsStore.get(user.id) ?? [];
+      for (const v of list) v.isActive = false;
+      list.push({
+        id: user.id * 100 + list.length + 1,
+        userId: user.id,
+        modelSlug: def.slug,
+        paintColor: def.hullColor,
+        isActive: true,
+        purchasedAt: new Date(),
+      });
+      memoryVesselsStore.set(user.id, list);
+
+      if (def.price > 0) {
+        await db.insert(transactions).values({
+          userId: user.id,
+          type: 'sea_vessel_buy',
+          amount: -def.price,
+          balanceAfter: wallet.balance - def.price,
+          description: `Muelle de Alta Mar: ${def.name}`,
+          refId: def.slug,
+        });
+      }
+    }
+
+    if (def.price > 0) {
+      await addXpAndPrestige(user.id, Math.min(180, Math.max(15, Math.round(def.price / 90))), Math.min(35, def.tier * 6));
+    }
+
+    const [seaState, state] = await Promise.all([
+      buildSeaPortState(user.id),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, vessel: def, seaState, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la compra náutica.');
+  }
+});
+
+app.post('/api/sea/select', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const modelSlug = String(req.body?.modelSlug ?? '');
+    const def = SEA_VESSELS_BY_SLUG.get(modelSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Embarcación no encontrada.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    await ensureStarterSeaVessel(user.id);
+
+    try {
+      const [owned] = await db
+        .select()
+        .from(playerSeaVessels)
+        .where(and(eq(playerSeaVessels.userId, user.id), eq(playerSeaVessels.modelSlug, def.slug)))
+        .limit(1);
+
+      if (!owned) {
+        res.status(403).json({ error: 'Todavía no has adquirido esta embarcación.' });
+        return;
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(playerSeaVessels)
+          .set({ isActive: false })
+          .where(eq(playerSeaVessels.userId, user.id));
+        await tx
+          .update(playerSeaVessels)
+          .set({ isActive: true })
+          .where(eq(playerSeaVessels.id, owned.id));
+      });
+    } catch {
+      // Memory fallback select
+      const list = memoryVesselsStore.get(user.id) ?? [];
+      const target = list.find((v) => v.modelSlug === def.slug);
+      if (!target) {
+        res.status(403).json({ error: 'Todavía no has adquirido esta embarcación.' });
+        return;
+      }
+      for (const v of list) v.isActive = v.modelSlug === def.slug;
+      memoryVesselsStore.set(user.id, list);
+    }
+
+    const seaState = await buildSeaPortState(user.id);
+    res.json({ ok: true, activeVesselSlug: def.slug, seaState });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cambiar de embarcación.');
+  }
+});
+
+app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        distanceMeters: z.number().int().min(0).max(8000),
+        rings: z.number().int().min(0).max(50),
+        fishCaught: z.number().int().min(0).max(40),
+        tricks: z.number().int().min(0).max(40),
+        durationSec: z.number().min(2).max(120),
+        vesselSlug: z.string().max(48).optional(),
+        score: z.number().int().min(0).max(20000).optional(),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de travesía no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    await ensureStarterSeaVessel(user.id);
+
+    const lastAt = seaLastCompleteByUser.get(user.id) ?? 0;
+    const elapsedCooldown = (Date.now() - lastAt) / 1000;
+    if (lastAt > 0 && elapsedCooldown < SEA_VOYAGE_COOLDOWN_SECONDS) {
+      const waitLeft = Math.ceil(SEA_VOYAGE_COOLDOWN_SECONDS - elapsedCooldown);
+      res.status(429).json({
+        error: `Descansa ${waitLeft} s en el espigón antes de registrar otra travesía.`,
+      });
+      return;
+    }
+
+    let ownedSlugs = new Set<string>();
+    let activeSlug = DEFAULT_SEA_VESSEL_SLUG;
+    try {
+      const ownedRows = await db
+        .select()
+        .from(playerSeaVessels)
+        .where(eq(playerSeaVessels.userId, user.id));
+      for (const r of ownedRows) {
+        ownedSlugs.add(r.modelSlug);
+        if (r.isActive) activeSlug = r.modelSlug;
+      }
+    } catch {
+      const list = memoryVesselsStore.get(user.id) ?? [];
+      for (const r of list) {
+        ownedSlugs.add(r.modelSlug);
+        if (r.isActive) activeSlug = r.modelSlug;
+      }
+    }
+
+    const requestedSlug = parsed.data.vesselSlug ?? activeSlug;
+    if (!ownedSlugs.has(requestedSlug)) {
+      res.status(403).json({ error: 'No puedes navegar con una embarcación que no posees.' });
+      return;
+    }
+
+    const vesselDef = getSeaVesselDef(requestedSlug);
+    const safeDur = Math.max(2, Math.min(90, parsed.data.durationSec));
+    const maxPlausibleDist = Math.round(safeDur * 95 + 140);
+    const validatedDist = Math.min(parsed.data.distanceMeters, maxPlausibleDist);
+    const validatedRings = Math.min(parsed.data.rings, Math.ceil(safeDur * 1.1) + 4);
+    const validatedFish = Math.min(parsed.data.fishCaught, Math.ceil(safeDur * 0.9) + 3);
+    const validatedTricks = Math.min(parsed.data.tricks, Math.ceil(safeDur * 0.8) + 2);
+    const computedScore = Math.max(
+      0,
+      Math.round(validatedDist * 0.6 + validatedRings * 85 + validatedFish * 110 + validatedTricks * 95),
+    );
+
+    const earnedToday = await getSeaEarnedToday(user.id);
+    const remainingCap = Math.max(0, vesselDef.dailyCap - earnedToday);
+    const rawReward = computeSeaVoyageRewardGzc({
+      distanceMeters: validatedDist,
+      rings: validatedRings,
+      fishCaught: validatedFish,
+      tricks: validatedTricks,
+      durationSec: safeDur,
+      vesselSlug: vesselDef.slug,
+    });
+    const rewardGzc = Math.min(rawReward, remainingCap);
+    seaLastCompleteByUser.set(user.id, Date.now());
+
+    let isNewRecord = false;
+    try {
+      await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(seaVoyageRecords)
+          .where(eq(seaVoyageRecords.userId, user.id))
+          .limit(1);
+
+        if (!existing) {
+          isNewRecord = computedScore > 0;
+          await tx.insert(seaVoyageRecords).values({
+            userId: user.id,
+            bestScore: computedScore,
+            bestDistanceMeters: validatedDist,
+            totalVoyages: 1,
+            vesselSlug: vesselDef.slug,
+            bestAt: new Date(),
+            updatedAt: new Date(),
+          });
+        } else {
+          isNewRecord = computedScore > existing.bestScore;
+          await tx
+            .update(seaVoyageRecords)
+            .set({
+              bestScore: isNewRecord ? computedScore : existing.bestScore,
+              bestDistanceMeters: Math.max(existing.bestDistanceMeters, validatedDist),
+              totalVoyages: existing.totalVoyages + 1,
+              vesselSlug: isNewRecord ? vesselDef.slug : existing.vesselSlug,
+              bestAt: isNewRecord ? new Date() : existing.bestAt,
+              updatedAt: new Date(),
+            })
+            .where(eq(seaVoyageRecords.userId, user.id));
+        }
+
+        if (rewardGzc > 0) {
+          const [updatedWallet] = await tx
+            .update(wallets)
+            .set({
+              balance: sql`${wallets.balance} + ${rewardGzc}`,
+              totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(wallets.userId, user.id))
+            .returning();
+
+          await tx.insert(transactions).values({
+            userId: user.id,
+            type: 'sea_voyage',
+            amount: rewardGzc,
+            balanceAfter: updatedWallet.balance,
+            description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
+            refId: `sea-${vesselDef.slug}`,
+          });
+        }
+      });
+    } catch {
+      // Memory fallback voyage record & reward
+      let rec = memoryVoyageRecordsStore.get(user.id);
+      if (!rec) {
+        isNewRecord = computedScore > 0;
+        rec = {
+          id: user.id * 100 + 9,
+          userId: user.id,
+          bestScore: computedScore,
+          bestDistanceMeters: validatedDist,
+          totalVoyages: 1,
+          vesselSlug: vesselDef.slug,
+          bestAt: new Date(),
+          updatedAt: new Date(),
+        };
+      } else {
+        isNewRecord = computedScore > rec.bestScore;
+        rec.bestScore = isNewRecord ? computedScore : rec.bestScore;
+        rec.bestDistanceMeters = Math.max(rec.bestDistanceMeters, validatedDist);
+        rec.totalVoyages += 1;
+        if (isNewRecord) {
+          rec.vesselSlug = vesselDef.slug;
+          rec.bestAt = new Date();
+        }
+        rec.updatedAt = new Date();
+      }
+      memoryVoyageRecordsStore.set(user.id, rec);
+
+      if (rewardGzc > 0) {
+        const [w] = await db.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        const nextBal = (w?.balance ?? 0) + rewardGzc;
+        await db.update(wallets).set({ balance: nextBal, totalEarned: (w?.totalEarned ?? 0) + rewardGzc }).where(eq(wallets.userId, user.id));
+        await db.insert(transactions).values({
+          userId: user.id,
+          type: 'sea_voyage',
+          amount: rewardGzc,
+          balanceAfter: nextBal,
+          description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
+          refId: `sea-${vesselDef.slug}`,
+        });
+      }
+    }
+
+    const xpGained = Math.min(85, Math.max(6, Math.round(computedScore / 70)));
+    const prestigeGained = isNewRecord && computedScore >= 900 ? Math.min(18, Math.floor(computedScore / 400)) : 0;
+    await addXpAndPrestige(user.id, xpGained, prestigeGained);
+    if (rewardGzc > 0) {
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const [seaState, state] = await Promise.all([
+      buildSeaPortState(user.id),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({
+      ok: true,
+      rewardGzc,
+      xpGained,
+      prestigeGained,
+      isNewRecord,
+      score: computedScore,
+      seaState,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error registrando la travesía marítima.');
+  }
+});
+
 // 8. Salón de Juegos (Server-authoritative CSPRNG betting)
 const salonSchema = z.object({
   gameType: z.enum(['ruleta', 'moneda', 'tombola', 'dados', 'galgos', 'rasca', 'poquer']),
-  betAmount: z.number().int().positive(),
+  betAmount: z.number().int().min(1).max(10_000_000),
   choice: z.string().max(40).default('banca'),
 });
 
@@ -4334,7 +5832,7 @@ app.post('/api/salon/play', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = salonSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Apuesta no válida.' });
+      res.status(400).json({ error: 'Introduce una apuesta válida (mínimo 1 GZC).' });
       return;
     }
 
@@ -4349,13 +5847,6 @@ app.post('/api/salon/play', requireAuth, async (req: AuthRequest, res) => {
 
     const cfg = await getGameConfig();
     const { gameType, betAmount, choice } = parsed.data;
-
-    if (betAmount < cfg.minBet || betAmount > cfg.maxBet) {
-      res.status(400).json({
-        error: `La apuesta debe estar entre ${cfg.minBet} y ${cfg.maxBet.toLocaleString('es-ES')} GZC.`,
-      });
-      return;
-    }
 
     const outcome = resolveSalonGame(gameType, betAmount, choice, cfg);
 
@@ -4494,21 +5985,14 @@ app.post('/api/salon/predictions/:id/bet', requireAuth, async (req: AuthRequest,
   try {
     const predId = Number(req.params.id);
     const parsed = z
-      .object({ option: z.string().min(1).max(80), amount: z.number().int().positive() })
+      .object({ option: z.string().min(1).max(80), amount: z.number().int().min(1).max(10_000_000) })
       .safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Datos de predicción no válidos.' });
+      res.status(400).json({ error: 'Introduce una apuesta válida (mínimo 1 GZC).' });
       return;
     }
 
     const user = await loadAccount(req);
-    const cfg = await getGameConfig();
-    if (parsed.data.amount < cfg.minBet || parsed.data.amount > cfg.maxBet) {
-      res.status(400).json({
-        error: `Apuesta entre ${cfg.minBet} y ${cfg.maxBet.toLocaleString('es-ES')} GZC.`,
-      });
-      return;
-    }
 
     await db.transaction(async (tx) => {
       const [pred] = await tx.select().from(predictions).where(eq(predictions.id, predId)).limit(1);
@@ -5756,6 +7240,560 @@ app.post('/api/admin/events', requireAuth, requireAdmin, async (req: AuthRequest
   }
 });
 
+// ---------------------------------------------------------------------------
+// MINA DE LA SIERRA — Shared Daily 3D Excavation Cave (resets 10:00 AM Madrid)
+// ---------------------------------------------------------------------------
+app.get('/api/mine/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const { dayKey, nextReset } = getDailyResetWindow();
+    const [minedRows, miningRow, soldToday, walletRow, weeklyRanking] = await Promise.all([
+      db
+        .select({ x: mineMinedBlocks.x, y: mineMinedBlocks.y, z: mineMinedBlocks.z })
+        .from(mineMinedBlocks)
+        .where(eq(mineMinedBlocks.dayKey, dayKey)),
+      getOrCreateMiningState(user.id),
+      getMineSoldToday(user.id),
+      db
+        .select({ balance: wallets.balance })
+        .from(wallets)
+        .where(eq(wallets.userId, user.id))
+        .limit(1),
+      getMineWeeklyRanking(user.id),
+    ]);
+
+    const pState = toMinePlayerStateInfo(miningRow);
+    const inventoryValue = getOreInventoryTotalValue(pState.ores);
+    const remainingCap = Math.max(0, MINE_DAILY_SELL_CAP - soldToday);
+    const capReadyToSell = remainingCap > 0 && inventoryValue >= remainingCap;
+
+    res.json({
+      dayKey,
+      nextResetIso: nextReset.toISOString(),
+      minedCoords: minedRows.map((r) => [r.x, r.y, r.z] as [number, number, number]),
+      playerState: pState,
+      soldToday,
+      dailyCap: MINE_DAILY_SELL_CAP,
+      remainingCap,
+      inventoryValue,
+      capReadyToSell,
+      practice: remainingCap <= 0 || capReadyToSell,
+      balance: Number(walletRow[0]?.balance ?? 0),
+      activeMiners: [...minePlayers.values()].filter((m) => m.uid !== req.user!.uid),
+      weeklyRanking,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando el estado de la mina.');
+  }
+});
+
+app.get('/api/mine/ranking', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const ranking = await getMineWeeklyRanking(user.id);
+    res.json(ranking);
+  } catch (error) {
+    handleError(res, error, 'Error cargando el ranking semanal de la mina.');
+  }
+});
+
+const mineBreakSchema = z.object({
+  x: z.number().int().min(MINE_BOUNDS.minX).max(MINE_BOUNDS.maxX),
+  y: z.number().int().min(MINE_BOUNDS.minY).max(MINE_BOUNDS.maxY),
+  z: z.number().int().min(MINE_BOUNDS.minZ).max(MINE_BOUNDS.maxZ),
+});
+
+app.post('/api/mine/break', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = mineBreakSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Coordenadas de bloque inválidas.' });
+      return;
+    }
+    const { x, y, z } = parsed.data;
+    if (!isMineInBounds(x, y, z) || isMineBedrock(x, y, z) || isMineSafeZoneProtectedBlock(x, y, z)) {
+      res.status(400).json({ error: 'Este bloque no se puede romper (zona protegida).' });
+      return;
+    }
+
+    const uid = req.user!.uid;
+    const nowMs = Date.now();
+    const prevBreak = lastMineBreakByUid.get(uid) ?? 0;
+    if (nowMs - prevBreak < 140) {
+      res.status(429).json({ error: 'Demasiado rápido.' });
+      return;
+    }
+    lastMineBreakByUid.set(uid, nowMs);
+
+    const user = await loadAccount(req);
+    const { dayKey } = getDailyResetWindow();
+    const baseBlock = getBaseBlockAt(dayKey, x, y, z);
+    if (!isMineableBlock(baseBlock)) {
+      res.status(400).json({ error: 'No hay bloque minable en esa posición.' });
+      return;
+    }
+
+    const [profileRow] = await db
+      .select({ nickname: profiles.nickname })
+      .from(profiles)
+      .where(eq(profiles.userId, user.id))
+      .limit(1);
+
+    const result = await db.transaction(async (tx) => {
+      const mRow = await getOrCreateMiningState(user.id, tx);
+      const pState = toMinePlayerStateInfo(mRow);
+      const pickSlug = pState.equippedPickaxe as MinePickaxeSlug;
+      const check = computeBreakDurationSeconds(baseBlock, pickSlug);
+      if (!check.canHarvest) {
+        throw Object.assign(
+          new Error(`Necesitas ${check.requiredPickaxeName ?? 'un pico mejor'} para picar esto.`),
+          { status: 400 },
+        );
+      }
+
+      const soldToday = await getMineSoldToday(user.id, tx);
+      const remainingCap = Math.max(0, MINE_DAILY_SELL_CAP - soldToday);
+      const oreInvVal = getOreInventoryTotalValue(pState.ores);
+      if (remainingCap <= 0 || oreInvVal >= remainingCap) {
+        return {
+          alreadyMined: false as const,
+          practice: true as const,
+          capReadyToSell: remainingCap > 0 && oreInvVal >= remainingCap,
+          inventoryValue: oreInvVal,
+          remainingCap,
+          soldToday,
+          oreType: baseBlock,
+          playerState: pState,
+        };
+      }
+
+      const [inserted] = await tx
+        .insert(mineMinedBlocks)
+        .values({
+          dayKey,
+          x,
+          y,
+          z,
+          oreType: baseBlock,
+          minedByUserId: user.id,
+        })
+        .onConflictDoNothing()
+        .returning();
+
+      if (!inserted) {
+        return { alreadyMined: true as const, practice: false as const, playerState: pState };
+      }
+
+      const oreDef = MINE_ORES_BY_TYPE.get(baseBlock)!;
+      const nextOres = { ...pState.ores };
+      if (oreDef.valueGzc > 0) {
+        nextOres[baseBlock] = (nextOres[baseBlock] ?? 0) + 1;
+      }
+      const nextTotal = pState.totalBlocksMined + 1;
+
+      // Balanced pickaxe durability decrement
+      const pickDef = MINE_PICKAXES_BY_SLUG.get(pickSlug)!;
+      let nextOwned = [...pState.ownedPickaxes];
+      const nextUses: Record<string, number> = { ...pState.pickaxeUses };
+      let nextEquipped = pickSlug;
+      let brokePickaxe: string | null = null;
+      let replacedWood = false;
+
+      const curUses = typeof nextUses[pickSlug] === 'number' ? nextUses[pickSlug] : pickDef.maxUses;
+      const remUses = curUses - 1;
+      if (remUses <= 0) {
+        if (pickSlug === 'madera') {
+          nextUses.madera = pickDef.maxUses;
+          replacedWood = true;
+        } else {
+          brokePickaxe = pickDef.name;
+          nextOwned = nextOwned.filter((s) => s !== pickSlug);
+          if (!nextOwned.includes('madera')) nextOwned.unshift('madera');
+          delete nextUses[pickSlug];
+          // Auto-switch to the best remaining owned pickaxe
+          const bestRemaining = nextOwned
+            .map((s) => MINE_PICKAXES_BY_SLUG.get(s as MinePickaxeSlug))
+            .filter((d): d is NonNullable<typeof d> => Boolean(d))
+            .sort((a, b) => b.tier - a.tier || b.power - a.power)[0];
+          nextEquipped = bestRemaining?.slug ?? 'madera';
+          if (typeof nextUses[nextEquipped] !== 'number' || nextUses[nextEquipped] <= 0) {
+            nextUses[nextEquipped] = MINE_PICKAXES_BY_SLUG.get(nextEquipped)?.maxUses ?? 18;
+          }
+        }
+      } else {
+        nextUses[pickSlug] = remUses;
+      }
+
+      await tx
+        .update(playerMiningState)
+        .set({
+          equippedPickaxe: nextEquipped,
+          ownedPickaxesJson: JSON.stringify(nextOwned),
+          pickaxeUsesJson: JSON.stringify(nextUses),
+          oresJson: JSON.stringify(nextOres),
+          totalBlocksMined: nextTotal,
+          updatedAt: new Date(),
+        })
+        .where(eq(playerMiningState.userId, user.id));
+
+      return {
+        alreadyMined: false as const,
+        practice: false as const,
+        soldToday,
+        oreType: baseBlock,
+        oreValueGzc: oreDef.valueGzc,
+        brokePickaxe,
+        replacedWood,
+        playerState: {
+          equippedPickaxe: nextEquipped,
+          ownedPickaxes: nextOwned,
+          pickaxeUses: nextUses,
+          ores: nextOres,
+          totalBlocksMined: nextTotal,
+        },
+      };
+    });
+
+    if (result.alreadyMined) {
+      res.status(409).json({
+        alreadyMined: true,
+        error: 'Otro jugador ya picó este bloque.',
+        dayKey,
+        playerState: result.playerState,
+      });
+      return;
+    }
+
+    if (result.practice) {
+      res.json({
+        ok: true,
+        practice: true,
+        capReadyToSell: result.capReadyToSell,
+        inventoryValue: result.inventoryValue,
+        dayKey,
+        x,
+        y,
+        z,
+        oreType: result.oreType,
+        oreValueGzc: 0,
+        soldToday: result.soldToday,
+        dailyCap: MINE_DAILY_SELL_CAP,
+        remainingCap: result.remainingCap,
+        brokePickaxe: null,
+        replacedWood: false,
+        playerState: result.playerState,
+      });
+      return;
+    }
+
+    if (result.brokePickaxe) {
+      const mp = minePlayers.get(uid);
+      if (mp) {
+        mp.pickaxeSlug = result.playerState.equippedPickaxe;
+        broadcastMine({ type: 'mine:player_moved', player: mp }, uid);
+      }
+    }
+
+    broadcastMine(
+      {
+        type: 'mine:block_broken',
+        dayKey,
+        x,
+        y,
+        z,
+        oreType: result.oreType,
+        byUid: uid,
+        byName: profileRow?.nickname ?? 'Minero',
+      },
+      uid,
+    );
+
+    res.json({
+      ok: true,
+      practice: false,
+      dayKey,
+      x,
+      y,
+      z,
+      oreType: result.oreType,
+      oreValueGzc: result.oreValueGzc,
+      soldToday: result.soldToday,
+      dailyCap: MINE_DAILY_SELL_CAP,
+      remainingCap: Math.max(0, MINE_DAILY_SELL_CAP - result.soldToday),
+      brokePickaxe: result.brokePickaxe,
+      replacedWood: result.replacedWood,
+      playerState: result.playerState,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error picando el bloque.');
+  }
+});
+
+const minePickaxeSchema = z.object({
+  slug: z.string().min(1).max(32),
+});
+
+app.post('/api/mine/pickaxe/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = minePickaxeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Pico inválido.' });
+      return;
+    }
+    const def = MINE_PICKAXES_BY_SLUG.get(parsed.data.slug as MinePickaxeSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Ese pico no existe en la tienda.' });
+      return;
+    }
+    const user = await loadAccount(req);
+
+    const out = await db.transaction(async (tx) => {
+      const mRow = await getOrCreateMiningState(user.id, tx);
+      const pState = toMinePlayerStateInfo(mRow);
+      if (pState.ownedPickaxes.includes(def.slug)) {
+        await tx
+          .update(playerMiningState)
+          .set({ equippedPickaxe: def.slug, updatedAt: new Date() })
+          .where(eq(playerMiningState.userId, user.id));
+        const [w] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        return {
+          alreadyOwned: true,
+          balance: Number(w?.balance ?? 0),
+          playerState: { ...pState, equippedPickaxe: def.slug },
+        };
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${def.price}`,
+          totalSpent: sql`${wallets.totalSpent} + ${def.price}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(wallets.userId, user.id), gte(wallets.balance, def.price)))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(new Error('No tienes suficientes GZC para comprar este pico.'), { status: 400 });
+      }
+
+      const nextOwned = [...pState.ownedPickaxes, def.slug];
+      const nextUses = { ...pState.pickaxeUses, [def.slug]: def.maxUses };
+      await tx
+        .update(playerMiningState)
+        .set({
+          ownedPickaxesJson: JSON.stringify(nextOwned),
+          pickaxeUsesJson: JSON.stringify(nextUses),
+          equippedPickaxe: def.slug,
+          updatedAt: new Date(),
+        })
+        .where(eq(playerMiningState.userId, user.id));
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'mine_pickaxe_buy',
+        amount: -def.price,
+        balanceAfter: Number(updatedWallet.balance),
+        description: `Compra en Forja de la Mina: ${def.name} (${def.maxUses} usos)`,
+        refId: `pickaxe:${def.slug}`,
+      });
+
+      return {
+        alreadyOwned: false,
+        balance: Number(updatedWallet.balance),
+        playerState: {
+          ...pState,
+          ownedPickaxes: nextOwned,
+          pickaxeUses: nextUses,
+          equippedPickaxe: def.slug,
+        },
+      };
+    });
+
+    const mp = minePlayers.get(req.user!.uid);
+    if (mp) {
+      mp.pickaxeSlug = out.playerState.equippedPickaxe;
+      broadcastMine({ type: 'mine:player_moved', player: mp }, req.user!.uid);
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, ...out, state });
+  } catch (error) {
+    handleError(res, error, 'Error comprando pico.');
+  }
+});
+
+app.post('/api/mine/pickaxe/equip', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = minePickaxeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Pico inválido.' });
+      return;
+    }
+    const def = MINE_PICKAXES_BY_SLUG.get(parsed.data.slug as MinePickaxeSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Pico no encontrado.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const mRow = await getOrCreateMiningState(user.id);
+    const pState = toMinePlayerStateInfo(mRow);
+    if (!pState.ownedPickaxes.includes(def.slug)) {
+      res.status(400).json({ error: 'Todavía no tienes ese pico.' });
+      return;
+    }
+    await db
+      .update(playerMiningState)
+      .set({ equippedPickaxe: def.slug, updatedAt: new Date() })
+      .where(eq(playerMiningState.userId, user.id));
+
+    const mp = minePlayers.get(req.user!.uid);
+    if (mp) {
+      mp.pickaxeSlug = def.slug;
+      broadcastMine({ type: 'mine:player_moved', player: mp }, req.user!.uid);
+    }
+
+    res.json({ ok: true, playerState: { ...pState, equippedPickaxe: def.slug } });
+  } catch (error) {
+    handleError(res, error, 'Error equipando pico.');
+  }
+});
+
+app.post('/api/mine/sell', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+
+    const out = await db.transaction(async (tx) => {
+      const soldToday = await getMineSoldToday(user.id, tx);
+      const remainingCap = Math.max(0, MINE_DAILY_SELL_CAP - soldToday);
+      if (remainingCap <= 0) {
+        throw Object.assign(
+          new Error(
+            `Has alcanzado el tope diario de venta en la mina (${MINE_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a partir de las 10:00 h.`,
+          ),
+          { status: 400 },
+        );
+      }
+
+      const mRow = await getOrCreateMiningState(user.id, tx);
+      const pState = toMinePlayerStateInfo(mRow);
+
+      // Sell highest-value ores first so the player maximizes profit under the 10k cap
+      const entries = Object.entries(pState.ores)
+        .filter(([k, qty]) => qty > 0 && (MINE_ORES_BY_TYPE.get(k as MineOreType)?.valueGzc ?? 0) > 0)
+        .sort(
+          (a, b) =>
+            (MINE_ORES_BY_TYPE.get(b[0] as MineOreType)?.valueGzc ?? 0) -
+            (MINE_ORES_BY_TYPE.get(a[0] as MineOreType)?.valueGzc ?? 0),
+        );
+
+      if (entries.length === 0) {
+        throw Object.assign(new Error('No llevas minerales para vender.'), { status: 400 });
+      }
+
+      let earned = 0;
+      let soldCount = 0;
+      const nextOres: Record<string, number> = { ...pState.ores };
+      let capLeft = remainingCap;
+
+      for (const [oreKey, qty] of entries) {
+        const oreDef = MINE_ORES_BY_TYPE.get(oreKey as MineOreType);
+        if (!oreDef || oreDef.valueGzc <= 0) continue;
+        const maxCanSell = Math.floor(capLeft / oreDef.valueGzc);
+        if (maxCanSell <= 0) continue;
+        const sellQty = Math.min(qty, maxCanSell);
+        if (sellQty <= 0) continue;
+
+        const sub = sellQty * oreDef.valueGzc;
+        earned += sub;
+        soldCount += sellQty;
+        capLeft -= sub;
+        const rem = qty - sellQty;
+        if (rem > 0) nextOres[oreKey] = rem;
+        else delete nextOres[oreKey];
+      }
+
+      // Exact-cap top-up: if capLeft > 0 and player still has ores, consume 1 cheapest ore
+      // for exactly `capLeft` GZC so they hit 10,000 / 10,000 cleanly instead of getting stuck at 9,980.
+      if (capLeft > 0) {
+        const remainingOres = Object.entries(nextOres)
+          .filter(([k, qty]) => qty > 0 && (MINE_ORES_BY_TYPE.get(k as MineOreType)?.valueGzc ?? 0) > 0)
+          .sort(
+            (a, b) =>
+              (MINE_ORES_BY_TYPE.get(a[0] as MineOreType)?.valueGzc ?? 0) -
+              (MINE_ORES_BY_TYPE.get(b[0] as MineOreType)?.valueGzc ?? 0),
+          );
+        if (remainingOres.length > 0) {
+          const [cheapestKey, cheapestQty] = remainingOres[0];
+          earned += capLeft;
+          soldCount += 1;
+          capLeft = 0;
+          if (cheapestQty - 1 > 0) nextOres[cheapestKey] = cheapestQty - 1;
+          else delete nextOres[cheapestKey];
+        }
+      }
+
+      if (earned <= 0) {
+        throw Object.assign(
+          new Error('No llevas minerales válidos para vender.'),
+          { status: 400 },
+        );
+      }
+
+      await tx
+        .update(playerMiningState)
+        .set({ oresJson: JSON.stringify(nextOres), updatedAt: new Date() })
+        .where(eq(playerMiningState.userId, user.id));
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${earned}`,
+          totalEarned: sql`${wallets.totalEarned} + ${earned}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'mine_sale',
+        amount: earned,
+        balanceAfter: Number(updatedWallet.balance),
+        description: `Venta de ${soldCount} minerales en la Mina de la Sierra`,
+        refId: `mine:${getDailyResetWindow().dayKey}`,
+      });
+
+      const xpGain = Math.min(120, Math.max(10, Math.floor(earned / 35)));
+
+      const newSoldToday = soldToday + earned;
+      const newRemainingCap = Math.max(0, MINE_DAILY_SELL_CAP - newSoldToday);
+      const newInvVal = getOreInventoryTotalValue(nextOres);
+      return {
+        earned,
+        soldCount,
+        xpGain,
+        balance: Number(updatedWallet.balance),
+        soldToday: newSoldToday,
+        remainingCap: newRemainingCap,
+        inventoryValue: newInvVal,
+        capReadyToSell: newRemainingCap > 0 && newInvVal >= newRemainingCap,
+        playerState: { ...pState, ores: nextOres },
+        hitCap: newRemainingCap <= 0,
+      };
+    });
+
+    await addXpAndPrestige(user.id, out.xpGain, 0);
+    const [state, weeklyRanking] = await Promise.all([
+      getBootstrapState(user.uid, user.email),
+      getMineWeeklyRanking(user.id),
+    ]);
+    res.json({ ok: true, ...out, state, weeklyRanking });
+  } catch (error) {
+    handleError(res, error, 'Error vendiendo minerales.');
+  }
+});
+
 // Create HTTP server & attach WebSocket server cleanly on /ws only
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -5793,7 +7831,13 @@ wss.on('connection', (ws) => {
           const roomPlayers = [...liveClients.values()]
             .filter((c) => c.player.roomCode === player.roomCode)
             .map((c) => c.player);
-          ws.send(JSON.stringify({ type: 'presence:init', players: roomPlayers }));
+          ws.send(
+            JSON.stringify({
+              type: 'presence:init',
+              players: roomPlayers,
+              shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
+            }),
+          );
           ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
           return;
         }
@@ -5831,6 +7875,8 @@ wss.on('connection', (ws) => {
           carColor: null,
           carName: null,
           carHeading: 0,
+          vesselSlug: null,
+          vesselHeading: 0,
           activity: null,
           roomCode: profile?.roomCode ?? 'global',
         };
@@ -5840,7 +7886,13 @@ wss.on('connection', (ws) => {
           .filter((c) => c.player.roomCode === player.roomCode)
           .map((c) => c.player);
 
-        ws.send(JSON.stringify({ type: 'presence:init', players: roomPlayers }));
+        ws.send(
+          JSON.stringify({
+            type: 'presence:init',
+            players: roomPlayers,
+            shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
+          }),
+        );
         ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
         broadcastToRoom(player.roomCode, { type: 'player:joined', player }, decoded.uid);
         return;
@@ -5852,8 +7904,7 @@ wss.on('connection', (ws) => {
 
       if (msg.type === 'move' && typeof msg.x === 'number' && typeof msg.y === 'number') {
         if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return;
-        const liveX = Math.max(40, Math.min(2010, Math.round(msg.x * 10) / 10));
-        const liveY = Math.max(40, Math.min(1420, Math.round(msg.y * 10) / 10));
+        const { x: liveX, y: liveY } = clampWorldBroadcastPosition(msg.x, msg.y);
         const yaw = typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : client.player.yaw ?? 0;
         const carId = typeof msg.carId === 'number' && Number.isInteger(msg.carId) ? msg.carId : null;
         const carColor = carId !== null && typeof msg.carColor === 'string' ? msg.carColor.slice(0, 24) : null;
@@ -5861,6 +7912,14 @@ wss.on('connection', (ws) => {
         const carHeading =
           carId !== null && typeof msg.carHeading === 'number' && Number.isFinite(msg.carHeading)
             ? msg.carHeading
+            : 0;
+        const vesselSlug =
+          carId === null && typeof msg.vesselSlug === 'string' && SEA_VESSELS_BY_SLUG.has(msg.vesselSlug)
+            ? msg.vesselSlug
+            : null;
+        const vesselHeading =
+          vesselSlug !== null && typeof msg.vesselHeading === 'number' && Number.isFinite(msg.vesselHeading)
+            ? msg.vesselHeading
             : 0;
 
         client.player.posX = liveX;
@@ -5870,6 +7929,8 @@ wss.on('connection', (ws) => {
         client.player.carColor = carColor;
         client.player.carName = carName;
         client.player.carHeading = carHeading;
+        client.player.vesselSlug = vesselSlug;
+        client.player.vesselHeading = vesselHeading;
 
         broadcastToRoom(
           client.player.roomCode,
@@ -5883,6 +7944,8 @@ wss.on('connection', (ws) => {
             carColor,
             carName,
             carHeading,
+            vesselSlug,
+            vesselHeading,
           },
           authedUid,
         );
@@ -6010,7 +8073,52 @@ wss.on('connection', (ws) => {
             killerUid: authedUid,
             killerName: client.player.nickname,
             weaponType,
+            rewardGzc: COMBAT_KILL_REWARD_GZC,
           });
+
+          const killMethod = weaponType === 'car' ? 'car' : 'weapon';
+          if (isDevDemoMode && authedUid === DEMO_UID) {
+            const nextBal = creditDemoCombatKill(killMethod);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'wallet:update', balance: nextBal }));
+            }
+          } else {
+            const killerUserId = client.player.userId;
+            const killerName = targetClient.player.nickname;
+            void db
+              .transaction(async (tx) => {
+                const nowDate = new Date();
+                const [w] = await tx
+                  .update(wallets)
+                  .set({
+                    balance: sql`${wallets.balance} + ${COMBAT_KILL_REWARD_GZC}`,
+                    totalEarned: sql`${wallets.totalEarned} + ${COMBAT_KILL_REWARD_GZC}`,
+                    updatedAt: nowDate,
+                  })
+                  .where(eq(wallets.userId, killerUserId))
+                  .returning();
+                if (w) {
+                  await tx.insert(transactions).values({
+                    userId: killerUserId,
+                    type: 'combat_kill',
+                    amount: COMBAT_KILL_REWARD_GZC,
+                    balanceAfter: w.balance,
+                    description:
+                      killMethod === 'car'
+                        ? `Atropello a ${killerName} (+${COMBAT_KILL_REWARD_GZC} GZC)`
+                        : `Eliminación a ${killerName} (+${COMBAT_KILL_REWARD_GZC} GZC)`,
+                  });
+                }
+                return w;
+              })
+              .then(async (w) => {
+                await advanceMissionProgress(killerUserId, 'earn_gzc', COMBAT_KILL_REWARD_GZC);
+                if (w && ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'wallet:update', balance: w.balance }));
+                }
+              })
+              .catch(() => {});
+          }
         }
         return;
       }
@@ -6154,6 +8262,66 @@ wss.on('connection', (ws) => {
           index: typeof msg.index === 'number' ? msg.index : undefined,
           coins: typeof msg.coins === 'number' ? msg.coins : undefined,
         });
+        return;
+      }
+
+      // Live shared mine presence & movement sync
+      if (msg.type === 'mine:enter') {
+        const pickSlug =
+          typeof msg.pickaxeSlug === 'string' && MINE_PICKAXES_BY_SLUG.has(msg.pickaxeSlug as MinePickaxeSlug)
+            ? msg.pickaxeSlug
+            : 'madera';
+        const mp: MineRemotePlayer = {
+          uid: authedUid,
+          nickname: client.player.nickname,
+          shirtColor: client.player.shirtColor,
+          hatStyle: client.player.hatStyle,
+          pickaxeSlug: pickSlug,
+          x: MINE_SPAWN_POS.x + 0.5,
+          y: MINE_SPAWN_POS.y,
+          z: MINE_SPAWN_POS.z,
+          yaw: MINE_SPAWN_POS.yaw,
+          pitch: 0,
+        };
+        minePlayers.set(authedUid, mp);
+        ws.send(
+          JSON.stringify({
+            type: 'mine:presence_init',
+            players: [...minePlayers.values()].filter((p) => p.uid !== authedUid),
+          }),
+        );
+        broadcastMine({ type: 'mine:player_joined', player: mp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'mine:leave') {
+        if (minePlayers.delete(authedUid)) {
+          broadcastMine({ type: 'mine:player_left', uid: authedUid }, authedUid);
+        }
+        return;
+      }
+
+      if (msg.type === 'mine:move' && typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+        const mp = minePlayers.get(authedUid);
+        if (!mp) return;
+        if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y) || !Number.isFinite(msg.z)) return;
+        mp.x = Math.max(MINE_BOUNDS.minX, Math.min(MINE_BOUNDS.maxX, Math.round(msg.x * 100) / 100));
+        mp.y = Math.max(MINE_BOUNDS.minY, Math.min(MINE_BOUNDS.maxY, Math.round(msg.y * 100) / 100));
+        mp.z = Math.max(MINE_BOUNDS.minZ, Math.min(MINE_BOUNDS.maxZ, Math.round(msg.z * 100) / 100));
+        if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) mp.yaw = msg.yaw;
+        if (typeof msg.pitch === 'number' && Number.isFinite(msg.pitch)) mp.pitch = msg.pitch;
+        if (typeof msg.pickaxeSlug === 'string' && MINE_PICKAXES_BY_SLUG.has(msg.pickaxeSlug as MinePickaxeSlug)) {
+          mp.pickaxeSlug = msg.pickaxeSlug;
+        }
+        broadcastMine({ type: 'mine:player_moved', player: mp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'mine:swing') {
+        const mp = minePlayers.get(authedUid);
+        if (!mp) return;
+        broadcastMine({ type: 'mine:player_swing', uid: authedUid }, authedUid);
+        return;
       }
     } catch (error) {
       console.error('WS message handling error:', error);
@@ -6163,6 +8331,9 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (authedUid) {
       cleanupPlayerCoopRooms(authedUid);
+      if (minePlayers.delete(authedUid)) {
+        broadcastMine({ type: 'mine:player_left', uid: authedUid }, authedUid);
+      }
       const existing = liveClients.get(authedUid);
       if (existing) {
         liveClients.delete(authedUid);
@@ -6521,20 +8692,143 @@ async function startServer() {
     });
   }
 
-async function ensureVaultBalanceColumn() {
-  try {
-    await db.execute(
-      sql`ALTER TABLE wallets ADD COLUMN IF NOT EXISTS vault_balance bigint NOT NULL DEFAULT 0`,
-    );
-  } catch (err) {
-    console.error('[SCHEMA] Error ensuring wallets.vault_balance column:', err);
-  }
-}
-
   if (process.env['SQL_HOST']) {
-    await ensureVaultBalanceColumn();
     await ensureSeedData();
+    await ensureSeaTables();
   }
+
+  // Server-authoritative shared Ocean Shark loop across every multiplayer room
+  const SHARK_TICK_MS = 100;
+  setInterval(() => {
+    if (liveClients.size === 0) return;
+    const now = Date.now();
+    const dt = SHARK_TICK_MS / 1000;
+
+    const clientsByRoom = new Map<string, WsClient[]>();
+    for (const c of liveClients.values()) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      const list = clientsByRoom.get(c.player.roomCode) ?? [];
+      list.push(c);
+      clientsByRoom.set(c.player.roomCode, list);
+    }
+
+    for (const [roomCode, clients] of clientsByRoom.entries()) {
+      const shark = getOrInitRoomShark(roomCode);
+      if (shark.cooldownSec > 0) {
+        shark.cooldownSec = Math.max(0, shark.cooldownSec - dt);
+      }
+
+      let bestSwimmer: WsClient | null = null;
+      let bestDist = Infinity;
+      let anyNearOcean = false;
+
+      for (const c of clients) {
+        if (c.player.posX < 380) anyNearOcean = true;
+        if (now < (c.deadUntil ?? 0)) continue;
+        if (c.player.carId != null) continue;
+        if (c.player.vesselSlug && getSeaVesselDef(c.player.vesselSlug).sharkImmune) continue;
+        if (!isPointInOceanWater(c.player.posX, c.player.posY)) continue;
+        const d = Math.hypot(c.player.posX - shark.x, c.player.posY - shark.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSwimmer = c;
+        }
+      }
+
+      if (bestSwimmer) {
+        const dxS = bestSwimmer.player.posX - shark.x;
+        const dyS = bestSwimmer.player.posY - shark.y;
+        const distS = Math.hypot(dxS, dyS) || 1;
+        const chaseSpeed = shark.cooldownSec > 0 ? 118 : 162;
+        let dirX = dxS / distS;
+        let dirY = dyS / distS;
+
+        if (shark.cooldownSec > 0) {
+          const perpX = -dyS / distS;
+          const perpY = dxS / distS;
+          const radialPull = distS > 52 ? 0.45 : distS < 28 ? -0.35 : 0.1;
+          dirX = perpX * 0.85 + (dxS / distS) * radialPull;
+          dirY = perpY * 0.85 + (dyS / distS) * radialPull;
+          const dm = Math.hypot(dirX, dirY) || 1;
+          dirX /= dm;
+          dirY /= dm;
+        }
+
+        const candX = Math.max(WORLD_MIN_X + 55, shark.x + dirX * chaseSpeed * dt);
+        const candY = Math.max(
+          WORLD_MIN_Y + 60,
+          Math.min(WORLD_MAX_Y - 60, shark.y + dirY * chaseSpeed * dt),
+        );
+        shark.x = Math.min(getOceanShoreX(candY) - 16, candX);
+        shark.y = candY;
+        shark.yaw = Math.atan2(dirX, dirY);
+        shark.chasing = true;
+        shark.targetUid = bestSwimmer.player.uid;
+
+        if (distS < 22 && shark.cooldownSec <= 0) {
+          shark.cooldownSec = 2.6;
+          const biteDmg = 50;
+          const nextHp = Math.max(0, (bestSwimmer.player.hp ?? 100) - biteDmg);
+          bestSwimmer.player.hp = nextHp;
+
+          broadcastToRoom(roomCode, {
+            type: 'shark:bite',
+            targetUid: bestSwimmer.player.uid,
+            damage: biteDmg,
+            hp: nextHp,
+            x: Math.round(shark.x * 10) / 10,
+            y: Math.round(shark.y * 10) / 10,
+          });
+
+          if (nextHp <= 0) {
+            bestSwimmer.deadUntil = now + 2000;
+            bestSwimmer.player.hp = 100;
+            bestSwimmer.player.posX = 930;
+            bestSwimmer.player.posY = 620;
+            bestSwimmer.player.carId = null;
+            bestSwimmer.player.carColor = null;
+            bestSwimmer.player.carName = null;
+            bestSwimmer.player.vesselSlug = null;
+            bestSwimmer.player.vesselHeading = 0;
+
+            broadcastToRoom(roomCode, {
+              type: 'combat:killed',
+              victimUid: bestSwimmer.player.uid,
+              victimName: bestSwimmer.player.nickname,
+              killerUid: 'shark',
+              killerName: 'Tiburón de Alcalá',
+              weaponType: 'shark',
+              rewardGzc: 0,
+            });
+          }
+        }
+      } else {
+        shark.patrolPhase += dt * 0.32;
+        const targetPx = SHARK_HOME_POS.x + Math.cos(shark.patrolPhase) * 95;
+        const targetPy = SHARK_HOME_POS.y + Math.sin(shark.patrolPhase * 0.7) * 290;
+        const dxP = targetPx - shark.x;
+        const dyP = targetPy - shark.y;
+        const distP = Math.hypot(dxP, dyP) || 1;
+        const stepP = Math.min(distP, 68 * dt);
+        const nxP = dxP / distP;
+        const nyP = dyP / distP;
+        shark.x = Math.min(getOceanShoreX(shark.y) - 22, shark.x + nxP * stepP);
+        shark.y += nyP * stepP;
+        shark.yaw = Math.atan2(nxP, nyP);
+        shark.chasing = false;
+        shark.targetUid = null;
+      }
+
+      const broadcastInterval = shark.chasing || anyNearOcean ? 95 : 420;
+      if (now - shark.lastBroadcastAt >= broadcastInterval) {
+        shark.lastBroadcastAt = now;
+        broadcastToRoom(roomCode, {
+          type: 'shark:state',
+          shark: toSharkPayload(shark),
+        });
+      }
+    }
+  }, SHARK_TICK_MS);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);

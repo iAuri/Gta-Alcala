@@ -9,6 +9,7 @@ import {
   Fish,
   Flag,
   Flame,
+  Fuel,
   Glasses,
   Leaf,
   Lock,
@@ -30,6 +31,7 @@ import {
   FISHING_RODS_BY_SLUG,
   FISH_SPECIES_BY_SLUG,
   HUNT_SPECIES_BY_SLUG,
+  computeCarServiceCost,
   createDefaultFishingGearState,
 } from '../shared/constants.ts';
 import type {
@@ -59,9 +61,11 @@ interface InventoryModalProps {
   fishingGear?: PlayerFishingGearState;
   huntInventory?: PlayerHuntEntry[];
   cars?: PlayerCarInfo[];
+  busyKey?: string | null;
   onSelectWeapon: (weapon: WeaponKind) => void;
   onSpawnCar?: (car: PlayerCarInfo) => void;
   onSelectCar?: (carId: number) => void;
+  onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onFocusDealership?: () => void;
   onClose: () => void;
 }
@@ -112,9 +116,11 @@ export function InventoryModal({
   fishingGear,
   huntInventory = [],
   cars = [],
+  busyKey = null,
   onSelectWeapon,
   onSpawnCar,
   onSelectCar,
+  onServiceCar,
   onFocusDealership,
   onClose,
 }: InventoryModalProps) {
@@ -289,6 +295,87 @@ export function InventoryModal({
                   <span>Generar coche</span>
                 </button>
               </div>
+              {(() => {
+                const cond = activeCar.conditionPct ?? 100;
+                const fuel = activeCar.fuelPct ?? 100;
+                const svc = computeCarServiceCost(activeCar.modelSlug, cond, fuel);
+                const servicingThis = Boolean(busyKey?.startsWith(`service-car-${activeCar.id}-`));
+                return (
+                  <div className="space-y-1.5 pt-1 border-t border-white/10">
+                    <div className="grid grid-cols-2 gap-2 text-[10px]">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between text-slate-300">
+                          <span className="flex items-center gap-1 font-semibold">
+                            <Wrench className="h-3 w-3 text-sky-400" />
+                            Estado
+                          </span>
+                          <span className="font-mono font-bold text-white">{cond}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              cond <= 20 ? 'bg-rose-500' : cond <= 45 ? 'bg-amber-400' : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${cond}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between text-slate-300">
+                          <span className="flex items-center gap-1 font-semibold">
+                            <Fuel className="h-3 w-3 text-amber-400" />
+                            Gasolina
+                          </span>
+                          <span className="font-mono font-bold text-white">{fuel}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              fuel <= 20 ? 'bg-rose-500' : fuel <= 45 ? 'bg-amber-400' : 'bg-sky-400'
+                            }`}
+                            style={{ width: `${fuel}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {onServiceCar && (svc.needsRepair || svc.needsRefuel) && (
+                      <div className="flex flex-wrap gap-1">
+                        {svc.needsRepair && (
+                          <button
+                            type="button"
+                            disabled={servicingThis}
+                            onClick={() => void onServiceCar(activeCar.id, 'repair')}
+                            className="flex-1 py-1 px-2 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-[10px] font-bold text-sky-200 transition disabled:opacity-50"
+                          >
+                            Reparar ({svc.repairCost})
+                          </button>
+                        )}
+                        {svc.needsRefuel && (
+                          <button
+                            type="button"
+                            disabled={servicingThis}
+                            onClick={() => void onServiceCar(activeCar.id, 'refuel')}
+                            className="flex-1 py-1 px-2 rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/35 text-[10px] font-bold text-amber-200 transition disabled:opacity-50"
+                          >
+                            Gasolina ({svc.refuelCost})
+                          </button>
+                        )}
+                        {svc.needsRepair && svc.needsRefuel && (
+                          <button
+                            type="button"
+                            disabled={servicingThis}
+                            onClick={() => void onServiceCar(activeCar.id, 'full')}
+                            className="flex-1 py-1 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[10px] font-extrabold text-white transition disabled:opacity-50"
+                          >
+                            Todo ({svc.fullCost})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {cars.length > 1 && (
                 <div className="flex flex-wrap gap-1 pt-0.5">
                   {cars.map((c) => {

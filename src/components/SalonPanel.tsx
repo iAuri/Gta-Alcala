@@ -49,9 +49,11 @@ export const SalonPanel: React.FC<Props> = ({
   const [section, setSection] = useState<'juegos' | 'predicciones' | 'historial'>('juegos');
   const [activeGame, setActiveGame] = useState<GameType>('ruleta');
   const [mobileOpenGame, setMobileOpenGame] = useState<GameType | null>(null);
-  const [betAmount, setBetAmount] = useState<number>(100);
+  const [betInput, setBetInput] = useState<string>('100');
   const [choice, setChoice] = useState<string>('rojo');
   const [playing, setPlaying] = useState(false);
+  const totalFunds = Math.max(0, Number(wallet.balance ?? 0) + Number(wallet.vaultBalance ?? 0));
+  const betAmount = Math.max(0, Math.floor(Number(betInput.replace(/[^0-9]/g, '')) || 0));
   const [lastOutcome, setLastOutcome] = useState<{
     resultText: string;
     payout: number;
@@ -105,7 +107,7 @@ export const SalonPanel: React.FC<Props> = ({
   };
 
   const handlePlay = async () => {
-    if (playing) return;
+    if (playing || betAmount < 1) return;
     setPlaying(true);
     const out = await onResult(activeGame, betAmount, choice);
     if (out) {
@@ -116,6 +118,10 @@ export const SalonPanel: React.FC<Props> = ({
   };
 
   const handleBetPrediction = async (predId: number, option: string) => {
+    if (betAmount < 1) {
+      setPredError('Introduce una cantidad mínima de 1 GZC para apostar.');
+      return;
+    }
     setPredBusy(predId);
     setPredError(null);
     try {
@@ -158,7 +164,7 @@ export const SalonPanel: React.FC<Props> = ({
             <h2 className="font-display text-2xl font-bold">El Salón de Juegos de Alcalá</h2>
           </div>
           <div className="font-mono-num text-sm bg-black/45 px-3 py-1.5 rounded-lg">
-            Límites: {gameConfig.minBet} – {gameConfig.maxBet.toLocaleString('es-ES')} GZC
+            Apuesta libre: desde 1 GZC hasta tu saldo ({totalFunds.toLocaleString('es-ES')} GZC)
           </div>
         </div>
       </div>
@@ -205,11 +211,11 @@ export const SalonPanel: React.FC<Props> = ({
                 </div>
               )}
               <div className="font-mono-num text-xs sm:text-sm font-bold text-[#3F5A36]">
-                Saldo: {(wallet.balance + Number(wallet.vaultBalance ?? 0)).toLocaleString('es-ES')} GZC
+                Saldo: {totalFunds.toLocaleString('es-ES')} GZC
               </div>
             </div>
 
-            {/* Bet selector */}
+            {/* Bet selector (free input: type any exact amount like 3580 without snapping) */}
             <div className="space-y-2">
               <label className="text-xs font-semibold text-[#5C4F42] block">
                 Cantidad a apostar (GZC ficticios)
@@ -218,7 +224,8 @@ export const SalonPanel: React.FC<Props> = ({
                 {[50, 100, 250, 500, 1000].map((amt) => (
                   <button
                     key={amt}
-                    onClick={() => setBetAmount(Math.min(gameConfig.maxBet, amt))}
+                    type="button"
+                    onClick={() => setBetInput(String(amt))}
                     className={`px-3.5 py-2 rounded-lg text-xs font-mono-num font-bold transition min-h-[40px] ${
                       betAmount === amt
                         ? 'bg-[#C2522C] text-white'
@@ -228,20 +235,27 @@ export const SalonPanel: React.FC<Props> = ({
                     {amt}
                   </button>
                 ))}
+                {totalFunds > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBetInput(String(totalFunds))}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-mono-num font-bold transition min-h-[40px] ${
+                      betAmount === totalFunds
+                        ? 'bg-[#3F5A36] text-white'
+                        : 'bg-[#F7F3EB] text-[#3F5A36] hover:bg-[#EDE6D8]'
+                    }`}
+                  >
+                    Todo
+                  </button>
+                )}
                 <input
-                  type="number"
-                  min={gameConfig.minBet}
-                  max={gameConfig.maxBet}
-                  value={betAmount}
-                  onChange={(e) =>
-                    setBetAmount(
-                      Math.max(
-                        gameConfig.minBet,
-                        Math.min(gameConfig.maxBet, Number(e.target.value) || gameConfig.minBet),
-                      ),
-                    )
-                  }
-                  className="w-28 rounded-lg border border-[#DDD5C7] px-3 py-2 text-sm font-mono-num font-semibold text-[#241E1A]"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={betInput}
+                  placeholder="Ej: 3580"
+                  onChange={(e) => setBetInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="w-32 rounded-lg border border-[#DDD5C7] bg-white px-3 py-2 text-sm font-mono-num font-semibold text-[#241E1A] focus:outline-none focus:border-[#C2522C]"
                 />
               </div>
             </div>
@@ -359,12 +373,16 @@ export const SalonPanel: React.FC<Props> = ({
             {/* Play button */}
             <button
               onClick={() => void handlePlay()}
-              disabled={playing || wallet.balance + Number(wallet.vaultBalance ?? 0) < betAmount}
+              disabled={playing || betAmount < 1 || totalFunds < betAmount}
               className="w-full py-3.5 rounded-xl bg-[#C2522C] text-white text-base font-bold hover:bg-[#A64220] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] transition min-h-[48px]"
             >
               {playing
                 ? 'Calculando en servidor…'
-                : `Apostar ${betAmount.toLocaleString('es-ES')} GZC`}
+                : betAmount < 1
+                  ? 'Introduce una cantidad para apostar'
+                  : totalFunds < betAmount
+                    ? `Saldo insuficiente (tienes ${totalFunds.toLocaleString('es-ES')} GZC)`
+                    : `Apostar ${betAmount.toLocaleString('es-ES')} GZC`}
             </button>
 
             {lastOutcome && (
@@ -455,6 +473,55 @@ export const SalonPanel: React.FC<Props> = ({
 
       {section === 'predicciones' && (
         <div className="space-y-4">
+          <div className="rounded-2xl bg-white border border-[#E7E0D3] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-[#5C4F42]">
+                Cantidad a apostar en predicciones
+              </div>
+              <div className="text-[11px] text-[#6B5B45] font-mono-num">
+                Saldo: {totalFunds.toLocaleString('es-ES')} GZC
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[50, 100, 250, 500, 1000].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setBetInput(String(amt))}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono-num font-bold transition ${
+                    betAmount === amt
+                      ? 'bg-[#C2522C] text-white'
+                      : 'bg-[#F7F3EB] text-[#241E1A] hover:bg-[#EDE6D8]'
+                  }`}
+                >
+                  {amt}
+                </button>
+              ))}
+              {totalFunds > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBetInput(String(totalFunds))}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono-num font-bold transition ${
+                    betAmount === totalFunds
+                      ? 'bg-[#3F5A36] text-white'
+                      : 'bg-[#F7F3EB] text-[#3F5A36] hover:bg-[#EDE6D8]'
+                  }`}
+                >
+                  Todo
+                </button>
+              )}
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={betInput}
+                placeholder="Ej: 3580"
+                onChange={(e) => setBetInput(e.target.value.replace(/[^0-9]/g, ''))}
+                className="w-32 rounded-lg border border-[#DDD5C7] bg-white px-3 py-1.5 text-sm font-mono-num font-semibold text-[#241E1A] focus:outline-none focus:border-[#C2522C]"
+              />
+            </div>
+          </div>
+
           {predError && (
             <div className="rounded-xl bg-[#FBECE8] text-[#7B2812] px-4 py-3 text-sm font-medium">
               {predError}

@@ -9,6 +9,7 @@ import {
   Coins,
   Crown,
   Flame,
+  Fuel,
   Gauge,
   MapPin,
   Play,
@@ -17,13 +18,15 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import {
   CAR_MODELS_BY_SLUG,
-  HIGHWAY_DAILY_GZC_CAP,
+  computeCarServiceCost,
   computeEffectiveCarStats,
+  getCarHighwayBonus,
 } from '../shared/constants.ts';
 import type {
   BootstrapResponse,
@@ -253,13 +256,20 @@ export const HighwayModal: React.FC<Props> = ({
     return computeEffectiveCarStats(activeModel, activeOwnedCar);
   }, [activeModel, activeOwnedCar]);
 
+  const activeCarBonus = useMemo(
+    () => getCarHighwayBonus(activeOwnedCar?.modelSlug),
+    [activeOwnedCar?.modelSlug],
+  );
+
   const [phase, setPhase] = useState<Phase>('lobby');
   const [leaderboard, setLeaderboard] = useState<HighwayLeaderboardEntry[]>([]);
   const [personalBest, setPersonalBest] = useState<HighwayLeaderboardEntry | null>(null);
   const [earnedToday, setEarnedToday] = useState(0);
+  const [dailyCap, setDailyCap] = useState<number>(activeCarBonus.dailyCap);
   const [loadingBoard, setLoadingBoard] = useState(true);
   const [starting, setStarting] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [servicing, setServicing] = useState<'repair' | 'refuel' | 'full' | null>(null);
   const [muted, setMuted] = useState(false);
 
   // Live HUD state during gameplay
@@ -279,6 +289,12 @@ export const HighwayModal: React.FC<Props> = ({
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const runTokenRef = useRef<string | null>(null);
+  const liveRunStatsRef = useRef({
+    distanceMeters: 0,
+    topSpeedKmh: 0,
+    dodgedCount: 0,
+    nearMissCount: 0,
+  });
   const laneRef = useRef<0 | 1 | 2>(1);
   const gasHoldRef = useRef(false);
   const brakeHoldRef = useRef(false);
@@ -304,26 +320,35 @@ export const HighwayModal: React.FC<Props> = ({
     mutedRef.current = muted;
   }, [muted]);
 
+  useEffect(() => {
+    setDailyCap(activeCarBonus.dailyCap);
+  }, [activeCarBonus.dailyCap]);
+
   const fetchLeaderboard = useCallback(async () => {
     setLoadingBoard(true);
     try {
-      const res = await authFetch('/api/highway/leaderboard');
+      const qs = activeOwnedCar ? `?carId=${activeOwnedCar.id}` : '';
+      const res = await authFetch(`/api/highway/leaderboard${qs}`);
       if (res.ok) {
         const data = (await res.json()) as {
           leaderboard: HighwayLeaderboardEntry[];
           personalBest: HighwayLeaderboardEntry | null;
           earnedToday: number;
+          dailyCap?: number;
         };
         setLeaderboard(data.leaderboard ?? []);
         setPersonalBest(data.personalBest ?? null);
         setEarnedToday(data.earnedToday ?? 0);
+        if (typeof data.dailyCap === 'number' && data.dailyCap > 0) {
+          setDailyCap(data.dailyCap);
+        }
       }
     } catch {
       // ignore network error
     } finally {
       setLoadingBoard(false);
     }
-  }, []);
+  }, [activeOwnedCar]);
 
   useEffect(() => {
     void fetchLeaderboard();
@@ -345,9 +370,81 @@ export const HighwayModal: React.FC<Props> = ({
     }
   }, []);
 
+  const handleServiceActiveCar = useCallback(
+    async (action: 'repair' | 'refuel' | 'full') => {
+      if (!activeOwnedCar || servicing) return;
+      setServicing(action);
+      try {
+        const res = await authFetch(`/api/cars/${activeOwnedCar.id}/service`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          cost?: number;
+          label?: string;
+          state?: BootstrapResponse;
+          error?: string;
+        };
+        if (!res.ok) {
+          onNotify(data.error || 'No se pudo dar servicio al coche.');
+          return;
+        }
+        sfx.buy();
+        if (data.state) onApplyState(data.state);
+        const costTxt =
+          typeof data.cost === 'number' && data.cost > 0
+            ? ` (-${data.cost.toLocaleString('es-ES')} GZC)`
+            : '';
+        onNotify(`${data.label ?? 'Puesta a punto lista'}${costTxt}.`);
+      } catch {
+        onNotify('Error de conexión al reparar o repostar.');
+      } finally {
+        setServicing(null);
+      }
+    },
+    [activeOwnedCar, onApplyState, onNotify, servicing],
+  );
+
+  const handleSafeClose = useCallback(() => {
+    const token = runTokenRef.current;
+    if (phase === 'playing' && token) {
+      runTokenRef.current = null;
+      const stats = liveRunStatsRef.current;
+      void authFetch('/api/highway/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          runToken: token,
+          ...stats,
+        }),
+      })
+        .then(async (res) => {
+          if (res.ok) {
+            const data = (await res.json().catch(() => null)) as HighwayFinishResult | null;
+            if (data?.state) onApplyStateRef.current(data.state);
+          }
+        })
+        .catch(() => {});
+    }
+    onClose();
+  }, [onClose, phase]);
+
   const handleStartRun = useCallback(async () => {
     if (!activeOwnedCar) {
       onNotify('Solo puedes entrar a la Autovía con un coche en propiedad (no robado).');
+      return;
+    }
+    if (activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
+      onNotify(
+        activeOwnedCar.conditionPct <= 0 && activeOwnedCar.fuelPct <= 0
+          ? 'Tu coche está averiado y sin gasolina. Repáralo y reposta antes de entrar.'
+          : activeOwnedCar.conditionPct <= 0
+            ? 'Tu coche necesita reparación (0% estado) antes de salir a la Autovía.'
+            : 'Tu coche está sin gasolina (0%). Reposta antes de salir a la Autovía.',
+      );
       return;
     }
     if (starting) return;
@@ -361,6 +458,7 @@ export const HighwayModal: React.FC<Props> = ({
       const data = (await res.json().catch(() => ({}))) as {
         runToken?: string;
         earnedToday?: number;
+        dailyCap?: number;
         error?: string;
       };
       if (!res.ok || !data.runToken) {
@@ -368,7 +466,14 @@ export const HighwayModal: React.FC<Props> = ({
         return;
       }
       runTokenRef.current = data.runToken;
+      liveRunStatsRef.current = {
+        distanceMeters: 0,
+        topSpeedKmh: 0,
+        dodgedCount: 0,
+        nearMissCount: 0,
+      };
       if (typeof data.earnedToday === 'number') setEarnedToday(data.earnedToday);
+      if (typeof data.dailyCap === 'number' && data.dailyCap > 0) setDailyCap(data.dailyCap);
       laneRef.current = 1;
       setHudLane(1);
       setHudSpeedKmh(165);
@@ -414,8 +519,10 @@ export const HighwayModal: React.FC<Props> = ({
           setFinishResult(data);
           setLeaderboard(data.leaderboard ?? []);
           if (data.personalBest) setPersonalBest(data.personalBest);
+          const nextCap = data.dailyCap ?? activeCarBonus.dailyCap;
+          setDailyCap(nextCap);
           if (typeof data.dailyRemainingGzc === 'number') {
-            setEarnedToday(Math.max(0, HIGHWAY_DAILY_GZC_CAP - data.dailyRemainingGzc));
+            setEarnedToday(Math.max(0, nextCap - data.dailyRemainingGzc));
           }
           if (data.state) {
             onApplyStateRef.current(data.state);
@@ -440,7 +547,7 @@ export const HighwayModal: React.FC<Props> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        handleSafeClose();
         return;
       }
       if (phase !== 'playing') return;
@@ -484,7 +591,7 @@ export const HighwayModal: React.FC<Props> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [onClose, phase, shiftLane]);
+  }, [handleSafeClose, phase, shiftLane]);
 
   // First-Person Three.js WebGL Highway Simulation (only depends on phase!)
   useEffect(() => {
@@ -1085,6 +1192,13 @@ export const HighwayModal: React.FC<Props> = ({
           if (nearMissBannerTimer <= 0) setNearMissBanner(null);
         }
 
+        liveRunStatsRef.current = {
+          distanceMeters: Math.round(distanceMeters),
+          topSpeedKmh: Math.round(topSpeedKmh),
+          dodgedCount,
+          nearMissCount,
+        };
+
         hudSyncAccum += dt;
         if (hudSyncAccum >= 0.08) {
           hudSyncAccum = 0;
@@ -1147,6 +1261,12 @@ export const HighwayModal: React.FC<Props> = ({
   }, [phase, shiftLane]);
 
   const speedAbove200 = hudSpeedKmh >= 200;
+  const carConditionPct = activeOwnedCar?.conditionPct ?? 100;
+  const carFuelPct = activeOwnedCar?.fuelPct ?? 100;
+  const canDriveCar = carConditionPct > 0 && carFuelPct > 0;
+  const serviceCosts = activeOwnedCar
+    ? computeCarServiceCost(activeOwnedCar.modelSlug, carConditionPct, carFuelPct)
+    : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-slate-100 flex flex-col select-none">
@@ -1167,7 +1287,7 @@ export const HighwayModal: React.FC<Props> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleSafeClose}
             className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition-colors shrink-0"
             aria-label="Salir de la Autovía"
           >
@@ -1231,16 +1351,43 @@ export const HighwayModal: React.FC<Props> = ({
                         </h3>
                       </div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-lg bg-blue-500/20 border border-blue-400/40 text-xs font-bold text-blue-300 tabular-nums shrink-0">
-                      Motor Nv.{activeOwnedCar.engineLevel}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums ${
+                          activeCarBonus.multiplier > 1
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                            : activeCarBonus.multiplier < 1
+                              ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                              : 'bg-slate-800 border-slate-600 text-slate-200'
+                        }`}
+                      >
+                        {activeCarBonus.bonusPctLabel}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-blue-500/20 border border-blue-400/40 text-xs font-bold text-blue-300 tabular-nums">
+                        Motor Nv.{activeOwnedCar.engineLevel}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
                     <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5">
-                      <div className="text-[11px] text-slate-400">Salida</div>
+                      <div className="text-[11px] text-slate-400">Plus coche</div>
+                      <div
+                        className={`text-sm font-extrabold tabular-nums ${
+                          activeCarBonus.multiplier > 1
+                            ? 'text-emerald-300'
+                            : activeCarBonus.multiplier < 1
+                              ? 'text-amber-300'
+                              : 'text-slate-100'
+                        }`}
+                      >
+                        {activeCarBonus.bonusPctLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5">
+                      <div className="text-[11px] text-slate-400">Máx. carrera</div>
                       <div className="text-sm font-extrabold text-amber-300 tabular-nums">
-                        200+ km/h
+                        {activeCarBonus.maxRunReward} GZC
                       </div>
                     </div>
                     <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5">
@@ -1252,11 +1399,155 @@ export const HighwayModal: React.FC<Props> = ({
                       </div>
                     </div>
                     <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5">
-                      <div className="text-[11px] text-slate-400">Premio hoy</div>
-                      <div className="text-sm font-extrabold text-sky-300 tabular-nums">
-                        {earnedToday}/{HIGHWAY_DAILY_GZC_CAP}
+                      <div className="text-[11px] text-slate-400">Tope hoy ({activeCarBonus.tierLabel})</div>
+                      <div
+                        className={`text-sm font-extrabold tabular-nums ${
+                          earnedToday >= dailyCap ? 'text-rose-300' : 'text-sky-300'
+                        }`}
+                      >
+                        {earnedToday.toLocaleString('es-ES')}/{dailyCap.toLocaleString('es-ES')}
                       </div>
                     </div>
+                  </div>
+                  {earnedToday >= dailyCap && (
+                    <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 px-3 py-2 text-xs text-amber-200">
+                      Has alcanzado el límite diario de {dailyCap.toLocaleString('es-ES')} GZC con este coche. Puedes seguir batiendo tu récord de distancia o usar un coche de gama superior para ampliar el tope diario.
+                    </div>
+                  )}
+
+                  {/* Vehicle Mechanical Condition & Fuel Panel */}
+                  <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="flex items-center gap-1.5 font-bold text-slate-200">
+                            <Wrench className="w-3.5 h-3.5 text-sky-400" />
+                            Estado mecánico
+                          </span>
+                          <span
+                            className={`font-extrabold tabular-nums ${
+                              carConditionPct <= 20
+                                ? 'text-rose-400'
+                                : carConditionPct <= 45
+                                  ? 'text-amber-300'
+                                  : 'text-emerald-300'
+                            }`}
+                          >
+                            {carConditionPct}%
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              carConditionPct <= 20
+                                ? 'bg-rose-500'
+                                : carConditionPct <= 45
+                                  ? 'bg-amber-400'
+                                  : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${carConditionPct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="flex items-center gap-1.5 font-bold text-slate-200">
+                            <Fuel className="w-3.5 h-3.5 text-amber-400" />
+                            Gasolina
+                          </span>
+                          <span
+                            className={`font-extrabold tabular-nums ${
+                              carFuelPct <= 20
+                                ? 'text-rose-400'
+                                : carFuelPct <= 45
+                                  ? 'text-amber-300'
+                                  : 'text-sky-300'
+                            }`}
+                          >
+                            {carFuelPct}%
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              carFuelPct <= 20
+                                ? 'bg-rose-500'
+                                : carFuelPct <= 45
+                                  ? 'bg-amber-400'
+                                  : 'bg-sky-400'
+                            }`}
+                            style={{ width: `${carFuelPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-400">
+                      Desgaste y consumo proporcionales a los km recorridos (si te chocas nada más salir apenas gastas); más premio por km y tiempo al volante.
+                    </p>
+
+                    {!canDriveCar && (
+                      <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                        <span>
+                          {carConditionPct <= 0 && carFuelPct <= 0
+                            ? 'El coche está averiado y sin combustible. Repara y reposta abajo para volver a la Autovía.'
+                            : carConditionPct <= 0
+                              ? 'Motor y chasis agotados (0%). Repara el coche para poder salir a la Autovía.'
+                              : 'Depósito vacío (0%). Echa gasolina para poder salir a la Autovía.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {serviceCosts && (serviceCosts.needsRepair || serviceCosts.needsRefuel) && (
+                      <div className="flex flex-wrap gap-2">
+                        {serviceCosts.needsRepair && (
+                          <button
+                            type="button"
+                            disabled={servicing !== null}
+                            onClick={() => void handleServiceActiveCar('repair')}
+                            className="flex-1 min-w-[120px] py-2 px-3 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/40 text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            <span>
+                              {servicing === 'repair'
+                                ? 'Reparando...'
+                                : `Reparar (${serviceCosts.repairCost} GZC)`}
+                            </span>
+                          </button>
+                        )}
+                        {serviceCosts.needsRefuel && (
+                          <button
+                            type="button"
+                            disabled={servicing !== null}
+                            onClick={() => void handleServiceActiveCar('refuel')}
+                            className="flex-1 min-w-[120px] py-2 px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                          >
+                            <Fuel className="w-3.5 h-3.5" />
+                            <span>
+                              {servicing === 'refuel'
+                                ? 'Repostando...'
+                                : `Gasolina (${serviceCosts.refuelCost} GZC)`}
+                            </span>
+                          </button>
+                        )}
+                        {serviceCosts.needsRepair && serviceCosts.needsRefuel && (
+                          <button
+                            type="button"
+                            disabled={servicing !== null}
+                            onClick={() => void handleServiceActiveCar('full')}
+                            className="flex-1 min-w-[140px] py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                          >
+                            <span>
+                              {servicing === 'full'
+                                ? 'Puesta a punto...'
+                                : `Todo 100% (${serviceCosts.fullCost} GZC)`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 text-xs text-slate-300 space-y-1">
@@ -1273,11 +1564,15 @@ export const HighwayModal: React.FC<Props> = ({
 
                   <button
                     onClick={handleStartRun}
-                    disabled={starting}
-                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-60"
+                    disabled={starting || !canDriveCar}
+                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Play className="w-5 h-5 fill-current" />
-                    {starting ? 'Entrando al carril...' : '¡Pisar a fondo en la Autovía!'}
+                    {starting
+                      ? 'Entrando al carril...'
+                      : !canDriveCar
+                        ? 'Repara y echa gasolina para conducir'
+                        : '¡Pisar a fondo en la Autovía!'}
                   </button>
                 </div>
               )}
@@ -1390,7 +1685,7 @@ export const HighwayModal: React.FC<Props> = ({
           <div className="absolute top-3 left-3 right-3 z-10 flex items-start justify-between gap-2 pointer-events-none">
             <div className="flex items-center gap-2 pointer-events-auto">
               <button
-                onClick={onClose}
+                onClick={handleSafeClose}
                 className="w-10 h-10 rounded-xl bg-slate-950/90 border border-slate-700 text-white flex items-center justify-center shadow-lg"
                 aria-label="Salir"
               >
@@ -1441,16 +1736,34 @@ export const HighwayModal: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Lane indicator pill (compact 3 dots) */}
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950/90 border border-slate-700">
-              {[0, 1, 2].map((l) => (
-                <span
-                  key={l}
-                  className={`w-2.5 h-2.5 rounded-full transition-colors ${
-                    hudLane === l ? 'bg-emerald-400' : 'bg-slate-700'
-                  }`}
-                />
-              ))}
+            {/* Compact Condition, Fuel & Lane indicator */}
+            <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-slate-950/90 border border-slate-700 text-[11px] font-bold tabular-nums">
+              <span
+                className={`flex items-center gap-1 ${
+                  carConditionPct <= 25 ? 'text-rose-400' : 'text-sky-300'
+                }`}
+              >
+                <Wrench className="w-3 h-3" />
+                {carConditionPct}%
+              </span>
+              <span
+                className={`flex items-center gap-1 ${
+                  carFuelPct <= 25 ? 'text-rose-400' : 'text-amber-300'
+                }`}
+              >
+                <Fuel className="w-3 h-3" />
+                {carFuelPct}%
+              </span>
+              <div className="hidden sm:flex items-center gap-1 pl-1.5 border-l border-slate-800">
+                {[0, 1, 2].map((l) => (
+                  <span
+                    key={l}
+                    className={`w-2.5 h-2.5 rounded-full transition-colors ${
+                      hudLane === l ? 'bg-emerald-400' : 'bg-slate-700'
+                    }`}
+                  />
+                ))}
+              </div>
             </div>
           </div>
 
@@ -1629,28 +1942,135 @@ export const HighwayModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {finishResult && (finishResult.xpGained > 0 || finishResult.prestigeGained > 0) && (
-                <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-xs text-emerald-200">
+              {finishResult && (
+                <div className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-xs text-emerald-200">
                   <Award className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>
-                    +{finishResult.xpGained} XP
-                    {finishResult.prestigeGained > 0 && ` · +${finishResult.prestigeGained} Prestigio`}
-                    {' · '}Límite diario restante: {finishResult.dailyRemainingGzc} GZC
+                    {finishResult.xpGained > 0 && `+${finishResult.xpGained} XP · `}
+                    {finishResult.prestigeGained > 0 && `+${finishResult.prestigeGained} Prestigio · `}
+                    Coche: {finishResult.carBonusPctLabel ?? activeCarBonus.bonusPctLabel} · Restante hoy:{' '}
+                    {finishResult.dailyRemainingGzc.toLocaleString('es-ES')} /{' '}
+                    {(finishResult.dailyCap ?? dailyCap).toLocaleString('es-ES')} GZC
                   </span>
                 </div>
               )}
 
+              {/* Post-run Wear & Refuel Strip */}
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2.5">
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 font-bold text-slate-300">
+                        <Wrench className="w-3.5 h-3.5 text-sky-400" />
+                        Estado
+                      </span>
+                      <span className="font-extrabold text-white tabular-nums">
+                        {carConditionPct}%
+                        {typeof finishResult?.wearLostPct === 'number' && finishResult.wearLostPct > 0 && (
+                          <span className="text-rose-400 ml-1">(-{finishResult.wearLostPct}%)</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          carConditionPct <= 20
+                            ? 'bg-rose-500'
+                            : carConditionPct <= 45
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${carConditionPct}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 font-bold text-slate-300">
+                        <Fuel className="w-3.5 h-3.5 text-amber-400" />
+                        Gasolina
+                      </span>
+                      <span className="font-extrabold text-white tabular-nums">
+                        {carFuelPct}%
+                        {typeof finishResult?.fuelLostPct === 'number' && finishResult.fuelLostPct > 0 && (
+                          <span className="text-amber-400 ml-1">(-{finishResult.fuelLostPct}%)</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          carFuelPct <= 20
+                            ? 'bg-rose-500'
+                            : carFuelPct <= 45
+                              ? 'bg-amber-400'
+                              : 'bg-sky-400'
+                        }`}
+                        style={{ width: `${carFuelPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {!canDriveCar && (
+                  <div className="text-xs font-semibold text-rose-300">
+                    Tu coche ha llegado al límite de desgaste o sin gasolina. Repara y reposta abajo antes de la siguiente tirada.
+                  </div>
+                )}
+
+                {serviceCosts && (serviceCosts.needsRepair || serviceCosts.needsRefuel) && (
+                  <div className="flex flex-wrap gap-2">
+                    {serviceCosts.needsRepair && (
+                      <button
+                        type="button"
+                        disabled={servicing !== null || finishing}
+                        onClick={() => void handleServiceActiveCar('repair')}
+                        className="flex-1 min-w-[110px] py-2 px-2.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/40 text-xs font-bold text-sky-200 flex items-center justify-center gap-1 transition disabled:opacity-50"
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>Reparar ({serviceCosts.repairCost} GZC)</span>
+                      </button>
+                    )}
+                    {serviceCosts.needsRefuel && (
+                      <button
+                        type="button"
+                        disabled={servicing !== null || finishing}
+                        onClick={() => void handleServiceActiveCar('refuel')}
+                        className="flex-1 min-w-[110px] py-2 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-bold text-amber-200 flex items-center justify-center gap-1 transition disabled:opacity-50"
+                      >
+                        <Fuel className="w-3.5 h-3.5" />
+                        <span>Gasolina ({serviceCosts.refuelCost} GZC)</span>
+                      </button>
+                    )}
+                    {serviceCosts.needsRepair && serviceCosts.needsRefuel && (
+                      <button
+                        type="button"
+                        disabled={servicing !== null || finishing}
+                        onClick={() => void handleServiceActiveCar('full')}
+                        className="flex-1 min-w-[130px] py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white flex items-center justify-center gap-1 transition disabled:opacity-50"
+                      >
+                        <span>Todo 100% ({serviceCosts.fullCost} GZC)</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="flex gap-2.5 pt-1">
                 <button
                   onClick={handleStartRun}
-                  disabled={starting || finishing}
-                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 font-extrabold text-sm text-white flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+                  disabled={starting || finishing || !canDriveCar}
+                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 font-extrabold text-sm text-white flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  {starting ? 'Cargando...' : 'Correr otra vez'}
+                  {starting
+                    ? 'Cargando...'
+                    : !canDriveCar
+                      ? 'Repara / Reposta primero'
+                      : 'Correr otra vez'}
                 </button>
                 <button
-                  onClick={onClose}
+                  onClick={handleSafeClose}
                   className="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-sm text-slate-200 transition-colors"
                 >
                   Salir

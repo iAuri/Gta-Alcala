@@ -43,6 +43,8 @@ interface RolledHuntResponse {
   brokeShotgunName?: string | null;
   huntingGear?: PlayerHuntingGearState;
   practice?: boolean;
+  remaining?: number;
+  soldToday?: number;
 }
 
 interface ShotMark {
@@ -91,7 +93,9 @@ export function HuntingModal({
   const [missReason, setMissReason] = useState<string>('El animal se adentró en el pinar y huyó.');
   const [submitting, setSubmitting] = useState(false);
   const [huntRemaining, setHuntRemaining] = useState<number>(HUNT_DAILY_SELL_CAP);
-  const isPracticeMode = huntRemaining <= 0;
+  const [huntCapReady, setHuntCapReady] = useState(false);
+  const isCapDone = huntRemaining <= 0;
+  const isPracticeMode = isCapDone || huntCapReady;
 
   // Live multi-shot target refs (hit detection reads refs directly for zero visual lag)
   const preyXRef = useRef(50);
@@ -160,11 +164,13 @@ export function HuntingModal({
             earnedToday?: number;
             dailyCap?: number;
             remaining?: number;
+            capReadyToSell?: boolean;
           };
           if (cancelled) return;
           const dailyCap = Number(data.dailyCap ?? HUNT_DAILY_SELL_CAP);
           const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
           setHuntRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
+          setHuntCapReady(Boolean(data.capReadyToSell));
         })
         .catch(() => {});
     } else {
@@ -235,10 +241,24 @@ export function HuntingModal({
       const res = await postJson<{
         caught: { species: HuntSpeciesDef; weightGrams: number; valueGzc: number };
         practice?: boolean;
+        capReadyToSell?: boolean;
+        remaining?: number;
+        huntingGear?: PlayerHuntingGearState;
         state?: BootstrapResponse;
       }>('/api/hunting/complete', { token, shotsFired: Math.max(1, shotsFiredRef.current) });
       const species = HUNT_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
       const isPractice = Boolean(res.practice);
+      if (typeof res.capReadyToSell === 'boolean') {
+        setHuntCapReady(res.capReadyToSell);
+      }
+      if (typeof res.remaining === 'number') {
+        setHuntRemaining(Math.max(0, res.remaining));
+      } else if (isPractice) {
+        setHuntRemaining(0);
+      }
+      if (res.huntingGear) {
+        onHuntGearSyncRef.current?.(res.huntingGear);
+      }
       if (species.rarity === 'mitico') {
         sfx.megalodonCatch();
       } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
@@ -456,7 +476,15 @@ export function HuntingModal({
 
   const handleStartHunt = useCallback(async () => {
     if (!nearCabin || submitting) return;
-    if (!isPracticeMode && huntGear.ammo <= 0) {
+    if (isPracticeMode) {
+      onNotify(
+        huntCapReady
+          ? 'Ya tienes suficientes piezas para llegar a 10.000 GZC. Véndelas en La Coracha antes de volver a cazar.'
+          : `Cupo diario de caza completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00.`,
+      );
+      return;
+    }
+    if (huntGear.ammo <= 0) {
       onNotify(`No tienes balas. Compra cartuchos (${HUNTING_AMMO_UNIT_PRICE} GZC/bala) en la Armería de La Coracha.`);
       return;
     }
@@ -478,6 +506,8 @@ export function HuntingModal({
       setRolled(started);
       if (started.practice) {
         setHuntRemaining(0);
+      } else if (typeof started.remaining === 'number') {
+        setHuntRemaining(Math.max(0, started.remaining));
       }
       if (started.huntingGear) {
         onHuntGearSyncRef.current?.(started.huntingGear);
@@ -505,8 +535,16 @@ export function HuntingModal({
     } catch (e) {
       setPhase('idle');
       onNotify(e instanceof Error ? e.message : 'No se pudo iniciar la cacería');
+      void authFetch('/api/hunting/sell-status')
+        .then(async (r) => {
+          if (!r.ok) return;
+          const d = (await r.json()) as { remaining?: number; capReadyToSell?: boolean };
+          if (typeof d.remaining === 'number') setHuntRemaining(Math.max(0, d.remaining));
+          setHuntCapReady(Boolean(d.capReadyToSell));
+        })
+        .catch(() => {});
     }
-  }, [nearCabin, submitting, isPracticeMode, huntGear.ammo, clearTimersAndRaf, beginAimingLoop, onNotify]);
+  }, [nearCabin, submitting, isPracticeMode, huntCapReady, huntGear.ammo, clearTimersAndRaf, beginAimingLoop, onNotify]);
 
   if (!open) return null;
 
@@ -649,9 +687,16 @@ export function HuntingModal({
                 <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                   <div className="text-[11px] leading-snug">
-                    <p className="font-extrabold">Solo modo práctica · Límite diario alcanzado</p>
+                    <p className="font-extrabold">
+                      {huntCapReady
+                        ? 'Cupo listo para vender · Caza bloqueada'
+                        : 'Cupo diario completado · Caza bloqueada'}
+                    </p>
                     <p className="mt-0.5 font-medium text-amber-900">
-                      Has alcanzado el máximo de {HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Puedes practicar gratis sin gastar balas ni escopeta y sin guardar capturas. El límite se restablece a las <strong>10:00</strong>.
+                      {huntCapReady
+                        ? `Ya llevas suficientes piezas para llegar a los ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha antes de seguir cazando.`
+                        : `Ya has completado el máximo de ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden cazar ni guardar más piezas hasta mañana a las `}
+                      {!huntCapReady && <strong>10:00</strong>}
                     </p>
                   </div>
                 </div>
@@ -659,21 +704,19 @@ export function HuntingModal({
 
               <button
                 type="button"
-                disabled={!isPracticeMode && huntGear.ammo <= 0}
+                disabled={isPracticeMode || huntGear.ammo <= 0}
                 onClick={() => void handleStartHunt()}
-                className={`w-full rounded-xl py-3.5 text-base font-extrabold text-white shadow-md active:scale-[0.98] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45] ${
-                  isPracticeMode
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-[#3F5A36] hover:bg-[#32492C]'
-                }`}
+                className="w-full rounded-xl bg-[#3F5A36] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#32492C] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
               >
-                {isPracticeMode
-                  ? 'Practicar caza (Gratis)'
-                  : huntGear.ammo <= 0
-                    ? 'Sin balas · Visita la Armería de La Coracha'
-                    : `Cargar ${Math.min(equippedShotgunDef.capacity, huntGear.ammo)} ${
-                        Math.min(equippedShotgunDef.capacity, huntGear.ammo) === 1 ? 'bala' : 'balas'
-                      } y entrar al bosque`}
+                {huntCapReady
+                  ? 'Vende en La Coracha (Cupo listo)'
+                  : isCapDone
+                    ? 'Cupo diario completo (10:00 h)'
+                    : huntGear.ammo <= 0
+                      ? 'Sin balas · Visita la Armería de La Coracha'
+                      : `Cargar ${Math.min(equippedShotgunDef.capacity, huntGear.ammo)} ${
+                          Math.min(equippedShotgunDef.capacity, huntGear.ammo) === 1 ? 'bala' : 'balas'
+                        } y entrar al bosque`}
               </button>
             </div>
           ) : phase === 'spotting' ? (

@@ -52,6 +52,8 @@ interface RolledCatchResponse {
   isMegalodon?: boolean;
   fishingGear?: PlayerFishingGearState;
   practice?: boolean;
+  remaining?: number;
+  soldToday?: number;
 }
 
 interface FishingModalProps {
@@ -91,7 +93,9 @@ export function FishingModal({
   const [surrendering, setSurrendering] = useState(false);
   const [surrenderedUi, setSurrenderedUi] = useState(false);
   const [fishRemaining, setFishRemaining] = useState<number>(FISH_DAILY_SELL_CAP);
-  const isPracticeMode = fishRemaining <= 0;
+  const [fishCapReady, setFishCapReady] = useState(false);
+  const isCapDone = fishRemaining <= 0;
+  const isPracticeMode = isCapDone || fishCapReady;
 
   // Interactive 60fps reel mini-game refs + synced render state
   const holdingRef = useRef(false);
@@ -147,11 +151,13 @@ export function FishingModal({
             earnedToday?: number;
             dailyCap?: number;
             remaining?: number;
+            capReadyToSell?: boolean;
           };
           if (cancelled) return;
           const dailyCap = Number(data.dailyCap ?? FISH_DAILY_SELL_CAP);
           const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
           setFishRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
+          setFishCapReady(Boolean(data.capReadyToSell));
         })
         .catch(() => {});
     } else {
@@ -237,11 +243,21 @@ export function FishingModal({
       const res = await postJson<{
         caught: { species: FishSpeciesDef; weightGrams: number; valueGzc: number };
         practice?: boolean;
+        capReadyToSell?: boolean;
+        remaining?: number;
         state?: BootstrapResponse;
       }>('/api/fishing/complete', { token });
       const species = FISH_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
       const caughtMegalodon = species.slug === MEGALODON_SLUG;
       const isPractice = Boolean(res.practice);
+      if (typeof res.capReadyToSell === 'boolean') {
+        setFishCapReady(res.capReadyToSell);
+      }
+      if (typeof res.remaining === 'number') {
+        setFishRemaining(Math.max(0, res.remaining));
+      } else if (isPractice) {
+        setFishRemaining(0);
+      }
       if (caughtMegalodon) {
         sfx.megalodonCatch();
       } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
@@ -382,6 +398,14 @@ export function FishingModal({
 
   const handleCast = useCallback(async () => {
     if (!nearPier || submitting) return;
+    if (isPracticeMode) {
+      onNotify(
+        fishCapReady
+          ? 'Ya tienes suficientes peces para llegar a 10.000 GZC. Véndelos en La Coracha antes de volver a pescar.'
+          : `Cupo diario de pesca completado (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00.`,
+      );
+      return;
+    }
     clearTimersAndRaf();
     setPhase('casting');
     setRolled(null);
@@ -398,6 +422,8 @@ export function FishingModal({
       setRolled(started);
       if (started.practice) {
         setFishRemaining(0);
+      } else if (typeof started.remaining === 'number') {
+        setFishRemaining(Math.max(0, started.remaining));
       }
 
       if (started.fishingGear) {
@@ -432,8 +458,16 @@ export function FishingModal({
     } catch (e) {
       setPhase('idle');
       onNotify(e instanceof Error ? e.message : 'No pudiste lanzar la caña');
+      void authFetch('/api/fishing/sell-status')
+        .then(async (r) => {
+          if (!r.ok) return;
+          const d = (await r.json()) as { remaining?: number; capReadyToSell?: boolean };
+          if (typeof d.remaining === 'number') setFishRemaining(Math.max(0, d.remaining));
+          setFishCapReady(Boolean(d.capReadyToSell));
+        })
+        .catch(() => {});
     }
-  }, [nearPier, submitting, clearTimersAndRaf, finishMiss, onNotify, onGearStateSync]);
+  }, [nearPier, submitting, isPracticeMode, fishCapReady, clearTimersAndRaf, finishMiss, onNotify, onGearStateSync]);
 
   const handleHookBite = useCallback(() => {
     const currentRolled = rolledRef.current;
@@ -683,9 +717,16 @@ export function FishingModal({
                 <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                   <div className="text-[11px] leading-snug">
-                    <p className="font-extrabold">Solo modo práctica · Límite diario alcanzado</p>
+                    <p className="font-extrabold">
+                      {fishCapReady
+                        ? 'Cupo listo para vender · Pesca bloqueada'
+                        : 'Cupo diario completado · Pesca bloqueada'}
+                    </p>
                     <p className="mt-0.5 font-medium text-amber-900">
-                      Has alcanzado el máximo de {FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Puedes practicar gratis sin gastar caña ni anzuelos y sin guardar capturas. El límite se restablece a las <strong>10:00</strong>.
+                      {fishCapReady
+                        ? `Ya llevas suficientes peces en la cesta para llegar a los ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelos en La Coracha antes de seguir pescando.`
+                        : `Ya has completado el máximo de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden pescar ni guardar más peces hasta mañana a las `}
+                      {!fishCapReady && <strong>10:00</strong>}
                     </p>
                   </div>
                 </div>
@@ -693,14 +734,15 @@ export function FishingModal({
 
               <button
                 type="button"
+                disabled={isPracticeMode}
                 onClick={() => void handleCast()}
-                className={`w-full rounded-xl py-3.5 text-base font-extrabold text-white shadow-md active:scale-[0.98] ${
-                  isPracticeMode
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-[#0E7490] hover:bg-[#0C5E75]'
-                }`}
+                className="w-full rounded-xl bg-[#0E7490] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#0C5E75] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-400 disabled:text-slate-100"
               >
-                {isPracticeMode ? 'Practicar pesca (Gratis)' : 'Lanzar caña'}
+                {fishCapReady
+                  ? 'Vende en La Coracha (Cupo listo)'
+                  : isCapDone
+                    ? 'Cupo diario completo (10:00 h)'
+                    : 'Lanzar caña'}
               </button>
             </div>
           ) : phase === 'casting' ? (

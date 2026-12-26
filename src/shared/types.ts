@@ -290,6 +290,8 @@ export interface OnlinePlayer {
   carColor?: string | null;
   carName?: string | null;
   carHeading?: number;
+  vesselSlug?: string | null;
+  vesselHeading?: number;
   activity?: string | null;
   roomCode: string;
 }
@@ -593,6 +595,8 @@ export interface PlayerCarInfo {
   engineLevel: number;
   suspensionLevel: number;
   exhaustLevel: number;
+  conditionPct: number;
+  fuelPct: number;
   isActive: boolean;
   purchasedAt: string;
 }
@@ -647,7 +651,132 @@ export interface HighwayFinishResult {
   isNewRecord: boolean;
   personalBest: HighwayLeaderboardEntry | null;
   leaderboard: HighwayLeaderboardEntry[];
+  dailyCap?: number;
   dailyRemainingGzc: number;
+  rewardMultiplier?: number;
+  carBonusPctLabel?: string;
+  carConditionPct?: number;
+  carFuelPct?: number;
+  wearLostPct?: number;
+  fuelLostPct?: number;
   state?: BootstrapResponse;
+}
+
+export interface MinePlayerStateInfo {
+  equippedPickaxe: string;
+  ownedPickaxes: string[];
+  pickaxeUses: Record<string, number>;
+  ores: Record<string, number>;
+  totalBlocksMined: number;
+}
+
+export interface MineRemotePlayer {
+  uid: string;
+  nickname: string;
+  shirtColor: string;
+  hatStyle: string;
+  pickaxeSlug: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  swingAt?: number;
+}
+
+export interface MineWeeklyRankingEntry {
+  rank: number;
+  userId: number;
+  nickname: string;
+  totalSoldGzc: number;
+  salesCount: number;
+  isCurrentUser?: boolean;
+}
+
+export interface MineWeeklyRankingResponse {
+  weekKey: string;
+  weekStartIso: string;
+  nextResetIso: string;
+  entries: MineWeeklyRankingEntry[];
+  myEntry: MineWeeklyRankingEntry | null;
+}
+
+export interface MineStateResponse {
+  dayKey: string;
+  nextResetIso: string;
+  minedCoords: [number, number, number][];
+  playerState: MinePlayerStateInfo;
+  soldToday: number;
+  dailyCap: number;
+  remainingCap: number;
+  inventoryValue?: number;
+  capReadyToSell?: boolean;
+  practice?: boolean;
+  balance: number;
+  activeMiners: MineRemotePlayer[];
+  weeklyRanking?: MineWeeklyRankingResponse;
+}
+
+export type SeaVesselCategory = 'surf' | 'jetski' | 'boat';
+
+export interface SeaVesselDef {
+  slug: string;
+  name: string;
+  category: SeaVesselCategory;
+  tier: number;
+  price: number;
+  speed: number;
+  turnRate: number;
+  waveJumpPower: number;
+  sharkImmune: boolean;
+  hullColor: string;
+  accentColor: string;
+  multiplier: number;
+  maxRunReward: number;
+  dailyCap: number;
+  description: string;
+}
+
+export interface PlayerSeaVesselInfo {
+  id: number;
+  modelSlug: string;
+  paintColor: string;
+  isActive: boolean;
+  purchasedAt: string;
+}
+
+export interface OceanSharkState {
+  x: number;
+  y: number;
+  yaw: number;
+  chasing: boolean;
+  targetUid: string | null;
+}
+
+export interface SeaLeaderboardEntry {
+  rank: number;
+  userId: number;
+  nickname: string;
+  bestScore: number;
+  bestDistanceMeters: number;
+  totalVoyages: number;
+  vesselSlug: string;
+  isCurrentUser?: boolean;
+}
+
+export interface SeaPortStateResponse {
+  vessels: SeaVesselDef[];
+  ownedVessels: PlayerSeaVesselInfo[];
+  activeVesselSlug: string;
+  earnedToday: number;
+  dailyCap: number;
+  remainingCap: number;
+  bestScore: number;
+  bestDistanceMeters: number;
+  totalVoyages: number;
+  cooldownLeftSec: number;
+  nextResetIso: string;
+  balance: number;
+  leaderboard: SeaLeaderboardEntry[];
 }
 

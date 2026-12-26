@@ -27,11 +27,18 @@ import { isSoundEnabled, setMusicScene, setSoundEnabled, sfx } from './lib/audio
 import type {
   BootstrapResponse,
   ChatMessage,
+  OceanSharkState,
   OnlinePlayer,
   PlatformerCoopRoomInfo,
   PropertyInfo,
 } from './shared/types.ts';
-import { getDailyResetWindow, type ChestLootTier, type ClanCosmeticTier, type ZoneId } from './shared/constants.ts';
+import {
+  COMBAT_KILL_REWARD_GZC,
+  getDailyResetWindow,
+  type ChestLootTier,
+  type ClanCosmeticTier,
+  type ZoneId,
+} from './shared/constants.ts';
 import { MapWorkspace } from './components/MapWorkspace.tsx';
 import { PropertiesPanel } from './components/PropertiesPanel.tsx';
 import { SalonPanel } from './components/SalonPanel.tsx';
@@ -93,6 +100,9 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [coopRooms, setCoopRooms] = useState<PlatformerCoopRoomInfo[]>([]);
   const coopListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const mineListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const sharkListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const latestSharkRef = useRef<OceanSharkState | null>(null);
   const combatListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const presenceMoveListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const chatBubbleListenersRef = useRef<Set<(msg: ChatMessage) => void>>(new Set());
@@ -107,6 +117,8 @@ export default function App() {
   const wsActivityRef = useRef<string | null>(null);
   const walkPendingRef = useRef(0);
   const walkFlushTimerRef = useRef<number | null>(null);
+  const pendingKillRewardsRef = useRef(0);
+  const killRewardChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const tabActivityLabel =
     tab === 'negocios'
@@ -357,6 +369,13 @@ export default function App() {
             const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
             if (msg.type === 'presence:init' && Array.isArray(msg.players)) {
               setOnlinePlayers(msg.players as OnlinePlayer[]);
+              if (msg.shark && typeof msg.shark === 'object') {
+                latestSharkRef.current = msg.shark as OceanSharkState;
+                const sharkEvent = { type: 'shark:state', shark: msg.shark };
+                for (const cb of sharkListenersRef.current) {
+                  cb(sharkEvent);
+                }
+              }
               if (wsActivityRef.current && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'activity', activity: wsActivityRef.current }));
               }
@@ -411,6 +430,14 @@ export default function App() {
                           carColor: typeof msg.carColor === 'string' ? msg.carColor : null,
                           carName: typeof msg.carName === 'string' ? msg.carName : null,
                           carHeading: typeof msg.carHeading === 'number' ? msg.carHeading : x.carHeading,
+                          vesselSlug:
+                            typeof msg.vesselSlug === 'string'
+                              ? msg.vesselSlug
+                              : msg.vesselSlug === null
+                                ? null
+                                : x.vesselSlug,
+                          vesselHeading:
+                            typeof msg.vesselHeading === 'number' ? msg.vesselHeading : x.vesselHeading,
                         }
                       : x,
                   ),
@@ -431,11 +458,28 @@ export default function App() {
               for (const cb of coopListenersRef.current) {
                 cb(msg);
               }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('mine:')) {
+              for (const cb of mineListenersRef.current) {
+                cb(msg);
+              }
+            } else if (msg.type === 'shark:state' || msg.type === 'shark:bite') {
+              if (msg.type === 'shark:state' && msg.shark && typeof msg.shark === 'object') {
+                latestSharkRef.current = msg.shark as OceanSharkState;
+              }
+              for (const cb of sharkListenersRef.current) {
+                cb(msg);
+              }
+            } else if (msg.type === 'wallet:update' && typeof msg.balance === 'number') {
+              setGameState((prev) =>
+                prev ? { ...prev, wallet: { ...prev.wallet, balance: Number(msg.balance) } } : prev,
+              );
             } else if (typeof msg.type === 'string' && msg.type.startsWith('combat:')) {
               if (msg.type === 'combat:killed' && typeof msg.killerName === 'string' && typeof msg.victimName === 'string') {
                 if (msg.killerUid === activeUid) {
                   sfx.coin();
-                  showToast(`💀 ¡Eliminaste a ${msg.victimName}!`, 'ok');
+                  const killBonus =
+                    typeof msg.rewardGzc === 'number' ? msg.rewardGzc : COMBAT_KILL_REWARD_GZC;
+                  showToast(`💀 ¡Eliminaste a ${msg.victimName}! +${killBonus} GZC`, 'ok');
                 } else if (msg.victimUid !== activeUid) {
                   showToast(`⚔️ ${msg.killerName} eliminó a ${msg.victimName}`, 'info');
                 }
@@ -529,6 +573,8 @@ export default function App() {
         carColor?: string | null;
         carName?: string | null;
         carHeading?: number;
+        vesselSlug?: string | null;
+        vesselHeading?: number;
         saveNow?: boolean;
       },
     ) => {
@@ -588,6 +634,44 @@ export default function App() {
     }
   }, [flushWalkIncome]);
 
+  const handleNpcKilled = useCallback((method: 'car' | 'weapon') => {
+    pendingKillRewardsRef.current += 1;
+    setGameState((prev) =>
+      prev
+        ? {
+            ...prev,
+            wallet: {
+              ...prev.wallet,
+              balance: prev.wallet.balance + COMBAT_KILL_REWARD_GZC,
+            },
+          }
+        : prev,
+    );
+
+    killRewardChainRef.current = killRewardChainRef.current
+      .then(async () => {
+        try {
+          const res = await authFetch('/api/combat/kill-reward', {
+            method: 'POST',
+            body: JSON.stringify({ method }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { earned: number; balance: number };
+            pendingKillRewardsRef.current = Math.max(0, pendingKillRewardsRef.current - 1);
+            if (pendingKillRewardsRef.current === 0) {
+              setGameState((prev) =>
+                prev ? { ...prev, wallet: { ...prev.wallet, balance: data.balance } } : prev,
+              );
+            }
+            return;
+          }
+        } catch {
+          // ignore transient network glitches
+        }
+        pendingKillRewardsRef.current = Math.max(0, pendingKillRewardsRef.current - 1);
+      });
+  }, []);
+
   useEffect(() => {
     return () => {
       if (walkFlushTimerRef.current) window.clearTimeout(walkFlushTimerRef.current);
@@ -644,6 +728,23 @@ export default function App() {
     coopListenersRef.current.add(cb);
     return () => {
       coopListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeMineMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    mineListenersRef.current.add(cb);
+    return () => {
+      mineListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeSharkMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    sharkListenersRef.current.add(cb);
+    if (latestSharkRef.current) {
+      cb({ type: 'shark:state', shark: latestSharkRef.current });
+    }
+    return () => {
+      sharkListenersRef.current.delete(cb);
     };
   }, []);
 
@@ -825,8 +926,15 @@ export default function App() {
         showToast(data.error ?? 'No se pudo cosechar.', 'err');
         return null;
       }
-      sfx.win();
       setGameState(data.state as BootstrapResponse);
+      if (data.practice) {
+        showToast(
+          'Modo práctica: alcanzaste el límite diario de polen (4.000 GZC). No se guarda nada y tu maceta sigue lista para las 10:00 h.',
+          'ok',
+        );
+        return 0;
+      }
+      sfx.win();
       showToast(`¡Cosechaste ${data.grams}g de polen! Guardado en tu inventario.`, 'ok');
       return Number(data.grams ?? 0);
     } finally {
@@ -962,6 +1070,30 @@ export default function App() {
         sfx.buy();
         setGameState(data.state as BootstrapResponse);
         showToast(`Instalado en taller: ${data.label ?? 'pieza nueva'}.`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleServiceCar = async (carId: number, action: 'repair' | 'refuel' | 'full') => {
+    setBusyKey(`service-car-${carId}-${action}`);
+    try {
+      const res = await authFetch(`/api/cars/${carId}/service`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo realizar el mantenimiento del coche.', 'err');
+      } else {
+        sfx.buy();
+        setGameState(data.state as BootstrapResponse);
+        const costTxt =
+          typeof data.cost === 'number' && data.cost > 0
+            ? ` (-${Number(data.cost).toLocaleString('es-ES')} GZC)`
+            : '';
+        showToast(`${data.label ?? 'Puesta a punto completada'}${costTxt}.`, 'ok');
       }
     } finally {
       setBusyKey(null);
@@ -1491,11 +1623,14 @@ export default function App() {
             }}
             onMoveEmit={handleMoveEmit}
             onWalkSecond={handleWalkSecond}
+            onNpcKilled={handleNpcKilled}
             onOpenChest={handleOpenChest}
             onOpenClanChest={handleOpenClanChest}
             onCompletePlatformerLevel={handleCompletePlatformerLevel}
             onSendCoopMessage={sendCoopMessage}
             onSubscribeCoop={subscribeCoopMessages}
+            onSubscribeMine={subscribeMineMessages}
+            onSubscribeShark={subscribeSharkMessages}
             onBuyProperty={(id) => void handleBuyProperty(id)}
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
             onSetSafehouse={(id) => void handleSetSafehouse(id)}
@@ -1503,6 +1638,7 @@ export default function App() {
             onSellPollen={handleSellPollen}
             onBuyCar={handleBuyCar}
             onSelectCar={handleSelectCar}
+            onServiceCar={handleServiceCar}
             onCollectIncome={() => void handleCollectIncome()}
             onOpenSalon={() => setTab('salon')}
             shopItems={gameState.shopItems}
@@ -1682,6 +1818,7 @@ export default function App() {
         onHarvestPot={handleHarvestPot}
         onSelectCar={handleSelectCar}
         onUpgradeCar={handleUpgradeCar}
+        onServiceCar={handleServiceCar}
         onDepositVault={handleDepositVault}
         onWithdrawVault={handleWithdrawVault}
       />

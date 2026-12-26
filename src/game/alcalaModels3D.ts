@@ -23,6 +23,7 @@ import {
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import type { CarBodyStyle, CarWheelStyle, PropertyInfo } from '../shared/types.ts';
 import { createLabelSprite, type ProceduralTextures } from './threeShared.ts';
+import { createPremiumCar3D, type PremiumCar3DAppearance } from './showroomCars3D.ts';
 
 export const WORLD_SCALE = 0.08;
 
@@ -3040,7 +3041,8 @@ export function createLandmarkGroup(
     );
     plinthGlow.rotation.x = -Math.PI / 2;
     plinthGlow.position.y = 0.07;
-    const heroLambo = createCar3D('#84CC16', {
+    const heroLambo = createPremiumCar3D('#84CC16', {
+      modelSlug: 'lamborghini-huracan',
       style: 'supercar',
       wheelStyle: 'carbon-aero',
       rimColor: '#EAB308',
@@ -3059,46 +3061,46 @@ export function createLandmarkGroup(
       z: number;
       rotY: number;
       color: string;
-      spec: Car3DAppearance;
+      spec: PremiumCar3DAppearance;
     }[] = [
       {
         x: 0.1,
         z: 1.05,
         rotY: -0.35,
         color: '#E11D48',
-        spec: { style: 'coupe', wheelStyle: 'sport5', rimColor: '#FFFFFF', spoilerLevel: 2, tintLevel: 1 },
+        spec: { modelSlug: 'porsche-911', style: 'coupe', wheelStyle: 'sport5', rimColor: '#FFFFFF', spoilerLevel: 2, tintLevel: 1 },
       },
       {
         x: 3.1,
         z: 0.95,
         rotY: -0.65,
         color: '#0EA5E9',
-        spec: { style: 'sedan', wheelStyle: 'turbine', rimColor: '#D6D3D1', spoilerLevel: 1, tintLevel: 1 },
+        spec: { modelSlug: 'bmw-m3', style: 'sedan', wheelStyle: 'turbine', rimColor: '#D6D3D1', spoilerLevel: 1, tintLevel: 1 },
       },
       {
         x: -2.85,
         z: -1.35,
         rotY: 0.35,
         color: '#F59E0B',
-        spec: { style: 'hatch', wheelStyle: 'gold-mesh', rimColor: '#27272A', spoilerLevel: 2, tintLevel: 1 },
+        spec: { modelSlug: 'seat-leon-fr', style: 'hatch', wheelStyle: 'gold-mesh', rimColor: '#27272A', spoilerLevel: 2, tintLevel: 1 },
       },
       {
         x: 0.1,
         z: -1.35,
         rotY: 0.15,
         color: '#F8FAFC',
-        spec: { style: 'coupe', wheelStyle: 'sport5', rimColor: '#EF4444', spoilerLevel: 1, tintLevel: 2 },
+        spec: { modelSlug: 'vw-golf-gti', style: 'coupe', wheelStyle: 'sport5', rimColor: '#EF4444', spoilerLevel: 1, tintLevel: 2 },
       },
       {
         x: 3.1,
         z: -1.35,
         rotY: -0.35,
         color: '#2563EB',
-        spec: { style: 'compact', wheelStyle: 'steel', rimColor: '#D6D3D1', spoilerLevel: 0, tintLevel: 0 },
+        spec: { modelSlug: 'citroen-saxo', style: 'compact', wheelStyle: 'steel', rimColor: '#D6D3D1', spoilerLevel: 0, tintLevel: 0 },
       },
     ];
     for (const d of interiorFleet) {
-      const m = createCar3D(d.color, d.spec);
+      const m = createPremiumCar3D(d.color, d.spec);
       m.scale.setScalar(0.78);
       m.position.set(d.x, 0.4, d.z);
       m.rotation.y = d.rotY;

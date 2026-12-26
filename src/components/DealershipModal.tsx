@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Car, Check, Coins, Gauge, Sparkles, Wrench, X } from 'lucide-react';
-import { CAR_MODELS } from '../shared/constants.ts';
+import { Car, Check, Coins, Gauge, Sparkles, TrendingUp, X } from 'lucide-react';
+import { CAR_MODELS, getCarHighwayBonus } from '../shared/constants.ts';
 import type { PlayerCarInfo } from '../shared/types.ts';
 import { sfx } from '../lib/audio.ts';
 import { CarIllustration } from './CarIllustration.tsx';
+import { CarShowroom3D } from './CarShowroom3D.tsx';
 
 interface DealershipModalProps {
   open: boolean;
@@ -37,6 +38,7 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
 
   const model = CAR_MODELS.find((m) => m.slug === selectedSlug) ?? CAR_MODELS[0];
   const ownedEntry = ownedBySlug.get(model.slug) ?? null;
+  const highwayBonus = getCarHighwayBonus(model.slug);
   const canAfford = balance >= model.price;
   const isBuying = busyKey === `buy-car-${model.slug}`;
 
@@ -93,31 +95,26 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
 
           {/* Spotlight Showroom Stage */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-gradient-to-br from-[#1C2432] via-[#151B25] to-[#0E131B] p-4 sm:p-5">
-            <div className="lg:col-span-7 relative flex flex-col items-center justify-center rounded-xl bg-[#0D1118] border border-cyan-400/15 p-3 overflow-hidden min-h-[195px]">
-              {/* Overhead showroom lighting glow */}
-              <div
-                className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-72 h-36 rounded-full opacity-30"
-                style={{
-                  background: 'radial-gradient(circle, rgba(56,189,248,0.65) 0%, transparent 72%)',
-                }}
+            <div className="lg:col-span-7 relative rounded-xl bg-[#090d14] border border-cyan-400/20 overflow-hidden h-[240px] sm:h-[290px] lg:h-[315px]">
+              <CarShowroom3D
+                mode="dealership"
+                modelSlug={model.slug}
+                style={model.style}
+                paintColor={ownedEntry ? ownedEntry.paintColor : model.defaultColor}
+                wheelStyle={ownedEntry ? ownedEntry.wheelStyle : 'steel'}
+                rimColor={ownedEntry ? ownedEntry.rimColor : '#D6D3D1'}
+                spoilerLevel={ownedEntry ? ownedEntry.spoilerLevel : 0}
+                neonColor={ownedEntry ? ownedEntry.neonColor : null}
+                tintLevel={ownedEntry ? ownedEntry.tintLevel : 0}
+                suspensionLevel={ownedEntry ? ownedEntry.suspensionLevel : 1}
+                exhaustLevel={ownedEntry ? ownedEntry.exhaustLevel : 1}
               />
-              <div className="w-full max-w-sm z-10">
-                <CarIllustration
-                  modelSlug={model.slug}
-                  paintColor={ownedEntry ? ownedEntry.paintColor : model.defaultColor}
-                  wheelStyle={ownedEntry ? ownedEntry.wheelStyle : 'steel'}
-                  rimColor={ownedEntry ? ownedEntry.rimColor : '#D6D3D1'}
-                  spoilerLevel={ownedEntry ? ownedEntry.spoilerLevel : 0}
-                  neonColor={ownedEntry ? ownedEntry.neonColor : null}
-                  tintLevel={ownedEntry ? ownedEntry.tintLevel : 0}
-                  suspensionLevel={ownedEntry ? ownedEntry.suspensionLevel : 1}
-                  exhaustLevel={ownedEntry ? ownedEntry.exhaustLevel : 1}
-                  className="w-full h-auto"
-                />
+              <div className="pointer-events-none absolute top-2.5 left-2.5 rounded-lg bg-[#090d14]/85 border border-cyan-400/25 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                {ownedEntry ? 'Tu configuración en garaje' : 'Exposición 3D · De serie'}
               </div>
-              <span className="mt-1 text-[11px] font-medium text-cyan-200/80">
-                {ownedEntry ? 'Tu configuración actual en garaje' : 'Modelo de serie en exposición'}
-              </span>
+              <div className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-lg bg-[#090d14]/85 border border-white/10 px-2.5 py-1 text-[10px] text-slate-300">
+                Arrastra para girar · Zoom con rueda o pellizco
+              </div>
             </div>
 
             <div className="lg:col-span-5 flex flex-col justify-between gap-4">
@@ -127,10 +124,21 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
                     {model.brand}
                   </span>
                   {ownedEntry && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">
-                      <Check className="h-3.5 w-3.5" />
-                      En tu garaje
-                    </span>
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <span
+                        className={`font-mono-num ${
+                          (ownedEntry.conditionPct ?? 100) <= 20 || (ownedEntry.fuelPct ?? 100) <= 20
+                            ? 'text-amber-300'
+                            : 'text-slate-300'
+                        }`}
+                      >
+                        Estado {ownedEntry.conditionPct ?? 100}% · Gasolina {ownedEntry.fuelPct ?? 100}%
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-emerald-300">
+                        <Check className="h-3.5 w-3.5" />
+                        En tu garaje
+                      </span>
+                    </div>
                   )}
                 </div>
                 <h3 className="font-display text-2xl font-bold text-white leading-tight">
@@ -140,23 +148,40 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
                   {model.tagline}
                 </p>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1 text-xs">
+                <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                   <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
-                    <div className="text-slate-400 flex items-center gap-1">
-                      <Gauge className="h-3.5 w-3.5 text-cyan-300" />
-                      <span>Velocidad punta</span>
+                    <div className="text-slate-400 flex items-center gap-1 text-[11px]">
+                      <Gauge className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                      <span>Punta</span>
                     </div>
                     <div className="font-mono-num font-bold text-sm text-white mt-0.5">
                       {model.displayKmh} km/h
                     </div>
                   </div>
                   <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
-                    <div className="text-slate-400 flex items-center gap-1">
-                      <Wrench className="h-3.5 w-3.5 text-amber-300" />
-                      <span>Personalización</span>
+                    <div className="text-slate-400 flex items-center gap-1 text-[11px]">
+                      <TrendingUp className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                      <span>Autovía</span>
                     </div>
-                    <div className="font-bold text-sm text-white mt-0.5">
-                      Taller en casa
+                    <div
+                      className={`font-mono-num font-bold text-xs sm:text-sm mt-0.5 ${
+                        highwayBonus.multiplier > 1
+                          ? 'text-emerald-300'
+                          : highwayBonus.multiplier < 1
+                            ? 'text-amber-300'
+                            : 'text-white'
+                      }`}
+                    >
+                      {highwayBonus.bonusPctLabel}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
+                    <div className="text-slate-400 flex items-center gap-1 text-[11px]">
+                      <Coins className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                      <span>Tope/día</span>
+                    </div>
+                    <div className="font-mono-num font-bold text-sm text-amber-300 mt-0.5">
+                      {highwayBonus.dailyCap.toLocaleString('es-ES')}
                     </div>
                   </div>
                 </div>
@@ -224,6 +249,7 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
               {CAR_MODELS.map((item) => {
                 const owned = ownedBySlug.get(item.slug);
                 const selected = item.slug === model.slug;
+                const itemBonus = getCarHighwayBonus(item.slug);
                 return (
                   <button
                     key={item.slug}
@@ -276,6 +302,20 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
                       <span className="font-mono-num text-[10px] text-slate-400 shrink-0">
                         {item.displayKmh} km/h
                       </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono-num pt-0.5 border-t border-white/5">
+                      <span
+                        className={
+                          itemBonus.multiplier > 1
+                            ? 'text-emerald-300 font-bold'
+                            : itemBonus.multiplier < 1
+                              ? 'text-amber-300 font-bold'
+                              : 'text-slate-300 font-bold'
+                        }
+                      >
+                        Autovía: {itemBonus.bonusPctLabel}
+                      </span>
+                      <span>Tope {itemBonus.dailyCap.toLocaleString('es-ES')}/día</span>
                     </div>
                   </button>
                 );

@@ -13,6 +13,10 @@ import {
   Wallet,
   Lock,
   Bell,
+  Compass,
+  Users,
+  Anchor,
+  Waves,
 } from 'lucide-react';
 import { sfx } from '../lib/audio.ts';
 
@@ -37,9 +41,362 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.13-mina-tiburon-playa-sur-3d',
+    label: 'Playa del Sur, Barcos y Surf 3D · Tiburón Global y Mina Visible',
+    tag: 'Última actualización',
+    summary: 'Abren la Playa del Sur y el Muelle de Alta Mar con barcos, motos de agua, tablas de surf y regata oceánica en 3D con límites diarios equilibrados. Además, el tiburón del mar ya es el mismo para todos los jugadores y se ha corregido la visibilidad de mineros en cualquier altura de la Mina.',
+    items: [
+      {
+        icon: Anchor,
+        title: 'Playa del Sur, Muelle de Alta Mar y Regata 3D',
+        description: 'Estrena tablas de surf, motos de agua, pesquero y yate deportivo para navegar por el océano del mapa o competir en circuitos 3D de olas, aros y cardúmenes con pagos y topes diarios balanceados (2.200 – 5.400 GZC/día).',
+      },
+      {
+        icon: Waves,
+        title: 'Tiburón sincronizado para todo el servidor',
+        description: 'Todos los jugadores ven al mismo tiburón patrullando y persiguiendo en tiempo real a los bañistas o surfistas sin protección de casco.',
+      },
+      {
+        icon: Shield,
+        title: 'Jugadores siempre visibles en la Mina de la Sierra',
+        description: 'Corregida la desaparicion de mineros a distintas alturas y galerías con niebla suavizada, faroles profundos, linterna mejorada y baliza de casco.',
+      },
+    ],
+  },
+  {
+    version: 'v4.12-combate-20gzc-y-tiempos-cofres',
+    label: '20 GZC Sin Límite por Matar y Tiempos de Todos los Cofres',
+    tag: 'Anterior',
+    summary: 'Eliminar vecinos o jugadores atropellando con el coche o disparando con la pistola ya no tiene tope diario y paga siempre 20 GZC reales. Además, el desplegable de la barra derecha ahora muestra el tiempo restante de todos los cofres.',
+    items: [
+      {
+        icon: Zap,
+        title: '20 GZC sin límite con el coche y la pistola',
+        description: 'Cada eliminación con coche o arma suma +20 GZC al instante sin límite diario ni bloqueos por el tope de paseo.',
+      },
+      {
+        icon: Clock,
+        title: 'Temporizador de todos los cofres en la barra derecha',
+        description: 'Al abrir el desplegable junto a los iconos de cofres ves cuánto falta en vivo para cada cofre diario (24h), horario (1h) y el cofre de clanes.',
+      },
+    ],
+  },
+  {
+    version: 'v4.11-multijugador-biomas-sincronizados',
+    label: 'Multijugador Sincronizado en Todos los Biomas (y Futuros Biomas)',
+    tag: 'Anterior',
+    summary: 'Solucionado el error que dejaba a los demás jugadores atrapados en una pared invisible al entrar en la Sierra Norte, el Gran Pinar del Sur o el Océano. Ahora la posición en vivo se sincroniza sin barreras en todo el mapa actual y en futuras expansiones.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Sin pared invisible en montañas, bosque ni mar',
+        description: 'Corregidos los límites antiguos del servidor multijugador para que todos vean en tiempo real tu posición exacta en Sierra Norte, Gran Pinar y Costa Oeste.',
+      },
+      {
+        icon: Users,
+        title: 'Preparado automáticamente para futuros biomas',
+        description: 'La sincronización de movimiento y guardado de posición usa límites dinámicos con amplio margen para que ninguna nueva zona vuelva a cortar la visibilidad entre jugadores.',
+      },
+    ],
+  },
+  {
+    version: 'v4.10-salon-apuesta-libre',
+    label: 'Apuesta Libre en Todos los Juegos del Salón',
+    tag: 'Anterior',
+    summary: 'Corregido el bug del campo de apuesta que saltaba a 10 en 10 o bloqueaba cifras exactas: ahora puedes escribir libremente cualquier cantidad (por ejemplo 3580) y apostar todo tu saldo disponible en todos los juegos.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Escribe la cifra exacta que quieras sin saltos',
+        description: 'Solucionado el bloqueo al borrar o teclear dígitos en Ruleta, Moneda, Tómbola, Dados, Galgos, Rasca, Póquer y Predicciones.',
+      },
+      {
+        icon: Wallet,
+        title: 'Sin límite artificial de 5.000 GZC y botón Todo',
+        description: 'Apuesta libremente desde 1 GZC hasta el máximo de tu saldo disponible con entrada manual directa o acceso rápido a Todo.',
+      },
+    ],
+  },
+  {
+    version: 'v4.9-autovia-reparacion-proporcional',
+    label: 'Autovía: Desgaste Proporcional a los Km y Mayor Premio por Distancia',
+    tag: 'Anterior',
+    summary: 'Ajustado el desgaste, la gasolina y las reparaciones para que dependan estrictamente de los kilómetros recorridos, aumentando además la ganancia por cada kilómetro y segundo conducido.',
+    items: [
+      {
+        icon: Gauge,
+        title: 'Desgaste y gasolina 100% proporcionales a los km',
+        description: 'Si te chocas al principio apenas se desgasta el coche (0–2%), y cada kilómetro real de recorrido consume una parte justa de mecánica y depósito.',
+      },
+      {
+        icon: Wallet,
+        title: 'Reparación y repostaje justos por cada % perdido',
+        description: 'El taller y la gasolinera cobran exactamente en proporción al porcentaje que hayas gastado, sin costes mínimos inflados.',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Más GZC por kilómetro y tiempo en carretera',
+        description: 'Suben los pagos por kilómetro recorrido, por tiempo conduciendo y los bonus progresivos en tiradas largas para sacar mucho más beneficio neto.',
+      },
+    ],
+  },
+  {
+    version: 'v4.8-autovia-desgaste-gasolina',
+    label: 'Desgaste y Gasolina en los Coches de la Autovía',
+    tag: 'Anterior',
+    summary: 'Cada pasada por la Autovía A-375 desgasta poco a poco la mecánica y consume gasolina de tu coche propio. Tras 5 o 6 tiradas tendrás que repararlo y repostar.',
+    items: [
+      {
+        icon: Gauge,
+        title: 'Desgaste y consumo progresivo en cada tirada',
+        description: 'Al terminar cada trayecto en la Autovía tu coche pierde entre un 15% y un 24% de estado mecánico y gasolina según los metros recorridos.',
+      },
+      {
+        icon: Lock,
+        title: 'Parada obligatoria al llegar al 0%',
+        description: 'Si el estado mecánico o la gasolina caen a 0%, no podrás volver a entrar a la Autovía hasta que repares la avería o eches combustible.',
+      },
+      {
+        icon: Wallet,
+        title: 'Reparación y repostaje rápido con GZC',
+        description: 'Puedes reparar, echar gasolina o dejarlo todo al 100% al instante desde el propio acceso de la Autovía, en el Taller de tu casa o desde Mi Garaje en la mochila.',
+      },
+    ],
+  },
+  {
+    version: 'v4.7-autovia-bonus-por-coche',
+    label: 'Plus y Tope Diario Progresivo por Coche en la Autovía',
+    tag: 'Anterior',
+    summary: 'Cada coche en propiedad del concesionario ahora marca cuánto ganas y hasta dónde llega tu límite diario en la Autovía de Alcalá.',
+    items: [
+      {
+        icon: Car,
+        title: 'Más dinero según la gama de tu coche',
+        description: 'La gama inicial (Citroën Saxo) empieza por debajo (-15%, máx. 380 GZC/carrera) y cada salto de coche sube el multiplicador: Clio x1.00, León +15%, Golf GTI +30%, BMW M3 +45%, Porsche 911 +65% y Lamborghini Huracán +85% (hasta 840 GZC/carrera).',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Tope diario superior con cada coche',
+        description: 'El límite diario en Autovía también sube progresivamente por vehículo: desde 2.500 GZC al día en el Saxo hasta 5.200 GZC al día con el Lamborghini Huracán.',
+      },
+      {
+        icon: Gauge,
+        title: 'Visible en el Concesionario y en la Autovía',
+        description: 'Consulta el plus y el límite diario de cada modelo directamente al comparar coches en el Concesionario y antes o después de cada carrera en la A-375.',
+      },
+    ],
+  },
+  {
+    version: 'v4.6-cupos-exactos-bloqueo',
+    label: 'Cupos Diarios Exactos a 10.000 GZC y Bloqueo Completo',
+    tag: 'Anterior',
+    summary: 'Corregido el fallo que dejaba tus ventas atascadas en 9.980 GZC o permitía seguir pescando, cazando, picando o plantando cuando ya tenías el cupo diario listo para completar.',
+    items: [
+      {
+        icon: Wallet,
+        title: 'Ventas exactas hasta completar el 100% del tope',
+        description: 'En Pesca, Caza, Mina y Polen ya nunca te quedarás a medias por culpa del precio de la última pieza: siempre podrás vender hasta clavar los 10.000 GZC (o 4.000 GZC en polen).',
+      },
+      {
+        icon: Lock,
+        title: 'Bloqueo automático al llenar bolsa o alcanzar el cupo',
+        description: 'En cuanto tus capturas, minerales o polen acumulados bastan para completar tu límite diario —o cuando ya has cobrado el tope— se bloquea pesca, caza, minería y cultivo hasta que vendas o llegue el reinicio de las 10:00 h.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Avisos claros en tienda, muelles, pinar, mina y piso',
+        description: 'Cada actividad te indica si ya tienes suficiente mercancía para cobrar el cupo completo en el pueblo o en La Coracha sin desperdiciar tiempo ni usos.',
+      },
+    ],
+  },
+  {
+    version: 'v4.5-mina-ranking-semanal',
+    label: 'Ranking Semanal en la Entrada de la Mina',
+    tag: 'Anterior',
+    summary: 'Ya está disponible el tablón del Ranking Semanal justo en la entrada de la Mina de la Sierra, mostrando en tiempo real todo lo que ha vendido cada jugador durante la semana.',
+    items: [
+      {
+        icon: TrendingUp,
+        title: 'Tablón 3D en la entrada segura de la mina',
+        description: 'Al entrar en la cueva encontrarás un cartel iluminado con los 6 mejores mineros de la semana, sus nombres y los GZC acumulados vendiendo minerales.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Clasificación completa y tu posición exacta',
+        description: 'Pulsa [E] frente al tablón, [K] en cualquier momento o el botón Ranking arriba para ver todos los jugadores clasificados, cuántas ventas llevan y tu puesto semanal.',
+      },
+      {
+        icon: Clock,
+        title: 'Reinicio semanal cada lunes a las 10:00 h',
+        description: 'El ranking suma automáticamente todas tus ventas reales de minerales desde el lunes a las 10:00 (hora peninsular) y vuelve a empezar en cada nueva semana.',
+      },
+    ],
+  },
+  {
+    version: 'v4.4-mina-movimiento-vetas',
+    label: 'Mina Mejorada: Más Minerales, Salto Fluido y Picos más Exigentes',
+    tag: 'Anterior',
+    summary: 'Gran mejora de jugabilidad en la Mina de la Sierra: muchos más minerales en vetas de 2 a 5 bloques, usos de pico más ajustados y movimiento/salto totalmente corregidos en móvil y ordenador.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Muchos más minerales en la cueva',
+        description: 'Aumenta la aparición de vetas por toda la montaña y ahora aparecen en grupos de 2, 3, 4 e incluso 5 bloques conectados, con mejor presencia de hierro, plata, oro, esmeralda, rubí, diamante y amatista.',
+      },
+      {
+        icon: Gauge,
+        title: 'Movimiento y salto mucho más fluidos (PC y móvil)',
+        description: 'Corregido el fallo por el que pulsar Espacio disparaba el arma del pueblo detrás de la mina. Ahora hay mejor respuesta al saltar, subida automática en escalones de 1 bloque, liberación automática si te atascas y joystick móvil con centro dinámico que no se queda pillado.',
+      },
+      {
+        icon: Shield,
+        title: 'Durabilidad de picos mucho más ajustada',
+        description: 'Los usos se han reducido (Madera 18, Piedra 32, Bronce 48, Hierro 68, Oro 85 y Diamante 125) para hacer más emocionante la progresión. El de madera sigue renovándose gratis.',
+      },
+    ],
+  },
+  {
+    version: 'v4.3-modo-practica-global',
+    label: 'Modo Práctica Automático en Mina, Caza, Pesca y Cultivo',
+    tag: 'Anterior',
+    summary: 'Al alcanzar el límite diario de ventas en cualquier actividad, ya no se pueden guardar más recompensas y se activa automáticamente el modo práctica hasta el reinicio de las 10:00 h.',
+    items: [
+      {
+        icon: Shield,
+        title: 'Mina de la Sierra en modo práctica al llegar a 10.000 GZC',
+        description: 'Cuando alcanzas el tope diario de minerales, puedes seguir probando tus picos sin guardar minerales, sin gastar usos y sin romper bloques para los demás jugadores.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Doble protección en caza y pesca',
+        description: 'Se refuerza el control también al terminar cada captura: si alcanzas el límite diario a mitad de un lance o cacería, se activa el modo práctica al instante sin guardar piezas ni gastar balas.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Cultivo y polen protegidos al límite diario',
+        description: 'Si ya vendiste el tope diario de polen (4.000 GZC), el cuarto de cultivo pasa a modo práctica: no se guarda más polen y tus plantas listas se conservan intactas hasta las 10:00 h.',
+      },
+    ],
+  },
+  {
+    version: 'v4.2-mina-vetas-durabilidad',
+    label: 'Mejoras en la Mina: Vetas Grandes, Durabilidad y Cámara Móvil',
+    tag: 'Anterior',
+    summary: 'Ajustes clave en la Mina de la Sierra: cartel del mapa despejado, vetas más generosas de 2 a 4 bloques, durabilidad balanceada en cada pico y giro de cámara mientras pulsas picar en móvil.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Vetas agrupadas de 2, 3 y 4 minerales',
+        description: 'Los minerales ahora aparecen en grupos conectados mucho más gratificantes en lugar de bloques sueltos, manteniendo la generación aleatoria de cada reinicio diario.',
+      },
+      {
+        icon: Gauge,
+        title: 'Usos balanceados en todos los picos',
+        description: 'Cada pico tiene una durabilidad acorde a su nivel con barra de usos en la barra inferior y en la tienda. Si el pico de madera se gasta, se renueva gratis para que nunca te quedes sin picar.',
+      },
+      {
+        icon: Shield,
+        title: 'Girar cámara al picar y cartel despejado',
+        description: 'En móvil puedes deslizar el mismo dedo sobre el botón PICAR para apuntar sin soltarlo. Además, el cartel y el nombre de la Mina de la Sierra en el mapa ya no se solapan con la cueva.',
+      },
+    ],
+  },
+  {
+    version: 'v4.1-mina-3d-compartida',
+    label: '¡Mina de la Sierra Abierta! Cueva 3D Compartida',
+    tag: 'Anterior',
+    summary: 'Entra en la Mina de la Sierra en primera persona y excava bloques junto a otros jugadores en un mismo mundo compartido que se reinicia cada día a las 10:00 h.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Excavación en 1ª persona estilo Minecraft',
+        description: 'Pica hacia abajo, izquierda o derecha en una cueva enorme repleta de vetas aleatorias de carbón, bronce, hierro, plata, oro, esmeralda, rubí, diamante y amatista.',
+      },
+      {
+        icon: Shield,
+        title: 'Mundo compartido y zona segura',
+        description: 'Cada bloque roto desaparece para todos en tiempo real: ¡quien llega antes se lleva el mineral! La entrada tiene zona segura protegida, portal de salida y botón para volver arriba.',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Tienda de Picos y venta hasta 10.000 GZC/día',
+        description: 'Mejora tu pico (Madera, Piedra, Bronce, Hierro, Oro y Diamante) en la Forja junto a la entrada y vende tus minerales hasta el tope diario de 10.000 GZC.',
+      },
+    ],
+  },
+  {
+    version: 'v4.0-coches-showroom-3d',
+    label: 'Coches de Lujo en 3D + Concesionario y Taller Interactivos',
+    tag: 'Anterior',
+    summary: 'Todos los coches del concesionario estrenan carrocería realista diferenciada de los coches robados de la calle, además de nuevas salas 3D interactivas para el concesionario y tu taller.',
+    items: [
+      {
+        icon: Car,
+        title: 'Coches comprados con diseño exclusivo en el mapa',
+        description: 'Cada modelo del concesionario ahora luce carrocería esculpida, faros LED, pinzas de freno, escape deportivo, llantas detalladas y acabado en fibra de carbono, muy distintos a los coches normales de la calle.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Concesionario 3D con plataforma giratoria',
+        description: 'Gira y haz zoom alrededor de cualquier vehículo bajo iluminación de estudio antes de comprarlo o sacarlo a la calle.',
+      },
+      {
+        icon: Gauge,
+        title: 'Taller 3D con vista previa al instante',
+        description: 'Tu coche sube al elevador del garaje en 3D real: prueba pinturas, llantas, alerones, lunas tintadas, escapes y neones con reflejos en el suelo antes de instalarlos.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9-joystick-flotante',
+    label: 'Nuevo Joystick Flotante y Más Discreto',
+    tag: 'Anterior',
+    summary: 'Control táctil mucho más cómodo en cualquier tamaño de pantalla: el joystick ya no se corta en los bordes, es más transparente y se recoloca justo donde pulsas.',
+    items: [
+      {
+        icon: Gauge,
+        title: 'Centro dinámico donde apoyas el dedo',
+        description: 'Ahora al pulsar dentro de la zona inferior izquierda, ese punto exacto se convierte en el nuevo centro del joystick, sin tirones ni movimientos bruscos.',
+      },
+      {
+        icon: Shield,
+        title: 'Adaptado a todos los móviles y pantallas',
+        description: 'Respeta los márgenes seguros de cada dispositivo para que nunca quede cortado en esquinas ni tape botones del menú.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Más translúcido y limpio',
+        description: 'En reposo es mucho más sutil para no estorbar la vista del mapa y solo cobra protagonismo mientras lo usas.',
+      },
+    ],
+  },
+  {
+    version: 'v3.8-cultivo-3d-polen',
+    label: 'Plantación y Caja Fuerte en 3D + Nuevo Mercado de Polen',
+    tag: 'Anterior',
+    summary: 'Escenas 3D interactivas con animaciones para tu cuarto de cultivo y tu cámara acorazada, más corrección del bloqueo al vender polen y cosechas mucho más rentables.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Cuarto de cultivo y caja fuerte en 3D real',
+        description: 'Gira y observa tus 3 plantas en crecimiento bajo focos LED con ventilador oscilante, gotas de riego y chispas al cortar. La caja fuerte muestra puerta blindada móvil, rueda giratoria, lingotes de oro y billetes reales según tu saldo.',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Cosecha ~2.500 GZC y ofertas distintas por vecino',
+        description: 'Las 3 macetas producen entre 15g y 21g de polen y cada vecino del pueblo paga un precio distinto cada día (115–165 GZC/g). Compara ofertas antes de vender.',
+      },
+      {
+        icon: Shield,
+        title: 'Arreglado bloqueo al vender polen',
+        description: 'Los vecinos esperan quietos y mirándote mientras negocias, y el diálogo nunca vuelve a dejar el personaje bloqueado aunque cambie la distancia o pulses Escape.',
+      },
+    ],
+  },
+  {
     version: 'v3.7-topes-economia',
     label: 'Economía Blindada: Topes Diarios y Sin Brechas',
-    tag: 'Última actualización',
+    tag: 'Anterior',
     summary: 'Auditoría completa contra bugs y brechas: todas las actividades del juego cuentan con límites diarios seguros que se restablecen a las 10:00 h.',
     items: [
       {

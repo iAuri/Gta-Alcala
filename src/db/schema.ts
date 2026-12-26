@@ -540,6 +540,8 @@ export const playerCars = pgTable(
     engineLevel: integer('engine_level').notNull().default(1),
     suspensionLevel: integer('suspension_level').notNull().default(1),
     exhaustLevel: integer('exhaust_level').notNull().default(1),
+    conditionPct: integer('condition_pct').notNull().default(100),
+    fuelPct: integer('fuel_pct').notNull().default(100),
     isActive: boolean('is_active').notNull().default(true),
     purchasedAt: timestamp('purchased_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -566,4 +568,64 @@ export const highwayRecords = pgTable(
   (table) => [uniqueIndex('highway_records_user_idx').on(table.userId)],
 );
 
+export const mineMinedBlocks = pgTable(
+  'mine_mined_blocks',
+  {
+    id: serial('id').primaryKey(),
+    dayKey: text('day_key').notNull(),
+    x: integer('x').notNull(),
+    y: integer('y').notNull(),
+    z: integer('z').notNull(),
+    oreType: text('ore_type').notNull(),
+    minedByUserId: integer('mined_by_user_id').references(() => users.id),
+    minedAt: timestamp('mined_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('mine_blocks_day_xyz_idx').on(table.dayKey, table.x, table.y, table.z)],
+);
+
+export const playerMiningState = pgTable('player_mining_state', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  equippedPickaxe: text('equipped_pickaxe').notNull().default('madera'),
+  ownedPickaxesJson: text('owned_pickaxes_json').notNull().default('["madera"]'),
+  pickaxeUsesJson: text('pickaxe_uses_json').notNull().default('{}'),
+  oresJson: text('ores_json').notNull().default('{}'),
+  totalBlocksMined: integer('total_blocks_mined').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const playerSeaVessels = pgTable(
+  'player_sea_vessels',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    modelSlug: text('model_slug').notNull(),
+    paintColor: text('paint_color').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    purchasedAt: timestamp('purchased_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('player_sea_vessels_user_model_idx').on(table.userId, table.modelSlug)],
+);
+
+export const seaVoyageRecords = pgTable(
+  'sea_voyage_records',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    bestScore: integer('best_score').notNull().default(0),
+    bestDistanceMeters: integer('best_distance_meters').notNull().default(0),
+    totalVoyages: integer('total_voyages').notNull().default(0),
+    vesselSlug: text('vessel_slug').notNull().default('tabla-surf'),
+    bestAt: timestamp('best_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('sea_voyage_records_user_idx').on(table.userId)],
+);
 

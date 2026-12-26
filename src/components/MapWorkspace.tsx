@@ -4,6 +4,7 @@ import {
   Backpack,
   Car,
   ChevronDown,
+  Clock,
   Crosshair,
   Flame,
   Gamepad2,
@@ -23,9 +24,10 @@ import {
   Target,
   TrendingUp,
   Volume2,
+  Waves,
   X,
 } from 'lucide-react';
-import { AlcalaMapEngine, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
+import { AlcalaMapEngine, type SeaHudState, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
 import {
   CONCESIONARIO_SPOT,
   FAIRGROUND_SPOT,
@@ -39,8 +41,11 @@ import {
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
   PROPERTY_LEVEL_NAMES,
+  SOUTH_BEACH_CLUB_SPOT,
   SOUTH_PINE_SPOT,
   ZONES,
+  getNpcPollenUnitPrice,
+  getPollenOfferTier,
   type ChestLootTier,
   type ClanCosmeticTier,
   type ZoneId,
@@ -53,6 +58,7 @@ import type {
   ChatMessage,
   ChestInfo,
   ClanChestInfo,
+  OceanSharkState,
   OnlinePlayer,
   PassiveItemInfo,
   PlatformerCoopRoomInfo,
@@ -79,8 +85,10 @@ import { HighwayModal } from './HighwayModal.tsx';
 import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
+import { MineCaveModal } from './MineCaveModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
 import { RealtimeChatModal } from './RealtimeChatModal.tsx';
+import { SeaPortModal } from './SeaPortModal.tsx';
 
 interface Props {
   profile: PlayerProfile;
@@ -114,6 +122,8 @@ interface Props {
       carColor?: string | null;
       carName?: string | null;
       carHeading?: number;
+      vesselSlug?: string | null;
+      vesselHeading?: number;
       saveNow?: boolean;
     },
   ) => void;
@@ -122,6 +132,7 @@ interface Props {
   onModalActivityChange?: (activity: string | null) => void;
   onRegisterFlush?: (fn: (() => void) | null) => void;
   onWalkSecond: () => void;
+  onNpcKilled?: (method: 'car' | 'weapon') => void;
   onOpenChest: (chestId: number) => Promise<{
     reward: number;
     tier: ChestLootTier;
@@ -145,6 +156,8 @@ interface Props {
   } | null>;
   onSendCoopMessage: (payload: Record<string, unknown>) => void;
   onSubscribeCoop: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeMine?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeShark?: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onBuyProperty: (id: number) => void;
   onUpgradeProperty: (id: number) => void;
   onSetSafehouse?: (id: number) => void;
@@ -152,6 +165,7 @@ interface Props {
   onSellPollen?: (grams: number, npcId: number) => Promise<void>;
   onBuyCar?: (modelSlug: string) => Promise<void>;
   onSelectCar?: (carId: number) => Promise<void>;
+  onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onCollectIncome: () => void;
   onOpenSalon: () => void;
   onPlayerDied: () => void;
@@ -198,11 +212,14 @@ export const MapWorkspace: React.FC<Props> = ({
   onModalActivityChange,
   onRegisterFlush,
   onWalkSecond,
+  onNpcKilled,
   onOpenChest,
   onOpenClanChest,
   onCompletePlatformerLevel,
   onSendCoopMessage,
   onSubscribeCoop,
+  onSubscribeMine,
+  onSubscribeShark,
   onBuyProperty,
   onUpgradeProperty,
   onSetSafehouse,
@@ -210,6 +227,7 @@ export const MapWorkspace: React.FC<Props> = ({
   onSellPollen,
   onBuyCar,
   onSelectCar,
+  onServiceCar,
   onCollectIncome,
   onOpenSalon,
   onPlayerDied,
@@ -231,6 +249,8 @@ export const MapWorkspace: React.FC<Props> = ({
   const engineRef = useRef<AlcalaMapEngine | null>(null);
   const walkCbRef = useRef(onWalkSecond);
   walkCbRef.current = onWalkSecond;
+  const npcKilledCbRef = useRef(onNpcKilled);
+  npcKilledCbRef.current = onNpcKilled;
   const diedCbRef = useRef(onPlayerDied);
   diedCbRef.current = onPlayerDied;
   const sendCombatRef = useRef(onSendCombatMessage);
@@ -257,12 +277,16 @@ export const MapWorkspace: React.FC<Props> = ({
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [dealershipOpen, setDealershipOpen] = useState(false);
   const [highwayOpen, setHighwayOpen] = useState(false);
+  const [mineOpen, setMineOpen] = useState(false);
+  const [seaPortOpen, setSeaPortOpen] = useState(false);
+  const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
   const [nearForest, setNearForest] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
+  const [nearSeaPort, setNearSeaPort] = useState(false);
   const [nearNpc, setNearNpc] = useState<{ id: number; name: string } | null>(null);
-  const [sellPollenOpen, setSellPollenOpen] = useState(false);
+  const [sellingNpc, setSellingNpc] = useState<{ id: number; name: string } | null>(null);
   const [activeChurchName, setActiveChurchName] = useState('Iglesia de la Victoria');
   const [, setHudClockTick] = useState(0);
   const [activeQuote, setActiveQuote] = useState<string>(humorQuotes[0] ?? '');
@@ -273,6 +297,13 @@ export const MapWorkspace: React.FC<Props> = ({
   const [vehicleHud, setVehicleHud] = useState<VehicleHudState>({
     drivingCar: null,
     nearbyCar: null,
+  });
+  const [seaHud, setSeaHud] = useState<SeaHudState>({
+    ridingVesselSlug: null,
+    ridingVesselName: null,
+    speedKmh: 0,
+    sharkImmune: false,
+    nearLaunchSpot: false,
   });
   const vehicleHudRef = useRef(vehicleHud);
   vehicleHudRef.current = vehicleHud;
@@ -353,11 +384,13 @@ export const MapWorkspace: React.FC<Props> = ({
       laCorachaOpen ||
       inventoryOpen ||
       dealershipOpen ||
-      highwayOpen;
+      highwayOpen ||
+      mineOpen ||
+      seaPortOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
-      sellPollenOpen ||
+      Boolean(sellingNpc) ||
       Boolean(selectedChest) ||
       Boolean(clanChestModalMode);
     engineRef.current?.setInputPaused(!isActive || modalOpen);
@@ -373,38 +406,73 @@ export const MapWorkspace: React.FC<Props> = ({
     inventoryOpen,
     dealershipOpen,
     highwayOpen,
+    mineOpen,
+    seaPortOpen,
     chatOpen,
-    sellPollenOpen,
+    sellingNpc,
     selectedChest,
     clanChestModalMode,
   ]);
 
   useEffect(() => {
-    const modalActivity = highwayOpen
-      ? 'En la Autovía'
-      : fishingOpen
-        ? 'Pescando'
-        : huntingOpen
-          ? 'Cazando'
-          : laCorachaOpen
-            ? 'En La Coracha'
-            : inventoryOpen
-              ? 'En Inventario'
-              : dealershipOpen
-                ? 'En Concesionario'
-                : churchOpen
-                  ? 'En la Iglesia'
-                  : fairgroundOpen
-                    ? 'En Atracciones'
-                    : platformerOpen
-                      ? 'En Mundos'
-                      : selectedChest || clanChestModalMode
-                        ? 'Abriendo cofre'
-                        : selectedProp
-                          ? 'Viendo negocio'
-                          : null;
+    engineRef.current?.setTalkingNpcId(sellingNpc?.id ?? null);
+    return () => {
+      engineRef.current?.setTalkingNpcId(null);
+    };
+  }, [sellingNpc]);
+
+  useEffect(() => {
+    if (sellingNpc && (!isActive || pollenCount <= 0)) {
+      setSellingNpc(null);
+    }
+  }, [sellingNpc, isActive, pollenCount]);
+
+  useEffect(() => {
+    if (!sellingNpc) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSellingNpc(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [sellingNpc]);
+
+  useEffect(() => {
+    const modalActivity = seaPortOpen
+      ? 'En Alta Mar'
+      : mineOpen
+        ? 'En la Mina'
+        : highwayOpen
+          ? 'En la Autovía'
+          : fishingOpen
+            ? 'Pescando'
+            : huntingOpen
+              ? 'Cazando'
+              : laCorachaOpen
+                ? 'En La Coracha'
+                : inventoryOpen
+                  ? 'En Inventario'
+                  : dealershipOpen
+                    ? 'En Concesionario'
+                    : churchOpen
+                      ? 'En la Iglesia'
+                      : fairgroundOpen
+                        ? 'En Atracciones'
+                        : platformerOpen
+                          ? 'En Mundos'
+                          : selectedChest || clanChestModalMode
+                            ? 'Abriendo cofre'
+                            : selectedProp
+                              ? 'Viendo negocio'
+                              : seaHud.ridingVesselSlug
+                                ? 'Navegando'
+                                : null;
     onModalActivityChange?.(modalActivity);
   }, [
+    seaPortOpen,
+    mineOpen,
     highwayOpen,
     fishingOpen,
     huntingOpen,
@@ -417,6 +485,7 @@ export const MapWorkspace: React.FC<Props> = ({
     selectedChest,
     clanChestModalMode,
     selectedProp,
+    seaHud.ridingVesselSlug,
     onModalActivityChange,
   ]);
 
@@ -447,6 +516,8 @@ export const MapWorkspace: React.FC<Props> = ({
         inventoryOpen ||
         dealershipOpen ||
         highwayOpen ||
+        mineOpen ||
+        seaPortOpen ||
         chatOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
@@ -456,10 +527,16 @@ export const MapWorkspace: React.FC<Props> = ({
       }
       if (e.key === ' ' || e.key.toLowerCase() === 'f') {
         e.preventDefault();
-        handleFire();
+        if (e.key === ' ' && seaHud.ridingVesselSlug) {
+          engineRef.current?.jumpSeaWave();
+        } else {
+          handleFire();
+        }
       } else if (e.key.toLowerCase() === 'e') {
         e.preventDefault();
-        if (vehicleHud.drivingCar) {
+        if (seaHud.ridingVesselSlug) {
+          engineRef.current?.dismountSeaVessel(true);
+        } else if (vehicleHud.drivingCar) {
           engineRef.current?.exitDrivenCar();
         } else if (vehicleHud.nearbyCar) {
           engineRef.current?.stealNearbyCar();
@@ -467,8 +544,11 @@ export const MapWorkspace: React.FC<Props> = ({
           setFishingOpen(true);
         } else if (nearForest) {
           setHuntingOpen(true);
+        } else if (nearSeaPort) {
+          setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
+          setSeaPortOpen(true);
         } else if (nearNpc && pollenCount > 0) {
-          setSellPollenOpen(true);
+          setSellingNpc({ id: nearNpc.id, name: nearNpc.name });
         } else if (nearHighway) {
           tryEnterHighway();
         }
@@ -491,9 +571,11 @@ export const MapWorkspace: React.FC<Props> = ({
     activeWeapon,
     ammoCount,
     vehicleHud,
+    seaHud.ridingVesselSlug,
     nearLake,
     nearForest,
     nearHighway,
+    nearSeaPort,
     nearNpc,
     pollenCount,
     platformerOpen,
@@ -505,6 +587,8 @@ export const MapWorkspace: React.FC<Props> = ({
     inventoryOpen,
     dealershipOpen,
     highwayOpen,
+    mineOpen,
+    seaPortOpen,
     chatOpen,
     selectedChest,
     clanChestModalMode,
@@ -512,17 +596,36 @@ export const MapWorkspace: React.FC<Props> = ({
   ]);
 
   useEffect(() => {
-    const t = window.setInterval(() => setHudClockTick((v) => v + 1), 60000);
+    const intervalMs = clanMenuOpen ? 1000 : 30000;
+    const t = window.setInterval(() => setHudClockTick((v) => v + 1), intervalMs);
     return () => window.clearInterval(t);
-  }, []);
+  }, [clanMenuOpen]);
+
+  useEffect(() => {
+    if (!clanMenuOpen) return;
+    const close = () => setClanMenuOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [clanMenuOpen]);
+
+  const formatChestCountdown = (respawnAt: string | null): string => {
+    if (!respawnAt) return 'Espera';
+    const diff = new Date(respawnAt).getTime() - Date.now();
+    if (diff <= 0) return '¡Listo!';
+    const totalSec = Math.floor(diff / 1000);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s.toString().padStart(2, '0')}s`;
+    return `${s}s`;
+  };
 
   const clanChestCooldownLabel = (() => {
     if (clanChest.available || !clanChest.respawnAt) return null;
     const diff = new Date(clanChest.respawnAt).getTime() - Date.now();
     if (diff <= 0) return null;
-    const h = Math.floor(diff / 3600000);
-    const m = Math.floor((diff % 3600000) / 60000);
-    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    return formatChestCountdown(clanChest.respawnAt);
   })();
 
   useEffect(() => {
@@ -561,6 +664,19 @@ export const MapWorkspace: React.FC<Props> = ({
         if (lm.id === 'autovia-a375') {
           setSelectedLandmark(null);
           tryEnterHighway();
+          return;
+        }
+        if (lm.id === 'mina-sierra') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          setMineOpen(true);
+          return;
+        }
+        if (lm.id === 'muelle-alta-mar' || lm.id === 'playa-sur') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          setSeaPortTitle(lm.name);
+          setSeaPortOpen(true);
           return;
         }
         setSelectedLandmark(lm);
@@ -636,6 +752,20 @@ export const MapWorkspace: React.FC<Props> = ({
       onHuntingProximityChange: (near) => {
         setNearForest(near);
       },
+      onOpenSeaPort: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
+        setSeaPortOpen(true);
+      },
+      onSeaProximityChange: (near) => {
+        setNearSeaPort(near);
+      },
+      onSeaStateChange: (state) => {
+        setSeaHud(state);
+      },
       onNpcProximityChange: (npc) => {
         setNearNpc(npc);
       },
@@ -644,6 +774,9 @@ export const MapWorkspace: React.FC<Props> = ({
       },
       onWalkSecond: () => {
         walkCbRef.current();
+      },
+      onNpcKilled: (method) => {
+        npcKilledCbRef.current?.(method);
       },
       onHealthChange: (hp, maxHp) => {
         setHealth({ hp, maxHp });
@@ -682,6 +815,14 @@ export const MapWorkspace: React.FC<Props> = ({
           carColor: typeof msg.carColor === 'string' ? msg.carColor : null,
           carName: typeof msg.carName === 'string' ? msg.carName : null,
           carHeading: typeof msg.carHeading === 'number' ? msg.carHeading : undefined,
+          vesselSlug:
+            typeof msg.vesselSlug === 'string'
+              ? msg.vesselSlug
+              : msg.vesselSlug === null
+                ? null
+                : undefined,
+          vesselHeading:
+            typeof msg.vesselHeading === 'number' ? msg.vesselHeading : undefined,
         });
       } else if (msg.type === 'player:activity' && typeof msg.uid === 'string') {
         engineRef.current?.applyRemotePlayerActivity(
@@ -691,6 +832,28 @@ export const MapWorkspace: React.FC<Props> = ({
       }
     });
   }, [onSubscribeRemoteMove]);
+
+  useEffect(() => {
+    if (!onSubscribeShark) return;
+    return onSubscribeShark((msg) => {
+      if (msg.type === 'shark:state' && msg.shark && typeof msg.shark === 'object') {
+        engineRef.current?.applyServerSharkState(msg.shark as OceanSharkState);
+      } else if (
+        msg.type === 'shark:bite' &&
+        typeof msg.targetUid === 'string' &&
+        typeof msg.damage === 'number' &&
+        typeof msg.hp === 'number'
+      ) {
+        engineRef.current?.applyServerSharkBite({
+          targetUid: msg.targetUid,
+          damage: msg.damage,
+          hp: msg.hp,
+          x: Number(msg.x ?? 0),
+          y: Number(msg.y ?? 0),
+        });
+      }
+    });
+  }, [onSubscribeShark]);
 
   useEffect(() => {
     if (!onSubscribeChat) return;
@@ -861,8 +1024,8 @@ export const MapWorkspace: React.FC<Props> = ({
                             </button>
                           ))}
                           {[
-                            { name: 'Sierra Norte y Mina', shortName: 'Norte · Próx.', x: MINE_SPOT.x, y: MINE_SPOT.y + 30 },
-                            { name: 'Playa y Océano', shortName: 'Oeste · Mar', x: OCEAN_PIER_TIP.x + 95, y: OCEAN_PIER_TIP.y },
+                            { name: 'Sierra Norte y Mina', shortName: 'Norte · Mina 3D', x: MINE_SPOT.x, y: MINE_SPOT.y + 30 },
+                            { name: 'Muelle y Playa del Sur', shortName: 'Oeste · Mar 3D', x: OCEAN_PIER_TIP.x + 95, y: OCEAN_PIER_TIP.y },
                             { name: 'Gran Pinar del Sur', shortName: 'Sur · Pinar', x: SOUTH_PINE_SPOT.x, y: SOUTH_PINE_SPOT.y },
                           ].map((b) => (
                             <button
@@ -906,8 +1069,9 @@ export const MapWorkspace: React.FC<Props> = ({
                             { name: 'Atracciones', subtitle: 'Parque', x: FAIRGROUND_SPOT.x, y: FAIRGROUND_SPOT.y },
                             { name: 'Concesionario', subtitle: 'Coches de lujo', x: CONCESIONARIO_SPOT.x, y: CONCESIONARIO_SPOT.y },
                             { name: 'Autovía (+200 km/h)', subtitle: 'Solo coche propio', x: HIGHWAY_SPOT.x, y: HIGHWAY_SPOT.y },
-                            { name: 'Mina de la Sierra', subtitle: 'Próximamente', x: MINE_SPOT.x, y: MINE_SPOT.y + 20 },
-                            { name: 'Pesca en Alta Mar', subtitle: 'Próx. · Barcos/Surf', x: OCEAN_PIER_TIP.x, y: OCEAN_PIER_TIP.y },
+                            { name: 'Mina de la Sierra', subtitle: 'Abierta · Cueva 3D', x: MINE_SPOT.x, y: MINE_SPOT.y + 20 },
+                            { name: 'Muelle de Alta Mar', subtitle: 'Abierto · Barcos 3D', x: OCEAN_PIER_TIP.x, y: OCEAN_PIER_TIP.y },
+                            { name: 'Playa del Sur & Surf', subtitle: 'Abierta · Tablas 3D', x: SOUTH_BEACH_CLUB_SPOT.x, y: SOUTH_BEACH_CLUB_SPOT.y },
                           ].map((act) => (
                             <button
                               key={act.name}
@@ -936,7 +1100,7 @@ export const MapWorkspace: React.FC<Props> = ({
       </div>
 
       {/* Top-right Player Health Bar & Mini Chests + Clan Chest Dropdown */}
-      <div className="absolute top-3 right-3 z-20 pointer-events-auto">
+      <div className={`absolute top-3 right-3 pointer-events-auto ${clanMenuOpen ? 'z-30' : 'z-20'}`}>
         <div
           className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/95 border shadow-md min-h-[38px] transition ${
             health.hp <= 30 ? 'border-red-500 bg-red-50/95' : 'border-[#E7E0D3]'
@@ -985,7 +1149,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Small dropdown toggle for Clan Chest inside health box */}
+              {/* Dropdown with Clan Chest + countdown timers for all daily & hourly chests */}
               <div className="relative">
                 <button
                   type="button"
@@ -995,13 +1159,16 @@ export const MapWorkspace: React.FC<Props> = ({
                     setClanMenuOpen((v) => !v);
                   }}
                   className="w-4 h-4 rounded hover:bg-purple-100 text-purple-600 flex items-center justify-center transition"
-                  title="Abrir cofre de clanes"
-                  aria-label="Abrir cofre de clanes"
+                  title="Ver tiempos de cofres y cofre de clanes"
+                  aria-label="Ver tiempos de cofres y cofre de clanes"
                 >
                   <ChevronDown className={`w-3 h-3 transition-transform ${clanMenuOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {clanMenuOpen && (
-                  <div className="absolute top-full right-0 mt-1 w-44 rounded-xl bg-white border border-[#E7E0D3] shadow-xl p-1.5 space-y-1 z-30">
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute top-full right-12 sm:right-14 mt-1.5 w-60 sm:w-64 max-w-[calc(100vw-4.75rem)] rounded-xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-2 z-30 max-h-80 overflow-y-auto"
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -1009,16 +1176,100 @@ export const MapWorkspace: React.FC<Props> = ({
                         setClanMenuOpen(false);
                         setClanChestModalMode('hud');
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 transition flex items-center justify-between"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 transition flex items-center gap-2"
                     >
-                      <span className="flex items-center gap-1">
-                        <Shield className="w-3 h-3" />
-                        Abrir Cofre
-                      </span>
-                      <span className="text-[9px] font-mono-num font-normal text-purple-600">
+                      <span
+                        className={`text-[10px] font-mono-num font-bold shrink-0 px-1.5 py-0.5 rounded-md ${
+                          clanChest.available ? 'bg-emerald-100 text-emerald-700' : 'bg-purple-100 text-purple-700'
+                        }`}
+                      >
                         {clanChest.available ? '¡Listo!' : clanChestCooldownLabel || 'Espera'}
                       </span>
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Shield className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Cofre de Clanes</span>
+                      </span>
                     </button>
+
+                    <div className="border-t border-[#E7E0D3]/70 pt-1.5 space-y-1">
+                      <div className="flex items-center justify-between px-1 text-[9px] font-bold uppercase tracking-wider text-[#92400E]">
+                        <span className="flex items-center gap-1">
+                          <Gift className="w-3 h-3 text-[#B45309]" />
+                          Cofres diarios (24h)
+                        </span>
+                        <span className="font-mono-num">
+                          {chests.filter((c) => c.kind !== 'hourly' && c.available).length}/
+                          {chests.filter((c) => c.kind !== 'hourly').length}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {[...chests]
+                          .filter((c) => c.kind !== 'hourly')
+                          .sort((a, b) => a.slotIndex - b.slotIndex)
+                          .map((c, idx) => {
+                            const zoneLabel = ZONES.find((z) => z.id === c.zone)?.shortName ?? c.zone;
+                            const ready = c.available || (c.respawnAt ? new Date(c.respawnAt).getTime() <= Date.now() : false);
+                            return (
+                              <div
+                                key={c.id}
+                                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-[#F7F3EB]/80 text-[10px]"
+                              >
+                                <span
+                                  className={`font-mono-num font-bold shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded ${
+                                    ready ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100/80 text-[#B45309]'
+                                  }`}
+                                >
+                                  {!ready && <Clock className="w-2.5 h-2.5" />}
+                                  {ready ? '¡Listo!' : formatChestCountdown(c.respawnAt)}
+                                </span>
+                                <span className="truncate font-semibold text-[#241E1A]">
+                                  #{idx + 1} · {zoneLabel}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[#E7E0D3]/70 pt-1.5 space-y-1">
+                      <div className="flex items-center justify-between px-1 text-[9px] font-bold uppercase tracking-wider text-[#0E7490]">
+                        <span className="flex items-center gap-1">
+                          <Gift className="w-3 h-3 text-[#0E7490]" />
+                          Cofres horarios (1h)
+                        </span>
+                        <span className="font-mono-num">
+                          {chests.filter((c) => c.kind === 'hourly' && c.available).length}/
+                          {chests.filter((c) => c.kind === 'hourly').length}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {[...chests]
+                          .filter((c) => c.kind === 'hourly')
+                          .sort((a, b) => a.slotIndex - b.slotIndex)
+                          .map((c, idx) => {
+                            const zoneLabel = ZONES.find((z) => z.id === c.zone)?.shortName ?? c.zone;
+                            const ready = c.available || (c.respawnAt ? new Date(c.respawnAt).getTime() <= Date.now() : false);
+                            return (
+                              <div
+                                key={c.id}
+                                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-cyan-50/80 text-[10px]"
+                              >
+                                <span
+                                  className={`font-mono-num font-bold shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded ${
+                                    ready ? 'bg-emerald-100 text-emerald-700' : 'bg-cyan-100 text-[#0E7490]'
+                                  }`}
+                                >
+                                  {!ready && <Clock className="w-2.5 h-2.5" />}
+                                  {ready ? '¡Listo!' : formatChestCountdown(c.respawnAt)}
+                                </span>
+                                <span className="truncate font-semibold text-[#241E1A]">
+                                  #{idx + 1} · {zoneLabel}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1045,14 +1296,54 @@ export const MapWorkspace: React.FC<Props> = ({
         </button>
       )}
 
-      {/* Vehicle Steal / Exit HUD, Fishing, Hunting, Pollen Sell Proximity CTA & Desktop Bottom-Center CTA Stack */}
-      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || nearLake || nearForest || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
+      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !nearLake && !nearForest && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
-          {vehicleHud.drivingCar ? (
+          {seaHud.ridingVesselSlug ? (
+            <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-2xl bg-[#0C4A6E]/95 text-white border border-sky-300/40 shadow-xl">
+              <div className="flex items-center gap-1.5 px-0.5 sm:px-1 shrink-0">
+                <Anchor className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="hidden sm:inline text-xs font-bold truncate max-w-[140px]">
+                  {seaHud.ridingVesselName}
+                </span>
+                <span className="text-[11px] sm:text-xs font-mono-num font-bold text-sky-200 bg-white/10 px-1.5 sm:px-2 py-0.5 rounded-lg whitespace-nowrap">
+                  {seaHud.speedKmh} <span className="text-[9px] opacity-80">km/h</span>
+                </span>
+                {seaHud.sharkImmune && (
+                  <span className="hidden md:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-300 bg-emerald-950/60 px-1.5 py-0.5 rounded-md border border-emerald-400/30">
+                    <Shield className="w-3 h-3" />
+                    Anti-tiburón
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.jumpSeaWave()}
+                className="px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 text-sky-100 border border-sky-300/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
+                title="Saltar ola (tecla Espacio)"
+              >
+                <Waves className="w-3.5 h-3.5" />
+                <span>Saltar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.dismountSeaVessel(true)}
+                className="px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
+                title="Volver a la orilla (tecla E)"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Orilla</span>
+                <span className="hidden sm:inline">Desembarcar</span>
+                <span className="hidden sm:inline text-[10px] opacity-80 font-mono-num">[E]</span>
+              </button>
+            </div>
+          ) : vehicleHud.drivingCar ? (
             <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-2xl bg-[#18181B]/94 text-white border border-white/20 shadow-xl">
               <div className="flex items-center gap-1.5 px-0.5 sm:px-1 shrink-0">
                 <span
@@ -1141,22 +1432,53 @@ export const MapWorkspace: React.FC<Props> = ({
                 [E]
               </span>
             </button>
-          ) : nearNpc && pollenCount > 0 ? (
+          ) : nearSeaPort ? (
             <button
               type="button"
               onClick={() => {
                 sfx.tap();
-                setSellPollenOpen(true);
+                setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
+                setSeaPortOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#241E1A] hover:bg-[#352C26] active:scale-95 text-amber-200 text-xs font-bold shadow-xl border border-amber-400/50 flex items-center gap-2 transition whitespace-nowrap"
-              title={`Vender polen a ${nearNpc.name} (tecla E)`}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-sky-200/60 flex items-center gap-2 transition whitespace-nowrap"
+              title="Abrir Muelle de Alta Mar y Playa del Sur (tecla E)"
             >
-              <Leaf className="w-4 h-4 shrink-0 text-amber-300" />
-              <span>Vender polen a {nearNpc.name} ({pollenCount}g)</span>
-              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-mono-num">
+              <Anchor className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Puerto & Surf 3D</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
                 [E]
               </span>
             </button>
+          ) : nearNpc && pollenCount > 0 ? (
+            (() => {
+              const offerPrice = getNpcPollenUnitPrice(nearNpc.id);
+              const tier = getPollenOfferTier(offerPrice);
+              const tierAccent =
+                tier === 'high'
+                  ? 'text-emerald-300'
+                  : tier === 'low'
+                    ? 'text-rose-300'
+                    : 'text-amber-300';
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.tap();
+                    setSellingNpc({ id: nearNpc.id, name: nearNpc.name });
+                  }}
+                  className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#241E1A] hover:bg-[#352C26] active:scale-95 text-amber-200 text-xs font-bold shadow-xl border border-amber-400/50 flex items-center gap-2 transition whitespace-nowrap"
+                  title={`Vender polen a ${nearNpc.name} (${offerPrice} GZC/g, tecla E)`}
+                >
+                  <Leaf className="w-4 h-4 shrink-0 text-amber-300" />
+                  <span>
+                    {nearNpc.name}: <span className={`font-mono-num ${tierAccent}`}>{offerPrice} GZC/g</span> ({pollenCount}g)
+                  </span>
+                  <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-mono-num">
+                    [E]
+                  </span>
+                </button>
+              );
+            })()
           ) : null}
 
           {nearHighway && (
@@ -1198,8 +1520,8 @@ export const MapWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bottom-left Virtual Joystick */}
-      <div className="absolute bottom-5 left-4 z-20">
+      {/* Bottom-left Dynamic Floating Virtual Joystick (safe-area aware) */}
+      <div className="absolute bottom-[max(0.25rem,env(safe-area-inset-bottom))] left-[max(0.25rem,env(safe-area-inset-left))] z-10">
         <VirtualJoystick onMove={(dx, dy) => engineRef.current?.setJoystick(dx, dy)} />
       </div>
 
@@ -1460,65 +1782,119 @@ export const MapWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Sell pollen to nearby NPC modal */}
-      {sellPollenOpen && nearNpc && pollenCount > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-3 sm:p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSellPollenOpen(false);
-          }}
-        >
-          <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E7E0D3] shadow-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
-                  <Leaf className="w-5 h-5" />
+      {/* Sell pollen to nearby NPC modal (uses snapshot so NPC walking away never soft-locks input) */}
+      {sellingNpc && pollenCount > 0 && (() => {
+        const activeNpc = sellingNpc;
+        const unitPrice = getNpcPollenUnitPrice(activeNpc.id);
+        const tier = getPollenOfferTier(unitPrice);
+        const tierLabel =
+          tier === 'high'
+            ? 'Oferta alta'
+            : tier === 'low'
+              ? 'Oferta baja'
+              : 'Precio justo';
+        const tierClasses =
+          tier === 'high'
+            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+            : tier === 'low'
+              ? 'bg-rose-100 text-rose-800 border-rose-300'
+              : 'bg-amber-100 text-amber-800 border-amber-300';
+        const pricePct = Math.round(
+          ((unitPrice - POLLEN_MIN_SELL_PRICE) /
+            Math.max(1, POLLEN_MAX_SELL_PRICE - POLLEN_MIN_SELL_PRICE)) *
+            100,
+        );
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-3 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setSellingNpc(null);
+            }}
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E7E0D3] shadow-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                    <Leaf className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-[#241E1A] leading-tight">
+                      Trato con {activeNpc.name}
+                    </h3>
+                    <p className="text-xs text-[#6B5B45]">
+                      Llevas {pollenCount}g · Rango hoy: {POLLEN_MIN_SELL_PRICE}–{POLLEN_MAX_SELL_PRICE} GZC/g
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-display text-lg font-bold text-[#241E1A] leading-tight">
-                    Trato con {nearNpc.name}
-                  </h3>
-                  <p className="text-xs text-[#6B5B45]">
-                    Llevas {pollenCount}g · {POLLEN_MIN_SELL_PRICE}–{POLLEN_MAX_SELL_PRICE} GZC/g
-                  </p>
+                <button
+                  type="button"
+                  onClick={() => setSellingNpc(null)}
+                  className="w-8 h-8 rounded-lg hover:bg-[#F7F3EB] text-[#6B5B45] flex items-center justify-center"
+                  aria-label="Cerrar"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[#E7E0D3] bg-[#FBF8F3] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#6B5B45]">Oferta de {activeNpc.name}</span>
+                  <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${tierClasses}`}>
+                    {tierLabel}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-mono-num text-2xl font-extrabold text-[#241E1A]">
+                    {unitPrice} <span className="text-xs font-semibold text-[#6B5B45]">GZC/g</span>
+                  </span>
+                  <span className="font-mono-num text-xs font-semibold text-[#4F443A]">
+                    Todo: {(unitPrice * pollenCount).toLocaleString('es-ES')} GZC
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[#E7E0D3] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      tier === 'high' ? 'bg-emerald-500' : tier === 'low' ? 'bg-rose-500' : 'bg-amber-500'
+                    }`}
+                    style={{ width: `${Math.max(8, pricePct)}%` }}
+                  />
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSellPollenOpen(false)}
-                className="w-8 h-8 rounded-lg hover:bg-[#F7F3EB] text-[#6B5B45] flex items-center justify-center"
-                aria-label="Cerrar"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <p className="text-sm text-[#4F443A] leading-relaxed">
-              ¿Cuántos gramos de polen quieres venderle ahora mismo a {nearNpc.name}? El precio
-              exacto se acuerda al cerrar el trato.
-            </p>
+              <p className="text-xs text-[#6B5B45] leading-relaxed">
+                Cada vecino ofrece un precio distinto al día (cambia a las 10:00 h). Compara ofertas antes de vender toda tu cosecha.
+              </p>
 
-            <div className="grid grid-cols-3 gap-2">
-              {[1, Math.min(5, pollenCount), pollenCount]
-                .filter((v, idx, arr) => v >= 1 && arr.indexOf(v) === idx)
-                .map((qty) => (
-                  <button
-                    key={qty}
-                    type="button"
-                    disabled={busyKey === 'sell-pollen'}
-                    onClick={async () => {
-                      await onSellPollen?.(qty, nearNpc.id);
-                      setSellPollenOpen(false);
-                    }}
-                    className="py-3 px-2 rounded-xl bg-[#241E1A] hover:bg-[#362D27] disabled:opacity-50 text-amber-200 text-xs font-bold transition font-mono-num min-h-[44px]"
-                  >
-                    {qty === pollenCount && qty > 1 ? `Todo (${qty}g)` : `${qty}g`}
-                  </button>
-                ))}
+              <div className="grid grid-cols-3 gap-2">
+                {[1, Math.min(5, pollenCount), pollenCount]
+                  .filter((v, idx, arr) => v >= 1 && arr.indexOf(v) === idx)
+                  .map((qty) => (
+                    <button
+                      key={qty}
+                      type="button"
+                      disabled={busyKey === 'sell-pollen'}
+                      onClick={async () => {
+                        try {
+                          await onSellPollen?.(qty, activeNpc.id);
+                        } finally {
+                          setSellingNpc(null);
+                        }
+                      }}
+                      className="py-2.5 px-2 rounded-xl bg-[#241E1A] hover:bg-[#362D27] disabled:opacity-50 text-amber-200 transition font-mono-num min-h-[50px] flex flex-col items-center justify-center leading-tight gap-0.5"
+                    >
+                      <span className="text-xs font-bold">
+                        {qty === pollenCount && qty > 1 ? `Todo (${qty}g)` : `${qty}g`}
+                      </span>
+                      <span className="text-[10px] text-amber-100/80">
+                        +{(qty * unitPrice).toLocaleString('es-ES')}
+                      </span>
+                    </button>
+                  ))}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Landmark info modal */}
       {selectedLandmark && (
@@ -1691,6 +2067,28 @@ export const MapWorkspace: React.FC<Props> = ({
         />
       )}
 
+      {/* Mina de la Sierra — Cueva 3D compartida en 1ª persona */}
+      <MineCaveModal
+        open={mineOpen}
+        onClose={() => setMineOpen(false)}
+        onApplyState={(next) => onApplyState?.(next)}
+        onNotify={(text) => onNotify?.(text)}
+        onSendWs={onSendCoopMessage}
+        onSubscribeMine={onSubscribeMine}
+      />
+
+      {/* Muelle de Alta Mar & Playa del Sur — Barcos, Motos de Agua, Surf & Regata 3D */}
+      <SeaPortModal
+        open={seaPortOpen}
+        spotTitle={seaPortTitle}
+        onClose={() => setSeaPortOpen(false)}
+        onLaunchMapVessel={(slug) => {
+          engineRef.current?.launchSeaVessel(slug);
+        }}
+        onApplyState={(next) => onApplyState?.(next)}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
       {/* Inventario en cuadrículas sin deslizar */}
       <InventoryModal
         open={inventoryOpen}
@@ -1704,6 +2102,7 @@ export const MapWorkspace: React.FC<Props> = ({
         fishingGear={fishingGear}
         huntInventory={huntInventory}
         cars={cars}
+        busyKey={busyKey}
         onSelectWeapon={(w) => {
           sfx.tap();
           setActiveWeapon(w);
@@ -1715,6 +2114,7 @@ export const MapWorkspace: React.FC<Props> = ({
           sfx.tap();
           void onSelectCar?.(carId);
         }}
+        onServiceCar={onServiceCar}
         onFocusDealership={() => {
           engineRef.current?.focusCoordinates(CONCESIONARIO_SPOT.x, CONCESIONARIO_SPOT.y);
         }}

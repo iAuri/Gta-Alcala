@@ -517,14 +517,18 @@ export function LaCorachaModal({
             </div>
             {(() => {
               const status = activeTab === 'fish' ? fishSellStatus : huntSellStatus;
+              const bagVal = activeTab === 'fish' ? totalFishGzc : totalHuntGzc;
               const label = activeTab === 'fish' ? 'pesca' : 'caza';
+              const readyToFill = status.remaining > 0 && bagVal >= status.remaining;
               return (
                 <div className="rounded-xl border border-[#D8CBB8] bg-[#FAF8F5] px-3 py-2 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold">
-                    <span className={status.remaining <= 0 ? 'text-red-700' : 'text-[#3F5A36]'}>
+                    <span className={status.remaining <= 0 ? 'text-red-700' : readyToFill ? 'text-amber-700' : 'text-[#3F5A36]'}>
                       {status.remaining <= 0
-                        ? 'Límite diario alcanzado · Solo modo práctica hasta las 10:00'
-                        : `Cupo diario de ${label} · Quedan ${status.remaining.toLocaleString('es-ES')} GZC`}
+                        ? 'Cupo diario completado · Bloqueado hasta las 10:00'
+                        : readyToFill
+                          ? `¡Ya puedes completar los ${status.dailyCap.toLocaleString('es-ES')} GZC! Vende ahora`
+                          : `Cupo diario de ${label} · Quedan ${status.remaining.toLocaleString('es-ES')} GZC`}
                     </span>
                     <span className="font-mono text-[#241E1A]">
                       {status.earnedToday.toLocaleString('es-ES')} /{' '}
@@ -541,7 +545,7 @@ export function LaCorachaModal({
                             (status.earnedToday / Math.max(1, status.dailyCap)) * 100,
                           ),
                         )}%`,
-                        backgroundColor: status.remaining <= 0 ? '#DC2626' : '#3F5A36',
+                        backgroundColor: status.remaining <= 0 ? '#DC2626' : readyToFill ? '#D97706' : '#3F5A36',
                       }}
                     />
                   </div>
@@ -650,9 +654,10 @@ export function LaCorachaModal({
               enrichedFish.map(({ entry, species }) => {
                 const unitAvg = Math.max(1, Math.round(entry.totalValueGzc / entry.quantity));
                 const capReached = fishSellStatus.remaining <= 0;
-                const exceedsUnit = !capReached && unitAvg > fishSellStatus.remaining;
                 const partialStack =
-                  !capReached && !exceedsUnit && entry.totalValueGzc > fishSellStatus.remaining;
+                  !capReached && entry.totalValueGzc > fishSellStatus.remaining;
+                const payoutLabel = Math.min(entry.totalValueGzc, fishSellStatus.remaining);
+                const oneLabel = Math.min(unitAvg, fishSellStatus.remaining);
                 return (
                   <div
                     key={species.slug}
@@ -683,31 +688,31 @@ export function LaCorachaModal({
                       <p className="text-[11px] font-semibold text-[#5C5147]">
                         x{entry.quantity} · Récord {formatFishWeight(entry.bestWeightGrams)}
                       </p>
-                      {exceedsUnit && (
-                        <p className="text-[10px] font-bold text-red-700">
-                          Supera tu cupo restante hoy
+                      {!capReached && partialStack && (
+                        <p className="text-[10px] font-bold text-amber-700">
+                          Completa tu cupo diario exacto (+{payoutLabel.toLocaleString('es-ES')} GZC)
                         </p>
                       )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <button
                         type="button"
-                        disabled={busySlug !== null || capReached || exceedsUnit}
+                        disabled={busySlug !== null || capReached}
                         onClick={() => void sellItem('fish', species.slug)}
                         className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
                       >
                         {partialStack
-                          ? 'Vender cupo'
+                          ? `Completar (+${payoutLabel.toLocaleString('es-ES')})`
                           : `+${entry.totalValueGzc.toLocaleString('es-ES')} GZC`}
                       </button>
                       {entry.quantity > 1 && (
                         <button
                           type="button"
-                          disabled={busySlug !== null || capReached || exceedsUnit}
+                          disabled={busySlug !== null || capReached}
                           onClick={() => void sellItem('fish', species.slug, 1)}
                           className="text-[10px] font-bold text-[#6B5B45] underline disabled:opacity-45"
                         >
-                          Vender 1 (+{unitAvg})
+                          Vender 1 (+{oneLabel})
                         </button>
                       )}
                     </div>
@@ -730,9 +735,10 @@ export function LaCorachaModal({
               enrichedHunt.map(({ entry, species }) => {
                 const unitAvg = Math.max(1, Math.round(entry.totalValueGzc / entry.quantity));
                 const capReached = huntSellStatus.remaining <= 0;
-                const exceedsUnit = !capReached && unitAvg > huntSellStatus.remaining;
                 const partialStack =
-                  !capReached && !exceedsUnit && entry.totalValueGzc > huntSellStatus.remaining;
+                  !capReached && entry.totalValueGzc > huntSellStatus.remaining;
+                const payoutLabel = Math.min(entry.totalValueGzc, huntSellStatus.remaining);
+                const oneLabel = Math.min(unitAvg, huntSellStatus.remaining);
                 return (
                   <div
                     key={species.slug}
@@ -766,31 +772,31 @@ export function LaCorachaModal({
                           ? `${(entry.bestWeightGrams / 1000).toFixed(1)} kg`
                           : `${entry.bestWeightGrams} g`}
                       </p>
-                      {exceedsUnit && (
-                        <p className="text-[10px] font-bold text-red-700">
-                          Supera tu cupo restante hoy
+                      {!capReached && partialStack && (
+                        <p className="text-[10px] font-bold text-amber-700">
+                          Completa tu cupo diario exacto (+{payoutLabel.toLocaleString('es-ES')} GZC)
                         </p>
                       )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <button
                         type="button"
-                        disabled={busySlug !== null || capReached || exceedsUnit}
+                        disabled={busySlug !== null || capReached}
                         onClick={() => void sellItem('hunt', species.slug)}
                         className="rounded-lg bg-[#3F5A36] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#31472A] disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
                       >
                         {partialStack
-                          ? 'Vender cupo'
+                          ? `Completar (+${payoutLabel.toLocaleString('es-ES')})`
                           : `+${entry.totalValueGzc.toLocaleString('es-ES')} GZC`}
                       </button>
                       {entry.quantity > 1 && (
                         <button
                           type="button"
-                          disabled={busySlug !== null || capReached || exceedsUnit}
+                          disabled={busySlug !== null || capReached}
                           onClick={() => void sellItem('hunt', species.slug, 1)}
                           className="text-[10px] font-bold text-[#6B5B45] underline disabled:opacity-45"
                         >
-                          Vender 1 (+{unitAvg})
+                          Vender 1 (+{oneLabel})
                         </button>
                       )}
                     </div>

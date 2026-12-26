@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
   ArrowUpFromLine,
@@ -8,6 +9,7 @@ import {
   Car,
   Check,
   Droplets,
+  Fuel,
   Gauge,
   Home,
   Leaf,
@@ -32,27 +34,33 @@ import {
   CAR_SUSPENSION_TIERS,
   CAR_TINT_TIERS,
   CAR_WHEEL_STYLES,
+  GROW_POLLEN_YIELD_MAX,
+  GROW_POLLEN_YIELD_MIN,
   GROW_SEED_COST,
   GROW_WATER_DURATION_MS,
   GROW_WATER_THRESHOLD_PCT,
+  POLLEN_DAILY_SELL_CAP,
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
   ZONES,
   computeAdvancedPotState,
+  computeCarServiceCost,
   computeEffectiveCarStats,
   getGrowPotStageLabel,
 } from '../shared/constants.ts';
+import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import type {
   CarWheelStyle,
   GrowPotInfo,
-  GrowPotStage,
   PlayerCarInfo,
   PlayerProfile,
   PropertyInfo,
   WalletInfo,
 } from '../shared/types.ts';
-import { CarIllustration } from './CarIllustration.tsx';
+import { CarShowroom3D } from './CarShowroom3D.tsx';
+import { GrowRoom3D } from './GrowRoom3D.tsx';
+import { VaultRoom3D } from './VaultRoom3D.tsx';
 
 type WorkshopCategory = 'paint' | 'wheels' | 'spoiler' | 'tint' | 'neon' | 'perf';
 
@@ -90,6 +98,7 @@ interface Props {
     part: TuningDraft['part'],
     value: string | number | null,
   ) => Promise<void>;
+  onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onDepositVault?: (amount: number) => Promise<boolean>;
   onWithdrawVault?: (amount: number) => Promise<boolean>;
 }
@@ -102,223 +111,6 @@ function formatDuration(ms: number): string {
   if (h > 0) return `${h}h ${m}m`;
   return `${Math.max(1, m)}m`;
 }
-
-/**
- * Custom botanical SVG illustration for each growth stage inside a terracotta pot.
- * Only animates transform/opacity (compositor-friendly).
- */
-const GrowPlantSvg: React.FC<{
-  stage: GrowPotStage;
-  waterPct: number;
-  watering: boolean;
-}> = ({ stage, waterPct, watering }) => {
-  const isWet = waterPct > 35;
-  const soilColor = isWet ? '#3A2618' : '#6B513E';
-  const soilHighlight = isWet ? '#4C3321' : '#856751';
-  const dryTint = stage !== 'empty' && stage !== 'ready' && waterPct <= 15;
-
-  return (
-    <div className="relative flex items-end justify-center w-full h-44 sm:h-48 select-none">
-      {/* Subtle overhead lamp pool */}
-      <div
-        className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-36 h-28 rounded-full opacity-25"
-        style={{
-          background:
-            stage === 'ready'
-              ? 'radial-gradient(circle, rgba(245,158,11,0.7) 0%, transparent 72%)'
-              : 'radial-gradient(circle, rgba(254,243,199,0.55) 0%, transparent 72%)',
-        }}
-      />
-
-      {/* Water droplets splash animation */}
-      {watering && (
-        <div className="pointer-events-none absolute top-10 inset-x-0 flex justify-center gap-3 z-20">
-          {[0, 1, 2, 3].map((i) => (
-            <span
-              key={i}
-              className="w-2 h-3 rounded-full bg-sky-400 animate-water-drop"
-              style={{ animationDelay: `${i * 75}ms` }}
-            />
-          ))}
-        </div>
-      )}
-
-      <svg
-        viewBox="0 0 180 185"
-        className="w-40 h-44 sm:w-44 sm:h-48 overflow-visible"
-        role="img"
-        aria-label={`Planta en etapa ${getGrowPotStageLabel(stage)}`}
-      >
-        <defs>
-          <linearGradient id="potGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#9A4528" />
-            <stop offset="35%" stopColor="#C4613B" />
-            <stop offset="80%" stopColor="#A64D2C" />
-            <stop offset="100%" stopColor="#7C341B" />
-          </linearGradient>
-          <linearGradient id="potRimGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#A84C2D" />
-            <stop offset="40%" stopColor="#D36F48" />
-            <stop offset="100%" stopColor="#85391E" />
-          </linearGradient>
-        </defs>
-
-        {/* Ground shadow */}
-        <ellipse cx="90" cy="176" rx="46" ry="6" fill="rgba(0,0,0,0.45)" />
-
-        {/* Plant body above soil (sways gently) */}
-        {stage !== 'empty' && (
-          <g
-            className="animate-plant-sway"
-            style={{ filter: dryTint ? 'saturate(0.55) sepia(0.2)' : undefined }}
-          >
-            {stage === 'seed' && (
-              <g>
-                {/* Tiny cracked seed + emerging green hook */}
-                <path
-                  d="M90 124 Q88 112 96 108"
-                  stroke="#84CC16"
-                  strokeWidth="3.5"
-                  strokeLinecap="round"
-                  fill="none"
-                />
-                <ellipse cx="97" cy="107" rx="4.5" ry="3" fill="#A3E635" transform="rotate(-25 97 107)" />
-                <ellipse cx="87" cy="123" rx="5.5" ry="3.5" fill="#A18262" />
-              </g>
-            )}
-
-            {stage === 'sprout' && (
-              <g>
-                <path d="M90 125 L90 95" stroke="#4D7C0F" strokeWidth="4" strokeLinecap="round" />
-                {/* Cotyledons */}
-                <ellipse cx="79" cy="101" rx="10" ry="4.5" fill="#84CC16" transform="rotate(-20 79 101)" />
-                <ellipse cx="101" cy="101" rx="10" ry="4.5" fill="#84CC16" transform="rotate(20 101 101)" />
-                {/* First serrated tiny leaves */}
-                <path d="M90 96 C78 88 68 85 66 78 C75 77 84 84 90 94 Z" fill="#65A30D" />
-                <path d="M90 96 C102 88 112 85 114 78 C105 77 96 84 90 94 Z" fill="#65A30D" />
-                <path d="M90 94 C86 82 88 72 90 68 C92 72 94 82 90 94 Z" fill="#A3E635" />
-              </g>
-            )}
-
-            {(stage === 'veg' || stage === 'flowering' || stage === 'ready') && (
-              <g>
-                {/* Main sturdy stem */}
-                <path
-                  d={
-                    stage === 'veg'
-                      ? 'M90 125 L90 64'
-                      : stage === 'flowering'
-                        ? 'M90 125 L90 42'
-                        : 'M90 125 L90 34'
-                  }
-                  stroke="#3F6212"
-                  strokeWidth={stage === 'veg' ? 5 : 6}
-                  strokeLinecap="round"
-                />
-
-                {/* Side branches */}
-                <path d="M90 106 L62 84" stroke="#3F6212" strokeWidth="3.5" strokeLinecap="round" />
-                <path d="M90 106 L118 84" stroke="#3F6212" strokeWidth="3.5" strokeLinecap="round" />
-                <path d="M90 88 L56 64" stroke="#3F6212" strokeWidth="3" strokeLinecap="round" />
-                <path d="M90 88 L124 64" stroke="#3F6212" strokeWidth="3" strokeLinecap="round" />
-                {(stage === 'flowering' || stage === 'ready') && (
-                  <>
-                    <path d="M90 66 L66 44" stroke="#3F6212" strokeWidth="2.8" strokeLinecap="round" />
-                    <path d="M90 66 L114 44" stroke="#3F6212" strokeWidth="2.8" strokeLinecap="round" />
-                  </>
-                )}
-
-                {/* Lower fan leaves */}
-                <g transform="translate(62 84) rotate(-32)">
-                  <path d="M0 0 C-14 -10 -24 -10 -30 -4 C-22 2 -12 4 0 0 Z" fill="#4D7C0F" />
-                  <path d="M0 0 C-12 -18 -18 -26 -14 -32 C-6 -24 -2 -12 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C-4 -16 2 -24 8 -26 C8 -16 5 -6 0 0 Z" fill="#4D7C0F" />
-                  <path d="M0 0 C-14 2 -22 6 -26 12 C-16 12 -6 8 0 0 Z" fill="#3F6212" />
-                </g>
-                <g transform="translate(118 84) rotate(32)">
-                  <path d="M0 0 C14 -10 24 -10 30 -4 C22 2 12 4 0 0 Z" fill="#4D7C0F" />
-                  <path d="M0 0 C12 -18 18 -26 14 -32 C6 -24 2 -12 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C4 -16 -2 -24 -8 -26 C-8 -16 -5 -6 0 0 Z" fill="#4D7C0F" />
-                  <path d="M0 0 C14 2 22 6 26 12 C16 12 6 8 0 0 Z" fill="#3F6212" />
-                </g>
-
-                {/* Upper fan leaves */}
-                <g transform="translate(56 64) rotate(-22)">
-                  <path d="M0 0 C-14 -6 -22 -4 -26 2 C-18 6 -8 5 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C-10 -16 -12 -24 -8 -29 C-2 -22 1 -10 0 0 Z" fill="#84CC16" />
-                  <path d="M0 0 C-2 -14 6 -20 10 -20 C8 -10 4 -4 0 0 Z" fill="#4D7C0F" />
-                </g>
-                <g transform="translate(124 64) rotate(22)">
-                  <path d="M0 0 C14 -6 22 -4 26 2 C18 6 8 5 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C10 -16 12 -24 8 -29 C2 -22 -1 -10 0 0 Z" fill="#84CC16" />
-                  <path d="M0 0 C2 -14 -6 -20 -10 -20 C-8 -10 -4 -4 0 0 Z" fill="#4D7C0F" />
-                </g>
-
-                {/* Center canopy leaves */}
-                <g transform="translate(90 66)">
-                  <path d="M0 0 C-18 -8 -26 -16 -28 -24 C-18 -20 -8 -12 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C18 -8 26 -16 28 -24 C18 -20 8 -12 0 0 Z" fill="#65A30D" />
-                  <path d="M0 0 C-6 -18 -5 -30 0 -36 C5 -30 6 -18 0 0 Z" fill="#84CC16" />
-                </g>
-
-                {/* Developing buds (flowering) */}
-                {stage === 'flowering' && (
-                  <g>
-                    <ellipse cx="90" cy="40" rx="8" ry="13" fill="#84CC16" />
-                    <ellipse cx="90" cy="39" rx="5.5" ry="9" fill="#BEF264" />
-                    <ellipse cx="66" cy="48" rx="6" ry="9" fill="#84CC16" transform="rotate(-18 66 48)" />
-                    <ellipse cx="114" cy="48" rx="6" ry="9" fill="#84CC16" transform="rotate(18 114 48)" />
-                    <circle cx="88" cy="35" r="1.4" fill="#F59E0B" />
-                    <circle cx="93" cy="41" r="1.2" fill="#F59E0B" />
-                  </g>
-                )}
-
-                {/* Mature resinous golden-emerald colas (ready to harvest) */}
-                {stage === 'ready' && (
-                  <g>
-                    {/* Main central cola */}
-                    <ellipse cx="90" cy="32" rx="12" ry="20" fill="#65A30D" />
-                    <ellipse cx="90" cy="31" rx="9" ry="16" fill="#A3E635" />
-                    <ellipse cx="90" cy="29" rx="6" ry="11" fill="#D9F99D" opacity="0.85" />
-                    {/* Side colas */}
-                    <ellipse cx="66" cy="47" rx="9" ry="14" fill="#65A30D" transform="rotate(-20 66 47)" />
-                    <ellipse cx="66" cy="46" rx="6" ry="10" fill="#BEF264" transform="rotate(-20 66 46)" />
-                    <ellipse cx="114" cy="47" rx="9" ry="14" fill="#65A30D" transform="rotate(20 114 47)" />
-                    <ellipse cx="114" cy="46" rx="6" ry="10" fill="#BEF264" transform="rotate(20 114 46)" />
-                    {/* Lower satellite buds */}
-                    <ellipse cx="58" cy="70" rx="6.5" ry="9" fill="#84CC16" transform="rotate(-25 58 70)" />
-                    <ellipse cx="122" cy="70" rx="6.5" ry="9" fill="#84CC16" transform="rotate(25 122 70)" />
-                    {/* Amber pistils / resin crystals */}
-                    <circle cx="85" cy="26" r="2" fill="#F59E0B" />
-                    <circle cx="95" cy="31" r="2.2" fill="#F59E0B" />
-                    <circle cx="88" cy="39" r="1.8" fill="#FBBF24" />
-                    <circle cx="64" cy="44" r="1.8" fill="#F59E0B" />
-                    <circle cx="116" cy="44" r="1.8" fill="#F59E0B" />
-                    <circle cx="91" cy="18" r="1.8" fill="#FDE68A" />
-                    <circle cx="81" cy="33" r="1.3" fill="#FEF3C7" />
-                    <circle cx="99" cy="24" r="1.3" fill="#FEF3C7" />
-                  </g>
-                )}
-              </g>
-            )}
-          </g>
-        )}
-
-        {/* Terracotta pot body */}
-        <path d="M52 130 L128 130 L118 174 L62 174 Z" fill="url(#potGrad)" />
-        {/* Pot rim */}
-        <rect x="46" y="121" width="88" height="12" rx="4" fill="url(#potRimGrad)" />
-        {/* Soil inside rim */}
-        <ellipse cx="90" cy="123" rx="38" ry="6.5" fill={soilColor} />
-        <ellipse cx="88" cy="123" rx="28" ry="4" fill={soilHighlight} opacity="0.65" />
-        {/* Soil pebbles */}
-        <circle cx="72" cy="123" r="1.8" fill="#9C846E" opacity="0.7" />
-        <circle cx="107" cy="124" r="1.5" fill="#9C846E" opacity="0.7" />
-        <circle cx="96" cy="121" r="1.2" fill="#B69E86" opacity="0.65" />
-      </svg>
-    </div>
-  );
-};
 
 export const SafehouseModal: React.FC<Props> = ({
   open,
@@ -334,17 +126,27 @@ export const SafehouseModal: React.FC<Props> = ({
   onHarvestPot,
   onSelectCar,
   onUpgradeCar,
+  onServiceCar,
   onDepositVault,
   onWithdrawVault,
 }) => {
   const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>('hub');
   const [clockNow, setClockNow] = useState(() => Date.now());
+  const [selectedPotSlot, setSelectedPotSlot] = useState<number>(0);
   const [wateringSlot, setWateringSlot] = useState<number | null>(null);
+  const [harvestPulseKey, setHarvestPulseKey] = useState(0);
+  const [harvestPulseSlot, setHarvestPulseSlot] = useState<number | null>(null);
   const [selectedCarId, setSelectedCarId] = useState<number | null>(null);
   const [workshopTab, setWorkshopTab] = useState<WorkshopCategory>('paint');
   const [draft, setDraft] = useState<TuningDraft | null>(null);
   const [vaultMode, setVaultMode] = useState<'deposit' | 'withdraw'>('deposit');
   const [vaultInput, setVaultInput] = useState<string>('');
+  const [vaultTransferKey, setVaultTransferKey] = useState(0);
+  const [vaultTransferDir, setVaultTransferDir] = useState<'deposit' | 'withdraw' | null>(null);
+  const [pollenRemaining, setPollenRemaining] = useState<number>(POLLEN_DAILY_SELL_CAP);
+  const [pollenCapReady, setPollenCapReady] = useState(false);
+  const isPollenCapDone = pollenRemaining <= 0;
+  const isPollenPracticeMode = isPollenCapDone || pollenCapReady;
 
   useEffect(() => {
     if (!open) return;
@@ -352,9 +154,32 @@ export const SafehouseModal: React.FC<Props> = ({
     setDraft(null);
     setVaultInput('');
     setVaultMode('deposit');
+    setSelectedPotSlot(0);
     const timer = window.setInterval(() => setClockNow(Date.now()), 15000);
     return () => window.clearInterval(timer);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void authFetch('/api/safehouse/pollen/status')
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          remaining?: number;
+          practice?: boolean;
+          capReadyToSell?: boolean;
+        };
+        if (cancelled) return;
+        setPollenCapReady(Boolean(data.capReadyToSell));
+        if (typeof data.remaining === 'number') setPollenRemaining(Math.max(0, data.remaining));
+        else if (data.practice) setPollenRemaining(0);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, view, profile.pollenGrams]);
 
   useEffect(() => {
     if (cars.length === 0) {
@@ -404,10 +229,20 @@ export const SafehouseModal: React.FC<Props> = ({
           : '3 macetas vacías';
 
   const handleWaterClick = async (slotIndex: number) => {
+    setSelectedPotSlot(slotIndex);
     setWateringSlot(slotIndex);
     sfx.tap();
     await onWaterPot(slotIndex);
-    window.setTimeout(() => setWateringSlot((cur) => (cur === slotIndex ? null : cur)), 850);
+    window.setTimeout(() => setWateringSlot((cur) => (cur === slotIndex ? null : cur)), 1400);
+  };
+
+  const handleHarvestClick = async (slotIndex: number) => {
+    setSelectedPotSlot(slotIndex);
+    const grams = await onHarvestPot(slotIndex);
+    if (grams && grams > 0) {
+      setHarvestPulseSlot(slotIndex);
+      setHarvestPulseKey((k) => k + 1);
+    }
   };
 
   return (
@@ -622,26 +457,58 @@ export const SafehouseModal: React.FC<Props> = ({
             </div>
           </div>
         ) : view === 'grow' ? (
-          <div className="max-w-5xl mx-auto space-y-6">
-            {/* Grow room overhead info */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+          <div className="max-w-5xl mx-auto space-y-4">
+            {/* Header strip */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
               <div>
                 <h1 className="font-display text-xl sm:text-2xl font-bold text-white">
-                  Tus 3 macetas de cultivo
+                  Cuarto de cultivo 3D
                 </h1>
-                <p className="text-xs sm:text-sm text-[#B7BEB0] mt-0.5">
-                  Tardan 5 horas en madurar. El riego dura ~{Math.round((GROW_WATER_DURATION_MS / 3600000) * 10) / 10}h;
-                  si se seca, el crecimiento se pausa hasta que vuelvas a regar.
+                <p className="text-xs text-[#B7BEB0] mt-0.5">
+                  Arrastra para girar la cámara · Toca una maceta para seleccionarla · Riego ~{Math.round((GROW_WATER_DURATION_MS / 3600000) * 10) / 10}h
                 </p>
               </div>
               <div className="text-xs font-mono-num text-[#D7DDD0] shrink-0">
-                Semilla: {GROW_SEED_COST} GZC · Cosecha: 3–6g polen
+                Semilla: {GROW_SEED_COST} GZC · Cosecha: {GROW_POLLEN_YIELD_MIN}–{GROW_POLLEN_YIELD_MAX}g
               </div>
             </div>
 
-            {/* 3 Pots shelf */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {isPollenPracticeMode && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-100">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+                <span>
+                  {pollenCapReady ? (
+                    <>
+                      <strong>Cupo listo para vender · Cultivo pausado.</strong> Ya llevas suficiente polen para llegar a los {POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelo en el pueblo antes de plantar o cortar más.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Cupo diario completado ({POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC).</strong> No puedes plantar ni guardar más polen hoy; tus plantas listas se conservan intactas hasta las <strong>10:00</strong>.
+                    </>
+                  )}
+                </span>
+              </div>
+            )}
+
+            {/* Interactive 3D Grow Room Stage */}
+            <div className="w-full h-[300px] sm:h-[360px] lg:h-[395px] rounded-2xl border border-white/10 overflow-hidden bg-[#141914] shadow-2xl">
+              <GrowRoom3D
+                pots={livePots}
+                selectedSlot={selectedPotSlot}
+                wateringSlot={wateringSlot}
+                harvestPulseKey={harvestPulseKey}
+                harvestPulseSlot={harvestPulseSlot}
+                onSelectSlot={(slot) => {
+                  sfx.tap();
+                  setSelectedPotSlot(slot);
+                }}
+              />
+            </div>
+
+            {/* Compact 3-pot selector & action dock */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               {livePots.map((pot) => {
+                const isSelected = selectedPotSlot === pot.slotIndex;
                 const isPlanting = busyKey === `pot-plant-${pot.slotIndex}`;
                 const isWatering = busyKey === `pot-water-${pot.slotIndex}`;
                 const isHarvesting = busyKey === `pot-harvest-${pot.slotIndex}`;
@@ -655,15 +522,21 @@ export const SafehouseModal: React.FC<Props> = ({
                 return (
                   <div
                     key={pot.slotIndex}
-                    className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition ${
+                    onClick={() => setSelectedPotSlot(pot.slotIndex)}
+                    className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition cursor-pointer ${
                       pot.readyToHarvest
-                        ? 'bg-[#242B1E] border-amber-400/60'
+                        ? isSelected
+                          ? 'bg-[#29321F] border-amber-400 shadow-lg'
+                          : 'bg-[#242B1E] border-amber-400/55 hover:border-amber-400/80'
                         : isDry
-                          ? 'bg-[#241E1B] border-red-400/45'
-                          : 'bg-[#1E241C] border-white/10'
+                          ? isSelected
+                            ? 'bg-[#2B1F1C] border-red-400 shadow-lg'
+                            : 'bg-[#241E1B] border-red-400/45'
+                          : isSelected
+                            ? 'bg-[#232B20] border-lime-400/75 shadow-lg'
+                            : 'bg-[#1E241C] border-white/10 hover:border-white/25'
                     }`}
                   >
-                    {/* Header line */}
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-white">Maceta {pot.slotIndex + 1}</span>
                       <span
@@ -681,19 +554,8 @@ export const SafehouseModal: React.FC<Props> = ({
                       </span>
                     </div>
 
-                    {/* Overhead lamp strip */}
-                    <div className="mx-auto w-28 h-2 rounded-full bg-amber-200/80 shadow-[0_6px_22px_rgba(251,191,36,0.45)]" />
-
-                    {/* Animated botanical SVG */}
-                    <GrowPlantSvg
-                      stage={pot.stage}
-                      waterPct={pot.waterLevelPct}
-                      watering={wateringSlot === pot.slotIndex || isWatering}
-                    />
-
                     {/* Meters */}
-                    <div className="space-y-2.5 text-xs font-mono-num">
-                      {/* Growth bar */}
+                    <div className="space-y-2 text-[11px] font-mono-num">
                       <div>
                         <div className="flex items-center justify-between text-[#D7DDD0] mb-1">
                           <span>Crecimiento</span>
@@ -705,7 +567,7 @@ export const SafehouseModal: React.FC<Props> = ({
                                 : `${pot.progressPct}% · ${formatDuration(pot.remainingMs)}`}
                           </span>
                         </div>
-                        <div className="w-full h-2 rounded-full bg-black/40 overflow-hidden">
+                        <div className="w-full h-1.5 rounded-full bg-black/45 overflow-hidden">
                           <div
                             className={`h-full transition-all duration-300 ${
                               pot.readyToHarvest ? 'bg-amber-400' : 'bg-lime-500'
@@ -715,11 +577,10 @@ export const SafehouseModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      {/* Water bar */}
                       <div>
                         <div className="flex items-center justify-between text-[#D7DDD0] mb-1">
                           <span className="flex items-center gap-1">
-                            <Droplets className="h-3.5 w-3.5 text-sky-400" />
+                            <Droplets className="h-3 w-3 text-sky-400" />
                             Agua
                           </span>
                           <span
@@ -738,7 +599,7 @@ export const SafehouseModal: React.FC<Props> = ({
                                 : `${pot.waterLevelPct}%`}
                           </span>
                         </div>
-                        <div className="w-full h-2 rounded-full bg-black/40 overflow-hidden">
+                        <div className="w-full h-1.5 rounded-full bg-black/45 overflow-hidden">
                           <div
                             className={`h-full transition-all duration-300 ${
                               pot.waterLevelPct > 35
@@ -754,62 +615,90 @@ export const SafehouseModal: React.FC<Props> = ({
                     </div>
 
                     {/* Action button */}
-                    <div className="pt-1">
-                      {pot.stage === 'empty' ? (
-                        <button
-                          type="button"
-                          disabled={anyBusy || wallet.balance + Number(wallet.vaultBalance ?? 0) < GROW_SEED_COST}
-                          onClick={() => void onPlantPot(pot.slotIndex)}
-                          className="w-full h-11 rounded-xl bg-[#3F5A36] hover:bg-[#4C6D41] disabled:bg-white/10 disabled:text-[#8F998A] text-white text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap"
-                        >
-                          <Sprout className="h-4 w-4" />
-                          <span>
-                            {isPlanting ? 'Plantando…' : `Plantar (${GROW_SEED_COST} GZC)`}
-                          </span>
-                        </button>
-                      ) : pot.readyToHarvest ? (
-                        <button
-                          type="button"
-                          disabled={anyBusy}
-                          onClick={() => void onHarvestPot(pot.slotIndex)}
-                          className="w-full h-11 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-[#1E1910] text-sm font-bold transition flex items-center justify-center gap-2 whitespace-nowrap"
-                        >
-                          <Scissors className="h-4 w-4" />
-                          <span>{isHarvesting ? 'Cortando…' : 'Cortar y recoger polen'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={anyBusy || !canWater}
-                          onClick={() => void handleWaterClick(pot.slotIndex)}
-                          className={`w-full h-11 rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap ${
-                            canWater
-                              ? 'bg-sky-600 hover:bg-sky-500 text-white'
-                              : 'bg-white/10 text-[#9EA899] cursor-not-allowed'
-                          }`}
-                        >
-                          <Droplets className="h-4 w-4" />
-                          <span>
-                            {isWatering
-                              ? 'Regando…'
-                              : canWater
-                                ? isDry
-                                  ? 'Regar ahora'
-                                  : 'Regar planta'
-                                : 'Tierra húmeda'}
-                          </span>
-                        </button>
-                      )}
-                    </div>
+                    {pot.stage === 'empty' ? (
+                      <button
+                        type="button"
+                        disabled={
+                          anyBusy ||
+                          isPollenPracticeMode ||
+                          wallet.balance + Number(wallet.vaultBalance ?? 0) < GROW_SEED_COST
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedPotSlot(pot.slotIndex);
+                          void onPlantPot(pot.slotIndex);
+                        }}
+                        className="w-full h-10 rounded-xl bg-[#3F5A36] hover:bg-[#4C6D41] disabled:bg-white/10 disabled:text-[#8F998A] text-white text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        <Sprout className="h-4 w-4" />
+                        <span>
+                          {isPlanting
+                            ? 'Plantando…'
+                            : pollenCapReady
+                              ? 'Vende tu polen primero'
+                              : isPollenCapDone
+                                ? 'Cupo completo (10:00 h)'
+                                : `Plantar (${GROW_SEED_COST} GZC)`}
+                        </span>
+                      </button>
+                    ) : pot.readyToHarvest ? (
+                      <button
+                        type="button"
+                        disabled={anyBusy || isPollenPracticeMode}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleHarvestClick(pot.slotIndex);
+                        }}
+                        className="w-full h-10 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-white/10 disabled:text-[#8F998A] text-[#1E1910] text-xs font-extrabold transition flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        <Scissors className="h-4 w-4" />
+                        <span>
+                          {isHarvesting
+                            ? 'Cortando…'
+                            : pollenCapReady
+                              ? 'Vende tu polen primero'
+                              : isPollenCapDone
+                                ? 'Cupo completo (10:00 h)'
+                                : 'Cortar y recoger polen'}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={anyBusy || !canWater}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleWaterClick(pot.slotIndex);
+                        }}
+                        className={`w-full h-10 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
+                          canWater
+                            ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                            : 'bg-white/10 text-[#9EA899] cursor-not-allowed'
+                        }`}
+                      >
+                        <Droplets className="h-4 w-4" />
+                        <span>
+                          {isWatering
+                            ? 'Regando…'
+                            : canWater
+                              ? isDry
+                                ? 'Regar ahora'
+                                : 'Regar planta'
+                              : 'Tierra húmeda'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 );
               })}
             </div>
 
-            {/* Bottom tip */}
-            <div className="rounded-xl bg-white/5 px-4 py-3 text-xs text-[#C4CCC0] leading-relaxed">
-              Cuando cortes una planta madura, el polen se guarda automáticamente en tu inventario.
-              Sal a la calle en el mapa y acércate a cualquier vecino del pueblo para vendérselo por{' '}
+            <div className="rounded-xl bg-white/5 px-4 py-2.5 text-xs text-[#C4CCC0] leading-relaxed">
+              Las 3 macetas juntas producen entre{' '}
+              <span className="font-mono-num text-white font-semibold">
+                {GROW_POLLEN_YIELD_MIN * 3}–{GROW_POLLEN_YIELD_MAX * 3}g
+              </span>{' '}
+              (~2.500 GZC de media). Cada vecino del pueblo ofrece un precio distinto al día entre{' '}
               <span className="font-mono-num text-amber-300 font-semibold">
                 {POLLEN_MIN_SELL_PRICE}–{POLLEN_MAX_SELL_PRICE} GZC/g
               </span>
@@ -834,6 +723,8 @@ export const SafehouseModal: React.FC<Props> = ({
                   ? await onDepositVault?.(parsedAmount)
                   : await onWithdrawVault?.(parsedAmount);
               if (ok) {
+                setVaultTransferDir(vaultMode);
+                setVaultTransferKey((k) => k + 1);
                 setVaultInput('');
               }
             };
@@ -845,140 +736,158 @@ export const SafehouseModal: React.FC<Props> = ({
             };
 
             return (
-              <div className="max-w-2xl mx-auto space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div className="rounded-2xl border border-amber-500/35 bg-[#24201A] p-5 space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                      <Banknote className="h-4 w-4" />
-                      <span>En efectivo (fuera)</span>
-                    </div>
-                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
-                      {cash.toLocaleString('es-ES')} <span className="text-sm text-[#B7BEB0]">GZC</span>
-                    </div>
-                    <p className="text-[11px] text-[#C8C0B4]">
-                      Expuesto: si te matan en la calle pierdes el 25% de tu efectivo.
+              <div className="max-w-4xl mx-auto space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
+                  <div>
+                    <h1 className="font-display text-xl sm:text-2xl font-bold text-white">
+                      Cámara acorazada 3D
+                    </h1>
+                    <p className="text-xs text-[#B7BEB0] mt-0.5">
+                      Arrastra para inspeccionar tus lingotes y fajos · 100% protegido ante muertes y robos
                     </p>
                   </div>
-
-                  <div className="rounded-2xl border border-emerald-500/45 bg-[#192823] p-5 space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                      <ShieldCheck className="h-4 w-4" />
-                      <span>En caja fuerte (protegido)</span>
-                    </div>
-                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
-                      {vault.toLocaleString('es-ES')} <span className="text-sm text-[#A7C4B9]">GZC</span>
-                    </div>
-                    <p className="text-[11px] text-[#B7D1C6]">
-                      100% a salvo: no te lo pueden robar ni se pierde al morir.
-                    </p>
+                  <div className="text-xs font-mono-num text-[#D7DDD0] shrink-0">
+                    Total: <span className="font-bold text-white">{totalWealth.toLocaleString('es-ES')} GZC</span>
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-white/5 border border-white/10 px-4 py-2.5 flex items-center justify-between text-xs">
-                  <span className="text-[#C4CCC0]">Patrimonio total (efectivo + caja fuerte)</span>
-                  <span className="font-mono-num font-bold text-white">
-                    {totalWealth.toLocaleString('es-ES')} GZC
-                  </span>
-                </div>
-
-                <form
-                  onSubmit={(e) => void handleVaultSubmit(e)}
-                  className="rounded-2xl border border-white/10 bg-[#1D211B] p-5 space-y-4"
-                >
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/30 p-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.tap();
-                        setVaultMode('deposit');
-                        setVaultInput('');
-                      }}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs font-bold transition ${
-                        vaultMode === 'deposit'
-                          ? 'bg-emerald-600 text-white shadow'
-                          : 'text-[#B7BEB0] hover:text-white'
-                      }`}
-                    >
-                      <ArrowDownToLine className="h-4 w-4" />
-                      Guardar dinero
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.tap();
-                        setVaultMode('withdraw');
-                        setVaultInput('');
-                      }}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs font-bold transition ${
-                        vaultMode === 'withdraw'
-                          ? 'bg-amber-600 text-white shadow'
-                          : 'text-[#B7BEB0] hover:text-white'
-                      }`}
-                    >
-                      <ArrowUpFromLine className="h-4 w-4" />
-                      Sacar dinero
-                    </button>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[#C4CCC0]">
-                      <span>
-                        {vaultMode === 'deposit'
-                          ? 'Cantidad a guardar en la caja'
-                          : 'Cantidad a retirar al efectivo'}
-                      </span>
-                      <span className="font-mono-num text-[#9EA899]">
-                        Máx: {maxAvailable.toLocaleString('es-ES')} GZC
-                      </span>
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={vaultInput}
-                      onChange={(e) => setVaultInput(e.target.value.replace(/[^0-9]/g, ''))}
-                      placeholder="0"
-                      className="w-full rounded-xl border border-white/15 bg-black/30 px-4 py-3 text-xl font-mono-num font-bold text-white outline-none focus:border-emerald-400"
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* Interactive 3D Bank Vault Stage */}
+                  <div className="lg:col-span-7 h-[280px] sm:h-[340px] lg:h-auto lg:min-h-[370px] rounded-2xl border border-white/10 overflow-hidden bg-[#0F1517] shadow-2xl">
+                    <VaultRoom3D
+                      vaultBalance={vault}
+                      cashBalance={cash}
+                      transferPulseKey={vaultTransferKey}
+                      transferDirection={vaultTransferDir}
                     />
-                    <div className="grid grid-cols-4 gap-2">
-                      {[
-                        { label: '25%', frac: 0.25 },
-                        { label: '50%', frac: 0.5 },
-                        { label: '75%', frac: 0.75 },
-                        { label: 'Todo', frac: 1 },
-                      ].map((opt) => (
-                        <button
-                          key={opt.label}
-                          type="button"
-                          disabled={maxAvailable <= 0}
-                          onClick={() => setFraction(opt.frac)}
-                          className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 py-2 text-xs font-semibold text-[#E5E9E2] disabled:opacity-40 transition"
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={!validAmount || isVaultBusy}
-                    className={`w-full rounded-xl py-3.5 text-sm font-extrabold text-white transition disabled:opacity-40 ${
-                      vaultMode === 'deposit'
-                        ? 'bg-emerald-600 hover:bg-emerald-500'
-                        : 'bg-amber-600 hover:bg-amber-500'
-                    }`}
-                  >
-                    {isVaultBusy
-                      ? 'Procesando...'
-                      : vaultMode === 'deposit'
-                        ? `Guardar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC en la caja fuerte`
-                        : `Sacar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC al efectivo`}
-                  </button>
-                </form>
+                  {/* Controls & balances column */}
+                  <div className="lg:col-span-5 flex flex-col gap-3">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-2xl border border-amber-500/35 bg-[#24201A] p-3.5 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                          <Banknote className="h-3.5 w-3.5" />
+                          <span>Efectivo</span>
+                        </div>
+                        <div className="font-mono-num text-lg sm:text-xl font-bold text-white truncate">
+                          {cash.toLocaleString('es-ES')}
+                        </div>
+                        <p className="text-[10px] text-[#C8C0B4] leading-snug">
+                          Expuesto en la calle
+                        </p>
+                      </div>
 
-                <p className="text-center text-xs text-[#9EA899]">
-                  Tu patrimonio total (efectivo + caja fuerte) aparece desglosado en el Ranking del pueblo.
-                </p>
+                      <div className="rounded-2xl border border-emerald-500/45 bg-[#192823] p-3.5 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          <span>Protegido</span>
+                        </div>
+                        <div className="font-mono-num text-lg sm:text-xl font-bold text-white truncate">
+                          {vault.toLocaleString('es-ES')}
+                        </div>
+                        <p className="text-[10px] text-[#B7D1C6] leading-snug">
+                          A salvo bajo llave
+                        </p>
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleVaultSubmit(e)}
+                      className="flex-1 rounded-2xl border border-white/10 bg-[#1D211B] p-4 flex flex-col justify-between gap-3.5"
+                    >
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/30 p-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sfx.tap();
+                              setVaultMode('deposit');
+                              setVaultInput('');
+                            }}
+                            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                              vaultMode === 'deposit'
+                                ? 'bg-emerald-600 text-white shadow'
+                                : 'text-[#B7BEB0] hover:text-white'
+                            }`}
+                          >
+                            <ArrowDownToLine className="h-3.5 w-3.5" />
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sfx.tap();
+                              setVaultMode('withdraw');
+                              setVaultInput('');
+                            }}
+                            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                              vaultMode === 'withdraw'
+                                ? 'bg-amber-600 text-white shadow'
+                                : 'text-[#B7BEB0] hover:text-white'
+                            }`}
+                          >
+                            <ArrowUpFromLine className="h-3.5 w-3.5" />
+                            Sacar
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px] text-[#C4CCC0]">
+                            <span>
+                              {vaultMode === 'deposit' ? 'Cantidad a guardar' : 'Cantidad a retirar'}
+                            </span>
+                            <span className="font-mono-num text-[#9EA899]">
+                              Máx: {maxAvailable.toLocaleString('es-ES')}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={vaultInput}
+                            onChange={(e) => setVaultInput(e.target.value.replace(/[^0-9]/g, ''))}
+                            placeholder="0"
+                            className="w-full rounded-xl border border-white/15 bg-black/30 px-3.5 py-2.5 text-xl font-mono-num font-bold text-white outline-none focus:border-emerald-400"
+                          />
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[
+                              { label: '25%', frac: 0.25 },
+                              { label: '50%', frac: 0.5 },
+                              { label: '75%', frac: 0.75 },
+                              { label: 'Todo', frac: 1 },
+                            ].map((opt) => (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                disabled={maxAvailable <= 0}
+                                onClick={() => setFraction(opt.frac)}
+                                className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 py-1.5 text-[11px] font-semibold text-[#E5E9E2] disabled:opacity-40 transition"
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={!validAmount || isVaultBusy}
+                        className={`w-full rounded-xl py-3 text-xs sm:text-sm font-extrabold text-white transition disabled:opacity-40 ${
+                          vaultMode === 'deposit'
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-amber-600 hover:bg-amber-500'
+                        }`}
+                      >
+                        {isVaultBusy
+                          ? 'Procesando…'
+                          : vaultMode === 'deposit'
+                            ? `Guardar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC`
+                            : `Sacar ${validAmount ? parsedAmount.toLocaleString('es-ES') : '0'} GZC`}
+                      </button>
+                    </form>
+                  </div>
+                </div>
               </div>
             );
           })()
@@ -1005,6 +914,7 @@ export const SafehouseModal: React.FC<Props> = ({
               await onUpgradeCar(carId, d.part, d.value);
               setDraft(null);
             }}
+            onServiceCar={onServiceCar}
           />
         )}
       </main>
@@ -1023,6 +933,7 @@ const CarWorkshopView: React.FC<{
   balance: number;
   busyKey: string | null;
   onInstallDraft: (carId: number, d: TuningDraft) => Promise<void>;
+  onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
 }> = ({
   cars,
   selectedCarId,
@@ -1034,6 +945,7 @@ const CarWorkshopView: React.FC<{
   balance,
   busyKey,
   onInstallDraft,
+  onServiceCar,
 }) => {
   if (cars.length === 0) {
     return (
@@ -1171,27 +1083,108 @@ const CarWorkshopView: React.FC<{
           )}
         </div>
 
-        {/* Visual Showroom Lift Stage */}
-        <div className="relative rounded-2xl bg-[#0D100E] border border-white/10 px-4 py-5 flex flex-col items-center justify-center overflow-hidden">
-          <div
-            className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-80 h-32 rounded-full opacity-25"
-            style={{
-              background: 'radial-gradient(circle, rgba(245,158,11,0.7) 0%, transparent 72%)',
-            }}
+        {/* Mechanical Condition & Refuel Service Strip */}
+        {(() => {
+          const cond = car.conditionPct ?? 100;
+          const fuel = car.fuelPct ?? 100;
+          const svc = computeCarServiceCost(car.modelSlug, cond, fuel);
+          const isServicing = Boolean(busyKey?.startsWith(`service-car-${car.id}-`));
+          return (
+            <div className="rounded-xl bg-black/30 border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="grid grid-cols-2 gap-3 flex-1">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="flex items-center gap-1 text-[#C4CCC0] font-semibold">
+                      <Wrench className="h-3.5 w-3.5 text-sky-400" />
+                      Estado
+                    </span>
+                    <span className="font-mono-num font-bold text-white">{cond}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        cond <= 20 ? 'bg-rose-500' : cond <= 45 ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${cond}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="flex items-center gap-1 text-[#C4CCC0] font-semibold">
+                      <Fuel className="h-3.5 w-3.5 text-amber-400" />
+                      Gasolina
+                    </span>
+                    <span className="font-mono-num font-bold text-white">{fuel}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        fuel <= 20 ? 'bg-rose-500' : fuel <= 45 ? 'bg-amber-400' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${fuel}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+              {onServiceCar && (svc.needsRepair || svc.needsRefuel) && (
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {svc.needsRepair && (
+                    <button
+                      type="button"
+                      disabled={isServicing || balance < svc.repairCost}
+                      onClick={() => void onServiceCar(car.id, 'repair')}
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-400/40 text-[11px] font-bold text-sky-200 disabled:opacity-40 transition"
+                    >
+                      Reparar ({svc.repairCost} GZC)
+                    </button>
+                  )}
+                  {svc.needsRefuel && (
+                    <button
+                      type="button"
+                      disabled={isServicing || balance < svc.refuelCost}
+                      onClick={() => void onServiceCar(car.id, 'refuel')}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/40 text-[11px] font-bold text-amber-200 disabled:opacity-40 transition"
+                    >
+                      Gasolina ({svc.refuelCost} GZC)
+                    </button>
+                  )}
+                  {svc.needsRepair && svc.needsRefuel && (
+                    <button
+                      type="button"
+                      disabled={isServicing || balance < svc.fullCost}
+                      onClick={() => void onServiceCar(car.id, 'full')}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-extrabold text-white disabled:opacity-40 transition"
+                    >
+                      Todo 100% ({svc.fullCost} GZC)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Visual 3D Workshop Hydraulic Lift Stage */}
+        <div className="relative rounded-2xl bg-[#10110f] border border-amber-400/20 overflow-hidden h-[250px] sm:h-[320px] lg:h-[360px]">
+          <CarShowroom3D
+            mode="workshop"
+            modelSlug={car.modelSlug}
+            style={model?.style}
+            paintColor={previewCar.paintColor}
+            wheelStyle={previewCar.wheelStyle}
+            rimColor={previewCar.rimColor}
+            spoilerLevel={previewCar.spoilerLevel}
+            neonColor={previewCar.neonColor}
+            tintLevel={previewCar.tintLevel}
+            suspensionLevel={previewCar.suspensionLevel}
+            exhaustLevel={previewCar.exhaustLevel}
           />
-          <div className="w-full max-w-md z-10">
-            <CarIllustration
-              modelSlug={car.modelSlug}
-              paintColor={previewCar.paintColor}
-              wheelStyle={previewCar.wheelStyle}
-              rimColor={previewCar.rimColor}
-              spoilerLevel={previewCar.spoilerLevel}
-              neonColor={previewCar.neonColor}
-              tintLevel={previewCar.tintLevel}
-              suspensionLevel={previewCar.suspensionLevel}
-              exhaustLevel={previewCar.exhaustLevel}
-              className="w-full h-auto"
-            />
+          <div className="pointer-events-none absolute top-2.5 left-2.5 rounded-lg bg-[#10110f]/85 border border-amber-400/25 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200">
+            Elevador 3D en vivo
+          </div>
+          <div className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-lg bg-[#10110f]/85 border border-white/10 px-2.5 py-1 text-[10px] text-slate-300">
+            Arrastra para girar · Zoom con rueda o pellizco
           </div>
         </div>
 

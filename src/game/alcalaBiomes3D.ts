@@ -11,11 +11,13 @@ import {
   OCEAN_PIER_LAND,
   OCEAN_PIER_TIP,
   PURCHASABLE_CABIN_SPOTS,
+  SOUTH_BEACH_CLUB_SPOT,
   SOUTH_PINE_SPOT,
   WORLD_MAX_X,
   WORLD_MAX_Y,
   WORLD_MIN_X,
   WORLD_MIN_Y,
+  getSeaVesselDef,
 } from '../shared/constants.ts';
 import { createRoadRibbon, getTerrainHeight, to3DX, to3DZ, WORLD_SCALE } from './alcalaModels3D.ts';
 import { createLabelSprite, type ProceduralTextures } from './threeShared.ts';
@@ -117,7 +119,7 @@ function makeBoardSignTexture(opts: {
   return tex;
 }
 
-function createBoat3D(hullHex: string, accentHex: string, isSoftwareGl: boolean): {
+export function createBoat3D(hullHex: string, accentHex: string, isSoftwareGl: boolean): {
   group: THREE.Group;
   wakeMesh: THREE.Mesh;
 } {
@@ -235,7 +237,7 @@ function createBoat3D(hullHex: string, accentHex: string, isSoftwareGl: boolean)
   return { group, wakeMesh };
 }
 
-function createJetSki3D(primaryHex: string, trimHex: string, isSoftwareGl: boolean): {
+export function createJetSki3D(primaryHex: string, trimHex: string, isSoftwareGl: boolean): {
   group: THREE.Group;
   wakeMesh: THREE.Mesh;
 } {
@@ -301,7 +303,83 @@ function createJetSki3D(primaryHex: string, trimHex: string, isSoftwareGl: boole
   return { group, wakeMesh };
 }
 
-function createShark3D(isSoftwareGl: boolean): {
+export function createSurfboard3D(
+  hullHex: string,
+  accentHex: string,
+  isSoftwareGl: boolean,
+): {
+  group: THREE.Group;
+  wakeMesh: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  const deckMat = new THREE.MeshPhysicalMaterial({
+    color: hullHex,
+    roughness: 0.16,
+    metalness: 0.06,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.1,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    roughness: 0.28,
+  });
+  const padMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.85,
+  });
+
+  // Tapered capsule surfboard deck flattened vertically
+  const board = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 1.48, 8, 14), deckMat);
+  board.rotation.x = Math.PI / 2;
+  board.scale.set(1.0, 1.0, 0.22);
+  board.position.set(0, 0.08, 0);
+  board.castShadow = !isSoftwareGl;
+
+  // Racing center stripe along nose-to-tail
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 1.75), stripeMat);
+  stripe.position.set(0, 0.14, 0.02);
+
+  // Tail traction pad & curved skeg fin underneath
+  const tailPad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.36), padMat);
+  tailPad.position.set(0, 0.145, -0.58);
+
+  const fin = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.28, 4), padMat);
+  fin.rotation.x = Math.PI;
+  fin.scale.set(0.28, 1, 0.85);
+  fin.position.set(0, -0.1, -0.68);
+
+  const wakeMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.76, 2.2),
+    new THREE.MeshBasicMaterial({
+      color: 0xf0faff,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  wakeMesh.rotation.x = -Math.PI / 2;
+  wakeMesh.position.set(0, 0.03, -1.75);
+
+  group.add(board, stripe, tailPad, fin, wakeMesh);
+  return { group, wakeMesh };
+}
+
+export function createSeaVesselMesh3D(
+  vesselSlug: string,
+  isSoftwareGl: boolean,
+): { group: THREE.Group; wakeMesh: THREE.Mesh } {
+  const def = getSeaVesselDef(vesselSlug);
+  if (def.category === 'boat') {
+    return createBoat3D(def.hullColor, def.accentColor, isSoftwareGl);
+  }
+  if (def.category === 'jetski') {
+    return createJetSki3D(def.hullColor, def.accentColor, isSoftwareGl);
+  }
+  return createSurfboard3D(def.hullColor, def.accentColor, isSoftwareGl);
+}
+
+export function createShark3D(isSoftwareGl: boolean): {
   group: THREE.Group;
   tailPivot: THREE.Group;
   finWake: THREE.Mesh;
@@ -792,13 +870,13 @@ export function createWestBeachAndOceanBiome(
     pierGroup.add(board);
   }
 
-  // Large crisp Sea Pier Signboard ("PRÓXIMAMENTE: PESCA EN ALTA MAR, BARCOS Y SURF")
+  // Large crisp Sea Pier Signboard ("ABIERTO · PUERTO 3D")
   const seaSignTex = makeBoardSignTexture({
-    badge: 'PRÓXIMAMENTE',
+    badge: 'ABIERTO · PUERTO 3D',
     badgeBg: '#0EA5E9',
-    badgeText: '#082F49',
+    badgeText: '#FFFFFF',
     title: 'Muelle de Alta Mar',
-    lines: ['Barcos propios, surf sobre olas,', 'pesca en alta mar y cañas pro'],
+    lines: ['Barcos, motos de agua y surf 3D', 'Regatas sobre olas y mar abierto'],
     bg: '#0C2D48',
     border: '#38BDF8',
   });
@@ -834,6 +912,138 @@ export function createWestBeachAndOceanBiome(
     hitProxies.push(seaHit);
   }
   group.add(pierGroup);
+
+  // 5b. PLAYA DEL SUR & CLUB SURF (Chiringuito, Surfboard Rack, Palms & Boardwalk)
+  {
+    const sbGroup = new THREE.Group();
+    const sbX = SOUTH_BEACH_CLUB_SPOT.x;
+    const sbY = SOUTH_BEACH_CLUB_SPOT.y;
+    const sbBaseY = getTerrainHeight(sbX, sbY);
+    sbGroup.position.set(to3DX(sbX), sbBaseY, to3DZ(sbY));
+
+    // Timber deck platform + boardwalk ramp stretching west toward the surf
+    const clubDeck = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.22, 4.8), plankDeckMat);
+    clubDeck.position.set(0.55, 0.14, 0);
+    clubDeck.castShadow = !isSoftwareGl;
+    clubDeck.receiveShadow = true;
+
+    const boardwalk = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 1.55), plankDeckMat);
+    boardwalk.position.set(-2.9, 0.04, 0);
+    boardwalk.rotation.z = 0.05;
+    boardwalk.receiveShadow = true;
+
+    // Surf Club wooden kiosk walls + turquoise roof + striped surf awning
+    const shackWallMat = new THREE.MeshStandardMaterial({ color: 0xfff8eb, roughness: 0.8 });
+    const surfRoofMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55 });
+    const awningAmberMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.65 });
+    const shackBody = new THREE.Mesh(new THREE.BoxGeometry(2.45, 2.15, 3.15), shackWallMat);
+    shackBody.position.set(0.95, 1.25, 0);
+    shackBody.castShadow = !isSoftwareGl;
+    shackBody.receiveShadow = true;
+
+    const shackCounter = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.88, 2.65), timberDarkMat);
+    shackCounter.position.set(-0.38, 0.64, 0);
+    shackCounter.castShadow = !isSoftwareGl;
+
+    const shackRoof = new THREE.Mesh(new THREE.ConeGeometry(2.6, 1.15, 4), surfRoofMat);
+    shackRoof.rotation.y = Math.PI / 4;
+    shackRoof.position.set(0.95, 2.88, 0);
+    shackRoof.castShadow = !isSoftwareGl;
+
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.1, 2.95), awningAmberMat);
+    awning.position.set(-0.68, 2.08, 0);
+    awning.rotation.z = 0.34;
+    awning.castShadow = !isSoftwareGl;
+
+    // Surfboard display rack outside club
+    const rackPostL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.5, 8), timberDarkMat);
+    rackPostL.position.set(-0.4, 0.85, 2.05);
+    const rackPostR = rackPostL.clone();
+    rackPostR.position.z = 2.95;
+    sbGroup.add(rackPostL, rackPostR);
+
+    for (const [bIdx, bCol] of [0x06b6d4, 0xf97316, 0x22c55e, 0xfacc15].entries()) {
+      const rackBoard = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.2, 1.25, 5, 10),
+        new THREE.MeshPhysicalMaterial({ color: bCol, roughness: 0.18, clearcoat: 0.88 }),
+      );
+      rackBoard.scale.set(0.22, 1, 1);
+      rackBoard.position.set(-0.4, 0.92, 2.15 + bIdx * 0.24);
+      rackBoard.rotation.z = -0.22;
+      rackBoard.castShadow = !isSoftwareGl;
+      sbGroup.add(rackBoard);
+    }
+
+    // Coastal tropical palms beside Playa del Sur club
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7c5836, roughness: 0.9 });
+    const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.72, side: THREE.DoubleSide });
+    for (const [px, pz, hScale] of [
+      [1.8, -2.55, 1.0],
+      [1.5, 2.85, 0.9],
+    ]) {
+      const palmG = new THREE.Group();
+      palmG.position.set(px, 0.1, pz);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 3.6 * hScale, 8), trunkMat);
+      trunk.position.y = 1.8 * hScale;
+      trunk.rotation.z = 0.08;
+      trunk.castShadow = !isSoftwareGl;
+      palmG.add(trunk);
+      for (let f = 0; f < 6; f++) {
+        const frond = new THREE.Mesh(new THREE.ConeGeometry(0.35, 1.85 * hScale, 5), palmLeafMat);
+        frond.position.set(-0.15, 3.55 * hScale, 0);
+        const ang = (f / 6) * Math.PI * 2;
+        frond.rotation.order = 'YXZ';
+        frond.rotation.y = ang;
+        frond.rotation.x = 1.12;
+        palmG.add(frond);
+      }
+      sbGroup.add(palmG);
+    }
+
+    const beachSignTex = makeBoardSignTexture({
+      badge: 'ABIERTO · SURF 3D',
+      badgeBg: '#0EA5E9',
+      badgeText: '#FFFFFF',
+      title: 'Playa del Sur',
+      lines: ['Club de Surf, motos y barcos 3D', 'Lánzate al mar y salta las olas'],
+      bg: '#0C2D48',
+      border: '#38BDF8',
+    });
+    const bSignPost = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 2.4, 8), timberDarkMat);
+    bSignPost.position.set(-1.35, 1.25, -2.05);
+    const bSignBoard = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 1.6),
+      new THREE.MeshBasicMaterial({ map: beachSignTex, side: THREE.DoubleSide }),
+    );
+    bSignBoard.position.set(-1.35, 2.25, -2.05);
+    bSignBoard.rotation.y = Math.PI * 0.28;
+    sbGroup.add(clubDeck, boardwalk, shackBody, shackCounter, shackRoof, awning, bSignPost, bSignBoard);
+
+    const southBeachLandmark = LANDMARKS.find((l) => l.id === 'playa-sur');
+    if (southBeachLandmark) {
+      const sbLabel = createLabelSprite(southBeachLandmark.name, {
+        bg: 'rgba(12, 74, 110, 0.94)',
+        border: '#38BDF8',
+        color: '#FFFFFF',
+        scale: 0.025,
+      });
+      sbLabel.position.set(0.6, 4.75, 0);
+      sbGroup.add(sbLabel);
+
+      const sbHit = new THREE.Mesh(
+        new THREE.BoxGeometry(5.6, 4.4, 6.2),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      sbHit.position.set(0.4, 2.1, 0);
+      sbHit.layers.set(1);
+      sbHit.userData = { kind: 'landmark', landmark: southBeachLandmark };
+      sbGroup.add(sbHit);
+      hitProxies.push(sbHit);
+    }
+
+    group.add(sbGroup);
+    colliders.push({ cx: sbX + 12, cy: sbY, r: 19 });
+  }
 
   // 6. BOATS ("BARCOS") & JET SKIS ("MOTOS DE AGUA")
   const mooredBoat = createBoat3D('#F8FAFC', '#0369A1', isSoftwareGl);
@@ -1249,24 +1459,24 @@ export function createNorthMountainsAndMineBiome(
     mineGroup.add(lamp);
   }
 
-  // Framing Wooden Signboard ("PRÓXIMAMENTE · MINA DE LA SIERRA")
+  // Framing Wooden Signboard ("ABIERTA · 3D · MINA DE LA SIERRA")
   const mineSignTex = makeBoardSignTexture({
-    badge: 'PRÓXIMAMENTE',
-    badgeBg: '#F59E0B',
-    badgeText: '#451A03',
+    badge: 'ABIERTA · 3D',
+    badgeBg: '#10B981',
+    badgeText: '#052E16',
     title: 'Mina de la Sierra',
-    lines: ['Pica en la roca para sacar oro,', 'esmeraldas y minerales preciosos'],
+    lines: ['Cueva compartida en 1ª persona', 'Pica oro, diamantes y amatistas'],
     bg: '#1E293B',
-    border: '#FBBF24',
+    border: '#34D399',
   });
-  const mPostL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 2.6, 8), timberMat);
-  mPostL.position.set(-2.95, 1.3, 2.9);
+  const mPostL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 2.55, 8), timberMat);
+  mPostL.position.set(-4.35, 1.275, 4.35);
   const mSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.8, 1.9),
+    new THREE.PlaneGeometry(3.6, 1.75),
     new THREE.MeshBasicMaterial({ map: mineSignTex, side: THREE.DoubleSide }),
   );
-  mSign.position.set(-2.95, 2.4, 2.9);
-  mSign.rotation.y = 0.25;
+  mSign.position.set(-4.35, 2.38, 4.42);
+  mSign.rotation.y = 0.22;
   mineGroup.add(mPostL, mSign);
 
   const mineLandmark = LANDMARKS.find((l) => l.id === 'mina-sierra');
@@ -1277,7 +1487,7 @@ export function createNorthMountainsAndMineBiome(
       color: '#FFFFFF',
       scale: 0.025,
     });
-    mLabel.position.set(0, 5.2, 0.5);
+    mLabel.position.set(0, 8.35, 1.5);
     mineGroup.add(mLabel);
 
     const mineHit = new THREE.Mesh(

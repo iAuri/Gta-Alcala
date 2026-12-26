@@ -21,6 +21,7 @@ import {
   DEFAULT_FISHING_HOOK_SLUG,
   DEFAULT_FISHING_ROD_SLUG,
   DEFAULT_GAME_CONFIG,
+  DEFAULT_SEA_VESSEL_SLUG,
   FAIRGROUND_COOLDOWN_SECONDS,
   FAIRGROUND_DAILY_CAP,
   FAIRGROUND_MIN_SECONDS,
@@ -31,6 +32,7 @@ import {
   HOURLY_CHEST_RESPAWN_HOURS,
   HIGHWAY_DAILY_GZC_CAP,
   WALK_DAILY_GZC_CAP,
+  COMBAT_KILL_REWARD_GZC,
   PLATFORMER_DAILY_GZC_CAP,
   POLLEN_DAILY_SELL_CAP,
   CLAN_BATTLE_DAILY_CAP,
@@ -42,7 +44,11 @@ import {
   HUNTING_SHOTGUNS_BY_SLUG,
   FISH_DAILY_SELL_CAP,
   HUNT_DAILY_SELL_CAP,
+  SEA_VESSELS,
+  SEA_VESSELS_BY_SLUG,
+  SEA_VOYAGE_COOLDOWN_SECONDS,
   getDailyResetWindow,
+  getWeeklyResetWindow,
   HUNT_SPECIES_BY_SLUG,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
@@ -55,13 +61,18 @@ import {
   SEED_SHOP_ITEMS,
   computeChurchBasePerHour,
   computeChurchRankBonusPerHour,
+  computeCarServiceCost,
   computeHighwayRewardGzc,
+  computeHighwayWearAndFuel,
   computeLevelFromXp,
+  computeSeaVoyageRewardGzc,
   computeTitleFromPrestige,
   createDefaultFishingGearState,
   createDefaultHuntingGearState,
+  getCarHighwayBonus,
   getChurchRankTitle,
   getEffectiveFishingTier,
+  getSeaVesselDef,
   GROW_POLLEN_YIELD_MAX,
   GROW_POLLEN_YIELD_MIN,
   GROW_POT_COUNT,
@@ -72,12 +83,27 @@ import {
   TOWN_NPC_NAMES,
   computeAdvancedPotState,
   createDefaultGrowPots,
+  getNpcPollenUnitPrice,
   getPropertyMaxLevel,
   isHourlyChestSlot,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
   rollRandomHuntCatch,
 } from './shared/constants.ts';
+import {
+  MINE_DAILY_SELL_CAP,
+  MINE_ORES_BY_TYPE,
+  MINE_PICKAXES_BY_SLUG,
+  computeBreakDurationSeconds,
+  getBaseBlockAt,
+  getOreInventoryTotalValue,
+  isMineBedrock,
+  isMineInBounds,
+  isMineSafeZoneProtectedBlock,
+  isMineableBlock,
+  type MineOreType,
+  type MinePickaxeSlug,
+} from './shared/mine.ts';
 import { PLATFORMER_LEVELS, getPlatformerLevel } from './shared/platformer.ts';
 import {
   pickRandomChestSpot,
@@ -108,8 +134,10 @@ import type {
   PlayerHuntEntry,
   PlayerHuntingGearState,
   PlayerProfile,
+  PlayerSeaVesselInfo,
   PredictionInfo,
   PropertyInfo,
+  SeaPortStateResponse,
   ShopItemInfo,
   TransactionEntry,
   WalletInfo,
@@ -178,7 +206,14 @@ interface DemoState {
   clanBattleWonToday: number;
   clanBattleDayKey: string;
   highwayBest: HighwayLeaderboardEntry | null;
-  highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string }>;
+  highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string; startedAt: number }>;
+  seaVessels: PlayerSeaVesselInfo[];
+  seaEarnedToday: number;
+  seaDayKey: string;
+  seaBestScore: number;
+  seaBestDistanceMeters: number;
+  seaTotalVoyages: number;
+  seaLastCompleteAt: number;
 }
 
 function createInitialDemoState(): DemoState {
@@ -452,6 +487,21 @@ function createInitialDemoState(): DemoState {
     clanBattleDayKey: getDailyResetWindow().dayKey,
     highwayBest: null,
     highwaySessions: new Map(),
+    seaVessels: [
+      {
+        id: 1,
+        modelSlug: DEFAULT_SEA_VESSEL_SLUG,
+        paintColor: getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG).hullColor,
+        isActive: true,
+        purchasedAt: nowIso,
+      },
+    ],
+    seaEarnedToday: 0,
+    seaDayKey: getDailyResetWindow().dayKey,
+    seaBestScore: 0,
+    seaBestDistanceMeters: 0,
+    seaTotalVoyages: 0,
+    seaLastCompleteAt: 0,
   };
 }
 
@@ -477,9 +527,25 @@ export function getDemoOnlinePlayer(): OnlinePlayer {
     carColor: null,
     carName: null,
     carHeading: 0,
+    vesselSlug: null,
+    vesselHeading: 0,
     activity: null,
     roomCode: demoState.profile.roomCode,
   };
+}
+
+export function creditDemoCombatKill(method: 'car' | 'weapon'): number {
+  demoState.balance += COMBAT_KILL_REWARD_GZC;
+  demoState.totalEarned += COMBAT_KILL_REWARD_GZC;
+  recordTx(
+    'combat_kill',
+    COMBAT_KILL_REWARD_GZC,
+    method === 'car'
+      ? `Eliminación con coche (+${COMBAT_KILL_REWARD_GZC} GZC)`
+      : `Eliminación con arma (+${COMBAT_KILL_REWARD_GZC} GZC)`,
+  );
+  bumpMission('earn_gzc', COMBAT_KILL_REWARD_GZC);
+  return demoState.balance;
 }
 
 function recordTx(type: string, amount: number, description: string) {
@@ -703,6 +769,17 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'Esta maceta ya tiene una planta.' });
       return;
     }
+    const pSoldToday = getDemoPollenSoldToday();
+    const pInvVal = Math.max(0, demoState.profile.pollenGrams) * POLLEN_MIN_SELL_PRICE;
+    const pRemaining = Math.max(0, POLLEN_DAILY_SELL_CAP - pSoldToday);
+    if (pRemaining <= 0) {
+      res.status(400).json({ error: `Ya alcanzaste el cupo diario de polen (${POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00 h.` });
+      return;
+    }
+    if (pInvVal >= pRemaining) {
+      res.status(400).json({ error: 'Ya tienes suficiente polen para completar el cupo diario de 4.000 GZC. Véndelo en el pueblo antes de plantar más.' });
+      return;
+    }
     if (!debitDemoTotal(GROW_SEED_COST)) {
       res.status(400).json({ error: `Necesitas ${GROW_SEED_COST} GZC.` });
       return;
@@ -754,20 +831,6 @@ export function createDevDemoRouter(): express.Router {
     res.json({ ok: true, state: buildBootstrap() });
   });
 
-  router.post('/safehouse/pots/harvest', (req, res) => {
-    const slotIndex = Number(req.body?.slotIndex);
-    const pot = demoState.growPots[slotIndex];
-    if (!pot || pot.stage === 'empty' || pot.progressMs < GROW_TOTAL_MS) {
-      res.status(400).json({ error: 'Todavía no está lista para cortar.' });
-      return;
-    }
-    const grams =
-      GROW_POLLEN_YIELD_MIN + Math.floor(Math.random() * (GROW_POLLEN_YIELD_MAX - GROW_POLLEN_YIELD_MIN + 1));
-    demoState.profile.pollenGrams += grams;
-    demoState.growPots[slotIndex] = createDefaultGrowPots()[slotIndex];
-    res.json({ ok: true, grams, state: buildBootstrap() });
-  });
-
   const getDemoPollenSoldToday = () => {
     const { dayKey } = getDailyResetWindow();
     if (demoState.pollenDayKey !== dayKey) {
@@ -776,6 +839,62 @@ export function createDevDemoRouter(): express.Router {
     }
     return demoState.pollenSoldToday;
   };
+
+  router.post('/safehouse/pots/harvest', (req, res) => {
+    const slotIndex = Number(req.body?.slotIndex);
+    const pot = demoState.growPots[slotIndex];
+    if (!pot || pot.stage === 'empty' || pot.progressMs < GROW_TOTAL_MS) {
+      res.status(400).json({ error: 'Todavía no está lista para cortar.' });
+      return;
+    }
+    const soldToday = getDemoPollenSoldToday();
+    const invVal = Math.max(0, demoState.profile.pollenGrams) * POLLEN_MIN_SELL_PRICE;
+    const remaining = Math.max(0, POLLEN_DAILY_SELL_CAP - soldToday);
+    if (remaining <= 0 || invVal >= remaining) {
+      res.json({
+        ok: true,
+        practice: true,
+        capReadyToSell: remaining > 0 && invVal >= remaining,
+        inventoryValue: invVal,
+        grams: 0,
+        earnedToday: soldToday,
+        dailyCap: POLLEN_DAILY_SELL_CAP,
+        remaining,
+        state: buildBootstrap(),
+      });
+      return;
+    }
+    const grams =
+      GROW_POLLEN_YIELD_MIN + Math.floor(Math.random() * (GROW_POLLEN_YIELD_MAX - GROW_POLLEN_YIELD_MIN + 1));
+    demoState.profile.pollenGrams += grams;
+    demoState.growPots[slotIndex] = createDefaultGrowPots()[slotIndex];
+    res.json({
+      ok: true,
+      practice: false,
+      capReadyToSell: false,
+      inventoryValue: invVal + grams * POLLEN_MIN_SELL_PRICE,
+      grams,
+      earnedToday: soldToday,
+      dailyCap: POLLEN_DAILY_SELL_CAP,
+      remaining,
+      state: buildBootstrap(),
+    });
+  });
+
+  router.get('/safehouse/pollen/status', (_req, res) => {
+    const earnedToday = getDemoPollenSoldToday();
+    const inventoryValue = Math.max(0, demoState.profile.pollenGrams) * POLLEN_MIN_SELL_PRICE;
+    const remaining = Math.max(0, POLLEN_DAILY_SELL_CAP - earnedToday);
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
+    res.json({
+      earnedToday,
+      dailyCap: POLLEN_DAILY_SELL_CAP,
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
+    });
+  });
 
   router.post('/safehouse/pollen/sell', (req, res) => {
     const grams = Math.floor(Number(req.body?.grams));
@@ -794,11 +913,16 @@ export function createDevDemoRouter(): express.Router {
     }
 
     const npcName = npcId >= 0 ? TOWN_NPC_NAMES[npcId % TOWN_NPC_NAMES.length] : 'un vecino';
-    const unitPrice =
-      POLLEN_MIN_SELL_PRICE + Math.floor(Math.random() * (POLLEN_MAX_SELL_PRICE - POLLEN_MIN_SELL_PRICE + 1));
-    const maxGramsUnderCap = Math.max(1, Math.floor(remainingCap / unitPrice));
-    const gramsToSell = Math.min(grams, maxGramsUnderCap);
-    const earned = unitPrice * gramsToSell;
+    const unitPrice = getNpcPollenUnitPrice(npcId >= 0 ? npcId : 0);
+    const requestedValue = unitPrice * grams;
+    const gramsToSell =
+      requestedValue <= remainingCap
+        ? grams
+        : Math.min(grams, Math.max(1, Math.ceil(remainingCap / unitPrice)));
+    const earned =
+      requestedValue <= remainingCap
+        ? requestedValue
+        : Math.min(remainingCap, unitPrice * gramsToSell);
 
     demoState.profile.pollenGrams -= gramsToSell;
     demoState.balance += earned;
@@ -900,6 +1024,8 @@ export function createDevDemoRouter(): express.Router {
       engineLevel: 1,
       suspensionLevel: 1,
       exhaustLevel: 1,
+      conditionPct: 100,
+      fuelPct: 100,
       isActive: true,
       purchasedAt: new Date().toISOString(),
     };
@@ -1002,6 +1128,46 @@ export function createDevDemoRouter(): express.Router {
     res.json({ ok: true, car, label, state: buildBootstrap() });
   });
 
+  router.post('/cars/:id/service', (req, res) => {
+    const id = Number(req.params.id);
+    const car = demoState.cars.find((c) => c.id === id);
+    if (!car) {
+      res.status(404).json({ error: 'Coche no encontrado.' });
+      return;
+    }
+    const action = String(req.body?.action ?? '');
+    if (action !== 'repair' && action !== 'refuel' && action !== 'full') {
+      res.status(400).json({ error: 'Acción inválida.' });
+      return;
+    }
+    const costs = computeCarServiceCost(car.modelSlug, car.conditionPct ?? 100, car.fuelPct ?? 100);
+    const cost =
+      action === 'repair'
+        ? costs.repairCost
+        : action === 'refuel'
+          ? costs.refuelCost
+          : costs.fullCost;
+    if (cost <= 0) {
+      res.status(400).json({ error: 'El coche ya está al 100%.' });
+      return;
+    }
+    if (!debitDemoTotal(cost)) {
+      res.status(400).json({ error: `Necesitas ${cost.toLocaleString('es-ES')} GZC.` });
+      return;
+    }
+    demoState.totalSpent += cost;
+    if (action === 'repair' || action === 'full') car.conditionPct = 100;
+    if (action === 'refuel' || action === 'full') car.fuelPct = 100;
+    const label =
+      action === 'repair'
+        ? 'Reparación completa'
+        : action === 'refuel'
+          ? 'Depósito lleno de gasolina'
+          : 'Reparación y gasolina al 100%';
+    recordTx('car_service', -cost, label);
+    res.json({ ok: true, car, cost, label, state: buildBootstrap() });
+  });
+
   router.post('/wallet/collect-income', (_req, res) => {
     const wallet = computeWallet();
     if (wallet.pendingIncome <= 0) {
@@ -1056,6 +1222,12 @@ export function createDevDemoRouter(): express.Router {
       remainingToday: Math.max(0, remainingCap - earned),
       dailyCapReached: remainingCap <= 0,
     });
+  });
+
+  router.post('/combat/kill-reward', (req, res) => {
+    const method = req.body?.method === 'car' ? 'car' : 'weapon';
+    const balance = creditDemoCombatKill(method);
+    res.json({ earned: COMBAT_KILL_REWARD_GZC, balance });
   });
 
   router.post('/chests/:id/open', (req, res) => {
@@ -1283,8 +1455,12 @@ export function createDevDemoRouter(): express.Router {
 
   router.post('/salon/play', (req, res) => {
     const gameType = String(req.body?.gameType ?? 'ruleta');
-    const betAmount = Math.max(10, Math.min(5000, Math.floor(Number(req.body?.betAmount) || 50)));
+    const betAmount = Math.floor(Number(req.body?.betAmount) || 0);
     const choice = String(req.body?.choice ?? 'rojo');
+    if (betAmount < 1) {
+      res.status(400).json({ error: 'Introduce una apuesta válida (mínimo 1 GZC).' });
+      return;
+    }
     if (!debitDemoTotal(betAmount)) {
       res.status(400).json({ error: 'Saldo insuficiente para esa apuesta.' });
       return;
@@ -1312,7 +1488,7 @@ export function createDevDemoRouter(): express.Router {
       createdAt: new Date().toISOString(),
     };
     demoState.gameHistory.unshift(entry);
-    res.json({ ...outcome, historyEntry: entry, state: buildBootstrap() });
+    res.json({ outcome, historyEntry: entry, state: buildBootstrap() });
   });
 
   router.get('/salon/history', (_req, res) => {
@@ -1327,7 +1503,7 @@ export function createDevDemoRouter(): express.Router {
     const pred = demoState.predictions.find((p) => p.id === Number(req.params.id));
     const amount = Math.floor(Number(req.body?.amount) || 0);
     const option = String(req.body?.option ?? '');
-    if (!pred || amount < 10 || !debitDemoTotal(amount)) {
+    if (!pred || amount < 1 || !debitDemoTotal(amount)) {
       res.status(400).json({ error: 'Apuesta no válida.' });
       return;
     }
@@ -1508,8 +1684,36 @@ export function createDevDemoRouter(): express.Router {
     return demoState.fishSoldToday;
   };
 
+  const getDemoFishInvValue = () =>
+    demoState.fishInventory.reduce((s, f) => s + Math.max(0, f.quantity > 0 ? f.totalValueGzc : 0), 0);
+
   router.post('/fishing/start', (_req, res) => {
-    const isPractice = getDemoFishSoldToday() >= FISH_DAILY_SELL_CAP;
+    const soldToday = getDemoFishSoldToday();
+    const fishInvVal = getDemoFishInvValue();
+    const remBefore = Math.max(0, FISH_DAILY_SELL_CAP - soldToday);
+    if (remBefore <= 0) {
+      res.status(400).json({
+        error: `Ya has alcanzado el cupo diario de pesca (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). No puedes pescar ni guardar más hasta las 10:00 h.`,
+        capBlocked: true,
+        capReadyToSell: false,
+        soldToday,
+        remaining: 0,
+        inventoryValue: fishInvVal,
+      });
+      return;
+    }
+    if (fishInvVal >= remBefore) {
+      res.status(400).json({
+        error: 'Ya tienes suficientes peces para completar el cupo diario de 10.000 GZC. Véndelos en La Coracha antes de seguir pescando.',
+        capBlocked: true,
+        capReadyToSell: true,
+        soldToday,
+        remaining: remBefore,
+        inventoryValue: fishInvVal,
+      });
+      return;
+    }
+    const isPractice = false;
     let activeRodSlug = demoState.fishingGear.equippedRodSlug;
     let activeHookSlug = demoState.fishingGear.equippedHookSlug;
     let brokeRodName: string | null = null;
@@ -1583,6 +1787,8 @@ export function createDevDemoRouter(): express.Router {
       brokeRodName,
       ranOutHooksName,
       practice: isPractice,
+      soldToday: getDemoFishSoldToday(),
+      remaining: Math.max(0, FISH_DAILY_SELL_CAP - getDemoFishSoldToday()),
       fishingGear: gearSnapshot,
     });
   });
@@ -1597,12 +1803,20 @@ export function createDevDemoRouter(): express.Router {
     demoState.fishingSessions.delete(token);
     const caught = req.body?.caught === undefined ? true : Boolean(req.body?.caught);
     const species = FISH_SPECIES_BY_SLUG.get(session.speciesSlug);
-    if (session.practice) {
+    const soldTodayNow = getDemoFishSoldToday();
+    const fishInvNow = getDemoFishInvValue();
+    const remNow = Math.max(0, FISH_DAILY_SELL_CAP - soldTodayNow);
+    const capReadyNow = remNow > 0 && fishInvNow >= remNow;
+    if (session.practice || remNow <= 0 || capReadyNow) {
       res.json({
         caught: species
           ? { species, weightGrams: session.weightGrams, valueGzc: 0 }
           : caught,
         practice: true,
+        capReadyToSell: capReadyNow,
+        inventoryValue: fishInvNow,
+        soldToday: soldTodayNow,
+        remaining: remNow,
       });
       return;
     }
@@ -1628,10 +1842,15 @@ export function createDevDemoRouter(): express.Router {
       demoState.fishingGear.megalodonReady =
         demoState.fishingGear.castsSinceLegendary >= MEGALODON_PITY_THRESHOLD;
     }
+    const updatedFishInv = getDemoFishInvValue();
     res.json({
       caught: species
         ? { species, weightGrams: session.weightGrams, valueGzc: session.valueGzc }
         : caught,
+      practice: false,
+      remaining: remNow,
+      inventoryValue: updatedFishInv,
+      capReadyToSell: remNow > 0 && updatedFishInv >= remNow,
       state: buildBootstrap(),
     });
   });
@@ -1670,10 +1889,16 @@ export function createDevDemoRouter(): express.Router {
 
   router.get('/fishing/sell-status', (_req, res) => {
     const earnedToday = getDemoFishSoldToday();
+    const inventoryValue = getDemoFishInvValue();
+    const remaining = Math.max(0, FISH_DAILY_SELL_CAP - earnedToday);
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
     res.json({
       earnedToday,
       dailyCap: FISH_DAILY_SELL_CAP,
-      remaining: Math.max(0, FISH_DAILY_SELL_CAP - earnedToday),
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
     });
   });
 
@@ -1702,6 +1927,7 @@ export function createDevDemoRouter(): express.Router {
     let totalGzc = 0;
     let skippedCount = 0;
     const nextInventory: PlayerFishEntry[] = [];
+    const leftoverIndices: Array<{ idx: number; requestedLeft: number }> = [];
 
     for (const f of demoState.fishInventory) {
       if (f.quantity <= 0) continue;
@@ -1738,13 +1964,12 @@ export function createDevDemoRouter(): express.Router {
         }
       }
 
+      const requestedLeft = requestedQty - sellQty;
       if (sellQty <= 0 || payout <= 0) {
-        skippedCount += requestedQty;
-        nextInventory.push(f);
+        const idx = nextInventory.length;
+        nextInventory.push({ ...f, totalValueGzc: stackVal });
+        leftoverIndices.push({ idx, requestedLeft: requestedQty });
         continue;
-      }
-      if (sellQty < requestedQty) {
-        skippedCount += requestedQty - sellQty;
       }
 
       budget -= payout;
@@ -1753,18 +1978,42 @@ export function createDevDemoRouter(): express.Router {
 
       const leftQty = f.quantity - sellQty;
       if (leftQty > 0) {
+        const idx = nextInventory.length;
         nextInventory.push({
           ...f,
           quantity: leftQty,
           totalValueGzc: Math.max(0, stackVal - payout),
         });
+        if (requestedLeft > 0) {
+          leftoverIndices.push({ idx, requestedLeft });
+        }
       }
     }
 
-    if (soldCount <= 0 || totalGzc <= 0) {
-      res.status(400).json({
-        error: `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende peces más pequeños o vuelve mañana.`,
+    if (budget > 0 && leftoverIndices.length > 0) {
+      leftoverIndices.sort((a, b) => {
+        const fa = nextInventory[a.idx];
+        const fb = nextInventory[b.idx];
+        return fa.totalValueGzc / Math.max(1, fa.quantity) - fb.totalValueGzc / Math.max(1, fb.quantity);
       });
+      const pick = leftoverIndices[0];
+      const item = nextInventory[pick.idx];
+      const unitApprox = Math.max(1, Math.round(item.totalValueGzc / Math.max(1, item.quantity)));
+      totalGzc += budget;
+      soldCount += 1;
+      budget = 0;
+      pick.requestedLeft = Math.max(0, pick.requestedLeft - 1);
+      if (item.quantity - 1 <= 0) {
+        nextInventory.splice(pick.idx, 1);
+      } else {
+        item.quantity -= 1;
+        item.totalValueGzc = Math.max(0, item.totalValueGzc - unitApprox);
+      }
+    }
+    for (const lr of leftoverIndices) skippedCount += lr.requestedLeft;
+
+    if (soldCount <= 0 || totalGzc <= 0) {
+      res.status(400).json({ error: 'No tienes peces válidos para vender.' });
       return;
     }
 
@@ -1773,6 +2022,7 @@ export function createDevDemoRouter(): express.Router {
     demoState.totalEarned += totalGzc;
     demoState.fishSoldToday = soldToday + totalGzc;
     const remaining = Math.max(0, FISH_DAILY_SELL_CAP - demoState.fishSoldToday);
+    const inventoryValue = getDemoFishInvValue();
 
     res.json({
       soldCount,
@@ -1781,6 +2031,9 @@ export function createDevDemoRouter(): express.Router {
       earnedToday: demoState.fishSoldToday,
       dailyCap: FISH_DAILY_SELL_CAP,
       remaining,
+      inventoryValue,
+      capReadyToSell: remaining > 0 && inventoryValue >= remaining,
+      hitCap: remaining <= 0,
       state: buildBootstrap(),
     });
   });
@@ -1868,8 +2121,36 @@ export function createDevDemoRouter(): express.Router {
     return demoState.huntSoldToday;
   };
 
+  const getDemoHuntInvValue = () =>
+    demoState.huntInventory.reduce((s, h) => s + Math.max(0, h.quantity > 0 ? h.totalValueGzc : 0), 0);
+
   router.post('/hunting/start', (_req, res) => {
-    const isPractice = getDemoHuntSoldToday() >= HUNT_DAILY_SELL_CAP;
+    const soldToday = getDemoHuntSoldToday();
+    const huntInvVal = getDemoHuntInvValue();
+    const remBefore = Math.max(0, HUNT_DAILY_SELL_CAP - soldToday);
+    if (remBefore <= 0) {
+      res.status(400).json({
+        error: `Ya has alcanzado el cupo diario de caza (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). No puedes cazar ni guardar más hasta las 10:00 h.`,
+        capBlocked: true,
+        capReadyToSell: false,
+        soldToday,
+        remaining: 0,
+        inventoryValue: huntInvVal,
+      });
+      return;
+    }
+    if (huntInvVal >= remBefore) {
+      res.status(400).json({
+        error: 'Ya tienes suficientes piezas para completar el cupo diario de 10.000 GZC. Véndelas en La Coracha antes de seguir cazando.',
+        capBlocked: true,
+        capReadyToSell: true,
+        soldToday,
+        remaining: remBefore,
+        inventoryValue: huntInvVal,
+      });
+      return;
+    }
+    const isPractice = false;
     if (!isPractice && demoState.huntingGear.ammo <= 0) {
       res.status(400).json({
         error: 'No tienes balas. Compra cartuchos en la Armería de La Coracha.',
@@ -1922,6 +2203,8 @@ export function createDevDemoRouter(): express.Router {
       usedShotgunSlug: activeSlug,
       brokeShotgunName,
       practice: isPractice,
+      soldToday: getDemoHuntSoldToday(),
+      remaining: Math.max(0, HUNT_DAILY_SELL_CAP - getDemoHuntSoldToday()),
       huntingGear: {
         ...demoState.huntingGear,
         ownedShotgunSlugs: [...demoState.huntingGear.ownedShotgunSlugs],
@@ -1939,7 +2222,14 @@ export function createDevDemoRouter(): express.Router {
     }
     demoState.huntingSessions.delete(token);
     const species = HUNT_SPECIES_BY_SLUG.get(session.speciesSlug);
-    if (session.practice) {
+    const soldTodayNow = getDemoHuntSoldToday();
+    const huntInvNow = getDemoHuntInvValue();
+    const remNow = Math.max(0, HUNT_DAILY_SELL_CAP - soldTodayNow);
+    const capReadyNow = remNow > 0 && huntInvNow >= remNow;
+    if (session.practice || remNow <= 0 || capReadyNow) {
+      if (!session.practice && session.loadedAmmo > 0) {
+        demoState.huntingGear.ammo += session.loadedAmmo;
+      }
       res.json({
         caught: {
           species,
@@ -1947,6 +2237,15 @@ export function createDevDemoRouter(): express.Router {
           valueGzc: 0,
         },
         practice: true,
+        capReadyToSell: capReadyNow,
+        inventoryValue: huntInvNow,
+        soldToday: soldTodayNow,
+        remaining: remNow,
+        huntingGear: {
+          ...demoState.huntingGear,
+          ownedShotgunSlugs: [...demoState.huntingGear.ownedShotgunSlugs],
+          shotguns: demoState.huntingGear.shotguns.map((s) => ({ ...s })),
+        },
       });
       return;
     }
@@ -1970,12 +2269,17 @@ export function createDevDemoRouter(): express.Router {
         });
       }
     }
+    const updatedHuntInv = getDemoHuntInvValue();
     res.json({
       caught: {
         species,
         weightGrams: session.weightGrams,
         valueGzc: session.valueGzc,
       },
+      practice: false,
+      remaining: remNow,
+      inventoryValue: updatedHuntInv,
+      capReadyToSell: remNow > 0 && updatedHuntInv >= remNow,
       state: buildBootstrap(),
     });
   });
@@ -2005,10 +2309,16 @@ export function createDevDemoRouter(): express.Router {
 
   router.get('/hunting/sell-status', (_req, res) => {
     const earnedToday = getDemoHuntSoldToday();
+    const inventoryValue = getDemoHuntInvValue();
+    const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday);
+    const capReadyToSell = remaining > 0 && inventoryValue >= remaining;
     res.json({
       earnedToday,
       dailyCap: HUNT_DAILY_SELL_CAP,
-      remaining: Math.max(0, HUNT_DAILY_SELL_CAP - earnedToday),
+      remaining,
+      inventoryValue,
+      capReadyToSell,
+      practice: remaining <= 0 || capReadyToSell,
     });
   });
 
@@ -2037,6 +2347,7 @@ export function createDevDemoRouter(): express.Router {
     let totalGzc = 0;
     let skippedCount = 0;
     const nextInventory: PlayerHuntEntry[] = [];
+    const leftoverIndices: Array<{ idx: number; requestedLeft: number }> = [];
 
     for (const h of demoState.huntInventory) {
       if (h.quantity <= 0) continue;
@@ -2073,13 +2384,12 @@ export function createDevDemoRouter(): express.Router {
         }
       }
 
+      const requestedLeft = requestedQty - sellQty;
       if (sellQty <= 0 || payout <= 0) {
-        skippedCount += requestedQty;
-        nextInventory.push(h);
+        const idx = nextInventory.length;
+        nextInventory.push({ ...h, totalValueGzc: stackVal });
+        leftoverIndices.push({ idx, requestedLeft: requestedQty });
         continue;
-      }
-      if (sellQty < requestedQty) {
-        skippedCount += requestedQty - sellQty;
       }
 
       budget -= payout;
@@ -2088,18 +2398,42 @@ export function createDevDemoRouter(): express.Router {
 
       const leftQty = h.quantity - sellQty;
       if (leftQty > 0) {
+        const idx = nextInventory.length;
         nextInventory.push({
           ...h,
           quantity: leftQty,
           totalValueGzc: Math.max(0, stackVal - payout),
         });
+        if (requestedLeft > 0) {
+          leftoverIndices.push({ idx, requestedLeft });
+        }
       }
     }
 
-    if (soldCount <= 0 || totalGzc <= 0) {
-      res.status(400).json({
-        error: `Esta venta supera tu cupo diario restante (${remainingCap.toLocaleString('es-ES')} GZC). Vende piezas más pequeñas o vuelve mañana.`,
+    if (budget > 0 && leftoverIndices.length > 0) {
+      leftoverIndices.sort((a, b) => {
+        const ha = nextInventory[a.idx];
+        const hb = nextInventory[b.idx];
+        return ha.totalValueGzc / Math.max(1, ha.quantity) - hb.totalValueGzc / Math.max(1, hb.quantity);
       });
+      const pick = leftoverIndices[0];
+      const item = nextInventory[pick.idx];
+      const unitApprox = Math.max(1, Math.round(item.totalValueGzc / Math.max(1, item.quantity)));
+      totalGzc += budget;
+      soldCount += 1;
+      budget = 0;
+      pick.requestedLeft = Math.max(0, pick.requestedLeft - 1);
+      if (item.quantity - 1 <= 0) {
+        nextInventory.splice(pick.idx, 1);
+      } else {
+        item.quantity -= 1;
+        item.totalValueGzc = Math.max(0, item.totalValueGzc - unitApprox);
+      }
+    }
+    for (const lr of leftoverIndices) skippedCount += lr.requestedLeft;
+
+    if (soldCount <= 0 || totalGzc <= 0) {
+      res.status(400).json({ error: 'No tienes piezas de caza válidas para vender.' });
       return;
     }
 
@@ -2108,6 +2442,7 @@ export function createDevDemoRouter(): express.Router {
     demoState.totalEarned += totalGzc;
     demoState.huntSoldToday = soldToday + totalGzc;
     const remaining = Math.max(0, HUNT_DAILY_SELL_CAP - demoState.huntSoldToday);
+    const inventoryValue = getDemoHuntInvValue();
 
     res.json({
       soldCount,
@@ -2116,6 +2451,9 @@ export function createDevDemoRouter(): express.Router {
       earnedToday: demoState.huntSoldToday,
       dailyCap: HUNT_DAILY_SELL_CAP,
       remaining,
+      inventoryValue,
+      capReadyToSell: remaining > 0 && inventoryValue >= remaining,
+      hitCap: remaining <= 0,
       state: buildBootstrap(),
     });
   });
@@ -2194,13 +2532,32 @@ export function createDevDemoRouter(): express.Router {
     return demoState.highwayEarnedToday;
   };
 
-  router.get('/highway/leaderboard', (_req, res) => {
+  router.get('/highway/leaderboard', (req, res) => {
+    const reqCarId = Number(req.query.carId);
+    const refCar =
+      (Number.isInteger(reqCarId) && reqCarId > 0
+        ? demoState.cars.find((c) => c.id === reqCarId)
+        : undefined) ??
+      demoState.cars.find((c) => c.isActive) ??
+      demoState.cars[0];
+    const carBonus = refCar
+      ? getCarHighwayBonus(refCar.modelSlug)
+      : {
+          tier: 0,
+          tierLabel: 'Sin coche',
+          multiplier: 1,
+          bonusPctLabel: 'Requiere coche propio',
+          maxRunReward: 450,
+          dailyCap: HIGHWAY_DAILY_GZC_CAP,
+        };
     const leaderboard = demoState.highwayBest ? [demoState.highwayBest] : [];
     res.json({
       leaderboard,
       personalBest: demoState.highwayBest,
       earnedToday: getDemoHighwayEarnedToday(),
-      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+      dailyCap: carBonus.dailyCap,
+      rewardMultiplier: carBonus.multiplier,
+      carBonusPctLabel: carBonus.bonusPctLabel,
     });
   });
 
@@ -2213,18 +2570,37 @@ export function createDevDemoRouter(): express.Router {
       });
       return;
     }
+    const curCond = Math.max(0, Math.min(100, Number(ownedCar.conditionPct ?? 100)));
+    const curFuel = Math.max(0, Math.min(100, Number(ownedCar.fuelPct ?? 100)));
+    if (curCond <= 0 || curFuel <= 0) {
+      res.status(400).json({
+        error:
+          curCond <= 0 && curFuel <= 0
+            ? 'Tu coche está averiado y sin gasolina. Repáralo y reposta antes de entrar.'
+            : curCond <= 0
+              ? 'Tu coche necesita reparación (0%).'
+              : 'Tu coche se quedó sin gasolina (0%).',
+      });
+      return;
+    }
+    const carBonus = getCarHighwayBonus(ownedCar.modelSlug);
     const runToken = crypto.randomUUID();
     demoState.highwaySessions.set(runToken, {
       carId: ownedCar.id,
       modelSlug: ownedCar.modelSlug,
       paintColor: ownedCar.paintColor,
+      startedAt: Date.now(),
     });
     res.json({
       runToken,
       carId: ownedCar.id,
       modelSlug: ownedCar.modelSlug,
+      conditionPct: curCond,
+      fuelPct: curFuel,
       earnedToday: getDemoHighwayEarnedToday(),
-      dailyCap: HIGHWAY_DAILY_GZC_CAP,
+      dailyCap: carBonus.dailyCap,
+      rewardMultiplier: carBonus.multiplier,
+      maxRunReward: carBonus.maxRunReward,
     });
   });
 
@@ -2241,9 +2617,21 @@ export function createDevDemoRouter(): express.Router {
     const dodgedCount = Math.max(0, Math.floor(Number(req.body?.dodgedCount) || 0));
     const nearMissCount = Math.max(0, Math.floor(Number(req.body?.nearMissCount) || 0));
 
+    const { wearLostPct, fuelLostPct } = computeHighwayWearAndFuel(distanceMeters);
+    const carObj = demoState.cars.find((c) => c.id === run.carId);
+    if (carObj) {
+      carObj.conditionPct = Math.max(0, Math.min(100, (carObj.conditionPct ?? 100) - wearLostPct));
+      carObj.fuelPct = Math.max(0, Math.min(100, (carObj.fuelPct ?? 100) - fuelLostPct));
+    }
+
+    const carBonus = getCarHighwayBonus(run.modelSlug);
     const earnedSoFar = getDemoHighwayEarnedToday();
-    const remaining = Math.max(0, HIGHWAY_DAILY_GZC_CAP - earnedSoFar);
-    const rewardGzc = Math.min(remaining, computeHighwayRewardGzc(distanceMeters, dodgedCount, nearMissCount));
+    const remaining = Math.max(0, carBonus.dailyCap - earnedSoFar);
+    const elapsedSec = Math.max(0.5, (Date.now() - run.startedAt) / 1000);
+    const rewardGzc = Math.min(
+      remaining,
+      computeHighwayRewardGzc(distanceMeters, dodgedCount, nearMissCount, run.modelSlug, elapsedSec),
+    );
     if (rewardGzc > 0) {
       demoState.balance += rewardGzc;
       demoState.totalEarned += rewardGzc;
@@ -2286,7 +2674,177 @@ export function createDevDemoRouter(): express.Router {
       isNewRecord,
       personalBest: demoState.highwayBest,
       leaderboard: demoState.highwayBest ? [demoState.highwayBest] : [],
+      dailyCap: carBonus.dailyCap,
       dailyRemainingGzc: Math.max(0, remaining - rewardGzc),
+      rewardMultiplier: carBonus.multiplier,
+      carBonusPctLabel: carBonus.bonusPctLabel,
+      carConditionPct: carObj?.conditionPct ?? 100,
+      carFuelPct: carObj?.fuelPct ?? 100,
+      wearLostPct,
+      fuelLostPct,
+      state: buildBootstrap(),
+    });
+  });
+
+  const buildDemoSeaState = (): SeaPortStateResponse => {
+    const { dayKey, nextReset } = getDailyResetWindow();
+    const nextResetIso = nextReset.toISOString();
+    if (demoState.seaDayKey !== dayKey) {
+      demoState.seaDayKey = dayKey;
+      demoState.seaEarnedToday = 0;
+    }
+    const active = demoState.seaVessels.find((v) => v.isActive) ?? demoState.seaVessels[0];
+    const activeDef = getSeaVesselDef(active?.modelSlug ?? DEFAULT_SEA_VESSEL_SLUG);
+    const cooldownLeftSec = Math.max(
+      0,
+      Math.ceil(SEA_VOYAGE_COOLDOWN_SECONDS - (Date.now() - demoState.seaLastCompleteAt) / 1000),
+    );
+    return {
+      vessels: SEA_VESSELS,
+      ownedVessels: demoState.seaVessels,
+      activeVesselSlug: activeDef.slug,
+      earnedToday: demoState.seaEarnedToday,
+      dailyCap: activeDef.dailyCap,
+      remainingCap: Math.max(0, activeDef.dailyCap - demoState.seaEarnedToday),
+      bestScore: demoState.seaBestScore,
+      bestDistanceMeters: demoState.seaBestDistanceMeters,
+      totalVoyages: demoState.seaTotalVoyages,
+      cooldownLeftSec,
+      nextResetIso,
+      balance: demoState.balance,
+      leaderboard:
+        demoState.seaTotalVoyages > 0
+          ? [
+              {
+                rank: 1,
+                userId: 1,
+                nickname: demoState.profile.nickname,
+                bestScore: demoState.seaBestScore,
+                bestDistanceMeters: demoState.seaBestDistanceMeters,
+                totalVoyages: demoState.seaTotalVoyages,
+                vesselSlug: activeDef.slug,
+                isCurrentUser: true,
+              },
+            ]
+          : [],
+    };
+  };
+
+  router.get('/sea/state', (_req, res) => {
+    res.json(buildDemoSeaState());
+  });
+
+  router.post('/sea/buy', (req, res) => {
+    const modelSlug = String(req.body?.modelSlug ?? '');
+    const def = SEA_VESSELS_BY_SLUG.get(modelSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Embarcación o tabla no encontrada.' });
+      return;
+    }
+    if (demoState.seaVessels.some((v) => v.modelSlug === def.slug)) {
+      res.status(400).json({ error: 'Ya tienes esta embarcación.' });
+      return;
+    }
+    if (demoState.balance < def.price) {
+      res.status(400).json({ error: `Necesitas ${def.price.toLocaleString('es-ES')} GZC.` });
+      return;
+    }
+    demoState.balance -= def.price;
+    demoState.totalSpent += def.price;
+    for (const v of demoState.seaVessels) v.isActive = false;
+    demoState.seaVessels.push({
+      id: demoState.nextId++,
+      modelSlug: def.slug,
+      paintColor: def.hullColor,
+      isActive: true,
+      purchasedAt: new Date().toISOString(),
+    });
+    if (def.price > 0) {
+      recordTx('sea_vessel_buy', -def.price, `Muelle de Alta Mar: ${def.name}`);
+      demoState.profile.xp += Math.min(180, Math.max(15, Math.round(def.price / 90)));
+      demoState.profile.level = computeLevelFromXp(demoState.profile.xp);
+    }
+    res.json({ ok: true, vessel: def, seaState: buildDemoSeaState(), state: buildBootstrap() });
+  });
+
+  router.post('/sea/select', (req, res) => {
+    const modelSlug = String(req.body?.modelSlug ?? '');
+    const found = demoState.seaVessels.find((v) => v.modelSlug === modelSlug);
+    if (!found) {
+      res.status(403).json({ error: 'Todavía no tienes esa embarcación.' });
+      return;
+    }
+    for (const v of demoState.seaVessels) v.isActive = v.modelSlug === modelSlug;
+    res.json({ ok: true, activeVesselSlug: modelSlug, seaState: buildDemoSeaState() });
+  });
+
+  router.post('/sea/complete', (req, res) => {
+    const now = Date.now();
+    const elapsedCooldown = (now - demoState.seaLastCompleteAt) / 1000;
+    if (demoState.seaLastCompleteAt > 0 && elapsedCooldown < SEA_VOYAGE_COOLDOWN_SECONDS) {
+      res.status(429).json({
+        error: `Descansa ${Math.ceil(SEA_VOYAGE_COOLDOWN_SECONDS - elapsedCooldown)} s antes de volver a zarpar.`,
+      });
+      return;
+    }
+    const distanceMeters = Math.max(0, Math.floor(Number(req.body?.distanceMeters) || 0));
+    const rings = Math.max(0, Math.floor(Number(req.body?.rings) || 0));
+    const fishCaught = Math.max(0, Math.floor(Number(req.body?.fishCaught) || 0));
+    const tricks = Math.max(0, Math.floor(Number(req.body?.tricks) || 0));
+    const durationSec = Math.max(2, Math.min(90, Number(req.body?.durationSec) || 10));
+    const vesselSlug = String(req.body?.vesselSlug ?? DEFAULT_SEA_VESSEL_SLUG);
+    if (!demoState.seaVessels.some((v) => v.modelSlug === vesselSlug)) {
+      res.status(403).json({ error: 'No posees esa embarcación.' });
+      return;
+    }
+
+    const vesselDef = getSeaVesselDef(vesselSlug);
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.seaDayKey !== dayKey) {
+      demoState.seaDayKey = dayKey;
+      demoState.seaEarnedToday = 0;
+    }
+    const remainingCap = Math.max(0, vesselDef.dailyCap - demoState.seaEarnedToday);
+    const rewardGzc = Math.min(
+      remainingCap,
+      computeSeaVoyageRewardGzc({
+        distanceMeters,
+        rings,
+        fishCaught,
+        tricks,
+        durationSec,
+        vesselSlug,
+      }),
+    );
+    const score = Math.round(distanceMeters * 0.6 + rings * 85 + fishCaught * 110 + tricks * 95);
+    const isNewRecord = score > demoState.seaBestScore;
+    demoState.seaBestScore = Math.max(demoState.seaBestScore, score);
+    demoState.seaBestDistanceMeters = Math.max(demoState.seaBestDistanceMeters, distanceMeters);
+    demoState.seaTotalVoyages += 1;
+    demoState.seaLastCompleteAt = now;
+
+    if (rewardGzc > 0) {
+      demoState.balance += rewardGzc;
+      demoState.totalEarned += rewardGzc;
+      demoState.seaEarnedToday += rewardGzc;
+      recordTx('sea_voyage', rewardGzc, `Alta Mar (${vesselDef.name}): ${score} pts`);
+      bumpMission('earn_gzc', rewardGzc);
+    }
+    const xpGained = Math.min(85, Math.max(6, Math.round(score / 70)));
+    const prestigeGained = isNewRecord && score >= 900 ? Math.min(18, Math.floor(score / 400)) : 0;
+    demoState.profile.xp += xpGained;
+    demoState.profile.level = computeLevelFromXp(demoState.profile.xp);
+    demoState.profile.prestige += prestigeGained;
+    demoState.profile.title = computeTitleFromPrestige(demoState.profile.prestige);
+
+    res.json({
+      ok: true,
+      rewardGzc,
+      xpGained,
+      prestigeGained,
+      isNewRecord,
+      score,
+      seaState: buildDemoSeaState(),
       state: buildBootstrap(),
     });
   });
@@ -2402,6 +2960,299 @@ export function createDevDemoRouter(): express.Router {
     const code = String(req.body?.roomCode ?? 'global').trim() || 'global';
     demoState.profile.roomCode = code;
     res.json({ roomCode: code, state: buildBootstrap() });
+  });
+
+  // Local demo mine state (resets automatically when dayKey flips at 10:00 AM)
+  const demoMine = {
+    dayKey: getDailyResetWindow().dayKey,
+    minedCoords: new Map<string, [number, number, number]>(),
+    equippedPickaxe: 'madera',
+    ownedPickaxes: ['madera'] as string[],
+    pickaxeUses: { madera: MINE_PICKAXES_BY_SLUG.get('madera')!.maxUses } as Record<string, number>,
+    ores: {} as Record<string, number>,
+    totalBlocksMined: 0,
+    soldToday: 0,
+    soldDayKey: getDailyResetWindow().dayKey,
+    weeklyWeekKey: getWeeklyResetWindow().weekKey,
+    weeklySoldGzc: 0,
+    weeklySalesCount: 0,
+  };
+  const syncDemoMineDay = () => {
+    const { dayKey, nextReset } = getDailyResetWindow();
+    if (demoMine.dayKey !== dayKey) {
+      demoMine.dayKey = dayKey;
+      demoMine.minedCoords.clear();
+    }
+    if (demoMine.soldDayKey !== dayKey) {
+      demoMine.soldDayKey = dayKey;
+      demoMine.soldToday = 0;
+    }
+    const weekly = getWeeklyResetWindow();
+    if (demoMine.weeklyWeekKey !== weekly.weekKey) {
+      demoMine.weeklyWeekKey = weekly.weekKey;
+      demoMine.weeklySoldGzc = 0;
+      demoMine.weeklySalesCount = 0;
+    }
+    return { dayKey, nextReset, weekly };
+  };
+  const getDemoMineWeeklyRanking = () => {
+    const { weekly } = syncDemoMineDay();
+    const myEntry =
+      demoMine.weeklySoldGzc > 0
+        ? {
+            rank: 1,
+            userId: 1,
+            nickname: demoState.profile.nickname || 'Minero',
+            totalSoldGzc: demoMine.weeklySoldGzc,
+            salesCount: demoMine.weeklySalesCount,
+            isCurrentUser: true,
+          }
+        : null;
+    return {
+      weekKey: weekly.weekKey,
+      weekStartIso: weekly.start.toISOString(),
+      nextResetIso: weekly.nextReset.toISOString(),
+      entries: myEntry ? [myEntry] : [],
+      myEntry,
+    };
+  };
+  const getDemoMinePlayerState = () => ({
+    equippedPickaxe: demoMine.equippedPickaxe,
+    ownedPickaxes: [...demoMine.ownedPickaxes],
+    pickaxeUses: { ...demoMine.pickaxeUses },
+    ores: { ...demoMine.ores },
+    totalBlocksMined: demoMine.totalBlocksMined,
+  });
+
+  router.get('/mine/state', (_req, res) => {
+    const { dayKey, nextReset } = syncDemoMineDay();
+    const inventoryValue = getOreInventoryTotalValue(demoMine.ores);
+    const remainingCap = Math.max(0, MINE_DAILY_SELL_CAP - demoMine.soldToday);
+    const capReadyToSell = remainingCap > 0 && inventoryValue >= remainingCap;
+    res.json({
+      dayKey,
+      nextResetIso: nextReset.toISOString(),
+      minedCoords: [...demoMine.minedCoords.values()],
+      playerState: getDemoMinePlayerState(),
+      soldToday: demoMine.soldToday,
+      dailyCap: MINE_DAILY_SELL_CAP,
+      remainingCap,
+      inventoryValue,
+      capReadyToSell,
+      practice: remainingCap <= 0 || capReadyToSell,
+      balance: demoState.balance,
+      activeMiners: [],
+      weeklyRanking: getDemoMineWeeklyRanking(),
+    });
+  });
+
+  router.get('/mine/ranking', (_req, res) => {
+    res.json(getDemoMineWeeklyRanking());
+  });
+
+  router.post('/mine/break', (req, res) => {
+    const { dayKey } = syncDemoMineDay();
+    const x = Math.round(Number(req.body?.x));
+    const y = Math.round(Number(req.body?.y));
+    const z = Math.round(Number(req.body?.z));
+    if (
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+      !isMineInBounds(x, y, z) || isMineBedrock(x, y, z) || isMineSafeZoneProtectedBlock(x, y, z)
+    ) {
+      res.status(400).json({ error: 'Este bloque no se puede romper (zona protegida).' });
+      return;
+    }
+    const key = `${x},${y},${z}`;
+    if (demoMine.minedCoords.has(key)) {
+      res.status(409).json({ alreadyMined: true, error: 'Ya picaste este bloque.', dayKey, playerState: getDemoMinePlayerState() });
+      return;
+    }
+    const base = getBaseBlockAt(dayKey, x, y, z);
+    if (!isMineableBlock(base)) {
+      res.status(400).json({ error: 'No hay bloque minable ahí.' });
+      return;
+    }
+    const pickSlug = demoMine.equippedPickaxe as MinePickaxeSlug;
+    const pickDef = MINE_PICKAXES_BY_SLUG.get(pickSlug)!;
+    const check = computeBreakDurationSeconds(base, pickSlug);
+    if (!check.canHarvest) {
+      res.status(400).json({ error: `Necesitas ${check.requiredPickaxeName ?? 'un pico mejor'} para picar esto.` });
+      return;
+    }
+    const mineRem = Math.max(0, MINE_DAILY_SELL_CAP - demoMine.soldToday);
+    const mineInvVal = getOreInventoryTotalValue(demoMine.ores);
+    if (mineRem <= 0 || mineInvVal >= mineRem) {
+      res.json({
+        ok: true,
+        practice: true,
+        capReadyToSell: mineRem > 0 && mineInvVal >= mineRem,
+        inventoryValue: mineInvVal,
+        dayKey,
+        x,
+        y,
+        z,
+        oreType: base,
+        oreValueGzc: 0,
+        soldToday: demoMine.soldToday,
+        dailyCap: MINE_DAILY_SELL_CAP,
+        remainingCap: mineRem,
+        brokePickaxe: null,
+        replacedWood: false,
+        playerState: getDemoMinePlayerState(),
+      });
+      return;
+    }
+    demoMine.minedCoords.set(key, [x, y, z]);
+    const oreDef = MINE_ORES_BY_TYPE.get(base)!;
+    if (oreDef.valueGzc > 0) {
+      demoMine.ores[base] = (demoMine.ores[base] ?? 0) + 1;
+    }
+    demoMine.totalBlocksMined += 1;
+
+    let brokePickaxe: string | null = null;
+    let replacedWood = false;
+    const rem = (demoMine.pickaxeUses[pickSlug] ?? pickDef.maxUses) - 1;
+    if (rem <= 0) {
+      if (pickSlug === 'madera') {
+        demoMine.pickaxeUses.madera = pickDef.maxUses;
+        replacedWood = true;
+      } else {
+        brokePickaxe = pickDef.name;
+        demoMine.ownedPickaxes = demoMine.ownedPickaxes.filter((s) => s !== pickSlug);
+        if (!demoMine.ownedPickaxes.includes('madera')) demoMine.ownedPickaxes.unshift('madera');
+        delete demoMine.pickaxeUses[pickSlug];
+        const best = demoMine.ownedPickaxes
+          .map((s) => MINE_PICKAXES_BY_SLUG.get(s as MinePickaxeSlug))
+          .filter((d): d is NonNullable<typeof d> => Boolean(d))
+          .sort((a, b) => b.tier - a.tier || b.power - a.power)[0];
+        demoMine.equippedPickaxe = best?.slug ?? 'madera';
+        if ((demoMine.pickaxeUses[demoMine.equippedPickaxe] ?? 0) <= 0) {
+          demoMine.pickaxeUses[demoMine.equippedPickaxe] =
+            MINE_PICKAXES_BY_SLUG.get(demoMine.equippedPickaxe as MinePickaxeSlug)?.maxUses ?? 18;
+        }
+      }
+    } else {
+      demoMine.pickaxeUses[pickSlug] = rem;
+    }
+
+    res.json({
+      ok: true,
+      practice: false,
+      dayKey,
+      x,
+      y,
+      z,
+      oreType: base,
+      oreValueGzc: oreDef.valueGzc,
+      soldToday: demoMine.soldToday,
+      dailyCap: MINE_DAILY_SELL_CAP,
+      remainingCap: Math.max(0, MINE_DAILY_SELL_CAP - demoMine.soldToday),
+      brokePickaxe,
+      replacedWood,
+      playerState: getDemoMinePlayerState(),
+    });
+  });
+
+  router.post('/mine/pickaxe/buy', (req, res) => {
+    const slug = String(req.body?.slug ?? '');
+    const def = MINE_PICKAXES_BY_SLUG.get(slug as MinePickaxeSlug);
+    if (!def) {
+      res.status(404).json({ error: 'Pico no encontrado.' });
+      return;
+    }
+    if (!demoMine.ownedPickaxes.includes(def.slug)) {
+      if (demoState.balance < def.price) {
+        res.status(400).json({ error: 'No tienes suficientes GZC.' });
+        return;
+      }
+      demoState.balance -= def.price;
+      demoMine.ownedPickaxes.push(def.slug);
+      demoMine.pickaxeUses[def.slug] = def.maxUses;
+    }
+    demoMine.equippedPickaxe = def.slug;
+    res.json({
+      ok: true,
+      balance: demoState.balance,
+      playerState: getDemoMinePlayerState(),
+      state: buildBootstrap(),
+    });
+  });
+
+  router.post('/mine/pickaxe/equip', (req, res) => {
+    const slug = String(req.body?.slug ?? '');
+    if (!demoMine.ownedPickaxes.includes(slug)) {
+      res.status(400).json({ error: 'Todavía no tienes ese pico.' });
+      return;
+    }
+    demoMine.equippedPickaxe = slug;
+    res.json({ ok: true, playerState: getDemoMinePlayerState() });
+  });
+
+  router.post('/mine/sell', (_req, res) => {
+    syncDemoMineDay();
+    const remainingCap = Math.max(0, MINE_DAILY_SELL_CAP - demoMine.soldToday);
+    if (remainingCap <= 0) {
+      res.status(400).json({ error: `Has alcanzado el tope diario de venta (${MINE_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC).` });
+      return;
+    }
+    const entries = Object.entries(demoMine.ores)
+      .filter(([k, qty]) => qty > 0 && (MINE_ORES_BY_TYPE.get(k as MineOreType)?.valueGzc ?? 0) > 0)
+      .sort((a, b) => (MINE_ORES_BY_TYPE.get(b[0] as MineOreType)?.valueGzc ?? 0) - (MINE_ORES_BY_TYPE.get(a[0] as MineOreType)?.valueGzc ?? 0));
+    if (entries.length === 0) {
+      res.status(400).json({ error: 'No llevas minerales para vender.' });
+      return;
+    }
+    let earned = 0;
+    let soldCount = 0;
+    let capLeft = remainingCap;
+    for (const [k, qty] of entries) {
+      const def = MINE_ORES_BY_TYPE.get(k as MineOreType);
+      if (!def || def.valueGzc <= 0) continue;
+      const sellQty = Math.min(qty, Math.floor(capLeft / def.valueGzc));
+      if (sellQty <= 0) continue;
+      earned += sellQty * def.valueGzc;
+      soldCount += sellQty;
+      capLeft -= sellQty * def.valueGzc;
+      if (qty - sellQty > 0) demoMine.ores[k] = qty - sellQty;
+      else delete demoMine.ores[k];
+    }
+    if (capLeft > 0) {
+      const remOres = Object.entries(demoMine.ores)
+        .filter(([k, qty]) => qty > 0 && (MINE_ORES_BY_TYPE.get(k as MineOreType)?.valueGzc ?? 0) > 0)
+        .sort((a, b) => (MINE_ORES_BY_TYPE.get(a[0] as MineOreType)?.valueGzc ?? 0) - (MINE_ORES_BY_TYPE.get(b[0] as MineOreType)?.valueGzc ?? 0));
+      if (remOres.length > 0) {
+        const [ck, cq] = remOres[0];
+        earned += capLeft;
+        soldCount += 1;
+        capLeft = 0;
+        if (cq - 1 > 0) demoMine.ores[ck] = cq - 1;
+        else delete demoMine.ores[ck];
+      }
+    }
+    if (earned <= 0) {
+      res.status(400).json({ error: 'No llevas minerales válidos para vender.' });
+      return;
+    }
+    demoState.balance += earned;
+    demoMine.soldToday += earned;
+    demoMine.weeklySoldGzc += earned;
+    demoMine.weeklySalesCount += 1;
+    const newRem = Math.max(0, MINE_DAILY_SELL_CAP - demoMine.soldToday);
+    const newInvVal = getOreInventoryTotalValue(demoMine.ores);
+    res.json({
+      ok: true,
+      earned,
+      soldCount,
+      balance: demoState.balance,
+      soldToday: demoMine.soldToday,
+      remainingCap: newRem,
+      inventoryValue: newInvVal,
+      capReadyToSell: newRem > 0 && newInvVal >= newRem,
+      playerState: getDemoMinePlayerState(),
+      hitCap: newRem <= 0,
+      state: buildBootstrap(),
+      weeklyRanking: getDemoMineWeeklyRanking(),
+    });
   });
 
   router.use((_req, res) => {

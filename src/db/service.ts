@@ -64,11 +64,9 @@ import {
   INITIAL_ADMIN_EMAIL,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
-  WORLD_MAX_X,
-  WORLD_MAX_Y,
-  WORLD_MIN_X,
-  WORLD_MIN_Y,
+  WORLD_SYNC_PADDING,
   computeAdvancedPotState,
+  getWorldBounds,
   computeChurchBasePerHour,
   computeChurchRankBonusPerHour,
   computeEffectiveFishingDifficulty,
@@ -1177,6 +1175,8 @@ export async function fetchPlayerCars(userId: number): Promise<PlayerCarInfo[]> 
       engineLevel: r.engineLevel,
       suspensionLevel: r.suspensionLevel,
       exhaustLevel: r.exhaustLevel,
+      conditionPct: Math.max(0, Math.min(100, Number(r.conditionPct ?? 100))),
+      fuelPct: Math.max(0, Math.min(100, Number(r.fuelPct ?? 100))),
       isActive: r.isActive,
       purchasedAt: r.purchasedAt.toISOString(),
     }));
@@ -1560,8 +1560,11 @@ export function resolveSalonGame(
 }
 
 export async function sanitizeClampPosition(posX: number, posY: number) {
+  const safeX = Number.isFinite(posX) ? posX : 930;
+  const safeY = Number.isFinite(posY) ? posY : 620;
+  const bounds = getWorldBounds(WORLD_SYNC_PADDING);
   return {
-    x: Math.max(WORLD_MIN_X + 40, Math.min(WORLD_MAX_X - 40, Math.round(posX))),
-    y: Math.max(WORLD_MIN_Y + 40, Math.min(WORLD_MAX_Y - 40, Math.round(posY))),
+    x: Math.max(bounds.minX, Math.min(bounds.maxX, Math.round(safeX))),
+    y: Math.max(bounds.minY, Math.min(bounds.maxY, Math.round(safeY))),
   };
 }
