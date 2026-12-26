@@ -30,6 +30,10 @@ import {
   FISH_SPECIES_BY_SLUG,
   HOURLY_CHEST_RESPAWN_HOURS,
   HIGHWAY_DAILY_GZC_CAP,
+  WALK_DAILY_GZC_CAP,
+  PLATFORMER_DAILY_GZC_CAP,
+  POLLEN_DAILY_SELL_CAP,
+  CLAN_BATTLE_DAILY_CAP,
   HUMOR_QUOTES,
   DEFAULT_HUNTING_SHOTGUN_SLUG,
   HUNTING_AMMO_MAX_STOCK,
@@ -165,6 +169,14 @@ interface DemoState {
   huntSoldDayKey: string;
   highwayEarnedToday: number;
   highwayDayKey: string;
+  walkEarnedToday: number;
+  walkDayKey: string;
+  platformerEarnedToday: number;
+  platformerDayKey: string;
+  pollenSoldToday: number;
+  pollenDayKey: string;
+  clanBattleWonToday: number;
+  clanBattleDayKey: string;
   highwayBest: HighwayLeaderboardEntry | null;
   highwaySessions: Map<string, { carId: number; modelSlug: string; paintColor: string }>;
 }
@@ -430,6 +442,14 @@ function createInitialDemoState(): DemoState {
     huntSoldDayKey: getDailyResetWindow().dayKey,
     highwayEarnedToday: 0,
     highwayDayKey: getDailyResetWindow().dayKey,
+    walkEarnedToday: 0,
+    walkDayKey: getDailyResetWindow().dayKey,
+    platformerEarnedToday: 0,
+    platformerDayKey: getDailyResetWindow().dayKey,
+    pollenSoldToday: 0,
+    pollenDayKey: getDailyResetWindow().dayKey,
+    clanBattleWonToday: 0,
+    clanBattleDayKey: getDailyResetWindow().dayKey,
     highwayBest: null,
     highwaySessions: new Map(),
   };
@@ -748,6 +768,15 @@ export function createDevDemoRouter(): express.Router {
     res.json({ ok: true, grams, state: buildBootstrap() });
   });
 
+  const getDemoPollenSoldToday = () => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.pollenDayKey !== dayKey) {
+      demoState.pollenDayKey = dayKey;
+      demoState.pollenSoldToday = 0;
+    }
+    return demoState.pollenSoldToday;
+  };
+
   router.post('/safehouse/pollen/sell', (req, res) => {
     const grams = Math.floor(Number(req.body?.grams));
     const npcId = typeof req.body?.npcId === 'number' ? req.body.npcId : -1;
@@ -755,14 +784,36 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'No llevas suficiente polen.' });
       return;
     }
+    const soldToday = getDemoPollenSoldToday();
+    const remainingCap = Math.max(0, POLLEN_DAILY_SELL_CAP - soldToday);
+    if (remainingCap <= 0) {
+      res.status(400).json({
+        error: `El mercado local de Alcalá ha alcanzado su tope diario de compra (${POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana a partir de las 10:00 h.`,
+      });
+      return;
+    }
+
     const npcName = npcId >= 0 ? TOWN_NPC_NAMES[npcId % TOWN_NPC_NAMES.length] : 'un vecino';
     const unitPrice =
       POLLEN_MIN_SELL_PRICE + Math.floor(Math.random() * (POLLEN_MAX_SELL_PRICE - POLLEN_MIN_SELL_PRICE + 1));
-    const earned = unitPrice * grams;
-    demoState.profile.pollenGrams -= grams;
+    const maxGramsUnderCap = Math.max(1, Math.floor(remainingCap / unitPrice));
+    const gramsToSell = Math.min(grams, maxGramsUnderCap);
+    const earned = unitPrice * gramsToSell;
+
+    demoState.profile.pollenGrams -= gramsToSell;
     demoState.balance += earned;
     demoState.totalEarned += earned;
-    res.json({ ok: true, grams, unitPrice, earned, npcName, state: buildBootstrap() });
+    demoState.pollenSoldToday += earned;
+    res.json({
+      ok: true,
+      grams: gramsToSell,
+      unitPrice,
+      earned,
+      npcName,
+      dailyCap: POLLEN_DAILY_SELL_CAP,
+      remainingCap: Math.max(0, remainingCap - earned),
+      state: buildBootstrap(),
+    });
   });
 
   router.post('/safehouse/vault/deposit', (req, res) => {
@@ -978,11 +1029,33 @@ export function createDevDemoRouter(): express.Router {
     res.json({ reward, state: buildBootstrap() });
   });
 
+  const getDemoWalkEarnedToday = () => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.walkDayKey !== dayKey) {
+      demoState.walkDayKey = dayKey;
+      demoState.walkEarnedToday = 0;
+    }
+    return demoState.walkEarnedToday;
+  };
+
   router.post('/wallet/walk-income', (req, res) => {
     const seconds = Math.max(1, Math.min(12, Math.floor(Number(req.body?.seconds) || 1)));
-    demoState.balance += seconds;
-    demoState.totalEarned += seconds;
-    res.json({ earned: seconds, balance: demoState.balance });
+    const walkToday = getDemoWalkEarnedToday();
+    const remainingCap = Math.max(0, WALK_DAILY_GZC_CAP - walkToday);
+    const earned = Math.min(seconds, remainingCap);
+
+    if (earned > 0) {
+      demoState.balance += earned;
+      demoState.totalEarned += earned;
+      demoState.walkEarnedToday += earned;
+    }
+    res.json({
+      earned,
+      balance: demoState.balance,
+      dailyCap: WALK_DAILY_GZC_CAP,
+      remainingToday: Math.max(0, remainingCap - earned),
+      dailyCapReached: remainingCap <= 0,
+    });
   });
 
   router.post('/chests/:id/open', (req, res) => {
@@ -1262,6 +1335,15 @@ export function createDevDemoRouter(): express.Router {
     res.json({ state: buildBootstrap() });
   });
 
+  const getDemoPlatformerEarnedToday = () => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoState.platformerDayKey !== dayKey) {
+      demoState.platformerDayKey = dayKey;
+      demoState.platformerEarnedToday = 0;
+    }
+    return demoState.platformerEarnedToday;
+  };
+
   router.post('/platformer/complete', (req, res) => {
     const levelId = Number(req.body?.levelId);
     const level = getPlatformerLevel(levelId);
@@ -1272,8 +1354,15 @@ export function createDevDemoRouter(): express.Router {
     const coinsCollected = Math.min(level.maxCoins, Math.max(0, Math.floor(Number(req.body?.coinsCollected) || 0)));
     const entry = demoState.platformerProgress.find((p) => p.levelId === levelId);
     const isFirstClear = !entry || entry.timesCompleted === 0;
-    const bonusGzc = isFirstClear ? level.clearBonusFirst : level.clearBonusReplay;
-    const totalEarned = coinsCollected + bonusGzc;
+    const nominalBonus = isFirstClear ? level.clearBonusFirst : level.clearBonusReplay;
+    const nominalTotal = coinsCollected + nominalBonus;
+
+    const platToday = getDemoPlatformerEarnedToday();
+    const remainingCap = Math.max(0, PLATFORMER_DAILY_GZC_CAP - platToday);
+    const totalEarned = Math.min(nominalTotal, remainingCap);
+    const coinsCredited = nominalTotal > 0 ? Math.min(coinsCollected, totalEarned) : 0;
+    const bonusGzc = Math.max(0, totalEarned - coinsCredited);
+
     if (entry) {
       entry.completed = true;
       entry.timesCompleted += 1;
@@ -1281,16 +1370,24 @@ export function createDevDemoRouter(): express.Router {
     }
     const next = demoState.platformerProgress.find((p) => p.levelId === levelId + 1);
     if (next) next.unlocked = true;
-    demoState.balance += totalEarned;
-    demoState.totalEarned += totalEarned;
+
+    if (totalEarned > 0) {
+      demoState.balance += totalEarned;
+      demoState.totalEarned += totalEarned;
+      demoState.platformerEarnedToday += totalEarned;
+    }
+
     addXp(level.xpReward, isFirstClear ? levelId * 10 : 3);
     res.json({
       levelId,
       isFirstClear,
-      coinsCredited: coinsCollected,
+      coinsCredited,
       bonusGzc,
       totalEarned,
       bestCoins: entry?.bestCoins ?? coinsCollected,
+      dailyCap: PLATFORMER_DAILY_GZC_CAP,
+      remainingToday: Math.max(0, remainingCap - totalEarned),
+      dailyCapReached: remainingCap <= 0,
       state: buildBootstrap(),
     });
   });

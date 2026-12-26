@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -115,6 +115,10 @@ import {
   HOURLY_CHEST_RESPAWN_HOURS,
   HIGHWAY_COOLDOWN_SECONDS,
   HIGHWAY_DAILY_GZC_CAP,
+  WALK_DAILY_GZC_CAP,
+  PLATFORMER_DAILY_GZC_CAP,
+  POLLEN_DAILY_SELL_CAP,
+  CLAN_BATTLE_DAILY_CAP,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
   POLLEN_MAX_SELL_PRICE,
@@ -441,10 +445,28 @@ app.post('/api/wallet/daily-reward', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
-// 4b. Walking passive reward (strictly capped server-side at 1 GZC/second)
+// 4b. Walking passive reward (strictly capped server-side at 1 GZC/second, with daily reset cap)
 const walkIncomeSchema = z.object({
   seconds: z.number().int().min(1).max(12),
 });
+
+async function getWalkIncomeToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'walk_income'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
 
 app.post('/api/wallet/walk-income', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -473,11 +495,21 @@ app.post('/api/wallet/walk-income', requireAuth, async (req: AuthRequest, res) =
 
       // Allow small 1s network jitter grace while enforcing strictly ~1 GZC/sec
       const maxAllowed = Math.max(0, Math.min(12, elapsedSec + 1));
-      const earned = Math.min(parsed.data.seconds, maxAllowed);
+      const requested = Math.min(parsed.data.seconds, maxAllowed);
+
+      const walkToday = await getWalkIncomeToday(user.id, tx);
+      const remainingCap = Math.max(0, WALK_DAILY_GZC_CAP - walkToday);
+      const earned = Math.min(requested, remainingCap);
 
       if (earned <= 0) {
         const [wNow] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
-        return { earned: 0, balance: wNow?.balance ?? 0 };
+        return {
+          earned: 0,
+          balance: wNow?.balance ?? 0,
+          dailyCap: WALK_DAILY_GZC_CAP,
+          remainingToday: remainingCap,
+          dailyCapReached: remainingCap <= 0,
+        };
       }
 
       const [updatedWallet] = await tx
@@ -495,7 +527,21 @@ app.post('/api/wallet/walk-income', requireAuth, async (req: AuthRequest, res) =
         .set({ lastWalkRewardAt: now, lastSeenAt: now })
         .where(eq(profiles.userId, user.id));
 
-      return { earned, balance: updatedWallet?.balance ?? 0 };
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'walk_income',
+        amount: earned,
+        balanceAfter: updatedWallet.balance,
+        description: `Paseo por Alcalá (+${earned} GZC)`,
+      });
+
+      return {
+        earned,
+        balance: updatedWallet?.balance ?? 0,
+        dailyCap: WALK_DAILY_GZC_CAP,
+        remainingToday: Math.max(0, remainingCap - earned),
+        dailyCapReached: false,
+      };
     });
 
     if (result.earned > 0) {
@@ -728,7 +774,25 @@ app.post('/api/clan-chest/open', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// 4e. Complete a level in Mundo Saltarín (server-authoritative coin/bonus payout)
+async function getPlatformerEarnedToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'platformer_reward'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+// 4e. Complete a level in Mundo Saltarín (server-authoritative coin/bonus payout, daily capped)
 app.post('/api/platformer/complete', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = z
@@ -801,8 +865,16 @@ app.post('/api/platformer/complete', requireAuth, async (req: AuthRequest, res) 
       }
 
       const isFirstClear = !existing || existing.timesCompleted === 0;
-      const bonusGzc = isFirstClear ? level.clearBonusFirst : level.clearBonusReplay;
-      const totalEarned = clampedCoins + bonusGzc;
+      const nominalBonus = isFirstClear ? level.clearBonusFirst : level.clearBonusReplay;
+      const nominalCoins = clampedCoins;
+      const nominalTotal = nominalCoins + nominalBonus;
+
+      const platEarnedToday = await getPlatformerEarnedToday(user.id, tx);
+      const remainingPlatCap = Math.max(0, PLATFORMER_DAILY_GZC_CAP - platEarnedToday);
+      const totalEarned = Math.min(nominalTotal, remainingPlatCap);
+
+      const coinsCredited = nominalTotal > 0 ? Math.min(nominalCoins, totalEarned) : 0;
+      const bonusGzc = Math.max(0, totalEarned - coinsCredited);
       const bestCoins = Math.max(existing?.bestCoins ?? 0, clampedCoins);
 
       if (existing) {
@@ -826,31 +898,41 @@ app.post('/api/platformer/complete', requireAuth, async (req: AuthRequest, res) 
         });
       }
 
-      const [updatedWallet] = await tx
-        .update(wallets)
-        .set({
-          balance: sql`${wallets.balance} + ${totalEarned}`,
-          totalEarned: sql`${wallets.totalEarned} + ${totalEarned}`,
-          updatedAt: now,
-        })
-        .where(eq(wallets.userId, user.id))
-        .returning();
+      let balance = 0;
+      if (totalEarned > 0) {
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${totalEarned}`,
+            totalEarned: sql`${wallets.totalEarned} + ${totalEarned}`,
+            updatedAt: now,
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+        balance = updatedWallet.balance;
 
-      await tx.insert(transactions).values({
-        userId: user.id,
-        type: 'platformer_reward',
-        amount: totalEarned,
-        balanceAfter: updatedWallet.balance,
-        description: `Mundo Saltarín · ${level.name} (${clampedCoins} monedas + ${bonusGzc} bono)`,
-        refId: level.slug,
-      });
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'platformer_reward',
+          amount: totalEarned,
+          balanceAfter: balance,
+          description: `Mundo Saltarín · ${level.name} (${coinsCredited} monedas + ${bonusGzc} bono)`,
+          refId: level.slug,
+        });
+      } else {
+        const [wNow] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        balance = wNow?.balance ?? 0;
+      }
 
       return {
         isFirstClear,
-        coinsCredited: clampedCoins,
+        coinsCredited,
         bonusGzc,
         totalEarned,
         bestCoins,
+        dailyCap: PLATFORMER_DAILY_GZC_CAP,
+        remainingToday: Math.max(0, remainingPlatCap - totalEarned),
+        dailyCapReached: remainingPlatCap <= 0,
       };
     });
 
@@ -1277,6 +1359,24 @@ const sellPollenSchema = z.object({
   npcId: z.number().int().min(0).max(50).optional(),
 });
 
+async function getPollenSoldToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'pollen_sale'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
 app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = sellPollenSchema.safeParse(req.body);
@@ -1292,20 +1392,43 @@ app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res
         : 'un vecino';
 
     const sale = await db.transaction(async (tx) => {
+      const soldToday = await getPollenSoldToday(user.id, tx);
+      const remainingCap = Math.max(0, POLLEN_DAILY_SELL_CAP - soldToday);
+      if (remainingCap <= 0) {
+        throw Object.assign(
+          new Error(
+            `El mercado local de Alcalá ha alcanzado su tope diario de compra (${POLLEN_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana a partir de las 10:00 h.`,
+          ),
+          { status: 400 },
+        );
+      }
+
+      const [userProf] = await tx
+        .select({ pollenGrams: profiles.pollenGrams })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+
+      if (!userProf || userProf.pollenGrams < grams) {
+        throw Object.assign(new Error('No llevas suficiente polen en el inventario.'), { status: 400 });
+      }
+
+      const unitPrice = crypto.randomInt(POLLEN_MIN_SELL_PRICE, POLLEN_MAX_SELL_PRICE + 1);
+      const maxGramsUnderCap = Math.max(1, Math.floor(remainingCap / unitPrice));
+      const gramsToSell = Math.min(grams, maxGramsUnderCap);
+      const earned = unitPrice * gramsToSell;
+
       const [updatedProfile] = await tx
         .update(profiles)
         .set({
-          pollenGrams: sql`${profiles.pollenGrams} - ${grams}`,
+          pollenGrams: sql`${profiles.pollenGrams} - ${gramsToSell}`,
         })
-        .where(and(eq(profiles.userId, user.id), gte(profiles.pollenGrams, grams)))
+        .where(and(eq(profiles.userId, user.id), gte(profiles.pollenGrams, gramsToSell)))
         .returning();
 
       if (!updatedProfile) {
         throw Object.assign(new Error('No llevas suficiente polen en el inventario.'), { status: 400 });
       }
-
-      const unitPrice = crypto.randomInt(POLLEN_MIN_SELL_PRICE, POLLEN_MAX_SELL_PRICE + 1);
-      const earned = unitPrice * grams;
 
       const [w] = await tx
         .update(wallets)
@@ -1322,11 +1445,18 @@ app.post('/api/safehouse/pollen/sell', requireAuth, async (req: AuthRequest, res
         type: 'pollen_sale',
         amount: earned,
         balanceAfter: w.balance,
-        description: `Venta de ${grams}g de polen a ${npcName} (${unitPrice} GZC/g)`,
+        description: `Venta de ${gramsToSell}g de polen a ${npcName} (${unitPrice} GZC/g)`,
         refId: `pollen-${npcName.toLowerCase()}`,
       });
 
-      return { grams, unitPrice, earned, npcName };
+      return {
+        grams: gramsToSell,
+        unitPrice,
+        earned,
+        npcName,
+        dailyCap: POLLEN_DAILY_SELL_CAP,
+        remainingCap: Math.max(0, remainingCap - earned),
+      };
     });
 
     await addXpAndPrestige(user.id, Math.min(60, 8 * sale.grams), Math.min(25, 3 * sale.grams));
@@ -4488,10 +4618,47 @@ app.post('/api/clans/:id/challenge', requireAuth, async (req: AuthRequest, res) 
     const challengeType = parsed.success ? parsed.data.challengeType : 'duelo';
     const zoneName = parsed.success ? parsed.data.zoneName : 'Plaza Alta';
 
+async function getClanBattleWonToday(
+  userId: number,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await client
+    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'clan_reward'),
+        gt(transactions.amount, 0),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
     const result = await db.transaction(async (tx) => {
       const [atk] = await tx.select().from(clans).where(eq(clans.id, profile.clanId!)).limit(1);
       const [def] = await tx.select().from(clans).where(eq(clans.id, defenderId)).limit(1);
       if (!atk || !def) throw Object.assign(new Error('Clan inválido.'), { status: 404 });
+
+      const now = new Date();
+      if (def.isRecovering && def.recoverUntil && def.recoverUntil > now) {
+        const leftMin = Math.ceil((def.recoverUntil.getTime() - now.getTime()) / 60000);
+        throw Object.assign(
+          new Error(`El clan ${def.name} fue derrotado y está descansando. Podrá recibir retos en ${leftMin} min.`),
+          { status: 400 },
+        );
+      }
+
+      const wonToday = await getClanBattleWonToday(user.id, tx);
+      const remainingClanCap = Math.max(0, CLAN_BATTLE_DAILY_CAP - wonToday);
+      if (remainingClanCap <= 0) {
+        throw Object.assign(
+          new Error(`Has alcanzado el límite diario de botín en batallas de clanes (${CLAN_BATTLE_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve a las 10:00 h.`),
+          { status: 400 },
+        );
+      }
 
       const entryCost = challengeType === 'torneo' ? 250 : challengeType === 'reto' ? 120 : 60;
       const w = await debitTotalFunds(tx, user.id, entryCost);

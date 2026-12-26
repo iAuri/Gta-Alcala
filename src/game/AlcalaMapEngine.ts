@@ -3,17 +3,26 @@ import {
   CAR_MODELS_BY_SLUG,
   computeEffectiveCarStats,
   getLakeContourRadius,
+  getOceanShoreX,
+  getOceanWaterDepthFactor,
   HIGHWAY_ENTRY_RADIUS,
   HIGHWAY_SPOT,
   isNearFishingSpot,
   isNearHuntingSpot,
   isPointInLakeWater,
+  isPointInOceanWater,
   isPointOnLakePier,
+  isPointOnOceanPier,
   LAKE_CENTER,
   LANDMARKS,
+  MINE_SPOT,
   STREET_SIGNS,
   TOWN_NPC_NAMES,
   WORLD_HEIGHT,
+  WORLD_MAX_X,
+  WORLD_MAX_Y,
+  WORLD_MIN_X,
+  WORLD_MIN_Y,
   WORLD_WIDTH,
   ZONES,
   type ZoneId,
@@ -27,6 +36,12 @@ import type {
   PlayerProfile,
   PropertyInfo,
 } from '../shared/types.ts';
+import {
+  createNorthMountainsAndMineBiome,
+  createSouthDeepPineForestBiome,
+  createWestBeachAndOceanBiome,
+  getOceanWaveHeight,
+} from './alcalaBiomes3D.ts';
 import {
   createAlamedaFountain,
   createCar3D,
@@ -437,7 +452,7 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
   { x: 960, y: 660, r: 16, kind: 'orange' },
   { x: 1040, y: 625, r: 18, kind: 'palm' },
   { x: 900, y: 580, r: 16, kind: 'palm' },
-  { x: 210, y: 210, r: 22, kind: 'olive' },
+  { x: 228, y: 108, r: 22, kind: 'olive' },
   { x: 235, y: 315, r: 24, kind: 'olive' },
   { x: 645, y: 245, r: 22, kind: 'olive' },
   { x: 1120, y: 920, r: 26, kind: 'olive' },
@@ -560,13 +575,7 @@ export class AlcalaMapEngine {
   private chestHandles: { chest: ChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh }[] = [];
   private clanChestHandle: { chest: ClanChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh } | null = null;
   private portalHandle: { coin: THREE.Mesh; glowRing: THREE.Mesh };
-  private fairgroundHandle: {
-    ferrisWheel: THREE.Group;
-    coasterCart: THREE.Group;
-    coasterCurve: THREE.CatmullRomCurve3;
-    bumperCars: THREE.Group[];
-    glowRing: THREE.Mesh;
-  };
+  private fairgroundAnimator: ((elapsed: number) => void) | null = null;
   private fountainRing: THREE.Mesh;
   private landmarkSpinners: THREE.Object3D[] = [];
   private landmarkAnimators: ((elapsed: number) => void)[] = [];
@@ -576,6 +585,14 @@ export class AlcalaMapEngine {
   private lastHuntingNear = false;
   private lastHighwayNear = false;
   private palmCrowns: THREE.Group[] = [];
+  private oceanAnimator: ((elapsed: number) => void) | null = null;
+  private sharkUpdater: ((px: number, py: number, yaw: number, elapsed: number, chasing: boolean) => void) | null = null;
+  private sharkX = -455;
+  private sharkY = 520;
+  private sharkYaw = 0;
+  private sharkCooldown = 0;
+  private wasInOcean = false;
+  private oceanWarnShown = false;
 
   private selfAvatar: AvatarRig | null = null;
   private selfAppearanceKey = '';
@@ -600,6 +617,7 @@ export class AlcalaMapEngine {
   private npcHitCooldowns = new Map<number, number>();
   private remoteCarCooldowns = new Map<string, number>();
   private staticColliders: Collider2D[] = [];
+  private biomeColliders: Collider2D[] = [];
   private propertyColliders: Collider2D[] = [];
 
   private pointers = new Map<number, { x: number; y: number }>();
@@ -622,17 +640,17 @@ export class AlcalaMapEngine {
     this.scene = new THREE.Scene();
     const skyColor = new THREE.Color('#D8E7F2');
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2('#D8E7F2', 0.0042);
+    this.scene.fog = new THREE.FogExp2('#D8E7F2', 0.0026);
     this.scene.environment = this.studio.envMap;
 
-    this.skyDome = createSkyDome(245);
+    this.skyDome = createSkyDome(360);
     this.scene.add(this.skyDome);
 
     const rect = mountEl.getBoundingClientRect();
     this.width = Math.max(300, rect.width || window.innerWidth);
     this.height = Math.max(300, rect.height || window.innerHeight);
 
-    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 290);
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420);
 
     // Warm Andalusian Sun + Cool Azure Sky / Terracotta Bounce Hemisphere Fill + Subtle Rim
     const hemi = new THREE.HemisphereLight(0xaed4ff, 0x8d7250, 0.72);
@@ -680,7 +698,6 @@ export class AlcalaMapEngine {
       [[[955, 575], [965, 430], [980, 295]], 22, '#E0E7EC', true],
       [[[955, 735], [945, 920], [935, 1065]], 24, '#C6BEAE', true],
       [[[1595, 755], [1705, 710], [1765, 645], [1790, 585]], 24, '#C9B38D', false],
-      [[[1530, 756], [1530, 815]], 34, '#A5B0BD', true],
     ];
     for (const [pts, w, col, isUrbanStone] of roads) {
       this.scene.add(
@@ -712,6 +729,14 @@ export class AlcalaMapEngine {
     this.scene.add(treesBundle.group);
 
     for (const lm of LANDMARKS) {
+      if (
+        lm.id === 'cabana-caza' ||
+        lm.id === 'mina-sierra' ||
+        lm.id === 'muelle-alta-mar' ||
+        lm.id === 'pinar-profundo'
+      ) {
+        continue;
+      }
       const built = createLandmarkGroup(lm, this.textures);
       this.scene.add(built.group);
       this.staticClickables.push(built.hitProxy);
@@ -724,14 +749,8 @@ export class AlcalaMapEngine {
     this.scene.add(portal.group);
     this.staticClickables.push(portal.hitProxy);
 
-    const fairground = createFairgroundGroup();
-    this.fairgroundHandle = {
-      ferrisWheel: fairground.ferrisWheel,
-      coasterCart: fairground.coasterCart,
-      coasterCurve: fairground.coasterCurve,
-      bumperCars: fairground.bumperCars,
-      glowRing: fairground.glowRing,
-    };
+    const fairground = createFairgroundGroup(this.textures, this.studio.isSoftwareGl);
+    this.fairgroundAnimator = fairground.animate;
     this.scene.add(fairground.group);
     this.staticClickables.push(fairground.hitProxy);
 
@@ -744,6 +763,35 @@ export class AlcalaMapEngine {
     this.forestAnimator = forest.animate;
     this.scene.add(forest.group);
     this.staticClickables.push(forest.cabinHitProxy, forest.forestHitProxy);
+
+    // Expanded World Biomes: West Ocean & Beach, North Mountains & Future Mine, South Deep Pine Forest
+    const westOcean = createWestBeachAndOceanBiome(this.textures, this.studio.isSoftwareGl);
+    this.oceanAnimator = westOcean.animate;
+    this.sharkUpdater = westOcean.updateShark;
+    this.scene.add(westOcean.group);
+    this.staticClickables.push(...westOcean.hitProxies);
+
+    const northMountains = createNorthMountainsAndMineBiome(this.textures, this.studio.isSoftwareGl);
+    this.scene.add(northMountains.group);
+    this.staticClickables.push(...northMountains.hitProxies);
+
+    const southPines = createSouthDeepPineForestBiome(this.textures, this.studio.isSoftwareGl);
+    this.scene.add(southPines.group);
+    this.staticClickables.push(...southPines.hitProxies);
+
+    const allBiomeCircles = [
+      ...lake.colliders,
+      ...forest.colliders,
+      ...westOcean.colliders,
+      ...northMountains.colliders,
+      ...southPines.colliders,
+    ];
+    this.biomeColliders = allBiomeCircles.map((c) => ({
+      kind: 'circle' as const,
+      cx: c.cx,
+      cy: c.cy,
+      r: c.r,
+    }));
 
     // Street signs & subtle zone banners
     for (const s of STREET_SIGNS) {
@@ -1159,7 +1207,7 @@ export class AlcalaMapEngine {
       this.propertyHandles = [];
 
       for (const p of this.properties) {
-        const handles = createPropertyGroup(p, myId, pLevel, this.textures);
+        const handles = createPropertyGroup(p, myId, pLevel, this.textures, this.studio.isSoftwareGl);
         this.propertiesGroup.add(handles.group);
         this.propertyHandles.push(handles);
       }
@@ -1213,6 +1261,18 @@ export class AlcalaMapEngine {
           minY: lm.y + 40,
           maxY: lm.y + 49,
         });
+      } else if (lm.id === 'muelle-alta-mar' || lm.id === 'pinar-profundo') {
+        // Sea pier deck & forest trails remain fully walkable
+        continue;
+      } else if (lm.id === 'mina-sierra') {
+        // Block only the rocky mine cliffside behind the gravel forecourt
+        list.push({
+          kind: 'box',
+          minX: lm.x - 52,
+          maxX: lm.x + 52,
+          minY: lm.y - 44,
+          maxY: lm.y + 12,
+        });
       } else {
         list.push({
           kind: 'box',
@@ -1239,6 +1299,16 @@ export class AlcalaMapEngine {
         minY: PLATFORMER_PORTAL.y - 8,
         maxY: PLATFORMER_PORTAL.y + 8,
       });
+    }
+
+    // Town trees (solid trunks matching rendered trunk base)
+    for (const t of TREES) {
+      list.push({ kind: 'circle', cx: t.x, cy: t.y, r: Math.max(4.5, Math.round(t.r * 0.24)) });
+    }
+
+    // All natural stones, crags, shoreline boulders & biome pine trunks
+    if (this.biomeColliders.length > 0) {
+      list.push(...this.biomeColliders);
     }
 
     this.staticColliders = list;
@@ -1306,8 +1376,8 @@ export class AlcalaMapEngine {
     y: number,
     radius: number,
   ): { x: number; y: number; collided: boolean } {
-    let rx = Math.max(60, Math.min(WORLD_WIDTH - 60, x));
-    let ry = Math.max(60, Math.min(WORLD_HEIGHT - 60, y));
+    let rx = Math.max(WORLD_MIN_X + 60, Math.min(WORLD_MAX_X - 60, x));
+    let ry = Math.max(WORLD_MIN_Y + 60, Math.min(WORLD_MAX_Y - 60, y));
     let collided = false;
 
     const pushCollider = (c: Collider2D) => {
@@ -1372,8 +1442,14 @@ export class AlcalaMapEngine {
         ry = LAKE_CENTER.y + Math.sin(ang) * shoreR;
       }
 
-      rx = Math.max(60, Math.min(WORLD_WIDTH - 60, rx));
-      ry = Math.max(60, Math.min(WORLD_HEIGHT - 60, ry));
+      // Cars stop safely at wet beach shoreline so you step into sea on foot to swim
+      if (radius > 9 && getOceanWaterDepthFactor(rx, ry) > 10) {
+        collided = true;
+        rx = getOceanShoreX(ry) - 10 + radius;
+      }
+
+      rx = Math.max(WORLD_MIN_X + 60, Math.min(WORLD_MAX_X - 60, rx));
+      ry = Math.max(WORLD_MIN_Y + 60, Math.min(WORLD_MAX_Y - 60, ry));
     }
 
     return { x: rx, y: ry, collided };
@@ -2347,8 +2423,8 @@ export class AlcalaMapEngine {
     let spawnY = this.playerY - 34;
     let foundClean = false;
     for (const [ox, oy] of offsets) {
-      const tx = Math.max(40, Math.min(WORLD_WIDTH - 40, this.playerX + ox));
-      const ty = Math.max(40, Math.min(WORLD_HEIGHT - 40, this.playerY + oy));
+      const tx = Math.max(WORLD_MIN_X + 60, Math.min(WORLD_MAX_X - 60, this.playerX + ox));
+      const ty = Math.max(WORLD_MIN_Y + 60, Math.min(WORLD_MAX_Y - 60, this.playerY + oy));
       const res = this.resolveCollisions(tx, ty, CAR_COLLIDER_RADIUS);
       if (!res.collided) {
         spawnX = res.x;
@@ -2644,11 +2720,11 @@ export class AlcalaMapEngine {
   }
 
   private clampCamX(cx: number) {
-    return Math.max(180, Math.min(WORLD_WIDTH - 180, cx));
+    return Math.max(WORLD_MIN_X + 120, Math.min(WORLD_MAX_X - 120, cx));
   }
 
   private clampCamY(cy: number) {
-    return Math.max(140, Math.min(WORLD_HEIGHT - 140, cy));
+    return Math.max(WORLD_MIN_Y + 120, Math.min(WORLD_MAX_Y - 120, cy));
   }
 
   private detectZone(x: number, y: number): ZoneId {
@@ -2940,12 +3016,28 @@ export class AlcalaMapEngine {
         );
       }
     } else {
+      const onOceanPier = isPointOnOceanPier(this.playerX, this.playerY, 16);
+      const inOceanWater = !onOceanPier && isPointInOceanWater(this.playerX, this.playerY);
+      if (inOceanWater && !this.wasInOcean && !this.oceanWarnShown) {
+        this.oceanWarnShown = true;
+        const warnSpr = createLabelSprite('🦈 ¡Nadando! Cuidado con el tiburón', {
+          bg: '#0C4A6E',
+          border: '#38BDF8',
+          color: '#FFFFFF',
+          scale: 0.023,
+        });
+        warnSpr.position.set(to3DX(this.playerX), 2.8, to3DZ(this.playerY));
+        this.popupsGroup.add(warnSpr);
+        this.popups.push({ sprite: warnSpr, age: 0, ttl: 2.2 });
+      }
+      this.wasInOcean = inOceanWater;
+
       if (moving) {
         const cosY = Math.cos(this.camYaw);
         const sinY = Math.sin(this.camYaw);
         const mx = sx * cosY + sy * sinY;
         const my = -sx * sinY + sy * cosY;
-        const speed = 185;
+        const speed = inOceanWater ? 138 : 185;
         const nx = mx / Math.max(1, mag);
         const ny = my / Math.max(1, mag);
         const targetX = this.playerX + nx * speed * dt;
@@ -2965,23 +3057,39 @@ export class AlcalaMapEngine {
       }
 
       if (this.selfAvatar) {
+        const postOceanPier = isPointOnOceanPier(this.playerX, this.playerY, 16);
+        const postInOcean = !postOceanPier && isPointInOceanWater(this.playerX, this.playerY);
         this.selfAvatar.group.visible = true;
         this.selfAvatar.bodyPivot.visible = true;
-        if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = true;
-        this.selfAvatar.labelSlot.position.y = 3.18;
-        const groundY = isPointOnLakePier(this.playerX, this.playerY, 16)
-          ? Math.max(0.46, getTerrainHeight(this.playerX, this.playerY))
-          : getTerrainHeight(this.playerX, this.playerY);
+        if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = !postInOcean;
+        this.selfAvatar.labelSlot.position.y = postInOcean ? 2.55 : 3.18;
+
+        let groundY: number;
+        if (isPointOnLakePier(this.playerX, this.playerY, 16)) {
+          groundY = Math.max(0.46, getTerrainHeight(this.playerX, this.playerY));
+        } else if (postOceanPier) {
+          groundY = Math.max(0.68, getTerrainHeight(this.playerX, this.playerY));
+        } else if (postInOcean) {
+          const waveY = getOceanWaveHeight(to3DX(this.playerX), to3DZ(this.playerY), this.elapsed);
+          groundY = Math.max(getTerrainHeight(this.playerX, this.playerY), waveY - 1.15);
+        } else {
+          groundY = getTerrainHeight(this.playerX, this.playerY);
+        }
+
         this.selfAvatar.group.position.set(
           to3DX(this.playerX),
           groundY,
           to3DZ(this.playerY),
         );
-        this.selfAvatar.animateWalk(this.elapsed, moving, this.playerYaw);
+        if (postInOcean) {
+          this.selfAvatar.animateSwim(this.elapsed, moving, this.playerYaw);
+        } else {
+          this.selfAvatar.animateWalk(this.elapsed, moving, this.playerYaw);
+        }
       }
     }
 
-    // Smooth 60fps remote player interpolation, walk cycles, & driven cars
+    // Smooth 60fps remote player interpolation, walk/swim cycles, & driven cars
     const remotelyDrivenCarIds = new Set<number>();
     for (const entry of this.remoteAvatars.values()) {
       const prevX = entry.curX;
@@ -2997,13 +3105,22 @@ export class AlcalaMapEngine {
       const movedDist = Math.hypot(entry.curX - prevX, entry.curY - prevY);
       const speedPerSec = dt > 0 ? movedDist / dt : 0;
       const isMoving = speedPerSec > 8;
-      const terrainY = getTerrainHeight(entry.curX, entry.curY);
+      const inCar = entry.carId !== null && entry.carMesh !== null;
+      const rpOnPier = !inCar && (isPointOnLakePier(entry.curX, entry.curY, 16) || isPointOnOceanPier(entry.curX, entry.curY, 16));
+      const rpInOcean = !inCar && !rpOnPier && isPointInOceanWater(entry.curX, entry.curY);
+      const terrainY = rpInOcean
+        ? Math.max(
+            getTerrainHeight(entry.curX, entry.curY),
+            getOceanWaveHeight(to3DX(entry.curX), to3DZ(entry.curY), this.elapsed) - 1.15,
+          )
+        : rpOnPier
+          ? Math.max(0.55, getTerrainHeight(entry.curX, entry.curY))
+          : getTerrainHeight(entry.curX, entry.curY);
 
       entry.rig.group.position.set(to3DX(entry.curX), terrainY, to3DZ(entry.curY));
-      const inCar = entry.carId !== null && entry.carMesh !== null;
       entry.rig.bodyPivot.visible = !inCar;
       if (entry.rig.selfRing) entry.rig.selfRing.visible = false;
-      entry.rig.labelSlot.position.y = inCar ? 2.15 : 3.18;
+      entry.rig.labelSlot.position.y = inCar ? 2.15 : rpInOcean ? 2.55 : 3.18;
 
       if (inCar && entry.carMesh && entry.carId !== null) {
         remotelyDrivenCarIds.add(entry.carId);
@@ -3016,6 +3133,8 @@ export class AlcalaMapEngine {
         entry.carMesh.rotation.y = -entry.carHeading;
         entry.carMesh.rotation.z = Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
         entry.carMesh.rotation.x = isMoving ? -0.02 : 0;
+      } else if (rpInOcean) {
+        entry.rig.animateSwim(this.elapsed, isMoving, entry.curYaw);
       } else {
         entry.rig.animateWalk(this.elapsed, isMoving, entry.curYaw);
       }
@@ -3143,6 +3262,88 @@ export class AlcalaMapEngine {
     }
     this.lakeAnimator?.(this.elapsed);
     this.forestAnimator?.(this.elapsed);
+    this.oceanAnimator?.(this.elapsed);
+
+    if (this.sharkUpdater) {
+      if (this.sharkCooldown > 0) this.sharkCooldown = Math.max(0, this.sharkCooldown - dt);
+      const swimmerInWater =
+        this.drivenCarId === null && isPointInOceanWater(this.playerX, this.playerY);
+
+      if (swimmerInWater) {
+        const dxS = this.playerX - this.sharkX;
+        const dyS = this.playerY - this.sharkY;
+        const distS = Math.hypot(dxS, dyS) || 1;
+        const chaseSpeed = this.sharkCooldown > 0 ? 118 : 162;
+        let dirX = dxS / distS;
+        let dirY = dyS / distS;
+
+        if (this.sharkCooldown > 0) {
+          const perpX = -dyS / distS;
+          const perpY = dxS / distS;
+          const radialPull = distS > 52 ? 0.45 : distS < 28 ? -0.35 : 0.1;
+          dirX = perpX * 0.85 + (dxS / distS) * radialPull;
+          dirY = perpY * 0.85 + (dyS / distS) * radialPull;
+          const dm = Math.hypot(dirX, dirY) || 1;
+          dirX /= dm;
+          dirY /= dm;
+        }
+
+        const candX = Math.max(WORLD_MIN_X + 55, this.sharkX + dirX * chaseSpeed * dt);
+        const candY = Math.max(
+          WORLD_MIN_Y + 60,
+          Math.min(WORLD_MAX_Y - 60, this.sharkY + dirY * chaseSpeed * dt),
+        );
+        this.sharkX = Math.min(getOceanShoreX(candY) - 16, candX);
+        this.sharkY = candY;
+        this.sharkYaw = Math.atan2(dirX, dirY);
+
+        // Bite takes half of max HP (50%) and shark keeps pursuing relentlessly afterward
+        if (distS < 22 && this.sharkCooldown <= 0) {
+          const biteDmg = Math.max(1, Math.round(this.playerMaxHp * 0.5));
+          this.playerHp = Math.max(0, this.playerHp - biteDmg);
+          this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
+          this.sharkCooldown = 2.6;
+          sfx.lose();
+
+          this.spawnMuzzleFlash(
+            this.playerX,
+            this.playerY,
+            getOceanWaveHeight(to3DX(this.playerX), to3DZ(this.playerY), this.elapsed) + 0.35,
+            0,
+            1.25,
+            true,
+          );
+          const biteSpr = createLabelSprite(`🦈 ¡TIBURÓN! -${biteDmg} HP`, {
+            bg: '#991B1B',
+            border: '#FCA5A5',
+            color: '#FFFFFF',
+            scale: 0.025,
+          });
+          biteSpr.position.set(to3DX(this.playerX), 2.4, to3DZ(this.playerY));
+          this.popupsGroup.add(biteSpr);
+          this.popups.push({ sprite: biteSpr, age: 0, ttl: 1.5 });
+
+          if (this.playerHp <= 0) {
+            this.handlePlayerDeath();
+          }
+        }
+      } else {
+        const patrolT = this.elapsed * 0.32;
+        const targetPx = -465 + Math.cos(patrolT) * 95;
+        const targetPy = 520 + Math.sin(patrolT * 0.7) * 290;
+        const dxP = targetPx - this.sharkX;
+        const dyP = targetPy - this.sharkY;
+        const distP = Math.hypot(dxP, dyP) || 1;
+        const stepP = Math.min(distP, 68 * dt);
+        const nxP = dxP / distP;
+        const nyP = dyP / distP;
+        this.sharkX = Math.min(getOceanShoreX(this.sharkY) - 22, this.sharkX + nxP * stepP);
+        this.sharkY += nyP * stepP;
+        this.sharkYaw = Math.atan2(nxP, nyP);
+      }
+
+      this.sharkUpdater(this.sharkX, this.sharkY, this.sharkYaw, this.elapsed, swimmerInWater);
+    }
 
     for (let i = 0; i < this.palmCrowns.length; i++) {
       this.palmCrowns[i].rotation.z = Math.sin(this.elapsed * 1.5 + i) * 0.05;
@@ -3154,33 +3355,12 @@ export class AlcalaMapEngine {
     (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
       0.35 + 0.3 * Math.sin(this.elapsed * 3.8);
 
-    // Fairground animations (noria, montaña rusa, coches de choque, halo)
-    if (this.fairgroundHandle) {
-      this.fairgroundHandle.ferrisWheel.rotation.z = this.elapsed * 0.42;
-
-      const t = (this.elapsed * 0.16) % 1;
-      const pos = this.fairgroundHandle.coasterCurve.getPointAt(t);
-      const tan = this.fairgroundHandle.coasterCurve.getTangentAt(t);
-      this.fairgroundHandle.coasterCart.position.set(pos.x, pos.y + 0.42, pos.z);
-      this.fairgroundHandle.coasterCart.rotation.order = 'YXZ';
-      this.fairgroundHandle.coasterCart.rotation.y = Math.atan2(-tan.z, tan.x);
-      this.fairgroundHandle.coasterCart.rotation.z = Math.asin(Math.max(-0.95, Math.min(0.95, tan.y)));
-
-      const cars = this.fairgroundHandle.bumperCars;
-      for (let i = 0; i < cars.length; i++) {
-        const dir = i % 2 === 0 ? 1 : -1;
-        const angle = this.elapsed * (1.1 + i * 0.18) * dir + (i * Math.PI) / 2;
-        const radius = 2.0 + Math.sin(this.elapsed * 1.9 + i * 1.7) * 0.95;
-        cars[i].position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-        const headingAngle = Math.atan2(-Math.cos(angle) * dir, -Math.sin(angle) * dir);
-        cars[i].rotation.y = headingAngle + Math.sin(this.elapsed * 3.1 + i) * 0.25;
-      }
-
-      (this.fairgroundHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
-        0.3 + 0.28 * Math.sin(this.elapsed * 2.8);
+    // Fairground animations (noria + góndolas niveladas, tren de 3 vagones, coches de choque, luces)
+    if (this.fairgroundAnimator) {
+      this.fairgroundAnimator(this.elapsed);
     }
 
-    // Properties animations (flags, income coins, Domingo horses)
+    // Properties animations (flags, income coins, Domingo horses, cabin chimney smoke)
     for (const h of this.propertyHandles) {
       if (h.flagMesh) {
         h.flagMesh.rotation.y = Math.sin(this.elapsed * 4.2) * 0.25;
@@ -3191,6 +3371,21 @@ export class AlcalaMapEngine {
       }
       for (let i = 0; i < h.horses.length; i++) {
         h.horses[i].position.y = 0.35 + Math.abs(Math.sin(this.elapsed * 1.6 + i * 2)) * 0.08;
+      }
+      const smokeLen = h.smokePuffs.length;
+      if (smokeLen > 0) {
+        for (let pIdx = 0; pIdx < smokeLen; pIdx++) {
+          const puff = h.smokePuffs[pIdx];
+          const prog = (this.elapsed * 0.55 + pIdx / smokeLen) % 1;
+          const sway = Math.sin(this.elapsed * 1.45 + pIdx * 1.3) * 0.16;
+          puff.mesh.position.set(
+            puff.baseX + sway + prog * 0.42,
+            puff.baseY + prog * 2.25,
+            puff.baseZ - prog * 0.24,
+          );
+          puff.mesh.scale.setScalar(0.62 + prog * 1.55);
+          (puff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - prog) * 0.42);
+        }
       }
     }
 
@@ -3382,7 +3577,13 @@ export class AlcalaMapEngine {
       b.mesh.position.set(to3DX(b.x), b.z, to3DZ(b.y));
       b.mesh.rotation.y = Math.atan2(b.vx, b.vy);
 
-      if (b.age >= b.ttl || b.x < 50 || b.x > WORLD_WIDTH - 50 || b.y < 50 || b.y > WORLD_HEIGHT - 50) {
+      if (
+        b.age >= b.ttl ||
+        b.x < WORLD_MIN_X + 20 ||
+        b.x > WORLD_MAX_X - 20 ||
+        b.y < WORLD_MIN_Y + 20 ||
+        b.y > WORLD_MAX_Y - 20
+      ) {
         this.bulletsGroup.remove(b.mesh);
         disposeObject3D(b.mesh);
         this.bullets.splice(i, 1);
@@ -3571,12 +3772,16 @@ export class AlcalaMapEngine {
     this.playerHp = this.playerMaxHp;
     this.callbacks.onHealthChange?.(this.playerHp, this.playerMaxHp);
 
-    // Respawn next to Alameda fountain
+    // Respawn next to Alameda fountain & reset offshore shark pursuit
     this.playerX = 930;
     this.playerY = 620;
     this.camX = 930;
     this.camY = 620;
     this.followPlayer = true;
+    this.wasInOcean = false;
+    this.sharkX = -455;
+    this.sharkY = 520;
+    this.sharkCooldown = 0;
     this.emitMoveIfNeeded(true);
 
     // Reset aggro and restore baseSpeed on all NPCs

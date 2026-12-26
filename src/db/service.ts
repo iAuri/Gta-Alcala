@@ -64,8 +64,10 @@ import {
   INITIAL_ADMIN_EMAIL,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
-  WORLD_HEIGHT,
-  WORLD_WIDTH,
+  WORLD_MAX_X,
+  WORLD_MAX_Y,
+  WORLD_MIN_X,
+  WORLD_MIN_Y,
   computeAdvancedPotState,
   computeChurchBasePerHour,
   computeChurchRankBonusPerHour,
@@ -1559,7 +1561,7 @@ export function resolveSalonGame(
 
 export async function sanitizeClampPosition(posX: number, posY: number) {
   return {
-    x: Math.max(40, Math.min(WORLD_WIDTH - 40, Math.round(posX))),
-    y: Math.max(40, Math.min(WORLD_HEIGHT - 40, Math.round(posY))),
+    x: Math.max(WORLD_MIN_X + 40, Math.min(WORLD_MAX_X - 40, Math.round(posX))),
+    y: Math.max(WORLD_MIN_Y + 40, Math.min(WORLD_MAX_Y - 40, Math.round(posY))),
   };
 }

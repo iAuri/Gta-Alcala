@@ -37,6 +37,10 @@ export interface ZoneDefinition {
 
 export const WORLD_WIDTH = 2050;
 export const WORLD_HEIGHT = 1460;
+export const WORLD_MIN_X = -820;
+export const WORLD_MAX_X = 2050;
+export const WORLD_MIN_Y = -760;
+export const WORLD_MAX_Y = 2240;
 
 export const INITIAL_ADMIN_EMAIL = 'AURI.EL.XULO.2015@gmail.com'.toLowerCase();
 
@@ -1332,6 +1336,110 @@ export const SEED_PROPERTIES = [
     height: 40,
     imageKey: 'coracha',
   },
+  // Cabañas dispersas del Gran Pinar del Sur (alrededor de ~70k GZC)
+  {
+    slug: 'cabana-pinar-arroyo',
+    name: 'Cabaña del Arroyo',
+    zone: 'zona-natural',
+    description: 'Acogedora cabaña de troncos junto al arroyo del pinar sur, con porche cubierto, leñera y chimenea encendida.',
+    humorTag: 'Desayuno entre pinos piñoneros y cero ruido de coches.',
+    category: 'Vivienda',
+    basePrice: 68000,
+    baseIncomePerHour: 46,
+    prestigeReward: 115,
+    unlockLevel: 2,
+    mapX: 310,
+    mapY: 1755,
+    width: 74,
+    height: 58,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'cabana-pinar-musgo',
+    name: 'Cabaña Rincón del Musgo',
+    zone: 'zona-natural',
+    description: 'Cabaña rústica de madera escondida en un claro oriental del bosque profundo, rodeada de rocas con musgo.',
+    humorTag: 'Ideal para desaparecer del grupo del clan el fin de semana.',
+    category: 'Vivienda',
+    basePrice: 71000,
+    baseIncomePerHour: 50,
+    prestigeReward: 125,
+    unlockLevel: 2,
+    mapX: 1025,
+    mapY: 1620,
+    width: 76,
+    height: 60,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'refugio-gran-pinar',
+    name: 'Refugio Rural del Pinar',
+    zone: 'zona-natural',
+    description: 'Alojamiento rural de madera y piedra al sur del puente del arroyo para senderistas y exploradores del bosque.',
+    humorTag: 'Siempre huele a café de puchero y resina de pino.',
+    category: 'Refugio',
+    basePrice: 74500,
+    baseIncomePerHour: 88,
+    prestigeReward: 195,
+    unlockLevel: 3,
+    mapX: 520,
+    mapY: 2045,
+    width: 82,
+    height: 64,
+    imageKey: 'coracha',
+  },
+  // Cabañas de montaña dispersas en la Sierra Norte (alrededor de ~70k GZC)
+  {
+    slug: 'cabana-sierra-pinar',
+    name: 'Cabaña del Puerto Norte',
+    zone: 'plaza-alta',
+    description: 'Cabaña de piedra de sierra y alerce oscuro encaramada en la ladera oeste con vistas al mar y chimenea humeante.',
+    humorTag: 'Desde el porche ves subir la bruma del Atlántico y el castillo abajo.',
+    category: 'Vivienda',
+    basePrice: 66000,
+    baseIncomePerHour: 44,
+    prestigeReward: 110,
+    unlockLevel: 2,
+    mapX: 255,
+    mapY: -290,
+    width: 74,
+    height: 58,
+    imageKey: 'castle',
+  },
+  {
+    slug: 'cabana-mirador-sierra',
+    name: 'Cabaña Balcón de la Sierra',
+    zone: 'plaza-alta',
+    description: 'Cabaña alpina con basamento de granito y tejado de pizarra cerca del barranco de la futura mina.',
+    humorTag: 'Con la chimenea a tope mientras los mineros pican piedra abajo.',
+    category: 'Vivienda',
+    basePrice: 72000,
+    baseIncomePerHour: 52,
+    prestigeReward: 130,
+    unlockLevel: 2,
+    mapX: 665,
+    mapY: -370,
+    width: 76,
+    height: 60,
+    imageKey: 'castle',
+  },
+  {
+    slug: 'refugio-cumbre-mina',
+    name: 'Refugio del Sendero Minero',
+    zone: 'los-larios',
+    description: 'Refugio de alta montaña en la cresta noreste de la sierra, punto de descanso con lumbre y leñera para escaladores.',
+    humorTag: 'Un caldo caliente aquí arriba vale su peso en esmeraldas.',
+    category: 'Refugio',
+    basePrice: 76000,
+    baseIncomePerHour: 92,
+    prestigeReward: 205,
+    unlockLevel: 3,
+    mapX: 1265,
+    mapY: -210,
+    width: 82,
+    height: 64,
+    imageKey: 'castle',
+  },
 ];
 
 // Modest passive-income items requested by the user ("que den ingresos de ese dinero falso de forma pasiva, pero que no de tanto")
@@ -1810,16 +1918,63 @@ export const LANDMARKS = [
   { id: 'fuente-salada', name: 'Fuente de la Salada', zone: 'zona-natural' as ZoneId, x: 465, y: 920, humor: 'Agua fresca para seguir subiendo cuestas.' },
   { id: 'parque-felix', name: 'Parque Félix R. de la Fuente', zone: 'zona-natural' as ZoneId, x: 640, y: 900, humor: 'Punto de encuentro entre árboles y naturaleza.' },
   { id: 'mirador-alcornocales', name: 'Mirador Los Alcornocales', zone: 'zona-natural' as ZoneId, x: 250, y: 980, humor: 'Vistas espectaculares de la sierra de Cádiz.' },
-  { id: 'cabana-caza', name: 'Cabaña de Caza del Pinar', zone: 'zona-natural' as ZoneId, x: 650, y: 1340, humor: 'Puesto de guardia forestal y reserva de caza del pinar.' },
-  { id: 'concesionario', name: 'Concesionario de Alcalá', zone: 'feria' as ZoneId, x: 1530, y: 855, humor: 'Cristaleras de lujo y motores rugiendo: desde un Citroën clásico hasta un Lamborghini.' },
+  { id: 'cabana-caza', name: 'Cabaña de Caza del Pinar', zone: 'zona-natural' as ZoneId, x: 435, y: 1510, humor: 'Puesto de guardia forestal y reserva de caza del pinar.' },
+  { id: 'concesionario', name: 'Concesionario de Alcalá', zone: 'plaza-alta' as ZoneId, x: 138, y: 185, humor: 'Cristaleras de lujo y motores rugiendo: desde un Citroën clásico hasta un Lamborghini.' },
   { id: 'autovia-a375', name: 'Autovía de Alcalá', zone: 'zona-natural' as ZoneId, x: 118, y: 970, humor: 'Asfalto a más de 200 km/h. Solo acceso con tu propio coche en propiedad (prohibidos coches robados).' },
+  { id: 'mina-sierra', name: 'Mina de la Sierra (Próximamente)', zone: 'plaza-alta' as ZoneId, x: 520, y: -495, humor: 'PRÓXIMAMENTE: Excava en las galerías de la sierra para extraer oro, esmeraldas, rubíes y minerales preciosos para venderlos en el pueblo.' },
+  { id: 'muelle-alta-mar', name: 'Muelle de Alta Mar (Próximamente)', zone: 'zona-natural' as ZoneId, x: -292, y: 520, humor: 'PRÓXIMAMENTE: Pesca en alta mar con barcos propios, surf sobre las olas y cañas profesionales. ¡Cuidado con el tiburón si entras al agua!' },
+  { id: 'pinar-profundo', name: 'Gran Pinar del Sur', zone: 'zona-natural' as ZoneId, x: 690, y: 1850, humor: 'Bosque profundo de pinos piñoneros, senderos naturales, puentes de madera y aire fresco al sur de Alcalá.' },
 ];
 
-export const CONCESIONARIO_SPOT = { x: 1530, y: 855 };
+export const CONCESIONARIO_SPOT = { x: 138, y: 185 };
 export const HIGHWAY_SPOT = { x: 118, y: 970 };
+export const MINE_SPOT = { x: 520, y: -495 } as const;
+export const OCEAN_PIER_LAND = { x: -205, y: 520 } as const;
+export const OCEAN_PIER_TIP = { x: -380, y: 520 } as const;
+export const OCEAN_PIER_HALF_WIDTH = 16;
+export const SOUTH_PINE_SPOT = { x: 690, y: 1850 } as const;
+
+export const PURCHASABLE_CABIN_SPOTS: {
+  slug: string;
+  kind: 'forest' | 'mountain';
+  x: number;
+  y: number;
+}[] = [
+  { slug: 'cabana-pinar-arroyo', kind: 'forest', x: 310, y: 1755 },
+  { slug: 'cabana-pinar-musgo', kind: 'forest', x: 1025, y: 1620 },
+  { slug: 'refugio-gran-pinar', kind: 'forest', x: 520, y: 2045 },
+  { slug: 'cabana-sierra-pinar', kind: 'mountain', x: 255, y: -290 },
+  { slug: 'cabana-mirador-sierra', kind: 'mountain', x: 665, y: -370 },
+  { slug: 'refugio-cumbre-mina', kind: 'mountain', x: 1265, y: -210 },
+];
+
+export function getOceanShoreX(py: number): number {
+  return -235 + Math.sin(py * 0.0045) * 26 + Math.cos(py * 0.011) * 14;
+}
+
+export function isPointOnOceanPier(px: number, py: number, halfWidth = OCEAN_PIER_HALF_WIDTH): boolean {
+  return (
+    px <= OCEAN_PIER_LAND.x + 12 &&
+    px >= OCEAN_PIER_TIP.x - 10 &&
+    Math.abs(py - OCEAN_PIER_LAND.y) <= halfWidth
+  );
+}
+
+export function getOceanWaterDepthFactor(px: number, py: number): number {
+  return getOceanShoreX(py) - px;
+}
+
+export function isPointInOceanWater(px: number, py: number): boolean {
+  if (isPointOnOceanPier(px, py, OCEAN_PIER_HALF_WIDTH - 1)) return false;
+  return getOceanWaterDepthFactor(px, py) > 15;
+}
 export const HIGHWAY_ENTRY_RADIUS = 98;
 export const HIGHWAY_DAILY_GZC_CAP = 3000;
 export const HIGHWAY_COOLDOWN_SECONDS = 4;
+export const WALK_DAILY_GZC_CAP = 1000;
+export const PLATFORMER_DAILY_GZC_CAP = 3000;
+export const POLLEN_DAILY_SELL_CAP = 4000;
+export const CLAN_BATTLE_DAILY_CAP = 2500;
 
 export const DAILY_CHEST_COUNT = 6;
 export const HOURLY_CHEST_COUNT = 3;
@@ -2256,8 +2411,8 @@ export function isNearFishingSpot(px: number, py: number): boolean {
 // ---------------------------------------------------------------------------
 // Pine Forest of Alcalá (Pinar de Caza / Reserva Natural)
 // ---------------------------------------------------------------------------
-export const HUNTING_FOREST_CENTER = { x: 650, y: 1360 } as const;
-export const HUNTING_CABIN_SPOT = { x: 650, y: 1340 } as const;
+export const HUNTING_FOREST_CENTER = { x: 435, y: 1535 } as const;
+export const HUNTING_CABIN_SPOT = { x: 435, y: 1510 } as const;
 
 export function isNearHuntingSpot(px: number, py: number): boolean {
   const cabinDist = Math.hypot(px - HUNTING_CABIN_SPOT.x, py - HUNTING_CABIN_SPOT.y);

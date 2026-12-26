@@ -34,9 +34,12 @@ import {
   LAKE_CENTER,
   getPropertyMaxLevel,
   LANDMARKS,
+  MINE_SPOT,
+  OCEAN_PIER_TIP,
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
   PROPERTY_LEVEL_NAMES,
+  SOUTH_PINE_SPOT,
   ZONES,
   type ChestLootTier,
   type ClanCosmeticTier,
@@ -163,6 +166,8 @@ interface Props {
   onHuntGearSync?: (gear: PlayerHuntingGearState) => void;
   onRefreshState?: () => void;
   onNotify?: (text: string) => void;
+  showUpdateTab?: boolean;
+  onOpenUpdates?: () => void;
 }
 
 export const MapWorkspace: React.FC<Props> = ({
@@ -219,6 +224,8 @@ export const MapWorkspace: React.FC<Props> = ({
   onHuntGearSync,
   onRefreshState,
   onNotify,
+  showUpdateTab = false,
+  onOpenUpdates,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<AlcalaMapEngine | null>(null);
@@ -789,18 +796,37 @@ export const MapWorkspace: React.FC<Props> = ({
 
             return (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    sfx.tap();
-                    setMenuOpen((v) => !v);
-                  }}
-                  className="w-10 h-10 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px]"
-                  title="Investigar zonas y actividades"
-                  aria-label="Menú de investigación"
-                >
-                  <Search className="w-4 h-4 text-[#C2522C]" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.tap();
+                      setMenuOpen((v) => !v);
+                    }}
+                    className="w-10 h-10 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px] shrink-0"
+                    title="Investigar zonas y actividades"
+                    aria-label="Menú de investigación"
+                  >
+                    <Search className="w-4 h-4 text-[#C2522C]" />
+                  </button>
+                  {showUpdateTab && onOpenUpdates && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        onOpenUpdates();
+                      }}
+                      className="h-10 px-2.5 sm:px-3 rounded-xl border-2 shadow-lg flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs tracking-tight animate-update-blink active:scale-95 transition whitespace-nowrap"
+                      title="Ver lo último añadido en el juego"
+                    >
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-85" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
+                      </span>
+                      <span>Actualización</span>
+                    </button>
+                  )}
+                </div>
                 {menuOpen && (
                   <div className="absolute top-full left-0 mt-2 w-64 max-h-[70dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2.5 space-y-2 z-30">
                     {/* Zonas Section */}
@@ -834,6 +860,26 @@ export const MapWorkspace: React.FC<Props> = ({
                               <span className="text-[10px] text-[#8C7B6B] font-normal">{z.shortName}</span>
                             </button>
                           ))}
+                          {[
+                            { name: 'Sierra Norte y Mina', shortName: 'Norte · Próx.', x: MINE_SPOT.x, y: MINE_SPOT.y + 30 },
+                            { name: 'Playa y Océano', shortName: 'Oeste · Mar', x: OCEAN_PIER_TIP.x + 95, y: OCEAN_PIER_TIP.y },
+                            { name: 'Gran Pinar del Sur', shortName: 'Sur · Pinar', x: SOUTH_PINE_SPOT.x, y: SOUTH_PINE_SPOT.y },
+                          ].map((b) => (
+                            <button
+                              key={b.name}
+                              type="button"
+                              onClick={() => {
+                                sfx.tap();
+                                engineRef.current?.focusCoordinates(b.x, b.y);
+                                setZonesOpen(false);
+                                setMenuOpen(false);
+                              }}
+                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#1E4E79] hover:bg-[#F7F3EB] transition flex items-center justify-between"
+                            >
+                              <span>{b.name}</span>
+                              <span className="text-[10px] text-[#8C7B6B] font-normal">{b.shortName}</span>
+                            </button>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -860,6 +906,8 @@ export const MapWorkspace: React.FC<Props> = ({
                             { name: 'Atracciones', subtitle: 'Parque', x: FAIRGROUND_SPOT.x, y: FAIRGROUND_SPOT.y },
                             { name: 'Concesionario', subtitle: 'Coches de lujo', x: CONCESIONARIO_SPOT.x, y: CONCESIONARIO_SPOT.y },
                             { name: 'Autovía (+200 km/h)', subtitle: 'Solo coche propio', x: HIGHWAY_SPOT.x, y: HIGHWAY_SPOT.y },
+                            { name: 'Mina de la Sierra', subtitle: 'Próximamente', x: MINE_SPOT.x, y: MINE_SPOT.y + 20 },
+                            { name: 'Pesca en Alta Mar', subtitle: 'Próx. · Barcos/Surf', x: OCEAN_PIER_TIP.x, y: OCEAN_PIER_TIP.y },
                           ].map((act) => (
                             <button
                               key={act.name}
@@ -1474,20 +1522,25 @@ export const MapWorkspace: React.FC<Props> = ({
 
       {/* Landmark info modal */}
       {selectedLandmark && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[340px] max-w-[92vw] rounded-2xl bg-white border border-[#E7E0D3] shadow-2xl p-4 space-y-3">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[355px] max-w-[92vw] rounded-2xl bg-white border border-[#E7E0D3] shadow-2xl p-4 space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div>
+              {selectedLandmark.humor.includes('PRÓXIMAMENTE') && (
+                <span className="inline-block mb-1.5 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black tracking-wider uppercase">
+                  Próximamente
+                </span>
+              )}
               <h4 className="font-display text-lg font-bold text-[#241E1A]">{selectedLandmark.name}</h4>
-              <p className="text-sm text-[#4F443A] mt-1">{selectedLandmark.humor}</p>
+              <p className="text-sm text-[#4F443A] mt-1 leading-relaxed">{selectedLandmark.humor}</p>
             </div>
-          <button
-            onClick={() => setSelectedLandmark(null)}
-            className="p-1.5 rounded-lg hover:bg-[#F7F3EB] text-[#6B5B45]"
-            aria-label="Cerrar"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            <button
+              onClick={() => setSelectedLandmark(null)}
+              className="p-1.5 rounded-lg hover:bg-[#F7F3EB] text-[#6B5B45]"
+              aria-label="Cerrar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 

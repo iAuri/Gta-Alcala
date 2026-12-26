@@ -82,7 +82,7 @@ export const PropertiesPanel: React.FC<Props> = ({
   onSetSafehouse,
   onEnterSafehouse,
 }) => {
-  const [tab, setTab] = useState<'propiedades' | 'pasivos' | 'mias'>('propiedades');
+  const [tab, setTab] = useState<'mias' | 'pasivos' | 'propiedades'>('mias');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
   const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
 
@@ -127,14 +127,14 @@ export const PropertiesPanel: React.FC<Props> = ({
       {/* Section tabs */}
       <div className="flex items-center gap-1 p-1 bg-[#EDE6D8] rounded-xl w-fit max-w-full overflow-x-auto">
         <button
-          onClick={() => setTab('propiedades')}
+          onClick={() => setTab('mias')}
           className={`px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap shrink-0 ${
-            tab === 'propiedades'
+            tab === 'mias'
               ? 'bg-white text-[#241E1A] shadow-xs'
               : 'text-[#6B5B45] hover:text-[#241E1A]'
           }`}
         >
-          Propiedades ({properties.length})
+          Mis negocios ({myProps.length})
         </button>
         <button
           onClick={() => setTab('pasivos')}
@@ -144,17 +144,17 @@ export const PropertiesPanel: React.FC<Props> = ({
               : 'text-[#6B5B45] hover:text-[#241E1A]'
           }`}
         >
-          Objetos pasivos ({ownedPassivesCount})
+          Mis objetos pasivos ({ownedPassivesCount})
         </button>
         <button
-          onClick={() => setTab('mias')}
+          onClick={() => setTab('propiedades')}
           className={`px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap shrink-0 ${
-            tab === 'mias'
+            tab === 'propiedades'
               ? 'bg-white text-[#241E1A] shadow-xs'
               : 'text-[#6B5B45] hover:text-[#241E1A]'
           }`}
         >
-          Mis negocios ({myProps.length})
+          Propiedades ({properties.length})
         </button>
       </div>
 
@@ -165,7 +165,9 @@ export const PropertiesPanel: React.FC<Props> = ({
             No te hacen millonario en cinco minutos, pero ayudan a llegar a tu próximo negocio.
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {passiveItems.map((item) => {
+            {[...passiveItems]
+              .sort((a, b) => Number(b.ownedQty > 0) - Number(a.ownedQty > 0))
+              .map((item) => {
               const maxed = item.ownedQty >= item.maxOwned;
               const locked = profile.level < item.unlockLevel;
               const canAfford = totalFunds >= item.effectivePrice;

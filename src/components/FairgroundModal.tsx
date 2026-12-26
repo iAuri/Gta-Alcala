@@ -378,9 +378,15 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
 
       // Render background
       if (selectedRide === 'choques') {
-        ctx.fillStyle = '#0f172a';
+        const floorGrad = ctx.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, H * 0.72);
+        floorGrad.addColorStop(0, '#334155');
+        floorGrad.addColorStop(0.55, '#1e293b');
+        floorGrad.addColorStop(1, '#090d16');
+        ctx.fillStyle = floorGrad;
         ctx.fillRect(0, 0, W, H);
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+
+        // Brushed steel plates grid
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
         ctx.lineWidth = 1;
         for (let gx = 0; gx <= W; gx += 36) {
           ctx.beginPath();
@@ -394,44 +400,73 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
           ctx.lineTo(W, gy);
           ctx.stroke();
         }
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(3, 3, W - 6, H - 6);
+        // Subtle overhead festoon glow & padded guardrail border
+        ctx.strokeStyle = '#7f1d1d';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, W - 10, H - 10);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(10, 10, W - 20, H - 20);
       } else if (selectedRide === 'montana') {
-        ctx.fillStyle = '#1e1b4b';
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+        skyGrad.addColorStop(0, '#0f172a');
+        skyGrad.addColorStop(0.55, '#1e1b4b');
+        skyGrad.addColorStop(1, '#312e81');
+        ctx.fillStyle = skyGrad;
         ctx.fillRect(0, 0, W, H);
-        // Tracks scrolling
-        const scroll = (elapsed * 320) % 40;
+
+        // Track bed & steel rails with crossties
+        const scroll = (elapsed * 320) % 32;
         for (let l = 0; l < 3; l++) {
           const lx = laneX(l);
-          ctx.strokeStyle = '#f59e0b';
-          ctx.lineWidth = 5;
-          ctx.beginPath();
-          ctx.moveTo(lx - 22, 0);
-          ctx.lineTo(lx - 22, H);
-          ctx.moveTo(lx + 22, 0);
-          ctx.lineTo(lx + 22, H);
-          ctx.stroke();
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+          ctx.fillRect(lx - 30, 0, 60, H);
 
-          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-          ctx.lineWidth = 3;
-          for (let ty = scroll - 40; ty < H; ty += 40) {
+          // Steel/timber crossties
+          ctx.fillStyle = '#475569';
+          for (let ty = scroll - 32; ty < H; ty += 32) {
+            ctx.fillRect(lx - 28, ty, 56, 6);
+          }
+
+          // Twin tubular steel rails with highlight
+          for (const rx of [lx - 22, lx + 22]) {
+            ctx.strokeStyle = '#b45309';
+            ctx.lineWidth = 7;
             ctx.beginPath();
-            ctx.moveTo(lx - 24, ty);
-            ctx.lineTo(lx + 24, ty);
+            ctx.moveTo(rx, 0);
+            ctx.lineTo(rx, H);
+            ctx.stroke();
+            ctx.strokeStyle = '#fde68a';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(rx - 1, 0);
+            ctx.lineTo(rx - 1, H);
             ctx.stroke();
           }
         }
       } else {
-        ctx.fillStyle = '#334155';
+        const roadGrad = ctx.createLinearGradient(0, 0, W, 0);
+        roadGrad.addColorStop(0, '#1e293b');
+        roadGrad.addColorStop(0.5, '#334155');
+        roadGrad.addColorStop(1, '#1e293b');
+        ctx.fillStyle = roadGrad;
         ctx.fillRect(0, 0, W, H);
-        // Grass shoulders
-        ctx.fillStyle = '#166534';
+        // Grass shoulders + white/red apex curb
+        ctx.fillStyle = '#14532d';
         ctx.fillRect(0, 0, 22, H);
         ctx.fillRect(W - 22, 0, 22, H);
+        const curbScroll = (elapsed * 290) % 40;
+        for (let cy = curbScroll - 40; cy < H; cy += 40) {
+          ctx.fillStyle = '#dc2626';
+          ctx.fillRect(20, cy, 5, 20);
+          ctx.fillRect(W - 25, cy, 5, 20);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(20, cy + 20, 5, 20);
+          ctx.fillRect(W - 25, cy + 20, 5, 20);
+        }
         // Dashed road lines
         const scroll = (elapsed * 290) % 48;
-        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.78)';
         ctx.lineWidth = 3;
         ctx.setLineDash([24, 24]);
         ctx.lineDashOffset = -scroll;
@@ -447,42 +482,90 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
       // Draw items
       for (const it of items) {
         if (it.kind === 'coin') {
+          ctx.fillStyle = 'rgba(0,0,0,0.35)';
+          ctx.beginPath();
+          ctx.arc(it.x + 2, it.y + 3, it.r, 0, Math.PI * 2);
+          ctx.fill();
+
+          const coinGrad = ctx.createRadialGradient(it.x - 3, it.y - 3, 2, it.x, it.y, it.r);
+          coinGrad.addColorStop(0, '#fef9c3');
+          coinGrad.addColorStop(0.55, '#facc15');
+          coinGrad.addColorStop(1, '#b45309');
           ctx.beginPath();
           ctx.arc(it.x, it.y, it.r, 0, Math.PI * 2);
-          ctx.fillStyle = '#facc15';
+          ctx.fillStyle = coinGrad;
           ctx.fill();
-          ctx.strokeStyle = '#92400e';
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#78350f';
+          ctx.lineWidth = 2;
           ctx.stroke();
-          ctx.fillStyle = '#78350f';
+          ctx.fillStyle = '#713f12';
           ctx.font = 'bold 11px monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('G', it.x, it.y + 0.5);
         } else if (selectedRide === 'choques') {
-          ctx.fillStyle = it.color;
+          // Ground shadow + black rubber bumper ring + shaded hull + seat & mast
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.beginPath();
+          ctx.ellipse(it.x + 2, it.y + 5, it.r + 1, it.r - 1, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          const hullGrad = ctx.createRadialGradient(it.x - 5, it.y - 6, 3, it.x, it.y, it.r);
+          hullGrad.addColorStop(0, '#ffffff');
+          hullGrad.addColorStop(0.32, it.color);
+          hullGrad.addColorStop(1, '#1e293b');
+          ctx.fillStyle = hullGrad;
           ctx.beginPath();
           ctx.arc(it.x, it.y, it.r, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = 4;
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 5;
           ctx.stroke();
-          ctx.fillStyle = '#e0f2fe';
+
+          ctx.fillStyle = '#0f172a';
           ctx.beginPath();
-          ctx.arc(it.x, it.y - 3, 7, 0, Math.PI * 2);
+          ctx.arc(it.x, it.y + 2, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#cbd5e1';
+          ctx.beginPath();
+          ctx.arc(it.x, it.y - 4, 4, 0, Math.PI * 2);
           ctx.fill();
         } else if (selectedRide === 'montana') {
-          ctx.fillStyle = '#e11d48';
+          // Steel barrier hurdle with warning stripes & spark beacon
+          ctx.fillStyle = 'rgba(0,0,0,0.4)';
+          ctx.fillRect(it.x - 24, it.y - 6, 50, 22);
+          const barGrad = ctx.createLinearGradient(it.x - 24, it.y - 10, it.x + 24, it.y + 10);
+          barGrad.addColorStop(0, '#9f1239');
+          barGrad.addColorStop(0.5, '#e11d48');
+          barGrad.addColorStop(1, '#881337');
+          ctx.fillStyle = barGrad;
           ctx.fillRect(it.x - 24, it.y - 10, 48, 20);
+          ctx.strokeStyle = '#fda4af';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(it.x - 24, it.y - 10, 48, 20);
           ctx.fillStyle = '#fef08a';
           ctx.fillRect(it.x - 18, it.y - 5, 10, 10);
           ctx.fillRect(it.x + 8, it.y - 5, 10, 10);
         } else {
-          // Rally truck / obstacle car
-          ctx.fillStyle = '#ea580c';
-          ctx.fillRect(it.x - 19, it.y - 24, 38, 48);
-          ctx.fillStyle = '#fed7aa';
-          ctx.fillRect(it.x - 14, it.y - 14, 28, 12);
+          // Rally truck / obstacle car with tires, cab shadow & headlights
+          ctx.fillStyle = 'rgba(0,0,0,0.4)';
+          ctx.fillRect(it.x - 19, it.y - 21, 41, 48);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(it.x - 21, it.y - 18, 4, 11);
+          ctx.fillRect(it.x + 17, it.y - 18, 4, 11);
+          ctx.fillRect(it.x - 21, it.y + 8, 4, 11);
+          ctx.fillRect(it.x + 17, it.y + 8, 4, 11);
+
+          const truckGrad = ctx.createLinearGradient(it.x - 18, it.y, it.x + 18, it.y);
+          truckGrad.addColorStop(0, '#9a3412');
+          truckGrad.addColorStop(0.5, '#f97316');
+          truckGrad.addColorStop(1, '#9a3412');
+          ctx.fillStyle = truckGrad;
+          ctx.fillRect(it.x - 18, it.y - 24, 36, 48);
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(it.x - 13, it.y - 13, 26, 12);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(it.x - 12, it.y - 12, 24, 9);
           ctx.fillStyle = '#fef08a';
           ctx.fillRect(it.x - 15, it.y + 18, 8, 5);
           ctx.fillRect(it.x + 7, it.y + 18, 8, 5);
@@ -492,31 +575,70 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
       // Draw player
       if (!(invuln > 0 && Math.floor(invuln * 14) % 2 === 0)) {
         if (selectedRide === 'choques') {
-          ctx.fillStyle = '#ec4899';
+          ctx.fillStyle = 'rgba(0,0,0,0.48)';
+          ctx.beginPath();
+          ctx.ellipse(playerX + 2, playerY + 5, 21, 19, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          const pGrad = ctx.createRadialGradient(playerX - 6, playerY - 7, 3, playerX, playerY, 20);
+          pGrad.addColorStop(0, '#fbcfe8');
+          pGrad.addColorStop(0.45, '#db2777');
+          pGrad.addColorStop(1, '#831843');
+          ctx.fillStyle = pGrad;
           ctx.beginPath();
           ctx.arc(playerX, playerY, 20, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 4;
+          ctx.strokeStyle = '#111827';
+          ctx.lineWidth = 5;
           ctx.stroke();
-          ctx.fillStyle = '#fff';
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
           ctx.beginPath();
-          ctx.arc(playerX, playerY - 4, 8, 0, Math.PI * 2);
+          ctx.arc(playerX, playerY - 4, 7, 0, Math.PI * 2);
           ctx.fill();
         } else if (selectedRide === 'montana') {
-          ctx.fillStyle = '#2563eb';
+          ctx.fillStyle = 'rgba(0,0,0,0.42)';
+          ctx.fillRect(playerX - 16, playerY - 19, 36, 44);
+          const cartGrad = ctx.createLinearGradient(playerX - 18, playerY, playerX + 18, playerY);
+          cartGrad.addColorStop(0, '#1d4ed8');
+          cartGrad.addColorStop(0.5, '#60a5fa');
+          cartGrad.addColorStop(1, '#1e3a8a');
+          ctx.fillStyle = cartGrad;
           ctx.fillRect(playerX - 18, playerY - 22, 36, 44);
-          ctx.fillStyle = '#fef08a';
-          ctx.fillRect(playerX - 12, playerY - 24, 24, 10);
-          ctx.fillStyle = '#fff';
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(playerX - 12, playerY - 24, 24, 9);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(playerX - 12, playerY - 2, 24, 18);
+          ctx.fillStyle = '#f8fafc';
           ctx.beginPath();
-          ctx.arc(playerX, playerY + 2, 7, 0, Math.PI * 2);
+          ctx.arc(playerX, playerY + 5, 6.5, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          ctx.fillStyle = '#ef4444';
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillRect(playerX - 16, playerY - 21, 36, 48);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(playerX - 20, playerY - 17, 4, 11);
+          ctx.fillRect(playerX + 16, playerY - 17, 4, 11);
+          ctx.fillRect(playerX - 20, playerY + 9, 4, 11);
+          ctx.fillRect(playerX + 16, playerY + 9, 4, 11);
+
+          const carGrad = ctx.createLinearGradient(playerX - 18, playerY, playerX + 18, playerY);
+          carGrad.addColorStop(0, '#991b1b');
+          carGrad.addColorStop(0.5, '#ef4444');
+          carGrad.addColorStop(1, '#991b1b');
+          ctx.fillStyle = carGrad;
           ctx.fillRect(playerX - 18, playerY - 24, 36, 48);
-          ctx.fillStyle = '#bae6fd';
+          // Racing hood stripes
+          ctx.fillStyle = 'rgba(255,255,255,0.85)';
+          ctx.fillRect(playerX - 4, playerY - 24, 3, 48);
+          ctx.fillRect(playerX + 1, playerY - 24, 3, 48);
+          // Windshield + headlights
+          ctx.fillStyle = '#0f172a';
           ctx.fillRect(playerX - 13, playerY - 12, 26, 13);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(playerX - 11, playerY - 10, 22, 9);
           ctx.fillStyle = '#fef08a';
           ctx.fillRect(playerX - 14, playerY - 25, 8, 4);
           ctx.fillRect(playerX + 6, playerY - 25, 8, 4);

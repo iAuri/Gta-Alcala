@@ -31,7 +31,7 @@ import type {
   PlatformerCoopRoomInfo,
   PropertyInfo,
 } from './shared/types.ts';
-import type { ChestLootTier, ClanCosmeticTier, ZoneId } from './shared/constants.ts';
+import { getDailyResetWindow, type ChestLootTier, type ClanCosmeticTier, type ZoneId } from './shared/constants.ts';
 import { MapWorkspace } from './components/MapWorkspace.tsx';
 import { PropertiesPanel } from './components/PropertiesPanel.tsx';
 import { SalonPanel } from './components/SalonPanel.tsx';
@@ -42,7 +42,7 @@ import { SocialRankingPanel } from './components/SocialRankingPanel.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { SafehouseModal } from './components/SafehouseModal.tsx';
-import { PatchNotesModal } from './components/PatchNotesModal.tsx';
+import { LATEST_PATCH_VERSION, PatchNotesModal } from './components/PatchNotesModal.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
@@ -72,7 +72,22 @@ export default function App() {
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
   const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
+  const [showUpdateTab, setShowUpdateTab] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
+
+  const getUpdateDismissToken = useCallback(
+    () => `${LATEST_PATCH_VERSION}::${getDailyResetWindow().dayKey}`,
+    [],
+  );
+
+  const syncUpdateTabVisibility = useCallback(() => {
+    try {
+      const seenToken = localStorage.getItem('alcala_seen_patch');
+      setShowUpdateTab(seenToken !== getUpdateDismissToken());
+    } catch {
+      setShowUpdateTab(true);
+    }
+  }, [getUpdateDismissToken]);
 
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -205,15 +220,8 @@ export default function App() {
           setGameState(boot);
           visitedRef.current = new Set(boot.profile.visitedZones);
 
-          // Check localStorage patch version to show update popup to returning users
-          try {
-            const seenVersion = localStorage.getItem('alcala_seen_patch');
-            if (seenVersion !== 'v2.8-autovia') {
-              setShowPatchNotes(true);
-            }
-          } catch {
-            setShowPatchNotes(true);
-          }
+          // Check whether the blinking "Actualización" tab should be visible for this patch/10:00 AM window
+          syncUpdateTabVisibility();
 
           return;
         } catch (err) {
@@ -244,7 +252,16 @@ export default function App() {
     } finally {
       bootInFlightRef.current = null;
     }
-  }, []);
+  }, [syncUpdateTabVisibility]);
+
+  useEffect(() => {
+    const id = window.setInterval(syncUpdateTabVisibility, 60_000);
+    window.addEventListener('focus', syncUpdateTabVisibility);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', syncUpdateTabVisibility);
+    };
+  }, [syncUpdateTabVisibility]);
 
   const loadMessages = useCallback(async () => {
     try {
@@ -1529,6 +1546,8 @@ export default function App() {
             }
             onRefreshState={() => void loadBootstrap()}
             onNotify={(text) => showToast(text, 'ok')}
+            showUpdateTab={showUpdateTab}
+            onOpenUpdates={() => setShowPatchNotes(true)}
           />
         </div>
         {tab !== 'mapa' && (
@@ -1672,11 +1691,12 @@ export default function App() {
         <PatchNotesModal
           onClose={() => {
             try {
-              localStorage.setItem('alcala_seen_patch', 'v2.8-autovia');
+              localStorage.setItem('alcala_seen_patch', getUpdateDismissToken());
             } catch {
               // ignore
             }
             setShowPatchNotes(false);
+            setShowUpdateTab(false);
           }}
         />
       )}

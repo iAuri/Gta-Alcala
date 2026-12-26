@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import {
+  CONCESIONARIO_SPOT,
   FAIRGROUND_SPOT,
   getLakeContourRadius,
   getLakeNormalizedDist,
+  getOceanShoreX,
   HUNTING_CABIN_SPOT,
   HUNTING_FOREST_CENTER,
   LAKE_CENTER,
@@ -10,7 +12,12 @@ import {
   LAKE_PIER_LAND,
   LAKE_PIER_TIP,
   LANDMARKS,
-  WORLD_HEIGHT,
+  MINE_SPOT,
+  PURCHASABLE_CABIN_SPOTS,
+  WORLD_MAX_X,
+  WORLD_MAX_Y,
+  WORLD_MIN_X,
+  WORLD_MIN_Y,
   WORLD_WIDTH,
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
@@ -41,7 +48,12 @@ function gauss(px: number, py: number, cx: number, cy: number, rx: number, ry: n
   return Math.exp(-(dx * dx + dy * dy));
 }
 
-export function getTerrainHeight(px: number, py: number): number {
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function getBaseTerrainHeight(px: number, py: number): number {
   let h = 0.12;
   // Plaza Alta hilltop crest (NW)
   h += 2.35 * gauss(px, py, 425, 230, 260, 185);
@@ -71,27 +83,140 @@ export function getTerrainHeight(px: number, py: number): number {
     }
   }
 
-  // Outer surrounding Andalusian sierra hills beyond playable borders
-  const marginX = Math.max(0, 45 - px, px - (WORLD_WIDTH - 45));
-  const marginY = Math.max(0, 45 - py, py - (WORLD_HEIGHT - 45));
-  const edge = Math.hypot(marginX, marginY);
-  if (edge > 0) {
-    const wave =
-      0.8 + 0.25 * Math.sin(px * 0.008 + py * 0.006) + 0.15 * Math.cos(px * 0.014 - py * 0.011);
-    h += Math.min(11.5, (edge / 260) * 6.2 * wave);
+  // --- BIOME 1 (NORTH): Sierra Norte Mountain Range & Future Gem Mine ---
+  const tNorth = smoothstep(75, -195, py);
+  if (tNorth > 0.001) {
+    const northDeep = smoothstep(-160, -760, py);
+    const coastDrop = smoothstep(-135, 65, px);
+    const r1 = 1 - Math.abs(Math.sin(px * 0.0048 + py * 0.0052));
+    const r2 = 1 - Math.abs(Math.cos(px * 0.0115 - py * 0.0095));
+    const r3 = Math.sin(px * 0.023 + py * 0.019) * 0.5 + 0.5;
+    const ridgeH = (2.1 + r1 * 2.8 + r2 * 1.45 + r3 * 0.55) * (0.75 + northDeep * 1.35);
+
+    // Scenic flanking peaks around the mining valley
+    const leftPeak = 4.6 * gauss(px, py, 165, -455, 195, 195);
+    const rightPeak = 5.4 * gauss(px, py, 1020, -470, 260, 210);
+    const farEastPeak = 4.8 * gauss(px, py, 1640, -440, 290, 220);
+    const mineCliffBackdrop = 6.2 * gauss(px, py, MINE_SPOT.x, MINE_SPOT.y - 165, 220, 125);
+
+    let mountainH = (ridgeH + leftPeak + rightPeak + farEastPeak + mineCliffBackdrop) * tNorth * coastDrop;
+
+    // Gentle walkable mountain pass & Mine Forecourt landing
+    const passDist = Math.abs(px - (445 + Math.max(0, 80 - py) * 0.13));
+    const passMask =
+      py <= 80 && py >= MINE_SPOT.y + 15 ? smoothstep(95, 18, passDist) : 0;
+    if (passMask > 0.01) {
+      const targetPassH = 1.9 + smoothstep(60, MINE_SPOT.y + 30, py) * 1.7;
+      mountainH = mountainH * (1 - passMask * 0.72) + targetPassH * (passMask * 0.72);
+    }
+    h += mountainH;
+
+    // Level gravel apron directly in front of Mina de la Sierra portal
+    const dMx = Math.max(0, Math.abs(px - MINE_SPOT.x) - 54);
+    const dMy = Math.max(0, Math.abs(py - (MINE_SPOT.y + 48)) - 42);
+    const dMine = Math.hypot(dMx, dMy);
+    if (dMine < 46) {
+      const tm = smoothstep(0, 46, dMine);
+      h = 3.65 * (1 - tm) + h * tm;
+    }
   }
+
+  // --- BIOME 3 (SOUTH): Deep Andalusian Pine Forest (Pinar Profundo del Sur) ---
+  const tSouth = smoothstep(1300, 1620, py);
+  if (tSouth > 0.001) {
+    const knollA = Math.sin(px * 0.0055 + 0.6) * Math.cos(py * 0.0062) * 0.5 + 0.5;
+    const knollB = Math.sin(px * 0.013 - py * 0.011) * 0.5 + 0.5;
+    const forestHills = (0.35 + knollA * 0.95 + knollB * 0.35) * tSouth;
+    h += forestHills * smoothstep(-110, 90, px);
+
+    // Subtle woodland dry creek dip around y ~ 1815 crossed by footbridge
+    const creekCenterY = 1815 + Math.sin(px * 0.006) * 32;
+    const creekDist = Math.abs(py - creekCenterY);
+    if (creekDist < 38) {
+      const tc = smoothstep(0, 38, creekDist);
+      h -= (1 - tc) * 0.36 * tSouth;
+    }
+  }
+
+  // --- BIOME 2 (WEST): Coastal Scrub, Golden Dunes, Wide Sandy Beach & Sloped Seabed ---
+  const shoreX = getOceanShoreX(py);
+  const dCoast = px - shoreX; // > 0 inland, < 0 seaward
+  if (dCoast < 305) {
+    // Wide coastal beach dunes & gentle sandy berm (dCoast: 305 -> 25)
+    const duneWeight = smoothstep(305, 45, dCoast) * (1 - smoothstep(28, -8, dCoast));
+    const duneSwell =
+      0.2 + 0.12 * Math.sin(px * 0.028 + py * 0.019) + 0.07 * Math.cos(px * 0.048 - py * 0.032);
+    h = h * (1 - duneWeight * 0.68) + duneSwell * (duneWeight * 0.68);
+
+    // Smooth wide beach foreshore & submerged ocean seabed
+    if (dCoast < 90) {
+      const seaSlope =
+        dCoast >= 0
+          ? 0.04 + smoothstep(0, 90, dCoast) * Math.max(0.24, Math.min(0.95, h))
+          : Math.max(-2.75, 0.04 + (dCoast / 235) * 2.75);
+      const tSea = smoothstep(90, -12, dCoast);
+      h = h * (1 - tSea) + seaSlope * tSea;
+    }
+  }
+
+  // Outer surrounding terrain ridges beyond playable North/East/South edges (West remains open ocean!)
+  const marginEast = Math.max(0, px - (WORLD_MAX_X - 25));
+  const marginNorth = Math.max(0, WORLD_MIN_Y + 35 - py);
+  const marginSouth = Math.max(0, py - (WORLD_MAX_Y - 25));
+  const edge = Math.hypot(marginEast, Math.max(marginNorth, marginSouth));
+  if (edge > 0) {
+    const cliffFadeWest = smoothstep(shoreX - 40, shoreX + 120, px);
+    const wave =
+      0.85 + 0.25 * Math.sin(px * 0.008 + py * 0.006) + 0.15 * Math.cos(px * 0.014 - py * 0.011);
+    h += Math.min(12.5, (edge / 260) * 6.8 * wave) * cliffFadeWest;
+  }
+
+  // Smoothly level a natural green meadow terrace under the relocated Concesionario
+  const dDx = Math.max(0, Math.abs(px - CONCESIONARIO_SPOT.x) - 74);
+  const dDy = Math.max(0, Math.abs(py - CONCESIONARIO_SPOT.y) - 50);
+  const dPad = Math.hypot(dDx, dDy);
+  if (dPad < 44) {
+    const tShelf = dPad <= 0 ? 0 : dPad / 44;
+    const smoothShelf = tShelf * tShelf * (3 - 2 * tShelf);
+    h = 0.56 * (1 - smoothShelf) + h * smoothShelf;
+  }
+
+  return h;
+}
+
+const CABIN_SHELF_HEIGHTS = PURCHASABLE_CABIN_SPOTS.map((c) => ({
+  ...c,
+  targetH: getBaseTerrainHeight(c.x, c.y),
+}));
+
+export function getTerrainHeight(px: number, py: number): number {
+  let h = getBaseTerrainHeight(px, py);
+
+  // Smoothly terrace small level clearings under each woodland & sierra cabin so foundations sit flush
+  for (let i = 0; i < CABIN_SHELF_HEIGHTS.length; i++) {
+    const c = CABIN_SHELF_HEIGHTS[i];
+    const dx = Math.max(0, Math.abs(px - c.x) - 36);
+    const dy = Math.max(0, Math.abs(py - c.y) - 28);
+    const dist = Math.hypot(dx, dy);
+    if (dist < 38) {
+      const t = dist / 38;
+      const s = t * t * (3 - 2 * t);
+      h = c.targetH * (1 - s) + h * s;
+    }
+  }
+
   return h;
 }
 
 export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
-  const minX = -520;
-  const maxX = WORLD_WIDTH + 520;
-  const minY = -520;
-  const maxY = WORLD_HEIGHT + 520;
+  const minX = WORLD_MIN_X - 520;
+  const maxX = WORLD_MAX_X + 520;
+  const minY = WORLD_MIN_Y - 520;
+  const maxY = WORLD_MAX_Y + 520;
   const spanX = (maxX - minX) * WORLD_SCALE;
   const spanZ = (maxY - minY) * WORLD_SCALE;
-  const segX = 160;
-  const segZ = 120;
+  const segX = 224;
+  const segZ = 224;
 
   const geo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
   geo.rotateX(-Math.PI / 2);
@@ -107,8 +232,17 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
   const cBlancaStone = new THREE.Color('#BAC4CA');
   const cLakeMud = new THREE.Color('#344E41');
   const cLakeSand = new THREE.Color('#948466');
-  const cPineNeedles = new THREE.Color('#2E4426');
+  const cPineNeedles = new THREE.Color('#314828');
   const cForestSoil = new THREE.Color('#4E3D2A');
+  const cMountainScrub = new THREE.Color('#7C7953');
+  const cMountainRock = new THREE.Color('#7D766B');
+  const cMountainSlate = new THREE.Color('#5D6167');
+  const cMineGravel = new THREE.Color('#8A7F6E');
+  const cDuneGrass = new THREE.Color('#A8A367');
+  const cDrySand = new THREE.Color('#E4C98C');
+  const cWetSand = new THREE.Color('#B5935A');
+  const cSeabedShallow = new THREE.Color('#1B5D6B');
+  const cSeabedDeep = new THREE.Color('#092B3F');
   const tmp = new THREE.Color();
 
   const centerX = ((minX + maxX) * 0.5) * WORLD_SCALE;
@@ -137,15 +271,15 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
     const edgeOut = Math.min(
       1,
       Math.hypot(
-        Math.max(0, 60 - px, px - (WORLD_WIDTH - 60)),
-        Math.max(0, 60 - py, py - (WORLD_HEIGHT - 60)),
+        Math.max(0, px - (WORLD_MAX_X - 40)),
+        Math.max(0, WORLD_MIN_Y + 40 - py, py - (WORLD_MAX_Y - 40)),
       ) / 280,
     );
 
     if (wNat > 0.04) tmp.lerp(cNatural, Math.min(1, wNat * 1.15));
     if (wPrado > 0.04) tmp.lerp(cPrado, Math.min(1, wPrado * 1.15));
     if (wAfueras > 0.04) tmp.lerp(cAfueras, Math.min(1, wAfueras * 0.88));
-    if (edgeOut > 0.02) tmp.lerp(cSierra, edgeOut * 0.85);
+    if (edgeOut > 0.02) tmp.lerp(cSierra, edgeOut * 0.72);
 
     // Blend urban built districts smoothly toward natural limestone-stone undertone
     const wAlta = gauss(px, py, 430, 235, 225, 145);
@@ -168,11 +302,52 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
       tmp.lerp(lakeNorm < 0.92 ? cLakeMud : cLakeSand, Math.min(1, bankWeight * 0.9));
     }
 
-    // Blend rich pine needle carpet & woodland loam for Pinar de Caza
-    const wForest = gauss(px, py, HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 158, 112);
-    if (wForest > 0.04) {
+    // North Mountains rocky limestone/slate biome tinting
+    const tNorth = smoothstep(75, -180, py) * smoothstep(-145, 55, px);
+    if (tNorth > 0.02) {
+      const scrubW = smoothstep(75, -80, py) * (1 - smoothstep(-90, -290, py));
+      tmp.lerp(cMountainScrub, scrubW * 0.68);
+      const rockW = smoothstep(1.2, 4.4, h) * tNorth;
+      tmp.lerp(n2 > 0.45 ? cMountainRock : cMountainSlate, Math.min(0.95, rockW * 0.92));
+      const minePadW = gauss(px, py, MINE_SPOT.x, MINE_SPOT.y + 42, 72, 54);
+      if (minePadW > 0.05) tmp.lerp(cMineGravel, Math.min(0.9, minePadW));
+    }
+
+    // South Deep Pine Forest carpet (Pinar de Caza -> Pinar Profundo del Sur)
+    const wForestOld = gauss(px, py, HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 158, 112);
+    const tSouthDeep = smoothstep(1290, 1590, py) * smoothstep(-110, 110, px);
+    const forestMask = Math.max(wForestOld, tSouthDeep);
+    if (forestMask > 0.04) {
       const soilBlend = gauss(px, py, HUNTING_CABIN_SPOT.x, HUNTING_CABIN_SPOT.y, 45, 35);
-      tmp.lerp(soilBlend > 0.3 ? cForestSoil : cPineNeedles, Math.min(0.88, wForest * 1.1));
+      const trailBlend = smoothstep(115, 18, Math.abs(px - (670 + Math.sin(py * 0.004) * 55))) * tSouthDeep;
+      tmp.lerp(soilBlend > 0.3 || trailBlend > 0.35 ? cForestSoil : cPineNeedles, Math.min(0.9, forestMask * 0.96));
+    }
+
+    // Subtle packed dirt / alpine gravel clearing under purchasable woodland & sierra cabins
+    for (let cIdx = 0; cIdx < PURCHASABLE_CABIN_SPOTS.length; cIdx++) {
+      const cSpot = PURCHASABLE_CABIN_SPOTS[cIdx];
+      const padW = gauss(px, py, cSpot.x, cSpot.y, 50, 40);
+      if (padW > 0.06) {
+        tmp.lerp(cSpot.kind === 'forest' ? cForestSoil : cMineGravel, Math.min(0.85, padW));
+      }
+    }
+
+    // West Wide Sandy Beach, Coastal Dunes & Sloped Seabed
+    const shoreX = getOceanShoreX(py);
+    const dCoast = px - shoreX;
+    if (dCoast < 315) {
+      const duneGrassW = smoothstep(315, 200, dCoast) * smoothstep(120, 190, dCoast);
+      if (duneGrassW > 0.02) tmp.lerp(cDuneGrass, duneGrassW * 0.72);
+      const drySandW = smoothstep(235, 32, dCoast);
+      if (drySandW > 0.02) tmp.lerp(cDrySand, drySandW * 0.96);
+      const wetSandW = smoothstep(34, -4, dCoast);
+      if (wetSandW > 0.02) tmp.lerp(cWetSand, wetSandW * 0.92);
+      if (dCoast < 0) {
+        const shallowW = smoothstep(0, -48, dCoast);
+        tmp.lerp(cSeabedShallow, shallowW * 0.92);
+        const deepW = smoothstep(-48, -245, dCoast);
+        tmp.lerp(cSeabedDeep, deepW * 0.96);
+      }
     }
 
     colors[i * 3] = tmp.r;
@@ -185,7 +360,7 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.95,
+    roughness: 0.94,
     metalness: 0.0,
     map: textures.meadow,
     bumpMap: textures.meadowBump,
@@ -869,6 +1044,13 @@ export function createDecorHouseGroup(
   return group;
 }
 
+export interface CabinSmokePuff {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+}
+
 export interface PropertyVisualHandles {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
@@ -876,6 +1058,7 @@ export interface PropertyVisualHandles {
   incomeCoin: THREE.Mesh | null;
   horses: THREE.Group[];
   waterShimmer: THREE.Mesh | null;
+  smokePuffs: CabinSmokePuff[];
 }
 
 export function createPropertyGroup(
@@ -883,6 +1066,7 @@ export function createPropertyGroup(
   myUserId: number,
   playerLevel: number,
   textures: ProceduralTextures,
+  isSoftwareGl = false,
 ): PropertyVisualHandles {
   const group = new THREE.Group();
   const gy = getTerrainHeight(p.mapX, p.mapY);
@@ -899,12 +1083,14 @@ export function createPropertyGroup(
   const isFootball = p.slug === 'campo-futbol-el-prado';
   const isDomingoField = p.slug === 'campo-de-domingo';
   const isBlancaazulHouse = p.zone === 'blancaazul' && !isPool;
+  const cabinMeta = PURCHASABLE_CABIN_SPOTS.find((c) => c.slug === p.slug) ?? null;
 
   const horses: THREE.Group[] = [];
+  const smokePuffs: CabinSmokePuff[] = [];
   let waterShimmer: THREE.Mesh | null = null;
 
-  // Stone paved courtyard apron under built properties (leave natural pitch & rural ranch grass-bordered)
-  if (!isFootball && !isDomingoField) {
+  // Stone paved courtyard apron under town properties (leave natural pitch, rural ranch & woodland/sierra cabins organic)
+  if (!isFootball && !isDomingoField && !cabinMeta) {
     const stoneApron = new THREE.Mesh(
       new THREE.BoxGeometry(w + 1.65, 0.22, d + 1.65),
       new THREE.MeshStandardMaterial({
@@ -918,23 +1104,29 @@ export function createPropertyGroup(
     group.add(stoneApron);
   }
 
-  // Selection/ownership outline pad sitting neatly above stone apron
+  // Selection/ownership outline pad sitting neatly above ground/apron
   const padColor = isMine
     ? '#3F5A36'
     : isOwned && p.ownerClanColor
       ? p.ownerClanColor
       : isBlancaazulHouse
         ? '#1D6FA5'
-        : '#A89E8E';
+        : cabinMeta
+          ? cabinMeta.kind === 'mountain'
+            ? '#64625B'
+            : '#5B4631'
+          : '#A89E8E';
   const basePad = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.55, 0.18, d + 0.55),
+    new THREE.BoxGeometry(w + 0.55, cabinMeta ? 0.36 : 0.18, d + 0.55),
     new THREE.MeshStandardMaterial({
       color: padColor,
-      map: isFootball || isDomingoField ? null : textures.townStone,
-      roughness: 0.8,
+      map: isFootball || isDomingoField ? null : cabinMeta ? textures.stone : textures.townStone,
+      bumpMap: cabinMeta ? textures.stoneBump : undefined,
+      bumpScale: cabinMeta ? 0.14 : 0,
+      roughness: cabinMeta ? 0.92 : 0.8,
     }),
   );
-  basePad.position.y = isFootball || isDomingoField ? 0.1 : 0.24;
+  basePad.position.y = cabinMeta ? 0.08 : isFootball || isDomingoField ? 0.1 : 0.24;
   basePad.receiveShadow = true;
   group.add(basePad);
 
@@ -1160,6 +1352,274 @@ export function createPropertyGroup(
     tube.position.set(w * 0.28, 1.5, d * 0.24);
     tube.rotation.z = -0.85;
     group.add(deck, tripod, tube);
+  } else if (cabinMeta) {
+    // Detailed Artisan Woodland Log Cabin / North Sierra Stone & Timber Refuge
+    const isMountain = cabinMeta.kind === 'mountain';
+    const cabW = w * 0.84;
+    const cabD = d * 0.72;
+    const baseZShift = -d * 0.08;
+
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: isMountain ? 0x6f7378 : 0x6d6558,
+      map: textures.stone,
+      bumpMap: textures.stoneBump,
+      bumpScale: 0.22,
+      roughness: 0.93,
+    });
+    const logWoodMat = new THREE.MeshStandardMaterial({
+      color: isMountain ? 0x4b3425 : 0x6d4528,
+      bumpMap: textures.stuccoBump,
+      bumpScale: 0.18,
+      roughness: 0.88,
+    });
+    const darkBeamMat = new THREE.MeshStandardMaterial({
+      color: 0x352216,
+      bumpMap: textures.stuccoBump,
+      bumpScale: 0.14,
+      roughness: 0.9,
+    });
+    const roofShingleColor = locked
+      ? 0x767470
+      : isMine
+        ? 0x2f4f32
+        : p.ownerClanColor
+          ? p.ownerClanColor
+          : isMountain
+            ? 0x36414d
+            : 0x3e4e35;
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: roofShingleColor,
+      map: textures.stone,
+      bumpMap: textures.terracottaBump,
+      bumpScale: 0.22,
+      roughness: 0.82,
+    });
+    const shutterColor = isMine ? 0x3f5a36 : isOwned && p.ownerClanColor ? p.ownerClanColor : isMountain ? 0x8b2e26 : 0x3a5f3c;
+    const shutterMat = new THREE.MeshStandardMaterial({ color: shutterColor, roughness: 0.76 });
+
+    // 1. Anchored Fieldstone Foundation Skirt & Gravel Terrace Path
+    const stonePlinth = new THREE.Mesh(new THREE.BoxGeometry(cabW + 0.34, 0.74, cabD + 0.34), stoneMat);
+    stonePlinth.position.set(0, 0.22, baseZShift);
+    stonePlinth.castShadow = !isSoftwareGl;
+    stonePlinth.receiveShadow = true;
+    group.add(stonePlinth);
+
+    // 2. Authentic Stacked Logs (forest) OR Dry-Stone Base + Alpine Larch Upper Story (mountain)
+    const wallH = 1.98;
+    if (isMountain) {
+      const lowerStone = new THREE.Mesh(new THREE.BoxGeometry(cabW, 0.88, cabD), stoneMat);
+      lowerStone.position.set(0, 0.92, baseZShift);
+      lowerStone.castShadow = !isSoftwareGl;
+      lowerStone.receiveShadow = true;
+      const upperTimber = new THREE.Mesh(new THREE.BoxGeometry(cabW - 0.08, 1.16, cabD - 0.08), logWoodMat);
+      upperTimber.position.set(0, 1.92, baseZShift);
+      upperTimber.castShadow = !isSoftwareGl;
+      upperTimber.receiveShadow = true;
+      group.add(lowerStone, upperTimber);
+
+      // Timber half-frame corner posts & tie beam
+      const tieBeam = new THREE.Mesh(new THREE.BoxGeometry(cabW + 0.14, 0.14, cabD + 0.14), darkBeamMat);
+      tieBeam.position.set(0, 1.38, baseZShift);
+      group.add(tieBeam);
+    } else {
+      const logCore = new THREE.Mesh(new THREE.BoxGeometry(cabW - 0.16, wallH, cabD - 0.16), darkBeamMat);
+      logCore.position.set(0, 0.56 + wallH * 0.5, baseZShift);
+      logCore.castShadow = !isSoftwareGl;
+      group.add(logCore);
+
+      // Horizontal projecting round cedar logs + corner notch ends
+      const logR = 0.15;
+      const xLogGeo = new THREE.CylinderGeometry(logR, logR, cabW + 0.34, 8);
+      xLogGeo.rotateZ(Math.PI / 2);
+      const zLogGeo = new THREE.CylinderGeometry(logR, logR, cabD + 0.34, 8);
+      zLogGeo.rotateX(Math.PI / 2);
+      for (let tier = 0; tier < 6; tier++) {
+        const ly = 0.68 + tier * 0.29;
+        for (const sz of [-1, 1]) {
+          const lX = new THREE.Mesh(xLogGeo, logWoodMat);
+          lX.position.set(0, ly, baseZShift + sz * (cabD * 0.5 - 0.05));
+          lX.castShadow = !isSoftwareGl;
+          group.add(lX);
+        }
+        for (const sx of [-1, 1]) {
+          const lZ = new THREE.Mesh(zLogGeo, logWoodMat);
+          lZ.position.set(sx * (cabW * 0.5 - 0.05), ly + 0.14, baseZShift);
+          lZ.castShadow = !isSoftwareGl;
+          group.add(lZ);
+        }
+      }
+    }
+
+    // 3. True Pitched Gable Roof (ExtrudeGeometry with deep eaves & exposed timber ridge beam)
+    const eaveOverX = 0.48;
+    const roofHalfW = cabW * 0.5 + eaveOverX;
+    const roofPeakH = isMountain ? 1.55 : 1.28;
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(-roofHalfW, 0);
+    roofShape.lineTo(0, roofPeakH);
+    roofShape.lineTo(roofHalfW, 0);
+    roofShape.lineTo(roofHalfW - 0.18, -0.14);
+    roofShape.lineTo(0, roofPeakH - 0.22);
+    roofShape.lineTo(-roofHalfW + 0.18, -0.14);
+    roofShape.closePath();
+
+    const roofLen = cabD + 0.95;
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+      depth: roofLen,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      steps: 1,
+      bevelSize: 0.05,
+      bevelThickness: 0.05,
+    });
+    roofGeo.translate(0, 2.48, baseZShift - roofLen * 0.5);
+    const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+    roofMesh.castShadow = !isSoftwareGl;
+    roofMesh.receiveShadow = true;
+    group.add(roofMesh);
+
+    // Gable end-triangle infill walls under the pitched roof
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-cabW * 0.48, 0);
+    gableShape.lineTo(0, roofPeakH - 0.16);
+    gableShape.lineTo(cabW * 0.48, 0);
+    gableShape.closePath();
+    const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
+      depth: cabD - 0.12,
+      bevelEnabled: false,
+    });
+    gableGeo.translate(0, 2.42, baseZShift - (cabD - 0.12) * 0.5);
+    const gableFill = new THREE.Mesh(gableGeo, logWoodMat);
+    group.add(gableFill);
+
+    // Exposed ridge timber & front rafters
+    const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, roofLen + 0.24), darkBeamMat);
+    ridgeBeam.position.set(0, 2.48 + roofPeakH - 0.04, baseZShift);
+    group.add(ridgeBeam);
+
+    // 4. Covered Front Timber Veranda Porch + Steps + Brass Lantern + Studded Plank Door
+    const porchD = 1.15;
+    const porchZ = baseZShift + cabD * 0.5 + porchD * 0.5;
+    const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(cabW * 0.78, 0.18, porchD), logWoodMat);
+    porchDeck.position.set(0, 0.5, porchZ);
+    porchDeck.receiveShadow = true;
+    porchDeck.castShadow = !isSoftwareGl;
+
+    const stepSlab = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.22, 0.55), stoneMat);
+    stepSlab.position.set(0, 0.22, porchZ + porchD * 0.5 + 0.22);
+    stepSlab.receiveShadow = true;
+
+    const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(cabW * 0.84, 0.12, porchD + 0.35), roofMat);
+    porchRoof.position.set(0, 2.2, porchZ + 0.08);
+    porchRoof.rotation.x = 0.2;
+    porchRoof.castShadow = !isSoftwareGl;
+
+    for (const px of [-cabW * 0.36, -0.78, 0.78, cabW * 0.36]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 1.65, 7), darkBeamMat);
+      post.position.set(px, 1.38, porchZ + porchD * 0.44);
+      post.castShadow = !isSoftwareGl;
+      group.add(post);
+    }
+    for (const railSide of [-1, 1]) {
+      const railW = cabW * 0.36 - 0.78;
+      if (railW > 0.2) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(railW, 0.08, 0.08), darkBeamMat);
+        rail.position.set(railSide * (0.78 + railW * 0.5), 1.06, porchZ + porchD * 0.44);
+        group.add(rail);
+      }
+    }
+
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.46, 0.14), darkBeamMat);
+    door.position.set(0, 1.24, baseZShift + cabD * 0.5 + 0.02);
+    const doorHandle = new THREE.Mesh(
+      new THREE.SphereGeometry(0.05, 6, 6),
+      new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.8, roughness: 0.25 }),
+    );
+    doorHandle.position.set(0.26, 1.2, baseZShift + cabD * 0.5 + 0.1);
+
+    const lantern = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.06, 0.2, 6),
+      new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 1.35,
+      }),
+    );
+    lantern.position.set(-0.62, 1.82, baseZShift + cabD * 0.5 + 0.16);
+    group.add(porchDeck, stepSlab, porchRoof, door, doorHandle, lantern);
+
+    // 5. Shuttered Warm Paned Windows & Wooden Flower Boxes
+    const winGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xfde68a,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.48,
+      roughness: 0.2,
+    });
+    for (const wx of [-cabW * 0.28, cabW * 0.28]) {
+      const wf = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.68, 0.12), darkBeamMat);
+      wf.position.set(wx, 1.56, baseZShift + cabD * 0.5 + 0.02);
+      const wg = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.52, 0.14), winGlassMat);
+      wg.position.set(wx, 1.56, baseZShift + cabD * 0.5 + 0.03);
+      for (const sDir of [-1, 1]) {
+        const sh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.68, 0.08), shutterMat);
+        sh.position.set(wx + sDir * 0.46, 1.56, baseZShift + cabD * 0.5 + 0.04);
+        group.add(sh);
+      }
+      const flowerBox = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.16, 0.22), darkBeamMat);
+      flowerBox.position.set(wx, 1.12, baseZShift + cabD * 0.5 + 0.12);
+      const foliage = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.14, 0.18),
+        new THREE.MeshStandardMaterial({ color: 0x4d7c2b, roughness: 0.85 }),
+      );
+      foliage.position.set(wx, 1.24, baseZShift + cabD * 0.5 + 0.12);
+      group.add(wf, wg, flowerBox, foliage);
+    }
+
+    // Side windows for crisp 360-degree silhouette
+    for (const sx of [-1, 1]) {
+      const sw = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.66, 0.82), winGlassMat);
+      sw.position.set(sx * (cabW * 0.5 + 0.02), 1.56, baseZShift);
+      group.add(sw);
+    }
+
+    // 6. Stacked Split Firewood Rack tucked neatly beside cabin wall
+    const logRackGroup = new THREE.Group();
+    logRackGroup.position.set(cabW * 0.5 + 0.28, 0.45, baseZShift - cabD * 0.18);
+    const splitLogGeo = new THREE.CylinderGeometry(0.08, 0.09, 0.52, 6);
+    splitLogGeo.rotateZ(Math.PI / 2);
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3 - (row % 2); col++) {
+        const fw = new THREE.Mesh(splitLogGeo, logWoodMat);
+        fw.position.set(0, 0.08 + row * 0.14, -0.2 + (col + (row % 2) * 0.5) * 0.18);
+        logRackGroup.add(fw);
+      }
+    }
+    group.add(logRackGroup);
+
+    // 7. Heavy Fieldstone Hearth Chimney + Live Animated Chimney Smoke Puffs
+    const chX = -cabW * 0.34;
+    const chZ = baseZShift - cabD * 0.18;
+    const chTopY = 2.48 + roofPeakH + 0.78;
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.76, chTopY - 0.15, 0.76), stoneMat);
+    chimney.position.set(chX, 0.25 + (chTopY - 0.15) * 0.5, chZ);
+    chimney.castShadow = !isSoftwareGl;
+    const chCap = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.14, 0.92), darkBeamMat);
+    chCap.position.set(chX, chTopY + 0.08, chZ);
+    group.add(chimney, chCap);
+
+    const smokeGeo = new THREE.SphereGeometry(0.24, 7, 7);
+    const smokeBaseMat = new THREE.MeshBasicMaterial({
+      color: 0xe6ecf2,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    for (let sIdx = 0; sIdx < 6; sIdx++) {
+      const puff = new THREE.Mesh(smokeGeo, smokeBaseMat.clone());
+      puff.position.set(chX, chTopY + 0.28 + sIdx * 0.36, chZ);
+      group.add(puff);
+      smokePuffs.push({ mesh: puff, baseX: chX, baseY: chTopY + 0.24, baseZ: chZ });
+    }
   } else {
     // Standard detailed 3D Andalusian building
     const wallH = p.category === 'Institución' ? 3.2 : p.category === 'Patrimonio' ? 2.8 : 2.3;
@@ -1287,7 +1747,7 @@ export function createPropertyGroup(
   hitProxy.userData = { kind: 'property', property: p };
   group.add(hitProxy);
 
-  return { group, hitProxy, flagMesh, incomeCoin, horses, waterShimmer };
+  return { group, hitProxy, flagMesh, incomeCoin, horses, waterShimmer, smokePuffs };
 }
 
 // ---- Landmark Procedural Canvas Texture Helpers ----
@@ -1744,10 +2204,11 @@ export function createLandmarkGroup(
 
   // Fitted stone courtyard/foundation pad under landmarks (skipped for highway tarmac)
   if (!isHighway) {
+    const padH = isDealership ? 0.85 : 0.26;
     const stonePad = new THREE.Mesh(
       new THREE.BoxGeometry(
         isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
-        0.26,
+        padH,
         isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
       ),
       new THREE.MeshStandardMaterial({
@@ -1759,7 +2220,7 @@ export function createLandmarkGroup(
         metalness: isDealership ? 0.18 : 0,
       }),
     );
-    stonePad.position.y = 0.13;
+    stonePad.position.y = isDealership ? 0.26 - padH * 0.5 : 0.13;
     stonePad.receiveShadow = true;
     group.add(stonePad);
   }
@@ -3321,196 +3782,867 @@ export function createCar3D(colorHex: string, appearance: Car3DAppearance = {}):
   return car;
 }
 
-export function createFairgroundGroup(): {
+interface FairgroundTexBundle {
+  plazaTex: THREE.CanvasTexture;
+  plazaBump: THREE.CanvasTexture;
+  tentCanvasTex: THREE.CanvasTexture;
+  bumperFloorTex: THREE.CanvasTexture;
+  timberTex: THREE.CanvasTexture;
+  archSignTex: THREE.CanvasTexture;
+}
+
+let _cachedFairgroundTex: FairgroundTexBundle | null = null;
+
+function getFairgroundTextures(): FairgroundTexBundle {
+  if (_cachedFairgroundTex) return _cachedFairgroundTex;
+
+  const makeTex = (
+    w: number,
+    h: number,
+    draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void,
+    isLinear = false,
+    repeatX = 1,
+    repeatY = 1,
+  ) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    draw(ctx, w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = isLinear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
+    t.needsUpdate = true;
+    return t;
+  };
+
+  // Warm Andalusian cobbled terrazzo & brick fairground paving
+  const plazaTex = makeTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#B8A992';
+      ctx.fillRect(0, 0, w, h);
+      const step = 32;
+      for (let y = 0; y < h; y += step) {
+        for (let x = 0; x < w; x += step) {
+          const offset = (y / step) % 2 === 0 ? 0 : step * 0.5;
+          const bx = (x + offset) % w;
+          const shade = ((x * 7 + y * 13) % 23) - 11;
+          const isAccent = ((x / step + y / step) % 7) === 0;
+          const r = Math.min(255, Math.max(0, (isAccent ? 186 : 196) + shade));
+          const g = Math.min(255, Math.max(0, (isAccent ? 132 : 178) + shade));
+          const b = Math.min(255, Math.max(0, (isAccent ? 108 : 152) + shade));
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(bx + 2, y + 2, step - 4, step - 4);
+          ctx.fillStyle = 'rgba(72,62,50,0.22)';
+          ctx.fillRect(bx + 1, y + step - 3, step - 2, 2);
+        }
+      }
+    },
+    false,
+    6,
+    6,
+  );
+
+  const plazaBump = makeTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#555555';
+      ctx.fillRect(0, 0, w, h);
+      const step = 32;
+      for (let y = 0; y < h; y += step) {
+        for (let x = 0; x < w; x += step) {
+          const offset = (y / step) % 2 === 0 ? 0 : step * 0.5;
+          const bx = (x + offset) % w;
+          ctx.fillStyle = '#C8C8C8';
+          ctx.fillRect(bx + 2, y + 2, step - 4, step - 4);
+        }
+      }
+    },
+    true,
+    6,
+    6,
+  );
+
+  // Heavy striped woven canvas for awnings, ticket booth & bumper car tent
+  const tentCanvasTex = makeTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      const stripes = 8;
+      const sw = w / stripes;
+      for (let i = 0; i < stripes; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#9F2331' : '#EDE4D3';
+        ctx.fillRect(i * sw, 0, sw, h);
+      }
+      // Subtle linen weave & seam lines
+      ctx.fillStyle = 'rgba(28, 18, 12, 0.08)';
+      for (let y = 0; y < h; y += 4) {
+        ctx.fillRect(0, y, w, 1);
+      }
+      ctx.strokeStyle = 'rgba(54, 34, 24, 0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 1; i < stripes; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * sw, 0);
+        ctx.lineTo(i * sw, h);
+        ctx.stroke();
+      }
+    },
+    false,
+    2,
+    1,
+  );
+
+  // Brushed conductive steel deck floor for bumper cars
+  const bumperFloorTex = makeTex(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#1E242D';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1.5;
+      for (let y = 0; y <= h; y += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      for (let x = 0; x <= w; x += 32) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      // Circular scuff streaks from bumper cars
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.07)';
+      for (let i = 0; i < 14; i++) {
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.5, 22 + i * 8, i * 0.4, i * 0.4 + 2.2);
+        ctx.stroke();
+      }
+    },
+    false,
+    2,
+    2,
+  );
+
+  // Weathered timber plank decking
+  const timberTex = makeTex(
+    128,
+    128,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#6E4C30';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 16) {
+        const shade = ((y * 5) % 18) - 9;
+        ctx.fillStyle = `rgb(${112 + shade},${78 + shade},${48 + shade})`;
+        ctx.fillRect(0, y + 1, w, 14);
+        ctx.fillStyle = 'rgba(30,18,10,0.28)';
+        ctx.fillRect(0, y, w, 1.5);
+      }
+    },
+    false,
+    3,
+    3,
+  );
+
+  // Fairground painted marquee signboard
+  const archSignTex = makeTex(
+    512,
+    128,
+    (ctx, w, h) => {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#58111D');
+      grad.addColorStop(1, '#2B0910');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#E5B45B';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#FFF5DB';
+      ctx.font = 'bold 42px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('FERIA DE ALCALÁ', w / 2, h / 2 - 8);
+      ctx.fillStyle = '#F2C97D';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('★ ATRACCIONES ★', w / 2, h / 2 + 30);
+    },
+    false,
+    1,
+    1,
+  );
+
+  _cachedFairgroundTex = {
+    plazaTex,
+    plazaBump,
+    tentCanvasTex,
+    bumperFloorTex,
+    timberTex,
+    archSignTex,
+  };
+  return _cachedFairgroundTex;
+}
+
+const _fgTmpPos = new THREE.Vector3();
+const _fgTmpTan = new THREE.Vector3();
+const _fgTmpUp = new THREE.Vector3(0, 1, 0);
+const _fgTmpSide = new THREE.Vector3();
+const _fgTmpPt = new THREE.Vector3();
+
+export function createFairgroundGroup(
+  textures?: ProceduralTextures,
+  isSoftwareGl = false,
+): {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
-  ferrisWheel: THREE.Group;
-  coasterCart: THREE.Group;
-  coasterCurve: THREE.CatmullRomCurve3;
-  bumperCars: THREE.Group[];
   glowRing: THREE.Mesh;
+  animate: (elapsed: number) => void;
 } {
+  const fgTex = getFairgroundTextures();
   const group = new THREE.Group();
   const baseX = to3DX(FAIRGROUND_SPOT.x);
   const baseZ = to3DZ(FAIRGROUND_SPOT.y);
   const baseY = getTerrainHeight(FAIRGROUND_SPOT.x, FAIRGROUND_SPOT.y);
   group.position.set(baseX, baseY, baseZ);
 
-  // Festive paved plaza
-  const plaza = new THREE.Mesh(
-    new THREE.CylinderGeometry(16.5, 17.2, 0.35, 32),
-    new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.88 }),
-  );
-  plaza.position.y = 0.08;
+  // Shared realistic architectural materials
+  const plazaMat = new THREE.MeshStandardMaterial({
+    map: fgTex.plazaTex,
+    bumpMap: fgTex.plazaBump,
+    bumpScale: 0.14,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const graniteMat = new THREE.MeshStandardMaterial({
+    map: textures?.stone ?? fgTex.plazaTex,
+    bumpMap: textures?.stoneBump ?? fgTex.plazaBump,
+    bumpScale: 0.1,
+    color: 0xb6b0a6,
+    roughness: 0.84,
+    metalness: 0.04,
+  });
+  const concreteMat = new THREE.MeshStandardMaterial({
+    color: 0x9c988f,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  const brickMat = new THREE.MeshStandardMaterial({
+    map: textures?.brick ?? fgTex.plazaTex,
+    color: 0x9e5942,
+    roughness: 0.86,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0xcfd6de,
+    metalness: 0.82,
+    roughness: 0.3,
+  });
+  const darkIronMat = new THREE.MeshStandardMaterial({
+    color: 0x22262c,
+    metalness: 0.78,
+    roughness: 0.38,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd9a84e,
+    metalness: 0.88,
+    roughness: 0.24,
+  });
+  const timberMat = new THREE.MeshStandardMaterial({
+    map: fgTex.timberTex,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+  const canvasAwningMat = new THREE.MeshPhysicalMaterial({
+    map: fgTex.tentCanvasTex,
+    roughness: 0.9,
+    metalness: 0.0,
+    sheen: 0.28,
+    sheenRoughness: 0.86,
+    side: THREE.DoubleSide,
+  });
+  const rubberMat = new THREE.MeshStandardMaterial({
+    color: 0x17181b,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const cushionMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1f1b,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc9e4f5,
+    roughness: 0.08,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.52,
+    clearcoat: 1.0,
+  });
+
+  // Animated carnival bulbs collection
+  const chasingBulbs: THREE.MeshStandardMaterial[] = [];
+  const bulbGeo = new THREE.SphereGeometry(0.11, 8, 6);
+  const addBulb = (parent: THREE.Object3D, x: number, y: number, z: number, warmTint = 0xffe4a0) => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xfff5d6,
+      emissive: warmTint,
+      emissiveIntensity: 1.25,
+      roughness: 0.2,
+    });
+    chasingBulbs.push(mat);
+    const bulb = new THREE.Mesh(bulbGeo, mat);
+    bulb.position.set(x, y, z);
+    parent.add(bulb);
+  };
+
+  // --- Stone & Cobble Paved Plaza with Granite Curb & Wrought-Iron Perimeter ---
+  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(16.7, 17.5, 0.42, 48), plazaMat);
+  plaza.position.y = 0.06;
   plaza.receiveShadow = true;
   group.add(plaza);
 
-  const innerRing = new THREE.Mesh(
-    new THREE.RingGeometry(11.6, 12.6, 36),
-    new THREE.MeshBasicMaterial({ color: 0xdb2777, side: THREE.DoubleSide }),
-  );
-  innerRing.rotation.x = -Math.PI / 2;
-  innerRing.position.y = 0.28;
-  group.add(innerRing);
+  const curbRing = new THREE.Mesh(new THREE.TorusGeometry(16.7, 0.28, 8, 48), graniteMat);
+  curbRing.rotation.x = Math.PI / 2;
+  curbRing.position.y = 0.26;
+  curbRing.receiveShadow = true;
+  group.add(curbRing);
 
-  // Pulsing clickable perimeter halo
+  const innerMedallion = new THREE.Mesh(new THREE.RingGeometry(11.3, 12.1, 48), brickMat);
+  innerMedallion.rotation.x = -Math.PI / 2;
+  innerMedallion.position.y = 0.28;
+  innerMedallion.receiveShadow = true;
+  group.add(innerMedallion);
+
+  // Perimeter wrought-iron stanchions & rails (leaving west entrance gap around angle PI)
+  const postAngles: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    if (Math.abs(Math.atan2(Math.sin(a), Math.cos(a)) - Math.PI) < 0.26) continue;
+    postAngles.push(a);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.95, 8), darkIronMat);
+    post.position.set(Math.cos(a) * 16.45, 0.72, Math.sin(a) * 16.45);
+    post.castShadow = true;
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), brassMat);
+    cap.position.y = 0.5;
+    post.add(cap);
+    group.add(post);
+  }
+  for (let i = 0; i < postAngles.length - 1; i++) {
+    const a1 = postAngles[i];
+    const a2 = postAngles[i + 1];
+    if (a2 - a1 > 0.5) continue;
+    const p1 = new THREE.Vector3(Math.cos(a1) * 16.45, 1.0, Math.sin(a1) * 16.45);
+    const p2 = new THREE.Vector3(Math.cos(a2) * 16.45, 1.0, Math.sin(a2) * 16.45);
+    const dist = p1.distanceTo(p2);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, dist, 6), darkIronMat);
+    bar.position.copy(p1).add(p2).multiplyScalar(0.5);
+    bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p2.clone().sub(p1).normalize());
+    group.add(bar);
+  }
+
+  // Subtle interactive ground halo around perimeter
   const glowRing = new THREE.Mesh(
-    new THREE.RingGeometry(16.3, 17.6, 40),
+    new THREE.RingGeometry(17.1, 18.0, 48),
     new THREE.MeshBasicMaterial({
-      color: 0xec4899,
+      color: 0xf59e0b,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
     }),
   );
   glowRing.rotation.x = -Math.PI / 2;
-  glowRing.position.y = 0.22;
+  glowRing.position.y = 0.19;
   group.add(glowRing);
 
-  // Entrance arch on the west side facing Zona Comercial
+  // --- Monumental Steel & Stone Entrance Archway (West Side) ---
   const archGroup = new THREE.Group();
-  archGroup.position.set(-14.5, 0, 0);
-  const pillarMat = new THREE.MeshStandardMaterial({ color: 0xdb2777, roughness: 0.5 });
-  const pillarL = new THREE.Mesh(new THREE.BoxGeometry(0.9, 5.2, 0.9), pillarMat);
-  pillarL.position.set(0, 2.6, -2.6);
-  const pillarR = pillarL.clone();
-  pillarR.position.z = 2.6;
-  const beam = new THREE.Mesh(
-    new THREE.BoxGeometry(1.1, 1.0, 6.2),
-    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }),
+  archGroup.position.set(-15.5, 0.25, 0);
+  for (const zSide of [-2.85, 2.85]) {
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 1.35), brickMat);
+    plinth.position.set(0, 0.675, zSide);
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    const plinthCap = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.22, 1.52), graniteMat);
+    plinthCap.position.set(0, 1.42, zSide);
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 4.1, 12), darkIronMat);
+    column.position.set(0, 3.55, zSide);
+    column.castShadow = true;
+    // Lantern bracket on gate columns
+    const lanternArm = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 0.08), darkIronMat);
+    lanternArm.position.set(-0.35, 3.9, zSide);
+    const lanternGlobe = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 10, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xfff8e7,
+        emissive: 0xffc66e,
+        emissiveIntensity: 1.5,
+        roughness: 0.18,
+      }),
+    );
+    lanternGlobe.position.set(-0.58, 3.68, zSide);
+    archGroup.add(plinth, plinthCap, column, lanternArm, lanternGlobe);
+  }
+  const archCrossBeam = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.35, 6.2), darkIronMat);
+  archCrossBeam.position.set(0, 5.5, 0);
+  const archTopBar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.25, 6.2), brassMat);
+  archTopBar.position.set(0, 6.85, 0);
+  // Marquee board rotated so text faces outward (-X) and inward (+X) cleanly
+  const marqueeBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 1.25, 5.5),
+    new THREE.MeshStandardMaterial({
+      map: fgTex.archSignTex,
+      roughness: 0.45,
+      metalness: 0.15,
+    }),
   );
-  beam.position.set(0, 5.4, 0);
-  archGroup.add(pillarL, pillarR, beam);
+  marqueeBox.position.set(0, 6.18, 0);
+  marqueeBox.castShadow = true;
+  archGroup.add(archCrossBeam, archTopBar, marqueeBox);
+  for (let b = -4; b <= 4; b++) {
+    addBulb(archGroup, -0.26, 6.82, b * 0.62, 0xffd175);
+    addBulb(archGroup, -0.26, 5.52, b * 0.62, 0xffb366);
+  }
   group.add(archGroup);
 
-  // --- 1. Ferris Wheel (Noria) ---
-  const ferrisBase = new THREE.Group();
-  ferrisBase.position.set(-4.5, 0, -5.5);
-  const legMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.4, roughness: 0.4 });
-  for (const side of [-1.4, 1.4]) {
-    const legA = new THREE.Mesh(new THREE.BoxGeometry(0.45, 9.2, 0.45), legMat);
-    legA.position.set(0, 4.3, side);
-    legA.rotation.z = 0.28;
-    const legB = new THREE.Mesh(new THREE.BoxGeometry(0.45, 9.2, 0.45), legMat);
-    legB.position.set(0, 4.3, side);
-    legB.rotation.z = -0.28;
-    ferrisBase.add(legA, legB);
+  // --- Classic Wooden & Canvas Ticket Booth ("Taquilla") ---
+  const boothGroup = new THREE.Group();
+  boothGroup.position.set(-12.2, 0.27, -4.6);
+  boothGroup.rotation.y = 0.28;
+  const boothBase = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.15, 2.0), timberMat);
+  boothBase.position.y = 0.58;
+  boothBase.castShadow = true;
+  const boothGlass = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.15, 1.75), glassMat);
+  boothGlass.position.y = 1.72;
+  const boothRoof = new THREE.Mesh(new THREE.ConeGeometry(1.95, 1.1, 4), canvasAwningMat);
+  boothRoof.rotation.y = Math.PI / 4;
+  boothRoof.position.y = 2.85;
+  boothRoof.castShadow = true;
+  const boothCounter = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 2.25), graniteMat);
+  boothCounter.position.y = 1.16;
+  boothGroup.add(boothBase, boothGlass, boothRoof, boothCounter);
+  for (let c = 0; c < 4; c++) {
+    const sx = c < 2 ? -0.95 : 0.95;
+    const sz = c % 2 === 0 ? -0.82 : 0.82;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.2, 8), darkIronMat);
+    post.position.set(sx, 1.72, sz);
+    boothGroup.add(post);
   }
-  const ferrisWheel = new THREE.Group();
-  ferrisWheel.position.set(0, 8.2, 0);
-  const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(6.2, 0.26, 10, 28),
-    new THREE.MeshStandardMaterial({ color: 0xec4899, metalness: 0.5, roughness: 0.3 }),
-  );
-  const innerRim = new THREE.Mesh(
-    new THREE.TorusGeometry(3.2, 0.16, 8, 20),
-    new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.5, roughness: 0.3 }),
-  );
-  ferrisWheel.add(rim, innerRim);
+  group.add(boothGroup);
 
-  const gondolaColors = [0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0x14b8a6, 0xf97316];
+  // --- 4 Ornamental Park Lamp Posts & Wooden Benches ---
+  for (const [lx, lz] of [
+    [-11.8, 3.8],
+    [11.8, -4.2],
+    [12.2, 4.6],
+    [0.5, -13.2],
+  ]) {
+    const lamp = new THREE.Group();
+    lamp.position.set(lx, 0.27, lz);
+    const poleBase = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 0.55, 8), darkIronMat);
+    poleBase.position.y = 0.27;
+    const poleShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.085, 3.2, 8), darkIronMat);
+    poleShaft.position.y = 1.85;
+    poleShaft.castShadow = true;
+    const globe = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xfff7e0,
+        emissive: 0xffc864,
+        emissiveIntensity: 1.35,
+        roughness: 0.15,
+      }),
+    );
+    globe.position.y = 3.62;
+    lamp.add(poleBase, poleShaft, globe);
+    group.add(lamp);
+  }
+  for (const [bx, bz, rotY] of [
+    [-10.4, 2.2, 0.7],
+    [-2.5, 13.0, 0.1],
+  ]) {
+    const bench = new THREE.Group();
+    bench.position.set(bx, 0.27, bz);
+    bench.rotation.y = rotY;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 0.65), timberMat);
+    seat.position.y = 0.45;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.48, 0.1), timberMat);
+    back.position.set(0, 0.75, -0.28);
+    back.rotation.x = -0.15;
+    for (const sx of [-0.85, 0.85]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.45, 0.58), darkIronMat);
+      leg.position.set(sx, 0.225, 0);
+      bench.add(leg);
+    }
+    bench.add(seat, back);
+    group.add(bench);
+  }
+
+  // --- 1. Giant Architectural Ferris Wheel ("Noria Panorámica") ---
+  const ferrisBase = new THREE.Group();
+  ferrisBase.position.set(-4.5, 0.27, -5.8);
+
+  // Boarding platform with steel safety rails
+  const fDeck = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.5, 4.8), timberMat);
+  fDeck.position.y = 0.25;
+  fDeck.receiveShadow = true;
+  const fCurb = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.22, 5.1), concreteMat);
+  fCurb.position.y = 0.11;
+  ferrisBase.add(fDeck, fCurb);
+  for (const rx of [-2.75, 2.75]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 4.6), steelMat);
+    rail.position.set(rx, 1.15, 0);
+    ferrisBase.add(rail);
+    for (const rz of [-2.1, 0, 2.1]) {
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.8, 6), steelMat);
+      st.position.set(rx, 0.8, rz);
+      ferrisBase.add(st);
+    }
+  }
+
+  // Twin A-frame lattice steel towers + concrete footings + central axle housing
+  for (const side of [-1.45, 1.45]) {
+    for (const dx of [-2.45, 2.45]) {
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 0.45, 10), concreteMat);
+      foot.position.set(dx, 0.22, side);
+      ferrisBase.add(foot);
+    }
+    const legA = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 9.4, 10), steelMat);
+    legA.position.set(-1.25, 4.5, side);
+    legA.rotation.z = -0.27;
+    legA.castShadow = true;
+    const legB = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 9.4, 10), steelMat);
+    legB.position.set(1.25, 4.5, side);
+    legB.rotation.z = 0.27;
+    legB.castShadow = true;
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.16, 0.16), steelMat);
+    brace.position.set(0, 3.8, side);
+    ferrisBase.add(legA, legB, brace);
+  }
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 3.5, 14), brassMat);
+  axle.rotation.x = Math.PI / 2;
+  axle.position.set(0, 8.6, 0);
+  ferrisBase.add(axle);
+
+  const ferrisWheel = new THREE.Group();
+  ferrisWheel.position.set(0, 8.6, 0);
+
+  const rimMat = new THREE.MeshPhysicalMaterial({
+    color: 0xbe185d,
+    metalness: 0.58,
+    roughness: 0.24,
+    clearcoat: 0.8,
+  });
+  const innerRimMat = new THREE.MeshStandardMaterial({
+    color: 0xeab308,
+    metalness: 0.72,
+    roughness: 0.26,
+  });
+
+  for (const zOff of [-0.72, 0.72]) {
+    const outerRim = new THREE.Mesh(new THREE.TorusGeometry(6.35, 0.14, 10, 40), rimMat);
+    outerRim.position.z = zOff;
+    const innerRim = new THREE.Mesh(new THREE.TorusGeometry(3.55, 0.09, 8, 32), innerRimMat);
+    innerRim.position.z = zOff;
+    ferrisWheel.add(outerRim, innerRim);
+  }
+
+  const ferrisGondolas: THREE.Group[] = [];
+  const gondolaPalette = [0xb91c1c, 0x1d4ed8, 0x047857, 0xd97706, 0x6d28d9, 0xbe185d, 0x0f766e, 0xc2410c];
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.14, 12.2, 0.14), legMat);
-    spoke.rotation.z = a;
-    if (i < 4) ferrisWheel.add(spoke);
+    const spokeA = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 12.6, 6), steelMat);
+    spokeA.rotation.z = a;
+    spokeA.position.z = -0.72;
+    const spokeB = spokeA.clone();
+    spokeB.position.z = 0.72;
+    if (i < 4) ferrisWheel.add(spokeA, spokeB);
 
-    const gondola = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.95, 1.35),
-      new THREE.MeshStandardMaterial({ color: gondolaColors[i % gondolaColors.length], roughness: 0.4 }),
-    );
-    gondola.position.set(Math.cos(a) * 6.2, Math.sin(a) * 6.2, 0);
-    gondola.castShadow = true;
+    // Crossbar & warm rim bulb every 45 deg
+    const crossPin = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 6), steelMat);
+    crossPin.rotation.x = Math.PI / 2;
+    crossPin.position.set(Math.cos(a) * 6.35, Math.sin(a) * 6.35, 0);
+    ferrisWheel.add(crossPin);
+    addBulb(ferrisWheel, Math.cos(a + Math.PI / 8) * 6.35, Math.sin(a + Math.PI / 8) * 6.35, 0.88, 0xffe49e);
+
+    // Articulated gondola cabin that counter-rotates in animate() to stay upright!
+    const gondola = new THREE.Group();
+    gondola.position.set(Math.cos(a) * 6.35, Math.sin(a) * 6.35, 0);
+
+    const hangerL = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.28, 6), steelMat);
+    hangerL.position.set(0, -0.64, -0.52);
+    const hangerR = hangerL.clone();
+    hangerR.position.z = 0.52;
+
+    const cabinMat = new THREE.MeshPhysicalMaterial({
+      color: gondolaPalette[i % gondolaPalette.length],
+      roughness: 0.24,
+      metalness: 0.25,
+      clearcoat: 0.88,
+      clearcoatRoughness: 0.14,
+    });
+    const hull = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.52, 0.62, 10), cabinMat);
+    hull.position.y = -1.28;
+    hull.scale.set(1.0, 1.0, 1.25);
+    hull.castShadow = true;
+
+    const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 0.14, 10), cushionMat);
+    cushion.position.y = -1.04;
+    cushion.scale.set(1, 1, 1.15);
+
+    const canopyRoof = new THREE.Mesh(new THREE.ConeGeometry(0.82, 0.42, 8), canvasAwningMat);
+    canopyRoof.position.y = -0.34;
+    canopyRoof.castShadow = true;
+
+    const windScreen = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 0.28, 10, 1, true), glassMat);
+    windScreen.position.y = -0.84;
+    windScreen.scale.set(1.0, 1.0, 1.22);
+
+    gondola.add(hangerL, hangerR, hull, cushion, canopyRoof, windScreen);
     ferrisWheel.add(gondola);
+    ferrisGondolas.push(gondola);
   }
   ferrisBase.add(ferrisWheel);
   group.add(ferrisBase);
 
-  // --- 2. Roller Coaster (Montaña Rusa) ---
+  // --- 2. Architectural Steel Roller Coaster ("Montaña Rusa") ---
   const coasterPoints = [
-    new THREE.Vector3(2.5, 1.2, -7.5),
-    new THREE.Vector3(8.5, 5.8, -5.0),
-    new THREE.Vector3(10.5, 2.2, 0.5),
-    new THREE.Vector3(7.5, 7.2, 6.0),
-    new THREE.Vector3(1.5, 1.8, 7.0),
-    new THREE.Vector3(-1.5, 3.6, 1.5),
+    new THREE.Vector3(2.4, 1.35, -7.6),
+    new THREE.Vector3(8.8, 6.2, -5.1),
+    new THREE.Vector3(10.9, 2.35, 0.6),
+    new THREE.Vector3(7.6, 7.65, 6.1),
+    new THREE.Vector3(1.6, 1.9, 7.1),
+    new THREE.Vector3(-1.4, 3.85, 1.5),
   ];
   const coasterCurve = new THREE.CatmullRomCurve3(coasterPoints, true);
-  const track = new THREE.Mesh(
-    new THREE.TubeGeometry(coasterCurve, 64, 0.28, 8, true),
-    new THREE.MeshStandardMaterial({ color: 0xe11d48, metalness: 0.45, roughness: 0.35 }),
-  );
-  track.castShadow = true;
-  group.add(track);
 
-  // Support pillars
-  const supportMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.5 });
+  // Central structural steel spine + twin polished running rails
+  const spineMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    metalness: 0.48,
+    roughness: 0.34,
+  });
+  const railMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe3eb,
+    metalness: 0.88,
+    roughness: 0.2,
+  });
+  const spine = new THREE.Mesh(new THREE.TubeGeometry(coasterCurve, 84, 0.2, 8, true), spineMat);
+  spine.castShadow = true;
+  group.add(spine);
+
+  const railPtsL: THREE.Vector3[] = [];
+  const railPtsR: THREE.Vector3[] = [];
+  const samples = 72;
+  for (let i = 0; i < samples; i++) {
+    const u = i / samples;
+    const p = coasterCurve.getPointAt(u);
+    const t = coasterCurve.getTangentAt(u);
+    const side = new THREE.Vector3().crossVectors(t, _fgTmpUp).normalize();
+    railPtsL.push(p.clone().addScaledVector(side, -0.34).add(new THREE.Vector3(0, 0.22, 0)));
+    railPtsR.push(p.clone().addScaledVector(side, 0.34).add(new THREE.Vector3(0, 0.22, 0)));
+  }
+  const railCurveL = new THREE.CatmullRomCurve3(railPtsL, true);
+  const railCurveR = new THREE.CatmullRomCurve3(railPtsR, true);
+  const railL = new THREE.Mesh(new THREE.TubeGeometry(railCurveL, 84, 0.065, 6, true), railMat);
+  const railR = new THREE.Mesh(new THREE.TubeGeometry(railCurveR, 84, 0.065, 6, true), railMat);
+  group.add(railL, railR);
+
+  // Crosstie steel ribs along track
+  for (let i = 0; i < 28; i++) {
+    const u = i / 28;
+    const p = coasterCurve.getPointAt(u);
+    const tan = coasterCurve.getTangentAt(u);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.78), spineMat);
+    tie.position.set(p.x, p.y + 0.18, p.z);
+    tie.rotation.y = Math.atan2(-tan.z, tan.x);
+    group.add(tie);
+  }
+
+  // Steel A-frame / flanged support columns with concrete footings
+  const pylonMat = new THREE.MeshStandardMaterial({
+    color: 0xd99b26,
+    metalness: 0.42,
+    roughness: 0.42,
+  });
   for (let i = 0; i < 12; i++) {
     const pt = coasterCurve.getPoint(i / 12);
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, pt.y, 8), supportMat);
-    pillar.position.set(pt.x, pt.y / 2, pt.z);
-    group.add(pillar);
+    const h = Math.max(0.5, pt.y - 0.26);
+    const footing = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, 0.38, 10), concreteMat);
+    footing.position.set(pt.x, 0.4, pt.z);
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, h, 8), pylonMat);
+    col.position.set(pt.x, 0.28 + h / 2, pt.z);
+    col.castShadow = true;
+    const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.12, 8), darkIronMat);
+    flange.position.set(pt.x, pt.y - 0.12, pt.z);
+    group.add(footing, col, flange);
   }
 
-  const coasterCart = new THREE.Group();
-  const cartBody = new THREE.Mesh(
-    new THREE.BoxGeometry(1.5, 0.85, 1.05),
-    new THREE.MeshStandardMaterial({ color: 0x2563eb, metalness: 0.5, roughness: 0.25 }),
-  );
-  const cartNose = new THREE.Mesh(
-    new THREE.BoxGeometry(0.55, 0.55, 0.9),
-    new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.3 }),
-  );
-  cartNose.position.set(0.95, -0.05, 0);
-  coasterCart.add(cartBody, cartNose);
-  group.add(coasterCart);
+  // 3-Car Coaster Train
+  const coasterCars: THREE.Group[] = [];
+  const trainColors = [0x1d4ed8, 0x2563eb, 0x3b82f6];
+  for (let cIdx = 0; cIdx < 3; cIdx++) {
+    const car = new THREE.Group();
+    const hullMat = new THREE.MeshPhysicalMaterial({
+      color: trainColors[cIdx],
+      metalness: 0.45,
+      roughness: 0.2,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.12,
+    });
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.42, 0.92), darkIronMat);
+    chassis.position.y = 0.08;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.48, 0.98), hullMat);
+    body.position.y = 0.34;
+    body.castShadow = true;
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.44, 0.84), cushionMat);
+    seatBack.position.set(-0.42, 0.65, 0);
+    const lapBar = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.035, 6, 12, Math.PI), steelMat);
+    lapBar.rotation.y = Math.PI / 2;
+    lapBar.position.set(0.15, 0.62, 0);
+    car.add(chassis, body, seatBack, lapBar);
 
-  // --- 3. Bumper Cars Pavilion (Coches de Choque) ---
+    if (cIdx === 0) {
+      // Aerodynamic nose cowl + glass wind deflector + warm front lamp
+      const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 0.62, 10), hullMat);
+      nose.rotation.z = -Math.PI / 2;
+      nose.scale.set(0.7, 1.0, 1.08);
+      nose.position.set(0.92, 0.32, 0);
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 0.84), glassMat);
+      visor.position.set(0.45, 0.68, 0);
+      visor.rotation.z = 0.35;
+      const headLamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.1, 8, 6),
+        new THREE.MeshStandardMaterial({
+          color: 0xfff8dc,
+          emissive: 0xffd275,
+          emissiveIntensity: 1.6,
+        }),
+      );
+      headLamp.position.set(1.22, 0.34, 0);
+      car.add(nose, visor, headLamp);
+    }
+    group.add(car);
+    coasterCars.push(car);
+  }
+
+  // --- 3. Realistic Bumper Cars Pavilion ("Autopista de Choque") ---
   const bumperGroup = new THREE.Group();
-  bumperGroup.position.set(-5.8, 0, 5.8);
+  bumperGroup.position.set(-5.8, 0.27, 5.8);
+
+  const arenaDeckBase = new THREE.Mesh(new THREE.CylinderGeometry(5.55, 5.85, 0.46, 32), graniteMat);
+  arenaDeckBase.position.y = 0.23;
+  arenaDeckBase.receiveShadow = true;
+
   const arenaFloor = new THREE.Mesh(
-    new THREE.CylinderGeometry(5.2, 5.4, 0.4, 24),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.3, roughness: 0.5 }),
+    new THREE.CylinderGeometry(5.12, 5.12, 0.08, 32),
+    new THREE.MeshStandardMaterial({
+      map: fgTex.bumperFloorTex,
+      metalness: 0.58,
+      roughness: 0.34,
+    }),
   );
-  arenaFloor.position.y = 0.22;
-  const arenaBorder = new THREE.Mesh(
-    new THREE.TorusGeometry(5.0, 0.25, 8, 24),
-    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.45 }),
-  );
-  arenaBorder.rotation.x = Math.PI / 2;
-  arenaBorder.position.y = 0.55;
+  arenaFloor.position.y = 0.48;
+  arenaFloor.receiveShadow = true;
 
-  const roof = new THREE.Mesh(
-    new THREE.ConeGeometry(5.8, 2.2, 8),
-    new THREE.MeshStandardMaterial({ color: 0x7c3aed, roughness: 0.55 }),
-  );
-  roof.position.y = 4.6;
-  roof.castShadow = true;
+  const rubberGuard = new THREE.Mesh(new THREE.TorusGeometry(5.18, 0.24, 10, 32), rubberMat);
+  rubberGuard.rotation.x = Math.PI / 2;
+  rubberGuard.position.y = 0.62;
 
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.8, 8), legMat);
-    pole.position.set(Math.cos(a) * 4.5, 2.1, Math.sin(a) * 4.5);
-    bumperGroup.add(pole);
+  const fasciaMat = new THREE.MeshPhysicalMaterial({
+    color: 0x4c1d95,
+    metalness: 0.38,
+    roughness: 0.32,
+    clearcoat: 0.65,
+  });
+  const cornice = new THREE.Mesh(new THREE.CylinderGeometry(5.85, 5.95, 0.72, 8), fasciaMat);
+  cornice.position.y = 4.25;
+  cornice.castShadow = true;
+
+  const tentRoof = new THREE.Mesh(new THREE.ConeGeometry(6.05, 2.35, 8), canvasAwningMat);
+  tentRoof.position.y = 5.75;
+  tentRoof.castShadow = true;
+
+  const finial = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.75, 8), brassMat);
+  finial.position.y = 7.22;
+
+  // Overhead steel contact ceiling mesh
+  const wireGridRing = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.04, 6, 24), steelMat);
+  wireGridRing.rotation.x = Math.PI / 2;
+  wireGridRing.position.y = 3.72;
+  bumperGroup.add(arenaDeckBase, arenaFloor, rubberGuard, cornice, tentRoof, finial, wireGridRing);
+
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 3.6, 10), steelMat);
+    col.position.set(Math.cos(a) * 5.25, 2.25, Math.sin(a) * 5.25);
+    col.castShadow = true;
+    const baseCol = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.35, 10), darkIronMat);
+    baseCol.position.set(Math.cos(a) * 5.25, 0.65, Math.sin(a) * 5.25);
+    bumperGroup.add(col, baseCol);
+
+    // Chasing marquee bulbs around all 8 roof eaves
+    for (let s = 0; s < 2; s++) {
+      const ba = a + s * (Math.PI / 8);
+      addBulb(bumperGroup, Math.cos(ba) * 5.92, 4.25, Math.sin(ba) * 5.92, 0xffd27a);
+    }
   }
-  bumperGroup.add(arenaFloor, arenaBorder, roof);
+
+  if (!isSoftwareGl) {
+    const arenaLight = new THREE.PointLight(0xffdca0, 3.2, 16, 1.6);
+    arenaLight.position.set(0, 3.55, 0);
+    bumperGroup.add(arenaLight);
+  }
 
   const bumperCars: THREE.Group[] = [];
-  const bcColors = [0xf43f5e, 0x3b82f6, 0x22c55e, 0xfacc15];
-  for (let i = 0; i < 4; i++) {
+  const bcColors = [0xdc2626, 0x2563eb, 0x059669, 0xd97706, 0x7c3aed];
+  for (let i = 0; i < 5; i++) {
     const bc = new THREE.Group();
-    const hull = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.48, 0.8),
-      new THREE.MeshStandardMaterial({ color: bcColors[i], roughness: 0.3, metalness: 0.4 }),
-    );
-    hull.position.y = 0.65;
-    const antenna = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.03, 1.4, 6),
-      legMat,
-    );
-    antenna.position.set(-0.4, 1.35, 0);
-    bc.add(hull, antenna);
+    const bumperSkirt = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.14, 8, 18), rubberMat);
+    bumperSkirt.rotation.x = Math.PI / 2;
+    bumperSkirt.scale.set(1.22, 0.92, 1.0);
+    bumperSkirt.position.y = 0.64;
+
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: bcColors[i],
+      metalness: 0.42,
+      roughness: 0.2,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.1,
+    });
+    const hull = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 0.36, 14), bodyMat);
+    hull.scale.set(1.25, 1.0, 0.9);
+    hull.position.y = 0.82;
+    hull.castShadow = true;
+
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.54), cushionMat);
+    seat.position.set(-0.14, 1.06, 0);
+
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.38), steelMat);
+    grille.position.set(0.6, 0.78, 0);
+
+    const trolleyMast = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 2.7, 6), brassMat);
+    trolleyMast.position.set(-0.46, 2.28, 0);
+    trolleyMast.rotation.z = 0.08;
+
+    const hlMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8dc,
+      emissive: 0xffe29a,
+      emissiveIntensity: 1.4,
+    });
+    for (const hz of [-0.22, 0.22]) {
+      const hl = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 6), hlMat);
+      hl.position.set(0.62, 0.88, hz);
+      bc.add(hl);
+    }
+
+    bc.add(bumperSkirt, hull, seat, grille, trolleyMast);
     bumperGroup.add(bc);
     bumperCars.push(bc);
   }
@@ -3518,30 +4650,72 @@ export function createFairgroundGroup(): {
 
   // Floating sign label
   const label = createLabelSprite('Parque de Atracciones', {
-    bg: 'rgba(131, 24, 67, 0.94)',
-    border: '#F9A8D4',
-    color: '#FDF2F8',
+    bg: 'rgba(88, 17, 29, 0.94)',
+    border: '#F2C97D',
+    color: '#FFF5DB',
     scale: 0.034,
   });
-  label.position.set(0, 15.6, 0);
+  label.position.set(0, 16.4, 0);
   group.add(label);
 
   // Generous invisible click collider
   const hitProxy = new THREE.Mesh(
-    new THREE.CylinderGeometry(16.5, 16.5, 14, 16),
+    new THREE.CylinderGeometry(16.8, 16.8, 14.5, 16),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.y = 7;
+  hitProxy.position.y = 7.25;
   hitProxy.layers.set(1);
   hitProxy.userData = { kind: 'fairground' };
   group.add(hitProxy);
 
-  return { group, hitProxy, ferrisWheel, coasterCart, coasterCurve, bumperCars, glowRing };
+  const animate = (elapsed: number) => {
+    const wheelAngle = elapsed * 0.36;
+    ferrisWheel.rotation.z = wheelAngle;
+    for (let i = 0; i < ferrisGondolas.length; i++) {
+      // Counter-rotate gondola plus tiny pendulum micro-sway so cabins hang realistically under gravity
+      ferrisGondolas[i].rotation.z = -wheelAngle + Math.sin(elapsed * 1.4 + i * 0.9) * 0.035;
+    }
+
+    // Articulated 3-car coaster train with natural velocity & banking along track curve
+    const baseT = (elapsed * 0.145) % 1;
+    for (let c = 0; c < coasterCars.length; c++) {
+      const carT = (baseT - c * 0.03 + 1) % 1;
+      coasterCurve.getPointAt(carT, _fgTmpPos);
+      coasterCurve.getTangentAt(carT, _fgTmpTan);
+      _fgTmpSide.crossVectors(_fgTmpTan, _fgTmpUp).normalize();
+      coasterCars[c].position.set(_fgTmpPos.x, _fgTmpPos.y + 0.24, _fgTmpPos.z);
+      coasterCars[c].rotation.order = 'YXZ';
+      coasterCars[c].rotation.y = Math.atan2(-_fgTmpTan.z, _fgTmpTan.x);
+      coasterCars[c].rotation.z = Math.asin(Math.max(-0.95, Math.min(0.95, _fgTmpTan.y)));
+    }
+
+    // Bumper cars lively non-overlapping arena orbits
+    for (let i = 0; i < bumperCars.length; i++) {
+      const dir = i % 2 === 0 ? 1 : -1;
+      const angle = elapsed * (1.05 + i * 0.16) * dir + (i * Math.PI * 2) / bumperCars.length;
+      const radius = 2.15 + Math.sin(elapsed * 1.85 + i * 1.4) * 1.15;
+      _fgTmpPt.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+      bumperCars[i].position.copy(_fgTmpPt);
+      const heading = Math.atan2(-Math.cos(angle) * dir, -Math.sin(angle) * dir);
+      bumperCars[i].rotation.y = heading + Math.sin(elapsed * 2.9 + i) * 0.22;
+    }
+
+    // Gentle chasing carnival light bulbs
+    for (let i = 0; i < chasingBulbs.length; i++) {
+      const wave = 0.55 + 0.9 * (0.5 + 0.5 * Math.sin(elapsed * 4.5 - i * 0.9));
+      chasingBulbs[i].emissiveIntensity = wave;
+    }
+
+    (glowRing.material as THREE.MeshBasicMaterial).opacity = 0.22 + 0.18 * Math.sin(elapsed * 2.4);
+  };
+
+  return { group, hitProxy, glowRing, animate };
 }
 
 export interface RealisticLakeHandles {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
+  colliders: { cx: number; cy: number; r: number }[];
   animate: (elapsed: number) => void;
 }
 
@@ -3751,6 +4925,7 @@ export function createRealisticLakeGroup(
   }
 
   // --- 5. Shoreline Limestone Boulders & Stones ---
+  const lakeColliders: { cx: number; cy: number; r: number }[] = [];
   const rockMatLight = new THREE.MeshStandardMaterial({ color: 0x8e8d87, roughness: 0.88, flatShading: true });
   const rockMatDark = new THREE.MeshStandardMaterial({ color: 0x62655e, roughness: 0.92, flatShading: true });
   const rockGeoBase = new THREE.DodecahedronGeometry(0.45, 0);
@@ -3763,12 +4938,21 @@ export function createRealisticLakeGroup(
     const rad = getLakeContourRadius(ang) * rScale * WORLD_SCALE;
     const rock = new THREE.Mesh(rockGeoBase, i % 3 === 0 ? rockMatDark : rockMatLight);
     const s = 0.55 + rand() * 1.15;
-    rock.scale.set(s * (0.9 + rand() * 0.5), s * (0.45 + rand() * 0.35), s * (0.9 + rand() * 0.5));
-    rock.position.set(Math.cos(ang) * rad, WATER_Y + 0.04, Math.sin(ang) * rad);
+    const rxS = s * (0.9 + rand() * 0.5);
+    const rzS = s * (0.9 + rand() * 0.5);
+    rock.scale.set(rxS, s * (0.45 + rand() * 0.35), rzS);
+    const lx = Math.cos(ang) * rad;
+    const lz = Math.sin(ang) * rad;
+    rock.position.set(lx, WATER_Y + 0.04, lz);
     rock.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.4);
     rock.castShadow = !isSoftwareGl;
     rock.receiveShadow = true;
     group.add(rock);
+    lakeColliders.push({
+      cx: LAKE_CENTER.x + lx / WORLD_SCALE,
+      cy: LAKE_CENTER.y + lz / WORLD_SCALE,
+      r: Math.max(4, Math.round((0.38 * Math.max(rxS, rzS)) / WORLD_SCALE)),
+    });
   }
 
   // --- 6. Swaying Cattail Reeds & Water Lilies ---
@@ -4035,7 +5219,7 @@ export function createRealisticLakeGroup(
     }
   };
 
-  return { group, hitProxy, animate };
+  return { group, hitProxy, colliders: lakeColliders, animate };
 }
 
 // =============================================================================
@@ -4085,6 +5269,7 @@ export interface RealisticForestHandles {
   group: THREE.Group;
   cabinHitProxy: THREE.Mesh;
   forestHitProxy: THREE.Mesh;
+  colliders: { cx: number; cy: number; r: number }[];
   animate: (elapsed: number) => void;
 }
 
@@ -4092,31 +5277,19 @@ export function createRealisticForestGroup(
   textures: ProceduralTextures,
   isSoftwareGl = false,
 ): RealisticForestHandles {
+  const forestColliders: { cx: number; cy: number; r: number }[] = [];
   const group = new THREE.Group();
   group.position.set(to3DX(HUNTING_FOREST_CENTER.x), 0, to3DZ(HUNTING_FOREST_CENTER.y));
 
   const relX = (px: number) => (px - HUNTING_FOREST_CENTER.x) * WORLD_SCALE;
   const relZ = (py: number) => (py - HUNTING_FOREST_CENTER.y) * WORLD_SCALE;
 
-  // Shared Materials for the Forest
   const barkMat = new THREE.MeshStandardMaterial({
     color: 0x4a3424,
     bumpMap: textures.stuccoBump,
     bumpScale: 0.22,
     roughness: 0.92,
   });
-  const barkDarkMat = new THREE.MeshStandardMaterial({
-    color: 0x382315,
-    bumpMap: textures.stuccoBump,
-    bumpScale: 0.25,
-    roughness: 0.94,
-  });
-  const pineCrownMats = [
-    new THREE.MeshStandardMaterial({ color: 0x1e3b20, roughness: 0.88 }),
-    new THREE.MeshStandardMaterial({ color: 0x254722, roughness: 0.86 }),
-    new THREE.MeshStandardMaterial({ color: 0x2d5528, roughness: 0.84 }),
-    new THREE.MeshStandardMaterial({ color: 0x355e30, roughness: 0.85 }),
-  ];
   const mossRockMat = new THREE.MeshStandardMaterial({
     color: 0x565e4e,
     bumpMap: textures.stoneBump,
@@ -4135,92 +5308,40 @@ export function createRealisticForestGroup(
     side: THREE.DoubleSide,
   });
 
-  // --- 1. Andalusian Stone Pines (Pinus pinea / Pino piñonero) ---
-  // Coordinates in map pixels relative to HUNTING_FOREST_CENTER [650, 1360]
-  const pineOffsets: [number, number, number, number][] = [
-    // [dx, dy, trunkHeight, crownRadius] — generously spaced across the Pinar
-    [-142, -88, 5.1, 3.3],
-    [-92, -108, 5.5, 3.5],
-    [-34, -102, 4.9, 3.2],
-    [32, -106, 5.4, 3.5],
-    [94, -98, 5.0, 3.3],
-    [146, -72, 4.8, 3.1],
-    [-148, -28, 5.4, 3.5],
-    [-94, -46, 5.2, 3.4],
-    [88, -42, 5.1, 3.3],
-    [142, -12, 5.5, 3.6],
-    [-118, 22, 5.0, 3.3],
-    [-64, 18, 5.7, 3.6],
-    [62, 20, 5.3, 3.4],
-    [122, 38, 4.9, 3.2],
-    [-142, 72, 5.2, 3.4],
-    [-82, 74, 5.4, 3.5],
-    [-22, 68, 5.1, 3.3],
-    [34, 78, 5.6, 3.6],
-    [92, 74, 5.0, 3.3],
-    [148, 80, 4.8, 3.1],
+  // --- 1. Unobstructed Coto de Caza Clearing & Low Split-Rail Fence ---
+  // (No obstructing cone pines around the cabin so the hunting reserve stands out cleanly!)
+  const fenceGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.92, 6);
+  const railGeo = new THREE.BoxGeometry(2.6, 0.09, 0.09);
+  const fenceCorners: [number, number][] = [
+    [-92, -64],
+    [-46, -64],
+    [46, -64],
+    [92, -64],
+    [-92, 64],
+    [-46, 64],
+    [46, 64],
+    [92, 64],
   ];
-
-  for (let i = 0; i < pineOffsets.length; i++) {
-    const [pdx, pdy, trunkH, crownR] = pineOffsets[i];
-    const mapPx = HUNTING_FOREST_CENTER.x + pdx;
-    const mapPy = HUNTING_FOREST_CENTER.y + pdy;
+  for (let i = 0; i < fenceCorners.length; i++) {
+    const [fdx, fdy] = fenceCorners[i];
+    const mapPx = HUNTING_FOREST_CENTER.x + fdx;
+    const mapPy = HUNTING_FOREST_CENTER.y + fdy;
     const gy = getTerrainHeight(mapPx, mapPy);
+    const post = new THREE.Mesh(fenceGeo, barkMat);
+    post.position.set(fdx * WORLD_SCALE, gy + 0.45, fdy * WORLD_SCALE);
+    post.castShadow = !isSoftwareGl;
+    group.add(post);
 
-    const tree = new THREE.Group();
-    tree.position.set(pdx * WORLD_SCALE, gy, pdy * WORLD_SCALE);
-
-    // Natural tilt and twist
-    tree.rotation.y = (i * 1.37) % (Math.PI * 2);
-    const tilt = 0.04 + (i % 3) * 0.02;
-    tree.rotation.z = Math.sin(i * 1.7) * tilt;
-    tree.rotation.x = Math.cos(i * 1.9) * tilt;
-
-    // Gnarled lower trunk
-    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, trunkH, 8);
-    const trunk = new THREE.Mesh(trunkGeo, barkMat);
-    trunk.position.y = trunkH * 0.5;
-    trunk.castShadow = !isSoftwareGl;
-    trunk.receiveShadow = true;
-    tree.add(trunk);
-
-    // Two angled boughs branching out high
-    for (const side of [-1, 1]) {
-      const bough = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.12, 0.19, trunkH * 0.42, 6),
-        barkDarkMat,
-      );
-      bough.position.set(side * 0.38, trunkH * 0.72, (side > 0 ? 0.2 : -0.2));
-      bough.rotation.z = side * -0.48;
-      bough.rotation.y = side * 0.35;
-      tree.add(bough);
+    // Connect outer half-sections cleanly while leaving generous center entrance openings
+    if (i % 2 === 0) {
+      const midDx = fdx + 23;
+      const midGy = getTerrainHeight(HUNTING_FOREST_CENTER.x + midDx, mapPy);
+      const topRail = new THREE.Mesh(railGeo, logMat);
+      topRail.position.set(midDx * WORLD_SCALE, midGy + 0.72, fdy * WORLD_SCALE);
+      const botRail = new THREE.Mesh(railGeo, logMat);
+      botRail.position.set(midDx * WORLD_SCALE, midGy + 0.42, fdy * WORLD_SCALE);
+      group.add(topRail, botRail);
     }
-
-    // Classic Andalusian Stone Pine Umbrella Canopies (3 layered squashed discs)
-    const crownMat = pineCrownMats[i % pineCrownMats.length];
-    const crownCenterY = trunkH + 0.15;
-
-    // Lower wide umbrella tier
-    const c1 = new THREE.Mesh(new THREE.ConeGeometry(crownR * 1.05, 0.95, 9), crownMat);
-    c1.position.y = crownCenterY;
-    c1.scale.set(1, 0.62, 1);
-    c1.castShadow = !isSoftwareGl;
-    tree.add(c1);
-
-    // Middle tier
-    const c2 = new THREE.Mesh(new THREE.ConeGeometry(crownR * 0.82, 0.85, 9), crownMat);
-    c2.position.y = crownCenterY + 0.58;
-    c2.scale.set(1, 0.65, 1);
-    c2.castShadow = !isSoftwareGl;
-    tree.add(c2);
-
-    // Top dome
-    const c3 = new THREE.Mesh(new THREE.ConeGeometry(crownR * 0.54, 0.75, 8), crownMat);
-    c3.position.y = crownCenterY + 1.08;
-    c3.scale.set(1, 0.68, 1);
-    tree.add(c3);
-
-    group.add(tree);
   }
 
   // --- 2. Forest Undergrowth (Mossy Rocks, Fallen Logs, Ferns & Mushrooms) ---
@@ -4253,6 +5374,11 @@ export function createRealisticForestGroup(
     rock.castShadow = !isSoftwareGl;
     rock.receiveShadow = true;
     group.add(rock);
+    forestColliders.push({
+      cx: mapPx,
+      cy: mapPy,
+      r: Math.max(5, Math.round((rScale * 0.78) / WORLD_SCALE)),
+    });
   }
 
   // Decaying fallen pine logs
@@ -4814,6 +5940,6 @@ export function createRealisticForestGroup(
     lanternLight.intensity = 2.8 + Math.sin(elapsed * 12.0) * 0.45;
   };
 
-  return { group, cabinHitProxy, forestHitProxy, animate };
+  return { group, cabinHitProxy, forestHitProxy, colliders: forestColliders, animate };
 }
 

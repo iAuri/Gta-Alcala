@@ -121,9 +121,29 @@
   animation: water-drop-fall 0.75s ease-in forwards;
 }
 
+@keyframes update-blink {
+  0%, 100% {
+    background-color: #FBBF24;
+    border-color: #FDE68A;
+    color: #241E1A;
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.55);
+  }
+  50% {
+    background-color: #C2522C;
+    border-color: #FED7AA;
+    color: #FFFFFF;
+    box-shadow: 0 4px 18px rgba(194, 82, 44, 0.72);
+  }
+}
+
+.animate-update-blink {
+  animation: update-blink 1.15s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-plant-sway,
-  .animate-water-drop {
+  .animate-water-drop,
+  .animate-update-blink {
     animation: none;
   }
 }
