@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { db } from './src/db/index.ts';
+import { ensureSeedData } from './src/db/seed.ts';
 import {
   churchDonations,
   clanBattles,
@@ -6156,6 +6157,152 @@ async function runMercedesTombolaRollbackOnce() {
   }
 }
 
+async function runGrantAndreaPiscinaOnce() {
+  const FLAG_KEY = 'grant_andrea_piscina_blancaazul_2026_12_v1';
+  try {
+    const [done] = await db
+      .select()
+      .from(gameConfig)
+      .where(eq(gameConfig.key, FLAG_KEY))
+      .limit(1);
+    if (done) return;
+
+    const candidates = await db
+      .select({
+        userId: users.id,
+        email: users.email,
+        nickname: profiles.nickname,
+        username: profiles.username,
+        lastSeenAt: profiles.lastSeenAt,
+      })
+      .from(users)
+      .innerJoin(profiles, eq(users.id, profiles.userId))
+      .where(
+        sql`(lower(${profiles.nickname}) like '%andrea%' or lower(${profiles.username}) like '%andrea%' or lower(${users.email}) like '%andrea%')`,
+      );
+
+    if (candidates.length === 0) return;
+
+    const sorted = [...candidates].sort((a, b) => {
+      const aExact =
+        a.nickname.trim().toLowerCase() === 'andrea' || a.username.trim().toLowerCase() === 'andrea'
+          ? 1
+          : 0;
+      const bExact =
+        b.nickname.trim().toLowerCase() === 'andrea' || b.username.trim().toLowerCase() === 'andrea'
+          ? 1
+          : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return b.lastSeenAt.getTime() - a.lastSeenAt.getTime();
+    });
+    const target = sorted[0];
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx
+        .select()
+        .from(properties)
+        .where(eq(properties.slug, 'piscina-blancaazul'))
+        .limit(1);
+      if (!prop) return null;
+
+      if (prop.ownerUserId === target.userId) {
+        await tx
+          .insert(gameConfig)
+          .values({
+            key: FLAG_KEY,
+            value: JSON.stringify({
+              userId: target.userId,
+              nickname: target.nickname,
+              alreadyOwned: true,
+              executedAt: new Date().toISOString(),
+            }),
+            updatedAt: new Date(),
+          })
+          .onConflictDoNothing();
+        return { prop, alreadyOwned: true };
+      }
+
+      const previousOwnerId = prop.ownerUserId;
+      const [wallet] = await tx
+        .select()
+        .from(wallets)
+        .where(eq(wallets.userId, target.userId))
+        .limit(1);
+
+      await tx
+        .update(properties)
+        .set({
+          ownerUserId: target.userId,
+          level: 1,
+          totalInvested: prop.basePrice,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, prop.id));
+
+      const [{ newCount }] = await tx
+        .select({ newCount: sql<number>`count(*)::int` })
+        .from(properties)
+        .where(eq(properties.ownerUserId, target.userId));
+
+      await tx
+        .update(profiles)
+        .set({ propertiesBoughtCount: Number(newCount) })
+        .where(eq(profiles.userId, target.userId));
+
+      if (previousOwnerId !== null && previousOwnerId !== target.userId) {
+        const [{ prevCount }] = await tx
+          .select({ prevCount: sql<number>`count(*)::int` })
+          .from(properties)
+          .where(eq(properties.ownerUserId, previousOwnerId));
+        await tx
+          .update(profiles)
+          .set({ propertiesBoughtCount: Number(prevCount) })
+          .where(eq(profiles.userId, previousOwnerId));
+      }
+
+      await tx.insert(transactions).values({
+        userId: target.userId,
+        type: 'property_buy',
+        amount: 0,
+        balanceAfter: wallet?.balance ?? 0,
+        description: `Compra de ${prop.name}`,
+        refId: prop.slug,
+      });
+
+      await tx
+        .insert(gameConfig)
+        .values({
+          key: FLAG_KEY,
+          value: JSON.stringify({
+            userId: target.userId,
+            nickname: target.nickname,
+            propertySlug: prop.slug,
+            previousOwnerId,
+            executedAt: new Date().toISOString(),
+          }),
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing();
+
+      return { prop, alreadyOwned: false, ownedCount: Number(newCount) };
+    });
+
+    if (result && !result.alreadyOwned) {
+      await addXpAndPrestige(
+        target.userId,
+        Math.max(40, Math.floor(result.prop.prestigeReward / 2)),
+        result.prop.prestigeReward,
+      );
+      await advanceMissionProgress(target.userId, 'buy_property', 1, result.ownedCount);
+      console.log(
+        `[GRANT] Piscina de Blancaazul assigned to Andrea (${target.nickname}, id=${target.userId})`,
+      );
+    }
+  } catch (err) {
+    console.error('[GRANT] Error assigning Piscina de Blancaazul to Andrea:', err);
+  }
+}
+
 async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -6219,12 +6366,16 @@ async function ensureVaultBalanceColumn() {
 
   if (process.env['SQL_HOST']) {
     await ensureVaultBalanceColumn();
+    await ensureSeedData();
   }
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);
     if (process.env['SQL_HOST']) {
-      void runMercedesTombolaRollbackOnce();
+      void (async () => {
+        await runMercedesTombolaRollbackOnce();
+        await runGrantAndreaPiscinaOnce();
+      })();
     }
   });
 }
