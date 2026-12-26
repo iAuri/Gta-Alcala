@@ -140,10 +140,27 @@
   animation: update-blink 1.15s ease-in-out infinite;
 }
 
+@keyframes lupa-border-pulse {
+  0%, 100% {
+    border-color: #F59E0B;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.4), 0 0 12px rgba(245, 158, 11, 0.65);
+  }
+  50% {
+    border-color: #C2522C;
+    box-shadow: 0 0 0 4px rgba(194, 82, 44, 0.6), 0 0 20px rgba(194, 82, 44, 0.85);
+  }
+}
+
+.animate-lupa-border-blink {
+  animation: lupa-border-pulse 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-plant-sway,
   .animate-water-drop,
-  .animate-update-blink {
+  .animate-update-blink,
+  .animate-lupa-border-blink {
     animation: none;
   }
 }
+

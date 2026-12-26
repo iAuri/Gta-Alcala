@@ -186,6 +186,242 @@ interface Props {
   onOpenUpdates?: () => void;
 }
 
+const LUPA_LAST_OPENED_KEY = 'alcala_lupa_last_opened';
+const LUPA_SESSION_OPENED_KEY = 'alcala_lupa_session_opened';
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+interface InvestigarDropdownProps {
+  engineRef: React.RefObject<AlcalaMapEngine | null>;
+  showUpdateTab?: boolean;
+  onOpenUpdates?: () => void;
+  cars?: PlayerCarInfo[];
+  platformerProgress: PlatformerLevelProgressInfo[];
+}
+
+const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
+  engineRef,
+  showUpdateTab,
+  onOpenUpdates,
+  cars = [],
+  platformerProgress,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [zonesOpen, setZonesOpen] = useState(false);
+  const [activitiesOpen, setActivitiesOpen] = useState(false);
+  const [activitiesBlinking, setActivitiesBlinking] = useState(false);
+
+  // Blinking logic:
+  // "Cuando entré por primera vez al juego después de 1 hora que el borde de la lupa se ilumine parpadeando. 
+  // Cuando lo abra que deje de hacerlo hasta pasado después de 1 hora o cuando entre de nuevo al juego."
+  const [isLupaBlinking, setIsLupaBlinking] = useState<boolean>(() => {
+    try {
+      const sessionOpened = sessionStorage.getItem(LUPA_SESSION_OPENED_KEY);
+      if (!sessionOpened) {
+        // First time entering the game in this session / entering anew!
+        return true;
+      }
+      const lastOpened = localStorage.getItem(LUPA_LAST_OPENED_KEY);
+      if (!lastOpened) return true;
+      const elapsed = Date.now() - Number(lastOpened);
+      return elapsed >= ONE_HOUR_MS;
+    } catch {
+      return true;
+    }
+  });
+
+  // Check 1-hour interval while actively playing in this session
+  useEffect(() => {
+    if (isLupaBlinking) return;
+
+    let remainingMs = ONE_HOUR_MS;
+    try {
+      const lastOpened = localStorage.getItem(LUPA_LAST_OPENED_KEY);
+      if (lastOpened) {
+        const elapsed = Date.now() - Number(lastOpened);
+        remainingMs = Math.max(0, ONE_HOUR_MS - elapsed);
+      }
+    } catch {
+      remainingMs = ONE_HOUR_MS;
+    }
+
+    const timer = window.setTimeout(() => {
+      setIsLupaBlinking(true);
+    }, remainingMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isLupaBlinking]);
+
+  const handleToggleMenu = () => {
+    sfx.tap();
+    const willOpen = !menuOpen;
+    setMenuOpen(willOpen);
+
+    if (willOpen) {
+      // "cuando se abra la lupa, que actividades también se ponga como la lupa parpadeando y que se pare al abrirlo"
+      if (!activitiesOpen) {
+        setActivitiesBlinking(true);
+      }
+
+      if (isLupaBlinking) {
+        // User opened the magnifying glass menu: stop blinking until 1 hour passes or next entry
+        setIsLupaBlinking(false);
+        try {
+          const now = Date.now();
+          localStorage.setItem(LUPA_LAST_OPENED_KEY, String(now));
+          sessionStorage.setItem(LUPA_SESSION_OPENED_KEY, 'true');
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleToggleMenu}
+          className={`relative w-10 h-10 rounded-xl bg-white/95 shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px] shrink-0 ${
+            isLupaBlinking
+              ? 'border-2 border-[#C2522C] animate-lupa-border-blink ring-2 ring-[#C2522C]/40'
+              : 'border border-[#E7E0D3]'
+          }`}
+          title="Investigar zonas y actividades"
+          aria-label="Menú de investigación"
+        >
+          <Search className={`w-4 h-4 text-[#C2522C] ${isLupaBlinking ? 'animate-pulse' : ''}`} />
+          {isLupaBlinking && (
+            <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5 pointer-events-none">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#C2522C] opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#C2522C] border border-white" />
+            </span>
+          )}
+        </button>
+        {showUpdateTab && onOpenUpdates && (
+          <button
+            type="button"
+            onClick={() => {
+              sfx.tap();
+              onOpenUpdates();
+            }}
+            className="h-10 px-2.5 sm:px-3 rounded-xl border-2 shadow-lg flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs tracking-tight animate-update-blink active:scale-95 transition whitespace-nowrap"
+            title="Ver lo último añadido en el juego"
+          >
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-85" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
+            </span>
+            <span>Actualización</span>
+          </button>
+        )}
+      </div>
+      {menuOpen && (
+        <div className="absolute top-full left-0 mt-2 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-[72dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2.5 space-y-2 z-30">
+          {/* Zonas Section */}
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setZonesOpen((v) => !v);
+              }}
+              className="w-full text-left px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-[#241E1A] bg-[#F7F3EB] hover:bg-[#EFEAE0] transition flex items-center justify-between"
+            >
+              <span>Zonas</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${zonesOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {zonesOpen && (
+              <div className="mt-1 pl-2 space-y-1">
+                {ZONES.map((z) => (
+                  <button
+                    key={z.id}
+                    type="button"
+                    onClick={() => {
+                      sfx.tap();
+                      engineRef.current?.focusZone(z.id);
+                      setZonesOpen(false);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#3F362E] hover:bg-[#F7F3EB] transition flex items-center justify-between"
+                  >
+                    <span>{z.name}</span>
+                    <span className="text-[10px] text-[#8C7B6B] font-normal">{z.shortName}</span>
+                  </button>
+                ))}
+                {[
+                  { name: 'Sierra Norte y Mina', shortName: 'Norte · Mina 3D', x: MINE_SPOT.x, y: MINE_SPOT.y + 30 },
+                  { name: 'Muelle y Playa del Sur', shortName: 'Oeste · Mar 3D', x: OCEAN_PIER_TIP.x + 95, y: OCEAN_PIER_TIP.y },
+                  { name: 'Gran Pinar del Sur', shortName: 'Sur · Pinar', x: SOUTH_PINE_SPOT.x, y: SOUTH_PINE_SPOT.y },
+                ].map((b) => (
+                  <button
+                    key={b.name}
+                    type="button"
+                    onClick={() => {
+                      sfx.tap();
+                      engineRef.current?.focusCoordinates(b.x, b.y);
+                      setZonesOpen(false);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#1E4E79] hover:bg-[#F7F3EB] transition flex items-center justify-between"
+                  >
+                    <span>{b.name}</span>
+                    <span className="text-[10px] text-[#8C7B6B] font-normal">{b.shortName}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Actividades Section */}
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                const willOpenActivities = !activitiesOpen;
+                setActivitiesOpen(willOpenActivities);
+                if (willOpenActivities && activitiesBlinking) {
+                  setActivitiesBlinking(false);
+                }
+              }}
+              className={`w-full text-left px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition flex items-center justify-between relative ${
+                activitiesBlinking
+                  ? 'text-[#C2522C] bg-amber-50/90 border-2 border-[#C2522C] animate-lupa-border-blink ring-2 ring-[#C2522C]/40'
+                  : 'text-[#241E1A] bg-[#F7F3EB] hover:bg-[#EFEAE0] border border-transparent'
+              }`}
+              title="Actividades disponibles en Alcalá"
+            >
+              <div className="flex items-center gap-1.5">
+                <span>Actividades</span>
+                {activitiesBlinking && (
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#C2522C] opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-[#C2522C]" />
+                  </span>
+                )}
+              </div>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${activitiesOpen ? 'rotate-180' : ''}`} />
+            </button>
+            <ActivitiesMenuPanel
+              open={activitiesOpen}
+              cars={cars}
+              platformerProgress={platformerProgress}
+              onFocusCoords={(x, y) => {
+                engineRef.current?.focusCoordinates(x, y);
+                setActivitiesOpen(false);
+                setMenuOpen(false);
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
 export const MapWorkspace: React.FC<Props> = ({
   profile,
   wallet,
@@ -966,130 +1202,13 @@ export const MapWorkspace: React.FC<Props> = ({
       {/* Top-left Investigar dropdown */}
       <div className="absolute top-3 left-3 z-20 pointer-events-auto">
         <div className="relative">
-          {(() => {
-            const [menuOpen, setMenuOpen] = useState(false);
-            const [zonesOpen, setZonesOpen] = useState(false);
-            const [activitiesOpen, setActivitiesOpen] = useState(false);
-
-            return (
-              <>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sfx.tap();
-                      setMenuOpen((v) => !v);
-                    }}
-                    className="w-10 h-10 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px] shrink-0"
-                    title="Investigar zonas y actividades"
-                    aria-label="Menú de investigación"
-                  >
-                    <Search className="w-4 h-4 text-[#C2522C]" />
-                  </button>
-                  {showUpdateTab && onOpenUpdates && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.tap();
-                        onOpenUpdates();
-                      }}
-                      className="h-10 px-2.5 sm:px-3 rounded-xl border-2 shadow-lg flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs tracking-tight animate-update-blink active:scale-95 transition whitespace-nowrap"
-                      title="Ver lo último añadido en el juego"
-                    >
-                      <span className="relative flex h-2 w-2 shrink-0">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-85" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
-                      </span>
-                      <span>Actualización</span>
-                    </button>
-                  )}
-                </div>
-                {menuOpen && (
-                  <div className="absolute top-full left-0 mt-2 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-[72dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2.5 space-y-2 z-30">
-                    {/* Zonas Section */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.tap();
-                          setZonesOpen((v) => !v);
-                        }}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-[#241E1A] bg-[#F7F3EB] hover:bg-[#EFEAE0] transition flex items-center justify-between"
-                      >
-                        <span>Zonas</span>
-                        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${zonesOpen ? 'rotate-180' : ''}`} />
-                      </button>
-                      {zonesOpen && (
-                        <div className="mt-1 pl-2 space-y-1">
-                          {ZONES.map((z) => (
-                            <button
-                              key={z.id}
-                              type="button"
-                              onClick={() => {
-                                sfx.tap();
-                                engineRef.current?.focusZone(z.id);
-                                setZonesOpen(false);
-                                setMenuOpen(false);
-                              }}
-                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#3F362E] hover:bg-[#F7F3EB] transition flex items-center justify-between"
-                            >
-                              <span>{z.name}</span>
-                              <span className="text-[10px] text-[#8C7B6B] font-normal">{z.shortName}</span>
-                            </button>
-                          ))}
-                          {[
-                            { name: 'Sierra Norte y Mina', shortName: 'Norte · Mina 3D', x: MINE_SPOT.x, y: MINE_SPOT.y + 30 },
-                            { name: 'Muelle y Playa del Sur', shortName: 'Oeste · Mar 3D', x: OCEAN_PIER_TIP.x + 95, y: OCEAN_PIER_TIP.y },
-                            { name: 'Gran Pinar del Sur', shortName: 'Sur · Pinar', x: SOUTH_PINE_SPOT.x, y: SOUTH_PINE_SPOT.y },
-                          ].map((b) => (
-                            <button
-                              key={b.name}
-                              type="button"
-                              onClick={() => {
-                                sfx.tap();
-                                engineRef.current?.focusCoordinates(b.x, b.y);
-                                setZonesOpen(false);
-                                setMenuOpen(false);
-                              }}
-                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#1E4E79] hover:bg-[#F7F3EB] transition flex items-center justify-between"
-                            >
-                              <span>{b.name}</span>
-                              <span className="text-[10px] text-[#8C7B6B] font-normal">{b.shortName}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Actividades Section */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.tap();
-                          setActivitiesOpen((v) => !v);
-                        }}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-[#241E1A] bg-[#F7F3EB] hover:bg-[#EFEAE0] transition flex items-center justify-between"
-                      >
-                        <span>Actividades</span>
-                        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${activitiesOpen ? 'rotate-180' : ''}`} />
-                      </button>
-                      <ActivitiesMenuPanel
-                        open={activitiesOpen}
-                        cars={cars}
-                        platformerProgress={platformerProgress}
-                        onFocusCoords={(x, y) => {
-                          engineRef.current?.focusCoordinates(x, y);
-                          setActivitiesOpen(false);
-                          setMenuOpen(false);
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </>
-            );
-          })()}
+          <InvestigarDropdown
+            engineRef={engineRef}
+            showUpdateTab={showUpdateTab}
+            onOpenUpdates={onOpenUpdates}
+            cars={cars}
+            platformerProgress={platformerProgress}
+          />
         </div>
       </div>
 

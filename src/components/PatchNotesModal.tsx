@@ -41,9 +41,27 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.26-lupa-y-actividades-guia-luminosa',
+    label: 'Lupa y Actividades: Guía Luminosa Parpadeante',
+    tag: 'Última actualización',
+    summary: 'El botón de la lupa se ilumina parpadeando al entrar al juego o tras 1 hora. Al abrir la lupa, el botón "Actividades" también parpadea para guiarte y se detiene en cuanto lo abres.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Borde luminoso en la lupa',
+        description: 'La lupa resalta con un borde brillante y animado al iniciar el juego o tras 1 hora sin abrirla.',
+      },
+      {
+        icon: Compass,
+        title: 'Guía visual en Actividades',
+        description: 'Al desplegar la lupa, la sección Actividades parpadea de forma idéntica para orientar al jugador y se apaga de inmediato al hacer clic en ella.',
+      },
+    ],
+  },
+  {
     version: 'v4.25-actividades-progreso-100',
     label: 'Actividades: Mercadona, Submarino y Progreso al 100%',
-    tag: 'Última actualización',
+    tag: 'Anterior',
     summary: 'Añadidos el Supermercado Mercadona y el Submarino Abisal al menú de Actividades, junto con una barra de progreso real debajo de cada actividad que muestra si ya está completada o exactamente cuánto falta para llegar al 100%.',
     items: [
       {
