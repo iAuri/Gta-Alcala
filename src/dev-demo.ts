@@ -104,6 +104,18 @@ import {
   type MineOreType,
   type MinePickaxeSlug,
 } from './shared/mine.ts';
+import {
+  ABYSS_SPECIES,
+  ABYSS_SPECIES_BY_SLUG,
+  SUBMARINE_DAILY_CAP,
+  SUBMARINE_MAX_DEPTH,
+  SUBMARINE_MIN_DEPTH,
+} from './shared/submarine.ts';
+import {
+  SUPERMARKET_DAILY_CAP,
+  computeCheckoutRewardGzc,
+  computeThiefCatchRewardGzc,
+} from './shared/supermarket.ts';
 import { PLATFORMER_LEVELS, getPlatformerLevel } from './shared/platformer.ts';
 import {
   pickRandomChestSpot,
@@ -3252,6 +3264,198 @@ export function createDevDemoRouter(): express.Router {
       hitCap: newRem <= 0,
       state: buildBootstrap(),
       weeklyRanking: getDemoMineWeeklyRanking(),
+    });
+  });
+
+  // Submarino Abisal (demo local con tope diario estricto 5.000 GZC)
+  const demoSubmarine = {
+    dayKey: '',
+    earnedToday: 0,
+    totalCatchesToday: 0,
+    sessions: new Map<string, { practice: boolean; lastAt: number; count: number }>(),
+  };
+
+  function syncDemoSubmarineDay() {
+    const { dayKey, nextReset } = getDailyResetWindow();
+    if (demoSubmarine.dayKey !== dayKey) {
+      demoSubmarine.dayKey = dayKey;
+      demoSubmarine.earnedToday = 0;
+      demoSubmarine.totalCatchesToday = 0;
+    }
+    return nextReset.toISOString();
+  }
+
+  router.get('/submarine/state', (_req, res) => {
+    const nextResetIso = syncDemoSubmarineDay();
+    const remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    res.json({
+      earnedToday: demoSubmarine.earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      practice: remainingCap <= 0,
+      balance: demoState.balance,
+      nextResetIso,
+      totalCatchesToday: demoSubmarine.totalCatchesToday,
+      species: ABYSS_SPECIES,
+    });
+  });
+
+  router.post('/submarine/start', (_req, res) => {
+    const nextResetIso = syncDemoSubmarineDay();
+    const remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    const sessionId = crypto.randomBytes(20).toString('hex');
+    const practice = remainingCap <= 0;
+    demoSubmarine.sessions.set(sessionId, { practice, lastAt: 0, count: 0 });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday: demoSubmarine.earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      nextResetIso,
+    });
+  });
+
+  router.post('/submarine/capture', (req, res) => {
+    syncDemoSubmarineDay();
+    const sessionId = String(req.body?.sessionId ?? '');
+    const speciesSlug = String(req.body?.speciesSlug ?? '');
+    const depth = Math.max(
+      SUBMARINE_MIN_DEPTH,
+      Math.min(SUBMARINE_MAX_DEPTH, Math.round(Number(req.body?.depthMeters ?? 120))),
+    );
+    const sess = demoSubmarine.sessions.get(sessionId);
+    const species = ABYSS_SPECIES_BY_SLUG.get(speciesSlug);
+    if (!sess || !species) {
+      res.status(400).json({ error: 'Captura o sesión inválida.' });
+      return;
+    }
+    const remBefore = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    const isPractice = sess.practice || remBefore <= 0;
+    let rewardGzc = 0;
+    if (!isPractice) {
+      rewardGzc = Math.min(species.valueGzc, remBefore);
+      demoState.balance += rewardGzc;
+      demoSubmarine.earnedToday += rewardGzc;
+      demoSubmarine.totalCatchesToday += 1;
+      if (demoSubmarine.earnedToday >= SUBMARINE_DAILY_CAP) {
+        sess.practice = true;
+      }
+    }
+    const remAfter = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    res.json({
+      ok: true,
+      species,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remAfter <= 0,
+      earnedToday: demoSubmarine.earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap: remAfter,
+      balance: demoState.balance,
+      xpGained: !isPractice && rewardGzc > 0 ? Math.min(45, Math.max(6, Math.round(rewardGzc / 28))) : 0,
+      prestigeGained: !isPractice && species.rarity === 'legendario' ? 12 : 0,
+      state: !isPractice && rewardGzc > 0 ? buildBootstrap() : undefined,
+    });
+  });
+
+  // Supermercado Mercadona (tope diario 2.500 GZC)
+  const demoMarket = {
+    dayKey: '',
+    earnedToday: 0,
+    checkoutsToday: 0,
+    thievesCaughtToday: 0,
+    sessions: new Map<string, { practice: boolean }>(),
+  };
+
+  function syncDemoMarketDay(): string {
+    const { dayKey, nextReset } = getDailyResetWindow();
+    if (demoMarket.dayKey !== dayKey) {
+      demoMarket.dayKey = dayKey;
+      demoMarket.earnedToday = 0;
+      demoMarket.checkoutsToday = 0;
+      demoMarket.thievesCaughtToday = 0;
+      demoMarket.sessions.clear();
+    }
+    return nextReset.toISOString();
+  }
+
+  router.get('/supermarket/state', (_req, res) => {
+    const nextResetIso = syncDemoMarketDay();
+    const remainingCap = Math.max(0, SUPERMARKET_DAILY_CAP - demoMarket.earnedToday);
+    res.json({
+      earnedToday: demoMarket.earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap,
+      practice: remainingCap <= 0,
+      balance: demoState.balance,
+      nextResetIso,
+      checkoutsToday: demoMarket.checkoutsToday,
+      thievesCaughtToday: demoMarket.thievesCaughtToday,
+    });
+  });
+
+  router.post('/supermarket/start', (_req, res) => {
+    const nextResetIso = syncDemoMarketDay();
+    const remainingCap = Math.max(0, SUPERMARKET_DAILY_CAP - demoMarket.earnedToday);
+    const sessionId = crypto.randomBytes(20).toString('hex');
+    const practice = remainingCap <= 0;
+    demoMarket.sessions.set(sessionId, { practice });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday: demoMarket.earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap,
+      nextResetIso,
+    });
+  });
+
+  router.post('/supermarket/event', (req, res) => {
+    syncDemoMarketDay();
+    const sessionId = String(req.body?.sessionId ?? '');
+    const kind = req.body?.kind === 'thief_caught' ? 'thief_caught' : 'checkout';
+    const itemCount = Math.max(1, Math.min(6, Math.round(Number(req.body?.itemCount ?? 1))));
+    const wave = Math.max(1, Math.min(40, Math.round(Number(req.body?.wave ?? 1))));
+    const streak = Math.max(0, Math.min(120, Math.round(Number(req.body?.streak ?? 0))));
+    const sess = demoMarket.sessions.get(sessionId);
+    if (!sess) {
+      res.status(400).json({ error: 'Sesión de supermercado inválida.' });
+      return;
+    }
+    const baseReward =
+      kind === 'checkout'
+        ? computeCheckoutRewardGzc(itemCount, wave, streak)
+        : computeThiefCatchRewardGzc(wave, streak);
+    const remBefore = Math.max(0, SUPERMARKET_DAILY_CAP - demoMarket.earnedToday);
+    const isPractice = sess.practice || remBefore <= 0;
+    let rewardGzc = 0;
+    if (!isPractice) {
+      rewardGzc = Math.min(baseReward, remBefore);
+      demoState.balance += rewardGzc;
+      demoMarket.earnedToday += rewardGzc;
+      if (kind === 'checkout') demoMarket.checkoutsToday += 1;
+      else demoMarket.thievesCaughtToday += 1;
+      if (demoMarket.earnedToday >= SUPERMARKET_DAILY_CAP) {
+        sess.practice = true;
+      }
+    }
+    const remAfter = Math.max(0, SUPERMARKET_DAILY_CAP - demoMarket.earnedToday);
+    res.json({
+      ok: true,
+      kind,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remAfter <= 0,
+      earnedToday: demoMarket.earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap: remAfter,
+      balance: demoState.balance,
+      xpGained: !isPractice && rewardGzc > 0 ? Math.min(35, Math.max(5, Math.round(rewardGzc / 24))) : 0,
+      prestigeGained: !isPractice ? (kind === 'thief_caught' ? 2 : 1) : 0,
+      state: !isPractice && rewardGzc > 0 ? buildBootstrap() : undefined,
     });
   });
 

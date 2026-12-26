@@ -7,6 +7,7 @@ import {
   createShark3D,
 } from '../game/alcalaBiomes3D.ts';
 import {
+  createAvatarRig,
   createSkyDome,
   createStudioRenderer,
   disposeObject3D,
@@ -25,6 +26,8 @@ export interface SeaVoyageResult {
 
 interface SeaVoyage3DProps {
   vesselSlug: string;
+  shirtColor?: string;
+  hatStyle?: string;
   onFinish: (result: SeaVoyageResult) => void;
   onCancel: () => void;
 }
@@ -39,7 +42,13 @@ function sampleVoyageWave(x: number, worldZ: number, t: number): number {
   return w1 + w2 + w3;
 }
 
-export function SeaVoyage3D({ vesselSlug, onFinish, onCancel }: SeaVoyage3DProps) {
+export function SeaVoyage3D({
+  vesselSlug,
+  shirtColor = '#0ea5e9',
+  hatStyle = 'none',
+  onFinish,
+  onCancel,
+}: SeaVoyage3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
@@ -244,8 +253,28 @@ export function SeaVoyage3D({ vesselSlug, onFinish, onCancel }: SeaVoyage3DProps
     const vesselBuilt = createSeaVesselMesh3D(vessel.slug, isSoftwareGl);
     const vesselGroup = vesselBuilt.group;
     vesselGroup.rotation.y = Math.PI; // face forward (-Z)
-    vesselGroup.scale.setScalar(vessel.category === 'surf' ? 1.18 : 0.94);
+    vesselGroup.scale.setScalar(vessel.category === 'surf' ? 1.24 : 0.94);
     scene.add(vesselGroup);
+
+    // Mount the actual player avatar standing on top of the surfboard (or riding jetski)
+    const riderRig =
+      vessel.category === 'surf'
+        ? createAvatarRig({
+            shirtColor,
+            hatStyle,
+            scale: 0.72,
+            castShadow: !isSoftwareGl,
+          })
+        : null;
+    if (riderRig) {
+      // Hide flat ground shadow disc and floating label while riding close-up
+      if (riderRig.group.children[0]) riderRig.group.children[0].visible = false;
+      if (riderRig.selfRing) riderRig.selfRing.visible = false;
+      riderRig.labelSlot.visible = false;
+      // Plant rider feet squarely on top of the surfboard deck (local Y = 0.16, slightly back of center)
+      riderRig.group.position.set(0, 0.145, -0.06);
+      vesselGroup.add(riderRig.group);
+    }
 
     // Dynamic Spawned Entities (Regatta Rings, Fish, Wave Boost Ramps, Reef Rocks & Patrol Sharks)
     interface RingObj {
@@ -504,6 +533,11 @@ export function SeaVoyage3D({ vesselSlug, onFinish, onCancel }: SeaVoyage3DProps
       vesselGroup.visible = invulnTimer <= 0 || Math.floor(elapsed * 16) % 2 === 0;
       vesselBuilt.wakeMesh.visible = playerJumpY < 0.22;
 
+      if (riderRig) {
+        const carveNorm = Math.max(-1, Math.min(1, playerVx / Math.max(6, maxLatSpeed)));
+        riderRig.animateSurf(elapsed, carveNorm, 0, playerJumpY > 0.14);
+      }
+
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, playerX * 0.62, Math.min(1, dt * 6));
       camera.position.y = THREE.MathUtils.lerp(
         camera.position.y,
@@ -668,15 +702,16 @@ export function SeaVoyage3D({ vesselSlug, onFinish, onCancel }: SeaVoyage3DProps
         mount.removeChild(renderer.domElement);
       }
     };
-  }, [vessel.slug, vessel.category, vessel.tier, vessel.turnRate, vessel.waveJumpPower, vessel.sharkImmune]);
+  }, [vessel.slug, vessel.category, vessel.tier, vessel.turnRate, vessel.waveJumpPower, vessel.sharkImmune, shirtColor, hatStyle]);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col select-none overflow-hidden">
       <div ref={mountRef} className="w-full h-full relative flex-1" />
 
       {/* Crisp Solid HUD (no backdrop-blur over WebGL canvas) */}
-      <div className="pointer-events-none absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="pointer-events-none absolute top-3 left-3 right-3 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-lg bg-slate-950/95 border border-sky-500/40 px-3 py-1.5 text-white text-xs sm:text-sm font-bold shadow-lg">
             <Timer className="w-4 h-4 text-sky-400" />
             <span>{hud.timeLeft}s</span>
@@ -718,22 +753,23 @@ export function SeaVoyage3D({ vesselSlug, onFinish, onCancel }: SeaVoyage3DProps
             <X className="w-4 h-4" />
             <span>Salir</span>
           </button>
-        </div>
-      </div>
-
-      {/* Active Vessel & Combo Callout */}
-      <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
-        <div className="flex items-center gap-2 rounded-lg bg-slate-950/90 border border-sky-400/30 px-3 py-1 text-[11px] font-bold text-sky-200">
-          <Anchor className="w-3.5 h-3.5 text-sky-400" />
-          <span>{vessel.name}</span>
-          <span className="text-amber-300">· {hud.speedKnots} nudos</span>
-          {vessel.sharkImmune && <span className="text-emerald-300">· Casco anti-tiburón</span>}
-        </div>
-        {hud.comboMsg && (
-          <div className="rounded-lg bg-amber-500 border border-amber-200 px-3.5 py-1 text-xs font-black text-slate-950 shadow-xl">
-            {hud.comboMsg}
           </div>
-        )}
+        </div>
+
+        {/* Active Vessel & Combo Callout (left-aligned to keep center clear) */}
+        <div className="flex flex-col items-start gap-1.5 max-w-full">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-slate-950/90 border border-sky-400/30 px-2.5 py-1 text-[10px] sm:text-[11px] font-bold text-sky-200 shadow-lg">
+            <Anchor className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>{vessel.name}</span>
+            <span className="text-amber-300">· {hud.speedKnots} nudos</span>
+            {vessel.sharkImmune && <span className="text-emerald-300">· Casco anti-tiburón</span>}
+          </div>
+          {hud.comboMsg && (
+            <div className="rounded-lg bg-amber-500 border border-amber-200 px-3 py-1 text-[11px] sm:text-xs font-black text-slate-950 shadow-xl">
+              {hud.comboMsg}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Mobile & Quick Action Touch Controls */}

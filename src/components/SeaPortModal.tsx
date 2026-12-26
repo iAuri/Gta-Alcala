@@ -12,6 +12,7 @@ import {
   Navigation,
   Play,
   Shield,
+  Skull,
   Sparkles,
   Trophy,
   Waves,
@@ -21,19 +22,28 @@ import {
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import { getSeaVesselDef } from '../shared/constants.ts';
+import {
+  ABYSS_RARITY_META,
+  ABYSS_SPECIES,
+  SUBMARINE_DAILY_CAP,
+  type SubmarineStateResponse,
+} from '../shared/submarine.ts';
 import type { BootstrapResponse, SeaPortStateResponse } from '../shared/types.ts';
 import { SeaVoyage3D, type SeaVoyageResult } from './SeaVoyage3D.tsx';
+import { SubmarineAbyss3D } from './SubmarineAbyss3D.tsx';
 
 interface SeaPortModalProps {
   open: boolean;
   spotTitle?: string;
+  shirtColor?: string;
+  hatStyle?: string;
   onClose: () => void;
   onLaunchMapVessel: (vesselSlug: string) => void;
   onApplyState?: (state: BootstrapResponse) => void;
   onNotify?: (text: string) => void;
 }
 
-type PortTab = 'play' | 'fleet' | 'ranking';
+type PortTab = 'play' | 'submarine' | 'fleet' | 'ranking';
 
 interface LastVoyageSummary {
   result: SeaVoyageResult;
@@ -53,17 +63,21 @@ function getCategoryLabel(category: string): string {
 export const SeaPortModal: React.FC<SeaPortModalProps> = ({
   open,
   spotTitle = 'Muelle de Alta Mar & Playa del Sur',
+  shirtColor,
+  hatStyle,
   onClose,
   onLaunchMapVessel,
   onApplyState,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<PortTab>('play');
+  const [tab, setTab] = useState<PortTab>('submarine');
   const [seaState, setSeaState] = useState<SeaPortStateResponse | null>(null);
+  const [subState, setSubState] = useState<SubmarineStateResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [playing3D, setPlaying3D] = useState(false);
+  const [playingSub, setPlayingSub] = useState(false);
   const [submittingRun, setSubmittingRun] = useState(false);
   const [lastSummary, setLastSummary] = useState<LastVoyageSummary | null>(null);
   const [cooldownLeft, setCooldownLeft] = useState(0);
@@ -72,7 +86,10 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/sea/state');
+      const [res, subRes] = await Promise.all([
+        authFetch('/api/sea/state'),
+        authFetch('/api/submarine/state'),
+      ]);
       const data = await res.json();
       if (!res.ok) {
         setError(data?.error ?? 'No se pudo cargar el Puerto de Alta Mar.');
@@ -81,6 +98,10 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
       const next = data as SeaPortStateResponse;
       setSeaState(next);
       setCooldownLeft(next.cooldownLeftSec ?? 0);
+      if (subRes.ok) {
+        const subJson = (await subRes.json()) as SubmarineStateResponse;
+        setSubState(subJson);
+      }
     } catch {
       setError('Error de conexión con el Puerto de Alta Mar.');
     } finally {
@@ -91,6 +112,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
   useEffect(() => {
     if (!open) {
       setPlaying3D(false);
+      setPlayingSub(false);
       return;
     }
     setLastSummary(null);
@@ -119,10 +141,35 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
 
   if (!open) return null;
 
+  if (playingSub) {
+    return (
+      <SubmarineAbyss3D
+        initialEarnedToday={subState?.earnedToday ?? 0}
+        initialPractice={subState?.practice ?? false}
+        onClose={() => {
+          sfx.tap();
+          setPlayingSub(false);
+          void loadSeaState();
+        }}
+        onApplyState={onApplyState}
+        onNotify={onNotify}
+        onStatsUpdate={(earnedToday, remainingCap, practice) => {
+          setSubState((prev) =>
+            prev
+              ? { ...prev, earnedToday, remainingCap, practice }
+              : prev,
+          );
+        }}
+      />
+    );
+  }
+
   if (playing3D && seaState) {
     return (
       <SeaVoyage3D
         vesselSlug={seaState.activeVesselSlug}
+        shirtColor={shirtColor}
+        hatStyle={hatStyle}
         onCancel={() => {
           sfx.tap();
           setPlaying3D(false);
@@ -274,13 +321,14 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex items-center gap-2 shrink-0">
+        {/* Navigation Tabs — 4-column responsive grid so all tabs including Ranking are always visible */}
+        <div className="bg-white border-b border-slate-200 px-2.5 sm:px-4 py-2 grid grid-cols-4 gap-1.5 shrink-0">
           {(
             [
-              { id: 'play', label: 'Travesía 3D', icon: Waves },
-              { id: 'fleet', label: 'Barcos y Tablas', icon: Compass },
-              { id: 'ranking', label: 'Ranking Náutico', icon: Trophy },
+              { id: 'submarine', shortLabel: 'Submarino', label: 'Submarino', icon: Skull },
+              { id: 'play', shortLabel: 'Surf', label: 'Surf / Travesía', icon: Waves },
+              { id: 'fleet', shortLabel: 'Flota', label: 'Barcos y Tablas', icon: Compass },
+              { id: 'ranking', shortLabel: 'Ranking', label: 'Ranking Náutico', icon: Trophy },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -293,14 +341,17 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                   sfx.tap();
                   setTab(item.id);
                 }}
-                className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                className={`min-w-0 px-1 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 transition cursor-pointer ${
                   active
-                    ? 'bg-[#0369A1] text-white shadow-sm'
+                    ? item.id === 'submarine'
+                      ? 'bg-slate-900 text-cyan-200 shadow-sm'
+                      : 'bg-[#0369A1] text-white shadow-sm'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="truncate sm:hidden">{item.shortLabel}</span>
+                <span className="hidden sm:inline truncate">{item.label}</span>
               </button>
             );
           })}
@@ -327,6 +378,55 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
             <>
               {tab === 'play' && (
                 <div className="space-y-4">
+                  {/* Gameplay Actions */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      disabled={submittingRun || cooldownLeft > 0}
+                      onClick={() => {
+                        sfx.tap();
+                        setPlaying3D(true);
+                      }}
+                      className="rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#0369A1] hover:brightness-110 disabled:opacity-60 text-white p-4 text-left shadow-lg border border-sky-300/40 transition active:scale-[0.99] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 font-display text-base font-bold">
+                          <Play className="w-5 h-5 fill-white" />
+                          {submittingRun
+                            ? 'Guardando travesía…'
+                            : cooldownLeft > 0
+                              ? `Espera ${cooldownLeft}s…`
+                              : '¡Zarpar en Regata 3D!'}
+                        </span>
+                        <Sparkles className="w-4 h-4 text-amber-300" />
+                      </div>
+                      <p className="text-xs text-sky-100 leading-snug">
+                        45s en circuito oceánico 3D: cruza aros dorados, captura cardúmenes, salta rampas y esquiva arrecifes y tiburones.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        onLaunchMapVessel(seaState.activeVesselSlug);
+                        onClose();
+                      }}
+                      className="rounded-2xl bg-gradient-to-r from-[#0F766E] to-[#115E59] hover:brightness-110 text-white p-4 text-left shadow-lg border border-teal-300/40 transition active:scale-[0.99] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 font-display text-base font-bold">
+                          <Navigation className="w-5 h-5" />
+                          Navegar en el mapa 3D
+                        </span>
+                        <Waves className="w-4 h-4 text-teal-200" />
+                      </div>
+                      <p className="text-xs text-teal-100 leading-snug">
+                        Sal directamente al océano abierto de Alcalá frente a tus vecinos, surfea olas y salta crestas con Espacio.
+                      </p>
+                    </button>
+                  </div>
+
                   {/* Last voyage summary card */}
                   {lastSummary && (
                     <div className="rounded-2xl bg-gradient-to-br from-emerald-50 to-sky-50 border border-emerald-300 p-4 space-y-3 shadow-sm">
@@ -457,55 +557,6 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         <span>Récord: {seaState.bestScore.toLocaleString('es-ES')} pts</span>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Gameplay Actions */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      disabled={submittingRun || cooldownLeft > 0}
-                      onClick={() => {
-                        sfx.tap();
-                        setPlaying3D(true);
-                      }}
-                      className="rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#0369A1] hover:brightness-110 disabled:opacity-60 text-white p-4 text-left shadow-lg border border-sky-300/40 transition active:scale-[0.99] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 font-display text-base font-bold">
-                          <Play className="w-5 h-5 fill-white" />
-                          {submittingRun
-                            ? 'Guardando travesía…'
-                            : cooldownLeft > 0
-                              ? `Espera ${cooldownLeft}s…`
-                              : '¡Zarpar en Regata 3D!'}
-                        </span>
-                        <Sparkles className="w-4 h-4 text-amber-300" />
-                      </div>
-                      <p className="text-xs text-sky-100 leading-snug">
-                        45s en circuito oceánico 3D: cruza aros dorados, captura cardúmenes, salta rampas y esquiva arrecifes y tiburones.
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.tap();
-                        onLaunchMapVessel(seaState.activeVesselSlug);
-                        onClose();
-                      }}
-                      className="rounded-2xl bg-gradient-to-r from-[#0F766E] to-[#115E59] hover:brightness-110 text-white p-4 text-left shadow-lg border border-teal-300/40 transition active:scale-[0.99] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 font-display text-base font-bold">
-                          <Navigation className="w-5 h-5" />
-                          Navegar en el mapa 3D
-                        </span>
-                        <Waves className="w-4 h-4 text-teal-200" />
-                      </div>
-                      <p className="text-xs text-teal-100 leading-snug">
-                        Sal directamente al océano abierto de Alcalá frente a tus vecinos, surfea olas y salta crestas con Espacio.
-                      </p>
-                    </button>
                   </div>
 
                   {/* Shark & Tip Notice */}
@@ -688,6 +739,105 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         })}
                       </div>
                     )}
+                  </div>
+                </div>
+              )}
+              {tab === 'submarine' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-gradient-to-br from-slate-950 via-[#071520] to-[#1a0b12] border border-cyan-900/70 p-4 sm:p-5 text-white shadow-xl space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 max-w-md">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-950/90 border border-rose-500/50 text-rose-200 text-[10px] font-black uppercase tracking-wide">
+                          <Skull className="w-3.5 h-3.5" />
+                          Fosa Abisal · 80 m a 1.450 m
+                        </span>
+                        <h3 className="font-display text-lg sm:text-xl font-bold text-white">
+                          Submarino Abisal y Caza con Arpón
+                        </h3>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          Desciende poco a poco hacia la oscuridad absoluta con el arpón neumático. Caza desde el{' '}
+                          <span className="text-cyan-300 font-semibold">Pez Linterna</span> hasta el colosal{' '}
+                          <span className="text-rose-300 font-semibold">Pulpo Kraken</span>. Cuidado: un 5% de los
+                          encuentros esconde sustos en el cristal.
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-black/55 border border-amber-600/50 px-3.5 py-2.5 min-w-[175px]">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-amber-300">
+                          <span>{subState?.practice ? 'MODO PRÁCTICA' : 'TOPE DIARIO'}</span>
+                          <span>
+                            {(subState?.earnedToday ?? 0).toLocaleString('es-ES')} /{' '}
+                            {SUBMARINE_DAILY_CAP.toLocaleString('es-ES')} GZC
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-2 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${subState?.practice ? 'bg-slate-500' : 'bg-amber-400'}`}
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(((subState?.earnedToday ?? 0) / SUBMARINE_DAILY_CAP) * 100),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="mt-1 text-[10px] text-slate-400">
+                          Reinicio diario a las 10:00 (España)
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.sonarPing();
+                        setPlayingSub(true);
+                      }}
+                      className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-700 to-rose-700 hover:from-cyan-600 hover:to-rose-600 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-white" />
+                      <span>
+                        {subState?.practice
+                          ? 'Sumergirse en Modo Práctica (0 GZC)'
+                          : 'Sumergirse en Submarino 3D'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Abyssal Species Codex */}
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-black uppercase tracking-wide text-slate-600">
+                      Fauna de las Profundidades ({ABYSS_SPECIES.length} especies)
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {ABYSS_SPECIES.map((sp) => {
+                        const meta = ABYSS_RARITY_META[sp.rarity];
+                        return (
+                          <div
+                            key={sp.slug}
+                            className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-white flex flex-col gap-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold truncate">{sp.name}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${meta.bgClass} ${meta.borderClass} ${meta.textClass}`}
+                              >
+                                {meta.label}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 leading-snug">{sp.lore}</p>
+                            <div className="mt-auto pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono-num">
+                              <span className="text-cyan-300">
+                                -{sp.minDepth}m / -{sp.maxDepth}m · {sp.hp} arp.
+                              </span>
+                              <span className="text-amber-300 font-black">
+                                {sp.valueGzc.toLocaleString('es-ES')} GZC
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}

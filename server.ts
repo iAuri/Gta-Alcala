@@ -173,6 +173,24 @@ import {
   type MineOreType,
   type MinePickaxeSlug,
 } from './src/shared/mine.ts';
+import {
+  ABYSS_SPECIES,
+  ABYSS_SPECIES_BY_SLUG,
+  SUBMARINE_DAILY_CAP,
+  SUBMARINE_MAX_CAPTURES_PER_SESSION,
+  SUBMARINE_MAX_DEPTH,
+  SUBMARINE_MIN_CAPTURE_INTERVAL_MS,
+  SUBMARINE_MIN_DEPTH,
+  SUBMARINE_SESSION_TTL_MS,
+} from './src/shared/submarine.ts';
+import {
+  SUPERMARKET_DAILY_CAP,
+  SUPERMARKET_MAX_EVENTS_PER_SESSION,
+  SUPERMARKET_MIN_EVENT_INTERVAL_MS,
+  SUPERMARKET_SESSION_TTL_MS,
+  computeCheckoutRewardGzc,
+  computeThiefCatchRewardGzc,
+} from './src/shared/supermarket.ts';
 import type {
   HighwayLeaderboardEntry,
   MinePlayerStateInfo,
@@ -5815,6 +5833,441 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
     });
   } catch (error) {
     handleError(res, error, 'Error registrando la travesía marítima.');
+  }
+});
+
+// 7b. Submarino Abisal — Caza con arpón (Tope diario estricto 5.000 GZC, 10:00 Europe/Madrid)
+interface SubmarineSession {
+  userId: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+  practice: boolean;
+  lastCaptureAtMs: number;
+  captureCount: number;
+}
+const submarineSessions = new Map<string, SubmarineSession>();
+
+function pruneSubmarineSessions(nowMs = Date.now()) {
+  if (submarineSessions.size < 64) return;
+  for (const [id, sess] of submarineSessions.entries()) {
+    if (sess.expiresAtMs <= nowMs) {
+      submarineSessions.delete(id);
+    }
+  }
+}
+
+async function getSubmarineStatsToday(userId: number, client: Pick<typeof db, 'select'> = db) {
+  const { start, nextReset } = getDailyResetWindow();
+  const nextResetIso = nextReset.toISOString();
+  const [row] = await client
+    .select({
+      earned: sql<number>`COALESCE(SUM(${transactions.amount}), 0)::int`,
+      catches: sql<number>`COUNT(*)::int`,
+    })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'submarine_hunt'),
+        gt(transactions.amount, 0),
+        gte(transactions.createdAt, start),
+      ),
+    );
+  const earnedToday = Math.max(0, Number(row?.earned ?? 0));
+  const totalCatchesToday = Math.max(0, Number(row?.catches ?? 0));
+  const remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - earnedToday);
+  return { earnedToday, totalCatchesToday, remainingCap, nextResetIso };
+}
+
+app.get('/api/submarine/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [{ earnedToday, totalCatchesToday, remainingCap, nextResetIso }, walletRow] =
+      await Promise.all([
+        getSubmarineStatsToday(user.id),
+        db.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1),
+      ]);
+    res.json({
+      earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      practice: remainingCap <= 0,
+      balance: walletRow[0]?.balance ?? 0,
+      nextResetIso,
+      totalCatchesToday,
+      species: ABYSS_SPECIES,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando el Submarino Abisal.');
+  }
+});
+
+app.post('/api/submarine/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const nowMs = Date.now();
+    pruneSubmarineSessions(nowMs);
+    const { earnedToday, remainingCap, nextResetIso } = await getSubmarineStatsToday(user.id);
+    const sessionId = crypto.randomBytes(24).toString('hex');
+    const practice = remainingCap <= 0;
+    submarineSessions.set(sessionId, {
+      userId: user.id,
+      startedAtMs: nowMs,
+      expiresAtMs: nowMs + SUBMARINE_SESSION_TTL_MS,
+      practice,
+      lastCaptureAtMs: 0,
+      captureCount: 0,
+    });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      nextResetIso,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la inmersión del submarino.');
+  }
+});
+
+app.post('/api/submarine/capture', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        sessionId: z.string().min(16).max(96),
+        speciesSlug: z.string().min(2).max(64),
+        depthMeters: z.number().min(SUBMARINE_MIN_DEPTH).max(SUBMARINE_MAX_DEPTH),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de captura abisal no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const sess = submarineSessions.get(parsed.data.sessionId);
+    const nowMs = Date.now();
+    if (!sess || sess.userId !== user.id || sess.expiresAtMs <= nowMs) {
+      res.status(403).json({ error: 'Sesión de inmersión inválida o caducada.' });
+      return;
+    }
+
+    const species = ABYSS_SPECIES_BY_SLUG.get(parsed.data.speciesSlug);
+    if (!species) {
+      res.status(404).json({ error: 'Especie abisal desconocida.' });
+      return;
+    }
+
+    const depth = Math.round(parsed.data.depthMeters);
+    if (depth < species.minDepth - 45 || depth > species.maxDepth + 45) {
+      res.status(400).json({ error: 'Profundidad no compatible con esa especie.' });
+      return;
+    }
+
+    if (sess.lastCaptureAtMs > 0 && nowMs - sess.lastCaptureAtMs < SUBMARINE_MIN_CAPTURE_INTERVAL_MS) {
+      res.status(429).json({ error: 'Recargando el torno del arpón…' });
+      return;
+    }
+    if (sess.captureCount >= SUBMARINE_MAX_CAPTURES_PER_SESSION) {
+      res.status(429).json({ error: 'Bodega del submarino llena. Regresa a la superficie.' });
+      return;
+    }
+
+    sess.lastCaptureAtMs = nowMs;
+    sess.captureCount += 1;
+
+    let rewardGzc = 0;
+    let earnedToday = 0;
+    let remainingCap = 0;
+    let balance = 0;
+    let isPractice = sess.practice;
+    let xpGained = 0;
+    let prestigeGained = 0;
+
+    await db.transaction(async (tx) => {
+      const stats = await getSubmarineStatsToday(user.id, tx);
+      earnedToday = stats.earnedToday;
+      remainingCap = stats.remainingCap;
+
+      if (remainingCap <= 0 || sess.practice) {
+        isPractice = true;
+        sess.practice = true;
+        const [w] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        balance = w?.balance ?? 0;
+        return;
+      }
+
+      rewardGzc = Math.min(species.valueGzc, remainingCap);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${rewardGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      balance = updatedWallet.balance;
+      earnedToday += rewardGzc;
+      remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - earnedToday);
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'submarine_hunt',
+        amount: rewardGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Submarino Abisal (${depth} m): ${species.name}`,
+        refId: `sub-${species.slug}`,
+      });
+    });
+
+    if (!isPractice && rewardGzc > 0) {
+      xpGained = Math.min(45, Math.max(6, Math.round(rewardGzc / 28)));
+      prestigeGained = species.rarity === 'legendario' ? 12 : species.rarity === 'epico' ? 5 : 0;
+      await addXpAndPrestige(user.id, xpGained, prestigeGained);
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const state = !isPractice && rewardGzc > 0
+      ? await getBootstrapState(user.uid, user.email)
+      : undefined;
+
+    res.json({
+      ok: true,
+      species,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remainingCap <= 0,
+      earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      balance,
+      xpGained,
+      prestigeGained,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error registrando la captura del arpón.');
+  }
+});
+
+// 7b. Supermercado Mercadona (Arriba del Campo de Fútbol — Tope diario estricto 2.500 GZC)
+interface SupermarketSession {
+  userId: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+  practice: boolean;
+  lastEventAtMs: number;
+  eventCount: number;
+}
+const supermarketSessions = new Map<string, SupermarketSession>();
+
+function pruneSupermarketSessions(nowMs = Date.now()) {
+  if (supermarketSessions.size < 64) return;
+  for (const [id, sess] of supermarketSessions.entries()) {
+    if (sess.expiresAtMs <= nowMs) {
+      supermarketSessions.delete(id);
+    }
+  }
+}
+
+async function getSupermarketStatsToday(userId: number, client: Pick<typeof db, 'select'> = db) {
+  const { start, nextReset } = getDailyResetWindow();
+  const nextResetIso = nextReset.toISOString();
+  const [row] = await client
+    .select({
+      earned: sql<number>`COALESCE(SUM(${transactions.amount}), 0)::int`,
+      checkouts: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.refId} = 'market-checkout' THEN 1 ELSE 0 END), 0)::int`,
+      thieves: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.refId} = 'market-thief' THEN 1 ELSE 0 END), 0)::int`,
+    })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'supermarket_shift'),
+        gt(transactions.amount, 0),
+        gte(transactions.createdAt, start),
+      ),
+    );
+  const earnedToday = Math.max(0, Number(row?.earned ?? 0));
+  const checkoutsToday = Math.max(0, Number(row?.checkouts ?? 0));
+  const thievesCaughtToday = Math.max(0, Number(row?.thieves ?? 0));
+  const remainingCap = Math.max(0, SUPERMARKET_DAILY_CAP - earnedToday);
+  return { earnedToday, checkoutsToday, thievesCaughtToday, remainingCap, nextResetIso };
+}
+
+app.get('/api/supermarket/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [{ earnedToday, checkoutsToday, thievesCaughtToday, remainingCap, nextResetIso }, walletRow] =
+      await Promise.all([
+        getSupermarketStatsToday(user.id),
+        db.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1),
+      ]);
+    res.json({
+      earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap,
+      practice: remainingCap <= 0,
+      balance: walletRow[0]?.balance ?? 0,
+      nextResetIso,
+      checkoutsToday,
+      thievesCaughtToday,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando el Supermercado Mercadona.');
+  }
+});
+
+app.post('/api/supermarket/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const nowMs = Date.now();
+    pruneSupermarketSessions(nowMs);
+    const { earnedToday, remainingCap, nextResetIso } = await getSupermarketStatsToday(user.id);
+    const sessionId = crypto.randomBytes(24).toString('hex');
+    const practice = remainingCap <= 0;
+    supermarketSessions.set(sessionId, {
+      userId: user.id,
+      startedAtMs: nowMs,
+      expiresAtMs: nowMs + SUPERMARKET_SESSION_TTL_MS,
+      practice,
+      lastEventAtMs: 0,
+      eventCount: 0,
+    });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap,
+      nextResetIso,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo abrir la caja del supermercado.');
+  }
+});
+
+app.post('/api/supermarket/event', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        sessionId: z.string().min(16).max(96),
+        kind: z.enum(['checkout', 'thief_caught']),
+        itemCount: z.number().int().min(1).max(6).default(1),
+        wave: z.number().int().min(1).max(40).default(1),
+        streak: z.number().int().min(0).max(120).default(0),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de caja no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const sess = supermarketSessions.get(parsed.data.sessionId);
+    const nowMs = Date.now();
+    if (!sess || sess.userId !== user.id || sess.expiresAtMs <= nowMs) {
+      res.status(403).json({ error: 'Sesión de supermercado inválida o caducada.' });
+      return;
+    }
+
+    if (sess.lastEventAtMs > 0 && nowMs - sess.lastEventAtMs < SUPERMARKET_MIN_EVENT_INTERVAL_MS) {
+      res.status(429).json({ error: 'Demasiado rápido en Caja 1.' });
+      return;
+    }
+    if (sess.eventCount >= SUPERMARKET_MAX_EVENTS_PER_SESSION) {
+      res.status(429).json({ error: 'Turno completado. Abre un nuevo turno.' });
+      return;
+    }
+
+    sess.lastEventAtMs = nowMs;
+    sess.eventCount += 1;
+
+    const baseReward =
+      parsed.data.kind === 'checkout'
+        ? computeCheckoutRewardGzc(parsed.data.itemCount, parsed.data.wave, parsed.data.streak)
+        : computeThiefCatchRewardGzc(parsed.data.wave, parsed.data.streak);
+
+    let rewardGzc = 0;
+    let earnedToday = 0;
+    let remainingCap = 0;
+    let balance = 0;
+    let isPractice = sess.practice;
+    let xpGained = 0;
+    let prestigeGained = 0;
+
+    await db.transaction(async (tx) => {
+      const stats = await getSupermarketStatsToday(user.id, tx);
+      earnedToday = stats.earnedToday;
+      remainingCap = stats.remainingCap;
+
+      if (remainingCap <= 0 || sess.practice) {
+        isPractice = true;
+        sess.practice = true;
+        const [w] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        balance = w?.balance ?? 0;
+        return;
+      }
+
+      rewardGzc = Math.min(baseReward, remainingCap);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${rewardGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      balance = updatedWallet.balance;
+      earnedToday += rewardGzc;
+      remainingCap = Math.max(0, SUPERMARKET_DAILY_CAP - earnedToday);
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'supermarket_shift',
+        amount: rewardGzc,
+        balanceAfter: updatedWallet.balance,
+        description:
+          parsed.data.kind === 'checkout'
+            ? `Supermercado Mercadona: cobro en Caja 1 (${parsed.data.itemCount} art.)`
+            : 'Supermercado Mercadona: ladrón atrapado antes de salir',
+        refId: parsed.data.kind === 'checkout' ? 'market-checkout' : 'market-thief',
+      });
+    });
+
+    if (!isPractice && rewardGzc > 0) {
+      xpGained = Math.min(35, Math.max(5, Math.round(rewardGzc / 24)));
+      prestigeGained = parsed.data.kind === 'thief_caught' ? 2 : 1;
+      await addXpAndPrestige(user.id, xpGained, prestigeGained);
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const state =
+      !isPractice && rewardGzc > 0 ? await getBootstrapState(user.uid, user.email) : undefined;
+
+    res.json({
+      ok: true,
+      kind: parsed.data.kind,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remainingCap <= 0,
+      earnedToday,
+      dailyCap: SUPERMARKET_DAILY_CAP,
+      remainingCap,
+      balance,
+      xpGained,
+      prestigeGained,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error registrando la acción del supermercado.');
   }
 });
 

@@ -113,6 +113,12 @@ interface NpcEntity3D {
   targetY: number;
   shootTimer: number;
   isAggro: boolean;
+  role: 'stroll' | 'chop' | 'mine' | 'surf' | 'sand';
+  homeX: number;
+  homeY: number;
+  actionProp: THREE.Object3D | null;
+  quotesPool: string[];
+  quoteIdx: number;
 }
 
 interface Bullet3D {
@@ -497,11 +503,19 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
 const NPC_QUOTES = [
   '¿Otra ronda en la Alameda?',
   'Cuidado con el levante hoy',
-  'Los Zapatones no pierden...',
+  'Qué ganas de ir al puerto y sumergirme en el submarino...',
+  '¿Has probado el nuevo Mercadona arriba del campo de fútbol?',
+  'En la mina del norte están sacando oro y diamantes...',
+  'En la playa del sur se surfea de lujo, ¡pero ojo al tiburón!',
+  'Me encanta pasear por las cabañas del Gran Pinar',
+  '¿Vamos al coto de caza o a pescar en La Coracha?',
+  '¡Qué coches hay en el concesionario junto al castillo!',
+  'Si tienes coche propio, prueba la autovía a tope',
+  'Los Zapatones no pierden ni una pachanga...',
   '¿Compramos la Fini a medias?',
-  '¡Qué cuesta tiene la Plaza Alta!',
-  'El Lagarti tramando algo...',
   'Fresquita el agua de la Salada',
+  'Dicen que en el abismo acecha un pulpo Kraken gigante',
+  'En el Salón de Juegos siempre hay buen ambiente',
 ];
 
 const _ndc = new THREE.Vector2();
@@ -875,14 +889,103 @@ export class AlcalaMapEngine {
       this.bulletsGroup,
     );
 
-    // NPCs
-    this.npcs = Array.from({ length: 12 }, (_, idx) => {
+    // NPCs (12 vecinos variados por el pueblo + 5 nuevos NPCs temáticos con acciones por bioma)
+    const makeHandAxe = (): THREE.Group => {
+      const g = new THREE.Group();
+      const handle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.035, 0.042, 0.92, 8),
+        new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }),
+      );
+      handle.position.y = -0.3;
+      const blade = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, 0.28, 0.34),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.28 }),
+      );
+      blade.position.set(0, -0.72, 0.14);
+      g.add(handle, blade);
+      g.position.set(0.04, -0.38, 0.08);
+      g.rotation.x = 0.7;
+      return g;
+    };
+
+    const makeHandPickaxe = (): THREE.Group => {
+      const g = new THREE.Group();
+      const handle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.034, 0.04, 0.95, 8),
+        new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.82 }),
+      );
+      handle.position.y = -0.32;
+      const head = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.09, 0.62),
+        new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.88, roughness: 0.26 }),
+      );
+      head.position.set(0, -0.74, 0.02);
+      g.add(handle, head);
+      g.position.set(0.04, -0.38, 0.08);
+      g.rotation.x = 0.68;
+      return g;
+    };
+
+    const makeMiniSurfboard = (): THREE.Group => {
+      const g = new THREE.Group();
+      const deck = new THREE.Mesh(
+        new THREE.BoxGeometry(0.82, 0.12, 2.75),
+        new THREE.MeshPhysicalMaterial({ color: 0x0ea5e9, roughness: 0.22, clearcoat: 0.9 }),
+      );
+      deck.position.y = 0.06;
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.13, 2.55),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.3 }),
+      );
+      stripe.position.y = 0.065;
+      const nose = new THREE.Mesh(
+        new THREE.ConeGeometry(0.41, 0.55, 8),
+        new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.24, clearcoat: 0.9 }),
+      );
+      nose.rotation.x = Math.PI / 2;
+      nose.scale.set(1, 1, 0.18);
+      nose.position.set(0, 0.06, 1.62);
+      g.add(deck, stripe, nose);
+      return g;
+    };
+
+    const makeSandBucket = (): THREE.Group => {
+      const g = new THREE.Group();
+      const bucket = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.19, 0.34, 12),
+        new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.38 }),
+      );
+      bucket.position.y = 0.17;
+      const sandMound = new THREE.Mesh(
+        new THREE.ConeGeometry(0.22, 0.18, 10),
+        new THREE.MeshStandardMaterial({ color: 0xe6c78c, roughness: 0.92 }),
+      );
+      sandMound.position.y = 0.36;
+      const shovel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.42, 0.03),
+        new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.4 }),
+      );
+      shovel.position.set(0.12, 0.42, 0);
+      shovel.rotation.z = -0.38;
+      g.add(bucket, sandMound, shovel);
+      return g;
+    };
+
+    const TOWN_SHIRTS = [
+      '#2B6CB0', '#C2522C', '#3F5A36', '#B88414', '#6B46C1', '#9B1C1C',
+      '#0D9488', '#BE185D', '#1D4ED8', '#047857', '#D97706', '#475569',
+    ];
+    const TOWN_HATS = ['none', 'none', 'gorra', 'none', 'sombrero', 'none'];
+
+    const townNpcs: NpcEntity3D[] = Array.from({ length: 12 }, (_, idx) => {
       const base = ZONES[idx % ZONES.length];
-      const shirt = ['#2B6CB0', '#C2522C', '#3F5A36', '#B88414', '#6B46C1', '#9B1C1C'][idx % 6];
+      const shirt = TOWN_SHIRTS[idx % TOWN_SHIRTS.length];
+      const hat = TOWN_HATS[idx % TOWN_HATS.length];
       const quote = NPC_QUOTES[idx % NPC_QUOTES.length];
       const rig = createAvatarRig({
         shirtColor: shirt,
-        hatStyle: 'none',
+        hatStyle: hat,
+        seed: (idx + 1) * 733,
         scale: 0.88,
         castShadow: !this.studio.isSoftwareGl,
       });
@@ -920,8 +1023,164 @@ export class AlcalaMapEngine {
         targetY: ny,
         shootTimer: 1.5 + Math.random() * 2,
         isAggro: false,
+        role: 'stroll',
+        homeX: nx,
+        homeY: ny,
+        actionProp: null,
+        quotesPool: NPC_QUOTES,
+        quoteIdx: idx % NPC_QUOTES.length,
       };
     });
+
+    const themedConfigs: Array<{
+      id: number;
+      role: NpcEntity3D['role'];
+      x: number;
+      y: number;
+      shirt: string;
+      hat: string;
+      seed: number;
+      quotes: string[];
+    }> = [
+      {
+        id: 12,
+        role: 'chop',
+        x: 685,
+        y: 1810,
+        shirt: '#991b1b',
+        hat: 'gorra',
+        seed: 9123,
+        quotes: [
+          '¡A talar pinos para las cabañas del bosque!',
+          'En este pinar se respira de lujo, y el coto está cerca',
+          'Qué ganas de bajar luego al puerto y coger el submarino...',
+        ],
+      },
+      {
+        id: 13,
+        role: 'mine',
+        x: 520,
+        y: -395,
+        shirt: '#d97706',
+        hat: 'gorra',
+        seed: 9247,
+        quotes: [
+          '¡Pica duro! Arriba en la mina salen oro y diamantes',
+          'Luego vendo los minerales y me compro una cabaña en la sierra',
+          '¿Has probado ya el Mercadona nuevo de El Prado?',
+        ],
+      },
+      {
+        id: 14,
+        role: 'surf',
+        x: -245,
+        y: 1280,
+        shirt: '#0284c7',
+        hat: 'none',
+        seed: 9389,
+        quotes: [
+          '¡Vaya olas hoy en la Playa del Sur!',
+          'Qué ganas de ir al puerto y sumergirme en el submarino...',
+          'Cuidado con el tiburón si vas en tabla sin moto de agua',
+        ],
+      },
+      {
+        id: 15,
+        role: 'sand',
+        x: -185,
+        y: 690,
+        shirt: '#ec4899',
+        hat: 'sombrero',
+        seed: 9511,
+        quotes: [
+          '¡Menudo castillo de arena estoy haciendo!',
+          'Después nos pasamos por el Muelle a probar el submarino abisal',
+          'En el pueblo hay de todo: playa, mina, caza y Mercadona',
+        ],
+      },
+      {
+        id: 16,
+        role: 'stroll',
+        x: 935,
+        y: 1030,
+        shirt: '#00754a',
+        hat: 'gorra',
+        seed: 9677,
+        quotes: [
+          '¡Arriba del campo de fútbol han abierto el Mercadona!',
+          'Necesitan cajero rápido y que vigile a los ladrones',
+          'Cuando termine el turno me voy a la playa o a la mina del norte',
+        ],
+      },
+    ];
+
+    const themedNpcs: NpcEntity3D[] = themedConfigs.map((cfg) => {
+      const rig = createAvatarRig({
+        shirtColor: cfg.shirt,
+        hatStyle: cfg.hat,
+        seed: cfg.seed,
+        scale: 0.9,
+        castShadow: !this.studio.isSoftwareGl,
+      });
+      let actionProp: THREE.Object3D | null = null;
+      if (cfg.role === 'chop') {
+        actionProp = makeHandAxe();
+        rig.rightArm.add(actionProp);
+      } else if (cfg.role === 'mine') {
+        actionProp = makeHandPickaxe();
+        rig.rightArm.add(actionProp);
+      } else if (cfg.role === 'surf') {
+        actionProp = makeMiniSurfboard();
+        actionProp.position.set(0, 0.08, 0);
+        rig.group.add(actionProp);
+      } else if (cfg.role === 'sand') {
+        actionProp = makeSandBucket();
+        actionProp.position.set(0.32, 0.0, 0.88);
+        rig.group.add(actionProp);
+      }
+
+      const quote = cfg.quotes[0];
+      const bubble = createLabelSprite(quote, {
+        bg: 'rgba(255,255,255,0.94)',
+        border: cfg.role === 'chop' ? '#15803d' : cfg.role === 'mine' ? '#d97706' : cfg.role === 'surf' || cfg.role === 'sand' ? '#0284c7' : '#00754a',
+        color: '#241E1A',
+        scale: 0.02,
+      });
+      bubble.position.y = 3.28;
+      bubble.visible = false;
+      rig.group.add(bubble);
+      rig.group.position.set(to3DX(cfg.x), getTerrainHeight(cfg.x, cfg.y), to3DZ(cfg.y));
+      this.scene.add(rig.group);
+      return {
+        id: cfg.id,
+        x: cfg.x,
+        y: cfg.y,
+        tx: cfg.x,
+        ty: cfg.y,
+        speed: cfg.role === 'stroll' ? 22 : 14,
+        baseSpeed: cfg.role === 'stroll' ? 22 : 14,
+        rig,
+        quote,
+        quoteTimer: (cfg.id - 12) * 2.2,
+        bubble,
+        hp: 3,
+        maxHp: 3,
+        isAlive: true,
+        respawnTimer: 0,
+        targetX: cfg.x,
+        targetY: cfg.y,
+        shootTimer: 1.5 + Math.random() * 2,
+        isAggro: false,
+        role: cfg.role,
+        homeX: cfg.x,
+        homeY: cfg.y,
+        actionProp,
+        quotesPool: cfg.quotes,
+        quoteIdx: 0,
+      };
+    });
+
+    this.npcs = [...townNpcs, ...themedNpcs];
 
     // Town cars (cruising Alcalá streets & stealable up close)
     const carDefs: Array<{
@@ -1290,6 +1549,14 @@ export class AlcalaMapEngine {
           maxX: lm.x + 66,
           minY: lm.y - 44,
           maxY: lm.y + 44,
+        });
+      } else if (lm.id === 'supermercado-mercadona') {
+        list.push({
+          kind: 'box',
+          minX: lm.x - 72,
+          maxX: lm.x + 72,
+          minY: lm.y - 54,
+          maxY: lm.y + 20,
         });
       } else if (lm.id === 'autovia-a375') {
         // Keep the central 3-lane highway start wide open for driving onto; collide only along North/South guardrails
@@ -3385,9 +3652,10 @@ export class AlcalaMapEngine {
         this.selfAvatar.bodyPivot.visible = def.category === 'surf';
         if (this.selfAvatar.selfRing) this.selfAvatar.selfRing.visible = false;
         this.selfAvatar.labelSlot.position.y = def.category === 'surf' ? 3.25 : 2.55;
-        this.selfAvatar.group.position.set(wx, waterY + 0.14 + this.vesselJumpY, wz);
+        this.selfAvatar.group.position.set(wx, waterY + (def.category === 'surf' ? 0.1 : 0.14) + this.vesselJumpY, wz);
         if (def.category === 'surf') {
-          this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+          const carveAmt = moving ? Math.max(-1, Math.min(1, sx * 0.9)) : 0;
+          this.selfAvatar.animateSurf(this.elapsed, carveAmt, this.playerYaw, this.vesselJumpY > 0.14);
         }
       }
       this.wasInOcean = true;
@@ -3533,7 +3801,8 @@ export class AlcalaMapEngine {
         entry.vesselMesh.rotation.z = Math.max(-0.22, Math.min(0.22, vDiff * 0.3));
         entry.vesselMesh.rotation.x = isMoving ? -0.05 : 0;
         if (vesselDef?.category === 'surf') {
-          entry.rig.animateWalk(this.elapsed, false, entry.curYaw);
+          const remoteCarve = Math.max(-1, Math.min(1, vDiff * 2.1));
+          entry.rig.animateSurf(this.elapsed, remoteCarve, entry.curYaw, false);
         }
       } else if (rpInOcean) {
         entry.rig.animateSwim(this.elapsed, isMoving, entry.curYaw);
@@ -3839,9 +4108,14 @@ export class AlcalaMapEngine {
       if (!npc.isAlive) {
         npc.respawnTimer -= dt;
         if (npc.respawnTimer <= 0) {
-          const z = ZONES[npc.id % ZONES.length];
-          npc.x = z.centerX + (Math.random() - 0.5) * 160;
-          npc.y = z.centerY + (Math.random() - 0.5) * 120;
+          if (npc.role !== 'stroll' || npc.id >= 12) {
+            npc.x = npc.homeX;
+            npc.y = npc.homeY;
+          } else {
+            const z = ZONES[npc.id % ZONES.length];
+            npc.x = z.centerX + (Math.random() - 0.5) * 160;
+            npc.y = z.centerY + (Math.random() - 0.5) * 120;
+          }
           npc.hp = npc.maxHp;
           npc.isAlive = true;
           npc.isAggro = false;
@@ -3927,34 +4201,99 @@ export class AlcalaMapEngine {
         continue;
       }
 
-      const dx = npc.tx - npc.x;
-      const dy = npc.ty - npc.y;
-      const d = Math.hypot(dx, dy);
-      if (d < 8) {
-        if (!npc.isAggro) {
-          const z = ZONES[npc.id % ZONES.length];
-          npc.tx = z.centerX + (Math.random() - 0.5) * 220;
-          npc.ty = z.centerY + (Math.random() - 0.5) * 160;
-        }
-      } else {
-        const vx = (dx / d) * npc.speed;
-        const vy = (dy / d) * npc.speed;
-        const prevX = npc.x;
-        const prevY = npc.y;
-        const resolved = this.resolveCollisions(prevX + vx * dt, prevY + vy * dt, 6.5);
-        npc.x = resolved.x;
-        npc.y = resolved.y;
-        if (!npc.isAggro && resolved.collided && Math.hypot(npc.x - prevX, npc.y - prevY) < npc.speed * dt * 0.25) {
-          const z = ZONES[npc.id % ZONES.length];
-          npc.tx = z.centerX + (Math.random() - 0.5) * 220;
-          npc.ty = z.centerY + (Math.random() - 0.5) * 160;
-        }
+      // Themed biome activities when peaceful
+      if (!npc.isAggro && npc.role === 'chop') {
         npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
-        npc.rig.animateWalk(this.elapsed + npc.id, true, Math.atan2(vx, vy));
+        npc.rig.animateWalk(this.elapsed, false, 0.4);
+        const swing = Math.sin(this.elapsed * 3.8);
+        npc.rig.rightArm.rotation.x = -1.25 + swing * 0.95;
+        npc.rig.leftArm.rotation.x = -0.8 + swing * 0.5;
+      } else if (!npc.isAggro && npc.role === 'mine') {
+        npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
+        npc.rig.animateWalk(this.elapsed, false, -0.35);
+        const swing = Math.sin(this.elapsed * 4.4);
+        npc.rig.rightArm.rotation.x = -1.35 + swing * 1.05;
+        npc.rig.leftArm.rotation.x = -0.5 + swing * 0.35;
+      } else if (!npc.isAggro && npc.role === 'surf') {
+        const waveT = this.elapsed * 1.15;
+        npc.x = npc.homeX + Math.sin(waveT * 0.7) * 18;
+        npc.y = npc.homeY + Math.cos(waveT * 0.5) * 44;
+        const surfYaw = Math.atan2(
+          Math.cos(waveT * 0.7) * 18 * 0.7,
+          -Math.sin(waveT * 0.5) * 44 * 0.5,
+        );
+        const gy = Math.max(0.18, getTerrainHeight(npc.x, npc.y) + 0.14 + Math.sin(this.elapsed * 2.8) * 0.08);
+        npc.rig.group.position.set(to3DX(npc.x), gy, to3DZ(npc.y));
+        npc.rig.animateSurf(this.elapsed, Math.sin(waveT) * 0.5, surfYaw, false);
+      } else if (!npc.isAggro && npc.role === 'sand') {
+        npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
+        npc.rig.animateWalk(this.elapsed, false, 0.2);
+        const scoop = Math.sin(this.elapsed * 2.6);
+        npc.rig.bodyPivot.position.y = -0.38 + Math.abs(scoop) * 0.08;
+        npc.rig.rightArm.rotation.x = -0.85 + scoop * 0.5;
+        npc.rig.leftArm.rotation.x = -0.65 - scoop * 0.3;
+      } else {
+        const dx = npc.tx - npc.x;
+        const dy = npc.ty - npc.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 8) {
+          if (!npc.isAggro) {
+            if (npc.id === 16) {
+              npc.tx = npc.homeX + (Math.random() - 0.5) * 165;
+              npc.ty = npc.homeY + (Math.random() - 0.5) * 95;
+            } else {
+              const z = ZONES[npc.id % ZONES.length];
+              npc.tx = z.centerX + (Math.random() - 0.5) * 220;
+              npc.ty = z.centerY + (Math.random() - 0.5) * 160;
+            }
+          }
+        } else {
+          const vx = (dx / d) * npc.speed;
+          const vy = (dy / d) * npc.speed;
+          const prevX = npc.x;
+          const prevY = npc.y;
+          const resolved = this.resolveCollisions(prevX + vx * dt, prevY + vy * dt, 6.5);
+          npc.x = resolved.x;
+          npc.y = resolved.y;
+          if (!npc.isAggro && resolved.collided && Math.hypot(npc.x - prevX, npc.y - prevY) < npc.speed * dt * 0.25) {
+            if (npc.id === 16) {
+              npc.tx = npc.homeX + (Math.random() - 0.5) * 165;
+              npc.ty = npc.homeY + (Math.random() - 0.5) * 95;
+            } else {
+              const z = ZONES[npc.id % ZONES.length];
+              npc.tx = z.centerX + (Math.random() - 0.5) * 220;
+              npc.ty = z.centerY + (Math.random() - 0.5) * 160;
+            }
+          }
+          npc.rig.group.position.set(to3DX(npc.x), getTerrainHeight(npc.x, npc.y), to3DZ(npc.y));
+          npc.rig.animateWalk(this.elapsed + npc.id, true, Math.atan2(vx, vy));
+        }
       }
+
       npc.quoteTimer += dt;
-      if (npc.quoteTimer > 15) npc.quoteTimer = 0;
-      npc.bubble.visible = npc.isAggro || npc.quoteTimer < 3.6;
+      if (npc.quoteTimer > 13.5) {
+        npc.quoteTimer = 0;
+        if (npc.quotesPool.length > 1) {
+          npc.quoteIdx = (npc.quoteIdx + 1) % npc.quotesPool.length;
+          const nextQuote = npc.quotesPool[npc.quoteIdx];
+          if (nextQuote !== npc.quote) {
+            npc.quote = nextQuote;
+            npc.rig.group.remove(npc.bubble);
+            disposeObject3D(npc.bubble);
+            const nextBubble = createLabelSprite(nextQuote, {
+              bg: 'rgba(255,255,255,0.94)',
+              border: 'rgba(36,30,26,0.22)',
+              color: '#241E1A',
+              scale: 0.02,
+            });
+            nextBubble.position.y = 3.24;
+            nextBubble.visible = false;
+            npc.rig.group.add(nextBubble);
+            npc.bubble = nextBubble;
+          }
+        }
+      }
+      npc.bubble.visible = npc.isAggro || npc.quoteTimer < 4.2;
     }
 
     // Update pooled muzzle flashes, permanent flash light & lightweight exhaust puffs

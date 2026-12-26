@@ -2199,29 +2199,30 @@ export function createLandmarkGroup(
   const isFountain = lm.id === 'fuente-salada';
   const isLaCoracha = lm.id === 'la-coracha';
   const isDealership = lm.id === 'concesionario';
+  const isSupermarket = lm.id === 'supermercado-mercadona';
   const isHighway = lm.id === 'autovia-a375';
   const isNaturalZone = lm.zone === 'zona-natural';
   const isChurch = lm.id === 'iglesia-san-jorge' || lm.id === 'iglesia-victoria';
 
   // Fitted stone courtyard/foundation pad under landmarks (skipped for highway tarmac)
   if (!isHighway) {
-    const padH = isDealership ? 0.85 : 0.26;
+    const padH = isDealership || isSupermarket ? 0.85 : 0.26;
     const stonePad = new THREE.Mesh(
       new THREE.BoxGeometry(
-        isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
+        isSupermarket ? 14.6 : isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
         padH,
-        isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
+        isSupermarket ? 10.6 : isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
       ),
       new THREE.MeshStandardMaterial({
-        color: isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
-        map: isDealership ? undefined : isNaturalZone ? textures.stone : textures.townStone,
-        bumpMap: isDealership ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
+        color: isSupermarket ? 0x334155 : isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
+        map: isSupermarket || isDealership ? undefined : isNaturalZone ? textures.stone : textures.townStone,
+        bumpMap: isSupermarket || isDealership ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
         bumpScale: 0.14,
-        roughness: isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
-        metalness: isDealership ? 0.18 : 0,
+        roughness: isSupermarket ? 0.78 : isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
+        metalness: isDealership ? 0.18 : 0.02,
       }),
     );
-    stonePad.position.y = isDealership ? 0.26 - padH * 0.5 : 0.13;
+    stonePad.position.y = isDealership || isSupermarket ? 0.26 - padH * 0.5 : 0.13;
     stonePad.receiveShadow = true;
     group.add(stonePad);
   }
@@ -3281,6 +3282,126 @@ export function createLandmarkGroup(
       beaconMat.emissiveIntensity = 1.4 + Math.sin(elapsed * 4.5) * 0.8;
       beaconMatAmber.emissiveIntensity = 1.2 + Math.cos(elapsed * 4.5) * 0.8;
     };
+  } else if (isSupermarket) {
+    // =========================================================================
+    // SUPERMERCADO MERCADONA DE ALCALÁ — Exterior 3D realista con aparcamiento
+    // =========================================================================
+    const greenMat = new THREE.MeshStandardMaterial({ color: 0x00754a, roughness: 0.36, metalness: 0.08 });
+    const orangeMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.42, metalness: 0.05 });
+    const creamMat = new THREE.MeshStandardMaterial({
+      color: 0xf5f2ea,
+      roughness: 0.78,
+      bumpMap: textures.stuccoBump,
+      bumpScale: 0.06,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.8 });
+    const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.6 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xbae6fd,
+      roughness: 0.08,
+      metalness: 0.2,
+      clearcoat: 1.0,
+      opacity: 0.82,
+      transparent: true,
+    });
+
+    // Parking apron painted bays facing south (+Z) toward the football pitch
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, polygonOffset: true, polygonOffsetFactor: -1 });
+    for (let px = -5.6; px <= 5.6; px += 2.2) {
+      const bayLine = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 2.35), lineMat);
+      bayLine.rotation.x = -Math.PI / 2;
+      bayLine.position.set(px, 0.28, 3.8);
+      group.add(bayLine);
+    }
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(12.8, 0.16, 0.45), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.8 }));
+    curb.position.set(0, 0.34, 2.1);
+    group.add(curb);
+
+    // Main supermarket hall
+    const hall = new THREE.Mesh(new THREE.BoxGeometry(11.8, 3.65, 6.2), creamMat);
+    hall.position.set(0, 2.08, -1.2);
+    hall.castShadow = true;
+    hall.receiveShadow = true;
+    group.add(hall);
+
+    // Signature green fascia parapet + orange stripe
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(12.15, 0.92, 6.52), greenMat);
+    fascia.position.set(0, 3.78, -1.2);
+    fascia.castShadow = true;
+    group.add(fascia);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(12.22, 0.16, 6.58), orangeMat);
+    stripe.position.set(0, 3.3, -1.2);
+    group.add(stripe);
+
+    // Entrance canopy & sliding glass doors
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.24, 1.35), greenMat);
+    canopy.position.set(0, 2.65, 2.45);
+    canopy.castShadow = true;
+    group.add(canopy);
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.35, 0.18), darkTrimMat);
+    doorFrame.position.set(0, 1.44, 1.92);
+    group.add(doorFrame);
+    const glassDoor = new THREE.Mesh(new THREE.BoxGeometry(3.85, 2.1, 0.12), glassMat);
+    glassDoor.position.set(0, 1.4, 1.96);
+    group.add(glassDoor);
+
+    // Side display windows
+    for (const sx of [-3.9, 3.9]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.75, 0.14), glassMat);
+      win.position.set(sx, 1.5, 1.93);
+      group.add(win);
+      const mull = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.85, 0.18), darkTrimMat);
+      mull.position.set(sx, 1.5, 1.95);
+      group.add(mull);
+    }
+
+    // Crisp illuminated Mercadona facade sign
+    const signCanvas = document.createElement('canvas');
+    signCanvas.width = 512;
+    signCanvas.height = 96;
+    const sctx = signCanvas.getContext('2d')!;
+    sctx.fillStyle = '#00754a';
+    sctx.fillRect(0, 0, 512, 96);
+    sctx.fillStyle = '#ea580c';
+    sctx.fillRect(0, 82, 512, 14);
+    sctx.fillStyle = '#ffffff';
+    sctx.font = '900 54px system-ui, sans-serif';
+    sctx.textAlign = 'center';
+    sctx.textBaseline = 'middle';
+    sctx.fillText('MERCADONA', 256, 44);
+    const signTex = new THREE.CanvasTexture(signCanvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const signMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 0.96),
+      new THREE.MeshBasicMaterial({ map: signTex }),
+    );
+    signMesh.position.set(0, 3.82, 2.14);
+    group.add(signMesh);
+
+    // Covered cart bay on the left with miniature steel trolleys
+    const bayRoof = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 1.2), greenMat);
+    bayRoof.position.set(-4.7, 1.55, 2.85);
+    group.add(bayRoof);
+    for (let cx = -5.2; cx <= -4.2; cx += 0.5) {
+      const cart = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.55), steelMat);
+      cart.position.set(cx, 0.55, 2.8);
+      group.add(cart);
+    }
+
+    // Rooftop HVAC units & solar panel array
+    for (const hx of [-3.6, 0.2, 3.6]) {
+      const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 1.15), steelMat);
+      hvac.position.set(hx, 4.55, -2.5);
+      hvac.castShadow = true;
+      group.add(hvac);
+    }
+    const solarMat = new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.72, clearcoat: 0.8 });
+    for (let sx = -4.2; sx <= 4.2; sx += 2.1) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.08, 1.5), solarMat);
+      panel.rotation.x = 0.22;
+      panel.position.set(sx, 4.35, 0.35);
+      group.add(panel);
+    }
   } else {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(3.8, 2.5, 3.2),
@@ -3307,21 +3428,23 @@ export function createLandmarkGroup(
     accent.castShadow = true;
     group.add(body, accent);
   }
+    // (moved above generic else branch)
+    void 0;
 
   const label = createLabelSprite(lm.name, {
-    bg: isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
-    border: isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
+    bg: isSupermarket ? 'rgba(0, 117, 74, 0.95)' : isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
+    border: isSupermarket ? '#FB923C' : isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
     color: '#FFFFFF',
     scale: 0.025,
   });
-  label.position.set(isHighway ? 0.5 : 0, isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
+  label.position.set(isHighway ? 0.5 : 0, isSupermarket ? 6.0 : isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
   group.add(label);
 
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
+    new THREE.BoxGeometry(isSupermarket ? 14.2 : isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isSupermarket ? 5.2 : isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isSupermarket ? 10.2 : isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.set(isHighway ? -1.8 : 0, isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
+  hitProxy.position.set(isHighway ? -1.8 : 0, isSupermarket ? 2.4 : isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
   hitProxy.layers.set(1);
   hitProxy.userData = { kind: 'landmark', landmark: lm };
   group.add(hitProxy);

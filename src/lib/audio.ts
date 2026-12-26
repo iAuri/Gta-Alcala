@@ -181,6 +181,35 @@ export const sfx = {
     playTone(240, 0.12, 'sawtooth', 0.055, 0);
     playTone(145, 0.18, 'sawtooth', 0.05, 0.09);
   },
+  marketScan: () => {
+    // Classic sharp barcode scanner beep
+    playTone(2480, 0.068, 'square', 0.04, 0);
+    playTone(2480, 0.032, 'sine', 0.03, 0.01);
+  },
+  marketCash: () => {
+    // Classic mechanical register bell + drawer snap
+    playTone(110, 0.05, 'triangle', 0.055, 0);
+    playTone(1318.5, 0.11, 'triangle', 0.075, 0.035);
+    playTone(1975.5, 0.24, 'sine', 0.085, 0.085);
+    playTone(2637.0, 0.18, 'sine', 0.04, 0.11);
+  },
+  marketAlarm: () => {
+    // EAS antitheft gate alert pulse
+    playTone(880, 0.11, 'sawtooth', 0.05, 0);
+    playTone(1174.66, 0.11, 'sawtooth', 0.045, 0.12);
+    playTone(880, 0.11, 'sawtooth', 0.05, 0.24);
+  },
+  marketCatch: () => {
+    // Crisp security intercept sting
+    playTone(523.25, 0.07, 'triangle', 0.07, 0);
+    playTone(783.99, 0.09, 'triangle', 0.075, 0.05);
+    playTone(1046.5, 0.16, 'sine', 0.08, 0.1);
+  },
+  marketEscape: () => {
+    playTone(300, 0.14, 'sawtooth', 0.055, 0);
+    playTone(210, 0.18, 'sawtooth', 0.05, 0.12);
+    playTone(145, 0.24, 'sawtooth', 0.05, 0.24);
+  },
   levelClear: () => {
     [523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5, 1318.5].forEach((f, idx) => {
       playTone(f, idx === 6 ? 0.42 : 0.13, 'triangle', 0.085, idx * 0.085);
@@ -296,6 +325,157 @@ export const sfx = {
   huntMiss: () => {
     playTone(210, 0.09, 'triangle', 0.045, 0);
     playTone(145, 0.14, 'sine', 0.04, 0.05);
+  },
+  sonarPing: () => {
+    playTone(1180, 0.65, 'sine', 0.045, 0);
+    playTone(1180, 0.55, 'sine', 0.02, 0.42);
+    playTone(1180, 0.4, 'sine', 0.009, 0.86);
+  },
+  harpoonFire: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Pneumatic pressurized burst + steel bolt snap
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(900, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.16, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    n.connect(hp);
+    hp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.14);
+  },
+  harpoonHit: () => {
+    playTone(110, 0.16, 'triangle', 0.12, 0);
+    playTone(72, 0.22, 'sawtooth', 0.08, 0.015);
+    playTone(540, 0.08, 'square', 0.04, 0.02);
+  },
+  harpoonReel: () => {
+    playTone(420, 0.045, 'sawtooth', 0.025, 0);
+    playTone(560, 0.055, 'triangle', 0.028, 0.06);
+  },
+  subCreak: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(78, now);
+    osc.frequency.linearRampToValueAtTime(52, now + 0.65);
+    osc.frequency.linearRampToValueAtTime(64, now + 1.05);
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(190, now);
+    lp.Q.setValueAtTime(3.2, now);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 1.2);
+  },
+  subScare: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Deep terror sub-impact + shrieking dissonant metallic tritone brass
+    const boom = ctx.createOscillator();
+    const bg = ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(95, now);
+    boom.frequency.exponentialRampToValueAtTime(28, now + 0.72);
+    bg.gain.setValueAtTime(0.28, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+    boom.connect(bg);
+    bg.connect(ctx.destination);
+    boom.start(now);
+    boom.stop(now + 0.9);
+
+    for (const freq of [146.8, 207.6, 587.3, 622.3, 880, 932.3]) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = freq < 300 ? 'sawtooth' : 'square';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.78, now + 0.58);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1950, now);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(freq < 300 ? 0.08 : 0.042, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.66);
+    }
+  },
+  subExplosion: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Heavy underwater depth-charge boom + lowpass concussive blast
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, now);
+    sub.frequency.exponentialRampToValueAtTime(24, now + 0.62);
+    sg.gain.setValueAtTime(0.32, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    sub.connect(sg);
+    sg.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.76);
+
+    const crunch = ctx.createOscillator();
+    const cg = ctx.createGain();
+    const lp = ctx.createBiquadFilter();
+    crunch.type = 'sawtooth';
+    crunch.frequency.setValueAtTime(92, now);
+    crunch.frequency.exponentialRampToValueAtTime(32, now + 0.45);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, now);
+    cg.gain.setValueAtTime(0.18, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    crunch.connect(lp);
+    lp.connect(cg);
+    cg.connect(ctx.destination);
+    crunch.start(now);
+    crunch.stop(now + 0.52);
+
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const blp = ctx.createBiquadFilter();
+    blp.type = 'lowpass';
+    blp.frequency.setValueAtTime(680, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.26, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+    n.connect(blp);
+    blp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.62);
   },
 };
 

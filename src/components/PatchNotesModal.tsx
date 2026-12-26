@@ -41,9 +41,255 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.25-actividades-progreso-100',
+    label: 'Actividades: Mercadona, Submarino y Progreso al 100%',
+    tag: 'Última actualización',
+    summary: 'Añadidos el Supermercado Mercadona y el Submarino Abisal al menú de Actividades, junto con una barra de progreso real debajo de cada actividad que muestra si ya está completada o exactamente cuánto falta para llegar al 100%.',
+    items: [
+      {
+        icon: CheckCircle2,
+        title: 'Progreso real en cada actividad',
+        description: 'Debajo de cada actividad ves al momento si está completada (100%) o exactamente cuántos GZC, niveles o coches te faltan hoy.',
+      },
+      {
+        icon: Compass,
+        title: 'Mercadona y Submarino incluidos',
+        description: 'Ahora puedes localizar directamente el Supermercado Mercadona y el Submarino Abisal desde el desplegable de Actividades.',
+      },
+    ],
+  },
+  {
+    version: 'v4.24-clientes-con-prisa-y-ladron-muy-rapido',
+    label: 'Mercadona: Clientes con Prisa y Ladrones Muy Rápidos',
+    tag: 'Anterior',
+    summary: 'Ahora algunos clientes llegan con prisa y pierden la paciencia mucho más rápido (aviso ¡CON PRISA!), y algunos ladrones enmascarados esprintan a toda velocidad hacia la salida (¡MUY RÁPIDO!).',
+    items: [
+      {
+        icon: Clock,
+        title: 'Clientes con mucha prisa',
+        description: 'Varios clientes aparecen marcados con ¡CON PRISA!: su barra de paciencia baja el doble de rápido cuando llegan a Caja 1.',
+      },
+      {
+        icon: Zap,
+        title: 'Ladrones muy rápidos',
+        description: 'Además de ladrones rápidos, ahora algunos enmascarados salen como ¡MUY RÁPIDO! y cruzan la tienda a toda velocidad.',
+      },
+    ],
+  },
+  {
+    version: 'v4.23-mercadona-una-vida',
+    label: 'Mercadona: Solo 1 Vida por Turno',
+    tag: 'Anterior',
+    summary: 'Aumentado el reto del Supermercado Mercadona: ahora dispones de 1 única vida por turno. Si se escapa un ladrón o se cansa un cliente, la jornada termina al instante.',
+    items: [
+      {
+        icon: Shield,
+        title: '1 única vida en Caja 1',
+        description: 'El marcador superior muestra solo 1 corazón: un fallo (cliente que se marcha o ladrón que cruza la salida) cierra el turno inmediatamente.',
+      },
+    ],
+  },
+  {
+    version: 'v4.22-ladron-rapido-y-pez-pincho',
+    label: 'Ladrón Rápido, Inicio Seguro en Mercadona y Pez Pincho',
+    tag: 'Anterior',
+    summary: 'Añadidos ladrones enmascarados más rápidos en el Mercadona, evitado el inicio automático al abrir el supermercado, y sumados más peces bomba y nuevos peces pincho venenosos al descender en el submarino (-1 vida por impacto).',
+    items: [
+      {
+        icon: Zap,
+        title: 'Ladrones rápidos en Mercadona',
+        description: 'A veces el ladrón enmascarado corre bastante más rápido hacia la salida derecha (con aviso de ¡Ladrón rápido! para reaccionar a tiempo).',
+      },
+      {
+        icon: Shield,
+        title: 'El Mercadona ya no inicia solo',
+        description: 'Al tocar el botón del supermercado en el mapa se abre siempre el panel principal con el progreso diario y protección contra doble toque accidental.',
+      },
+      {
+        icon: Anchor,
+        title: 'Más peces bomba y nuevos peces pincho',
+        description: 'Cuanto más profundo bajas en el submarino, más peces bomba y nuevos peces pincho venenosos aparecen; golpearlos con el arpón quita 1 vida.',
+      },
+    ],
+  },
+  {
+    version: 'v4.21-ladron-enmascarado-mercadona',
+    label: 'Mercadona: Ladrón Enmascarado, Fácil/Difícil y Toque Directo',
+    tag: 'Anterior',
+    summary: 'Eliminado el botón de atrapar ladrón en el Mercadona: ahora siempre sale enmascarado desde la izquierda hacia la salida de la derecha, en rutas Fácil (a la vista por delante) o Difícil (entre las estanterías), y se caza dándole un toque directo con el dedo.',
+    items: [
+      {
+        icon: Shield,
+        title: 'Ladrón siempre enmascarado',
+        description: 'Todos los ladrones llevan pasamontañas, gorro negro, jersey a rayas y saco de botín para distinguirlos al instante de los clientes normales.',
+      },
+      {
+        icon: Flag,
+        title: 'Rutas de izquierda a derecha (Fácil / Difícil)',
+        description: 'Siempre entran por la izquierda hacia la salida derecha: en modo Fácil cruzan por delante a la vista y en Difícil se cuelan por detrás de las estanterías.',
+      },
+      {
+        icon: Zap,
+        title: 'Caza con un toque en pantalla',
+        description: 'Quitado el botón de atrapar y el atajo de teclado: ahora hay que tocar directamente al ladrón en la tienda para detenerlo.',
+      },
+    ],
+  },
+  {
+    version: 'v4.20-npcs-vivos-y-hud-mercadona',
+    label: 'Más Variedad de NPCs, 5 Vecinos con Actividades y HUD Arreglado',
+    tag: 'Anterior',
+    summary: 'Corregido el solape de Tope diario y Paciencia sobre los corazones y Salir en Mercadona; ampliada la variedad visual de clientes y vecinos (peinados, tonos, gafas y barbas), y añadidos 5 NPCs nuevos con acciones reales en el pinar, la mina, la playa y El Prado.',
+    items: [
+      {
+        icon: Shield,
+        title: 'HUD del Mercadona sin solapamientos',
+        description: 'Las barras de Tope diario y Paciencia del cliente ahora se colocan justo debajo de la barra superior incluso en pantallas estrechas, dejando libres los corazones y el botón Salir.',
+      },
+      {
+        icon: Users,
+        title: 'Muchos más estilos de NPCs',
+        description: 'Más tonos de piel, colores de pelo y ropa, 4 peinados (corto, melena, coleta y rizado), gafas de sol y barba opcional en el Mercadona y por todo el pueblo.',
+      },
+      {
+        icon: Compass,
+        title: '5 nuevos NPCs haciendo actividades y nuevos diálogos',
+        description: 'Paco el Leñador tala pinos en el sur, Marta la Minera pica piedra en la sierra norte, Lucas el Surfista coge olas en la Playa del Sur, Sofía juega con la arena y Mateo pasea entre el Mercadona y el campo de fútbol contando cosas de todas las actividades.',
+      },
+    ],
+  },
+  {
+    version: 'v4.19-mercadona-2500-y-npcs',
+    label: 'Tope 2.500 GZC en Mercadona, Pelo de NPCs y Cola Ordenada',
+    tag: 'Anterior',
+    summary: 'Ajustado el tope diario del Supermercado Mercadona a 2.500 GZC, corregido el pelo que atravesaba la cara de los NPCs y jugadores en 3D, y ordenada la cola de Caja 1 para que los clientes nunca se solapen.',
+    items: [
+      {
+        icon: Wallet,
+        title: 'Nuevo tope diario de 2.500 GZC',
+        description: 'El Supermercado Mercadona pasa a tener un máximo diario de 2.500 GZC (reinicio a las 10:00 h).',
+      },
+      {
+        icon: Users,
+        title: 'Pelo corregido en todos los personajes',
+        description: 'El flequillo, las patillas y la coronilla ahora se ajustan por encima de la frente y detrás de las sienes sin atravesar nunca la cara ni los ojos.',
+      },
+      {
+        icon: Shield,
+        title: 'Clientes separados en Caja 1',
+        description: 'La fila de la caja mantiene distancia real entre cada comprador y los clientes que pagan salen por un pasillo despejado.',
+      },
+    ],
+  },
+  {
+    version: 'v4.18-supermercado-mercadona-3d',
+    label: 'Nuevo Supermercado Mercadona 3D en El Prado',
+    tag: 'Anterior',
+    summary: 'Estrenado el Supermercado Mercadona arriba del Campo de Fútbol El Prado: atiende Caja 1 en 3D escaneando frutas, verduras, lácteos, panadería y comida procesada cada vez más rápido, y atrapa a los ladrones antes de que escapen por las puertas. Límite diario de 2.500 GZC.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Supermercado 3D realista con pasillos y caja',
+        description: 'Interior con frutería, verdulería, estanterías de procesados, neveras de lácteos, panadería, cinta transportadora animada, escáner láser, pantalla POS y arcos antirrobo.',
+      },
+      {
+        icon: Shield,
+        title: 'Ritmo creciente y caza de ladrones',
+        description: 'Los clientes llegan cada vez más rápido con una curva progresiva equilibrada, mientras algunos intentan robar productos y debes pillarlos antes de que crucen la salida.',
+      },
+      {
+        icon: Wallet,
+        title: 'Tope diario estricto de 5.000 GZC',
+        description: 'Controlado desde el servidor con reinicio diario a las 10:00 h; después puedes seguir jugando en modo práctica.',
+      },
+    ],
+  },
+  {
+    version: 'v4.17-surf-zarpar-y-hud-izquierda',
+    label: 'Zarpar Arriba en Surf y Velocímetro a la Izquierda',
+    tag: 'Anterior',
+    summary: 'Los botones de ¡Zarpar en Regata 3D! y Navegar en el mapa 3D ahora aparecen arriba del todo en la pestaña Surf, y el cartel con tu embarcación y los nudos se mueve a la izquierda para no tapar el centro de la pantalla.',
+    items: [
+      {
+        icon: Anchor,
+        title: 'Botones de zarpar arriba del todo',
+        description: 'Al entrar en la pestaña Surf del Muelle ves al instante ¡Zarpar en Regata 3D! y Navegar en el mapa 3D sin tener que bajar.',
+      },
+      {
+        icon: Waves,
+        title: 'Embarcación y nudos a la izquierda',
+        description: 'Durante la regata o el surf 3D, el indicador con el nombre de tu tabla o barco, los nudos y los avisos de combo se coloca en el lado izquierdo bajo la barra superior para despejar la vista.',
+      },
+    ],
+  },
+  {
+    version: 'v4.16-ranking-puerto-y-aviso-captura',
+    label: 'Ranking Visible en el Muelle y Avisos de Captura a la Derecha',
+    tag: 'Anterior',
+    summary: 'Corregido el fallo visual que ocultaba la pestaña Ranking en el Muelle de Alta Mar, reordenadas las pestañas empezando por Submarino y Surf, y movido el aviso de pez atrapado hacia la derecha en el submarino para despejar el centro de la pantalla.',
+    items: [
+      {
+        icon: Anchor,
+        title: 'Nuevo orden y Ranking siempre visible',
+        description: 'Las pestañas del Muelle ahora se muestran en cuadrícula visible en móvil y ordenador con este orden: Submarino, Surf, Flota y Ranking.',
+      },
+      {
+        icon: Waves,
+        title: 'Aviso de captura movido a la derecha',
+        description: 'Al atrapar una criatura o detonar un pez bomba en el Submarino Abisal, el aviso con el valor en GZC sale a la derecha para no tapar el centro ni el arpón.',
+      },
+    ],
+  },
+  {
+    version: 'v4.15-submarino-pez-bomba-y-mira',
+    label: 'Peces Bomba en el Abismo, 2 Vidas y Mira de Precisión',
+    tag: 'Anterior',
+    summary: 'Añadidos peces bomba explosivos que aparecen con más frecuencia al descender en el Submarino Abisal (2 vidas de casco), mira reducida a un puntito preciso para ver mejor el arpón de ida y vuelta, marcador de capturas recolocado sin tapar Emerger y aviso inferior que desaparece a los 5 segundos.',
+    items: [
+      {
+        icon: Shield,
+        title: 'Peces Bomba y 2 vidas de casco',
+        description: 'Cuanto más profundo bajas, más peces bomba espinosos patrullan la fosa. Si les das con el arpón explotan, dañan el casco y tras 2 impactos la inmersión termina.',
+      },
+      {
+        icon: Zap,
+        title: 'Mira minimalista de puntito y arpón más visible',
+        description: 'Cambiada la mirilla grande por un puntito limpio que te permite seguir claramente la trayectoria del arpón al salir hacia el pez y volver al torno.',
+      },
+      {
+        icon: Clock,
+        title: 'HUD limpio sin solapes y aviso temporal',
+        description: 'El contador de capturas ahora va alineado a la derecha bajo Emerger para no tapar botones, y el texto de ayuda desaparece automáticamente a los 5 segundos.',
+      },
+    ],
+  },
+  {
+    version: 'v4.14-surf-realista-y-submarino-abisal',
+    label: 'Surf Realista con Personaje Encima y Submarino Abisal con Arpón',
+    tag: 'Anterior',
+    summary: 'Las tablas de surf se han reconstruido con madera central, fibra de vidrio, cera mate, tres quillas y tu personaje subido de pie surfeando las olas. Además, abre el nuevo Submarino Abisal 3D: desciende hasta 1.450 m cazando con arpón criaturas oscuras como el Pez Linterna y el Pulpo Kraken con sustos del 5% y tope diario de 5.000 GZC.',
+    items: [
+      {
+        icon: Waves,
+        title: 'Tablas de surf realistas con tu personaje encima',
+        description: 'Nuevo diseño esculpido con curvatura real, stringer de madera, cera rugosa, grip antideslizante, tres quillas y cuerda de tobillo. Tu avatar va de pie en postura de surfista girando y saltando las olas tanto en el mapa como en la travesía 3D.',
+      },
+      {
+        icon: Anchor,
+        title: 'Submarino Abisal 3D con arpón y descenso progresivo',
+        description: 'Accede desde la nueva pestaña «Submarino» en el Muelle de Alta Mar. Baja poco a poco desde 80 m hasta la Fosa Macabra (-1.450 m) con focos dobles, sonar (R), cañón de arpón articulado con cable retráctil y 9 especies (Pez Linterna, Calamar Vampiro, Tiburón Duende, Pulpo Kraken y más).',
+      },
+      {
+        icon: Shield,
+        title: 'Balance por rareza, sustos del 5% y tope de 5.000 GZC',
+        description: 'Especies equilibradas de Común a Legendario con pagos entre 65 y 1.350 GZC, sustos abisales del 5% y límite diario estricto de 5.000 GZC que se reinicia cada día a las 10:00 (España).',
+      },
+    ],
+  },
+  {
     version: 'v4.13-mina-tiburon-playa-sur-3d',
     label: 'Playa del Sur, Barcos y Surf 3D · Tiburón Global y Mina Visible',
-    tag: 'Última actualización',
+    tag: 'Anterior',
     summary: 'Abren la Playa del Sur y el Muelle de Alta Mar con barcos, motos de agua, tablas de surf y regata oceánica en 3D con límites diarios equilibrados. Además, el tiburón del mar ya es el mismo para todos los jugadores y se ha corregido la visibilidad de mineros en cualquier altura de la Mina.',
     items: [
       {

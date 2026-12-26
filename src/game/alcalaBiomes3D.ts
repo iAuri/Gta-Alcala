@@ -303,6 +303,155 @@ export function createJetSki3D(primaryHex: string, trimHex: string, isSoftwareGl
   return { group, wakeMesh };
 }
 
+function buildSurfboardDeckTextures(hullHex: string, accentHex: string): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = 256;
+  const h = 512;
+
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = w;
+  colCanvas.height = h;
+  const ctx = colCanvas.getContext('2d')!;
+
+  // Base fiberglass resin coat with subtle warm cream sun-aged sheen
+  ctx.fillStyle = hullHex;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vertical gradient shading nose-to-tail for realism
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(255,255,255,0.16)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+  grad.addColorStop(1, 'rgba(15,23,42,0.16)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Woven fiberglass micro-grain texture (eliminates plastic flatness)
+  ctx.fillStyle = 'rgba(255,255,255,0.045)';
+  for (let y = 0; y < h; y += 4) {
+    ctx.fillRect(0, y, w, 1);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.035)';
+  for (let x = 0; x < w; x += 4) {
+    ctx.fillRect(x, 0, 1, h);
+  }
+
+  // Twin retro competition accent bands angled near mid-deck
+  ctx.save();
+  ctx.fillStyle = accentHex;
+  ctx.globalAlpha = 0.92;
+  ctx.fillRect(0, 165, w, 34);
+  ctx.globalAlpha = 0.78;
+  ctx.fillRect(0, 212, w, 12);
+  ctx.restore();
+
+  // Subtle center deck pinstripe flanking the cedar wood stringer
+  ctx.fillStyle = accentHex;
+  ctx.globalAlpha = 0.55;
+  ctx.fillRect(w * 0.5 - 16, 20, 4, h - 40);
+  ctx.fillRect(w * 0.5 + 12, 20, 4, h - 40);
+  ctx.globalAlpha = 1;
+
+  // Classic laminated cedar/balsa wood center stringer
+  const strGrad = ctx.createLinearGradient(w * 0.5 - 6, 0, w * 0.5 + 6, 0);
+  strGrad.addColorStop(0, '#5c381f');
+  strGrad.addColorStop(0.35, '#9c6639');
+  strGrad.addColorStop(0.65, '#7c4c26');
+  strGrad.addColorStop(1, '#4a2b14');
+  ctx.fillStyle = strGrad;
+  ctx.fillRect(w * 0.5 - 5, 0, 10, h);
+
+  // Subtle matte surf wax bump smudges in the standing sweet-spot
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d')!;
+  // Glossy fiberglass deck baseline (dark = low roughness ~0.18)
+  rctx.fillStyle = '#2e2e2e';
+  rctx.fillRect(0, 0, w, h);
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bctx = bumpCanvas.getContext('2d')!;
+  bctx.fillStyle = '#7c7c7c';
+  bctx.fillRect(0, 0, w, h);
+
+  // Scatter circular surf-wax rubbing texture where surfer's feet grip
+  let s = 1337;
+  const rnd = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+  for (let i = 0; i < 160; i++) {
+    const cx = w * (0.24 + rnd() * 0.52);
+    const cy = h * (0.24 + rnd() * 0.48);
+    const rad = 6 + rnd() * 14;
+    // Slight chalky white wax tint
+    ctx.fillStyle = `rgba(248, 250, 252, ${0.06 + rnd() * 0.14})`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+    // High roughness patch (matte wax = ~0.78-0.92)
+    const g = 185 + Math.floor(rnd() * 55);
+    rctx.fillStyle = `rgba(${g},${g},${g},0.48)`;
+    rctx.beginPath();
+    rctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    rctx.fill();
+    // Wax grit bumps
+    const bv = 165 + Math.floor(rnd() * 75);
+    bctx.fillStyle = `rgba(${bv},${bv},${bv},0.42)`;
+    bctx.beginPath();
+    bctx.arc(cx, cy, rad * 0.55, 0, Math.PI * 2);
+    bctx.fill();
+  }
+
+  // Slight wood stringer grain roughness
+  rctx.fillStyle = '#888888';
+  rctx.fillRect(w * 0.5 - 5, 0, 10, h);
+
+  const map = new THREE.CanvasTexture(colCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 4;
+
+  return { map, roughnessMap, bumpMap };
+}
+
+function buildGripPadTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#181c24';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#2d3544';
+  ctx.lineWidth = 3;
+  // Diamond grooved EVA traction grid
+  for (let i = -128; i < 256; i += 16) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 128, 128);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(i + 128, 0);
+    ctx.lineTo(i, 128);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 export function createSurfboard3D(
   hullHex: string,
   accentHex: string,
@@ -312,56 +461,193 @@ export function createSurfboard3D(
   wakeMesh: THREE.Mesh;
 } {
   const group = new THREE.Group();
+
+  const deckTextures = buildSurfboardDeckTextures(hullHex, accentHex);
+  const gripTex = buildGripPadTexture();
+
   const deckMat = new THREE.MeshPhysicalMaterial({
+    map: deckTextures.map,
+    roughnessMap: deckTextures.roughnessMap,
+    bumpMap: deckTextures.bumpMap,
+    bumpScale: 0.015,
+    roughness: 1.0, // modulated by roughnessMap (glossy resin rails vs matte wax)
+    metalness: 0.04,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.24,
+  });
+
+  const railMat = new THREE.MeshStandardMaterial({
     color: hullHex,
-    roughness: 0.16,
+    roughness: 0.22,
     metalness: 0.06,
-    clearcoat: 0.95,
-    clearcoatRoughness: 0.1,
   });
-  const stripeMat = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    roughness: 0.28,
-  });
+
   const padMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.85,
+    map: gripTex,
+    bumpMap: gripTex,
+    bumpScale: 0.02,
+    roughness: 0.94,
+    metalness: 0.02,
   });
 
-  // Tapered capsule surfboard deck flattened vertically
-  const board = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 1.48, 8, 14), deckMat);
-  board.rotation.x = Math.PI / 2;
-  board.scale.set(1.0, 1.0, 0.22);
-  board.position.set(0, 0.08, 0);
-  board.castShadow = !isSoftwareGl;
+  const finMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0f172a,
+    roughness: 0.28,
+    metalness: 0.14,
+    clearcoat: 0.6,
+  });
 
-  // Racing center stripe along nose-to-tail
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 1.75), stripeMat);
-  stripe.position.set(0, 0.14, 0.02);
+  const cordMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.72,
+    metalness: 0.1,
+  });
 
-  // Tail traction pad & curved skeg fin underneath
-  const tailPad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.36), padMat);
-  tailPad.position.set(0, 0.145, -0.58);
+  // 1. Sculpted shortboard/funboard outline with pointed nose & squash tail
+  const outline = new THREE.Shape();
+  outline.moveTo(0, 1.38); // nose tip (+Y in shape -> +Z forward after rotateX)
+  outline.bezierCurveTo(0.24, 1.15, 0.42, 0.68, 0.44, 0.12);
+  outline.bezierCurveTo(0.45, -0.35, 0.36, -0.82, 0.24, -1.12);
+  outline.quadraticCurveTo(0.14, -1.24, 0.0, -1.22); // squash/round tail
+  outline.quadraticCurveTo(-0.14, -1.24, -0.24, -1.12);
+  outline.bezierCurveTo(-0.36, -0.82, -0.45, -0.35, -0.44, 0.12);
+  outline.bezierCurveTo(-0.42, 0.68, -0.24, 1.15, 0, 1.38);
 
-  const fin = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.28, 4), padMat);
-  fin.rotation.x = Math.PI;
-  fin.scale.set(0.28, 1, 0.85);
-  fin.position.set(0, -0.1, -0.68);
+  const boardGeo = new THREE.ExtrudeGeometry(outline, {
+    depth: 0.082,
+    bevelEnabled: true,
+    bevelThickness: 0.028,
+    bevelSize: 0.028,
+    bevelSegments: 4,
+    curveSegments: 22,
+  });
+  // Lay flat: Shape +Y -> World +Z (nose forward), extrusion depth -> +Y up
+  boardGeo.rotateX(Math.PI / 2);
 
+  // Normalize planar UVs over the board deck and bend longitudinal rocker curve
+  const pos = boardGeo.attributes.position as THREE.BufferAttribute;
+  const uv = boardGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const tNorm = z / 1.35; // -0.9 (tail) .. +1.0 (nose)
+    // Authentic surfboard rocker: progressive upward nose lift + subtle tail kick
+    const noseLift = tNorm > 0 ? Math.pow(tNorm, 2.2) * 0.22 : 0;
+    const tailLift = tNorm < 0 ? Math.pow(-tNorm, 2.0) * 0.075 : 0;
+    // Slight dome crown across the deck + smooth taper toward nose & tail tips
+    const crown = Math.max(0, 1 - (x * x) / 0.24) * 0.018;
+    const tipTaper = 1 - Math.min(0.6, Math.pow(Math.abs(tNorm), 3) * 0.55);
+    pos.setY(i, y * tipTaper + noseLift + tailLift + crown + 0.09);
+
+    uv.setXY(i, (x + 0.48) / 0.96, (z + 1.28) / 2.68);
+  }
+  boardGeo.computeVertexNormals();
+
+  const boardMesh = new THREE.Mesh(boardGeo, [deckMat, railMat]);
+  boardMesh.castShadow = !isSoftwareGl;
+  boardMesh.receiveShadow = true;
+
+  // 2. Grooved EVA Tail Traction Pad with raised kicktail wedge
+  const padShape = new THREE.Shape();
+  padShape.moveTo(0, -0.46);
+  padShape.lineTo(0.24, -0.5);
+  padShape.lineTo(0.21, -0.96);
+  padShape.lineTo(0.11, -1.03);
+  padShape.lineTo(-0.11, -1.03);
+  padShape.lineTo(-0.21, -0.96);
+  padShape.lineTo(-0.24, -0.5);
+  padShape.closePath();
+
+  const padGeo = new THREE.ExtrudeGeometry(padShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+  });
+  padGeo.rotateX(Math.PI / 2);
+  const pPos = padGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pPos.count; i++) {
+    const z = pPos.getZ(i);
+    const tNorm = z / 1.35;
+    const tailLift = tNorm < 0 ? Math.pow(-tNorm, 2.0) * 0.075 : 0;
+    // Slight raised tail kick at the very back edge
+    const kick = z < -0.92 ? (-0.92 - z) * 0.36 : 0;
+    pPos.setY(i, pPos.getY(i) + tailLift + kick + 0.142);
+  }
+  padGeo.computeVertexNormals();
+  const tailPad = new THREE.Mesh(padGeo, padMat);
+  tailPad.receiveShadow = true;
+
+  // Center arch bar on traction pad
+  const archBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.34, 4, 8), padMat);
+  archBar.rotation.x = Math.PI / 2;
+  archBar.position.set(0, 0.165, -0.72);
+
+  // 3. Curved Tri-Fin Thruster Setup underneath the tail
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0, 0);
+  finShape.quadraticCurveTo(0.06, -0.14, -0.11, -0.22);
+  finShape.quadraticCurveTo(-0.18, -0.11, -0.16, 0);
+  finShape.closePath();
+
+  const finGeo = new THREE.ExtrudeGeometry(finShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.004,
+    bevelSegments: 1,
+  });
+  finGeo.rotateY(Math.PI / 2);
+
+  const centerFin = new THREE.Mesh(finGeo, finMat);
+  centerFin.position.set(-0.009, 0.055, -0.88);
+  const leftFin = new THREE.Mesh(finGeo, finMat);
+  leftFin.scale.set(0.86, 0.86, 0.88);
+  leftFin.position.set(-0.21, 0.048, -0.68);
+  leftFin.rotation.z = -0.14;
+  leftFin.rotation.y = 0.06;
+  const rightFin = new THREE.Mesh(finGeo, finMat);
+  rightFin.scale.set(0.86, 0.86, 0.88);
+  rightFin.position.set(0.19, 0.048, -0.68);
+  rightFin.rotation.z = 0.14;
+  rightFin.rotation.y = -0.06;
+
+  // 4. Stainless steel leash plug & trailing coiled urethane leash cord
+  const plug = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.032, 0.025, 10),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 }),
+  );
+  plug.position.set(0, 0.175, -1.07);
+
+  const leashCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.178, -1.07),
+    new THREE.Vector3(-0.09, 0.19, -1.0),
+    new THREE.Vector3(-0.15, 0.185, -0.84),
+    new THREE.Vector3(-0.08, 0.195, -0.68),
+    new THREE.Vector3(0.0, 0.185, -0.58),
+  ]);
+  const leashCord = new THREE.Mesh(
+    new THREE.TubeGeometry(leashCurve, 18, 0.011, 6, false),
+    cordMat,
+  );
+
+  // 5. Realistic foamy carving wake sheet trailing behind
   const wakeMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.76, 2.2),
+    new THREE.PlaneGeometry(0.92, 2.65),
     new THREE.MeshBasicMaterial({
       color: 0xf0faff,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.44,
       side: THREE.DoubleSide,
       depthWrite: false,
     }),
   );
   wakeMesh.rotation.x = -Math.PI / 2;
-  wakeMesh.position.set(0, 0.03, -1.75);
+  wakeMesh.position.set(0, 0.025, -2.0);
 
-  group.add(board, stripe, tailPad, fin, wakeMesh);
+  group.add(boardMesh, tailPad, archBar, centerFin, leftFin, rightFin, plug, leashCord, wakeMesh);
   return { group, wakeMesh };
 }
 

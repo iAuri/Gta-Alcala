@@ -1949,6 +1949,7 @@ export const LANDMARKS = [
   { id: 'muelle-alta-mar', name: 'Muelle de Alta Mar', zone: 'zona-natural' as ZoneId, x: -292, y: 520, humor: 'Puerto náutico abierto en 3D: compra barcos, motos de agua o tablas, salta olas sobre el Atlántico y esquiva al tiburón compartido.' },
   { id: 'playa-sur', name: 'Playa del Sur & Club Surf', zone: 'zona-natural' as ZoneId, x: -165, y: 1280, humor: 'Arena dorada, chiringuito y rompiente del sur para coger olas en tabla de surf, moto de agua o embarcación propia.' },
   { id: 'pinar-profundo', name: 'Gran Pinar del Sur', zone: 'zona-natural' as ZoneId, x: 690, y: 1850, humor: 'Bosque profundo de pinos piñoneros, senderos naturales, puentes de madera y aire fresco al sur de Alcalá.' },
+  { id: 'supermercado-mercadona', name: 'Supermercado Mercadona', zone: 'el-prado' as ZoneId, x: 935, y: 925, humor: 'Atiende la caja cada vez más rápido entre frutas, verduras y procesados, y atrapa a los ladrones antes de que salgan. Hasta 2.500 GZC al día.' },
 ];
 
 export const CONCESIONARIO_SPOT = { x: 138, y: 185 };
@@ -1960,6 +1961,7 @@ export const OCEAN_PIER_HALF_WIDTH = 16;
 export const SOUTH_BEACH_CLUB_SPOT = { x: -165, y: 1280 } as const;
 export const SHARK_HOME_POS = { x: -465, y: 520 } as const;
 export const SOUTH_PINE_SPOT = { x: 690, y: 1850 } as const;
+export const SUPERMARKET_SPOT = { x: 935, y: 925 } as const;
 
 export const PURCHASABLE_CABIN_SPOTS: {
   slug: string;
@@ -3711,6 +3713,11 @@ export const TOWN_NPC_NAMES = [
   'Isabel',
   'Rafael',
   'Encarni',
+  'Paco el Leñador',
+  'Marta la Minera',
+  'Lucas el Surfista',
+  'Sofía la Playera',
+  'Mateo de El Prado',
 ];
 
 export function getGrowPotStageFromProgress(

@@ -89,6 +89,8 @@ import { MineCaveModal } from './MineCaveModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
 import { RealtimeChatModal } from './RealtimeChatModal.tsx';
 import { SeaPortModal } from './SeaPortModal.tsx';
+import { SupermarketModal } from './SupermarketModal.tsx';
+import { ActivitiesMenuPanel } from './ActivitiesMenuPanel.tsx';
 
 interface Props {
   profile: PlayerProfile;
@@ -279,6 +281,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [highwayOpen, setHighwayOpen] = useState(false);
   const [mineOpen, setMineOpen] = useState(false);
   const [seaPortOpen, setSeaPortOpen] = useState(false);
+  const [supermarketOpen, setSupermarketOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
@@ -386,7 +389,8 @@ export const MapWorkspace: React.FC<Props> = ({
       dealershipOpen ||
       highwayOpen ||
       mineOpen ||
-      seaPortOpen;
+      seaPortOpen ||
+      supermarketOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -408,6 +412,7 @@ export const MapWorkspace: React.FC<Props> = ({
     highwayOpen,
     mineOpen,
     seaPortOpen,
+    supermarketOpen,
     chatOpen,
     sellingNpc,
     selectedChest,
@@ -440,7 +445,9 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [sellingNpc]);
 
   useEffect(() => {
-    const modalActivity = seaPortOpen
+    const modalActivity = supermarketOpen
+      ? 'En el Mercadona'
+      : seaPortOpen
       ? 'En Alta Mar'
       : mineOpen
         ? 'En la Mina'
@@ -471,6 +478,7 @@ export const MapWorkspace: React.FC<Props> = ({
                                 : null;
     onModalActivityChange?.(modalActivity);
   }, [
+    supermarketOpen,
     seaPortOpen,
     mineOpen,
     highwayOpen,
@@ -677,6 +685,12 @@ export const MapWorkspace: React.FC<Props> = ({
           sfx.tap();
           setSeaPortTitle(lm.name);
           setSeaPortOpen(true);
+          return;
+        }
+        if (lm.id === 'supermercado-mercadona') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          setSupermarketOpen(true);
           return;
         }
         setSelectedLandmark(lm);
@@ -991,7 +1005,7 @@ export const MapWorkspace: React.FC<Props> = ({
                   )}
                 </div>
                 {menuOpen && (
-                  <div className="absolute top-full left-0 mt-2 w-64 max-h-[70dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2.5 space-y-2 z-30">
+                  <div className="absolute top-full left-0 mt-2 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-[72dvh] overflow-y-auto rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2.5 space-y-2 z-30">
                     {/* Zonas Section */}
                     <div>
                       <button
@@ -1060,36 +1074,16 @@ export const MapWorkspace: React.FC<Props> = ({
                         <span>Actividades</span>
                         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${activitiesOpen ? 'rotate-180' : ''}`} />
                       </button>
-                      {activitiesOpen && (
-                        <div className="mt-1 pl-2 space-y-1">
-                          {[
-                            { name: 'Pesca', subtitle: 'Lago', x: LAKE_CENTER.x, y: LAKE_CENTER.y },
-                            { name: 'Mundos', subtitle: 'Mundo Saltarín', x: PLATFORMER_PORTAL.x, y: PLATFORMER_PORTAL.y },
-                            { name: 'Cazar en el bosque', subtitle: 'Pinar / Cabaña', x: HUNTING_CABIN_SPOT.x, y: HUNTING_CABIN_SPOT.y },
-                            { name: 'Atracciones', subtitle: 'Parque', x: FAIRGROUND_SPOT.x, y: FAIRGROUND_SPOT.y },
-                            { name: 'Concesionario', subtitle: 'Coches de lujo', x: CONCESIONARIO_SPOT.x, y: CONCESIONARIO_SPOT.y },
-                            { name: 'Autovía (+200 km/h)', subtitle: 'Solo coche propio', x: HIGHWAY_SPOT.x, y: HIGHWAY_SPOT.y },
-                            { name: 'Mina de la Sierra', subtitle: 'Abierta · Cueva 3D', x: MINE_SPOT.x, y: MINE_SPOT.y + 20 },
-                            { name: 'Muelle de Alta Mar', subtitle: 'Abierto · Barcos 3D', x: OCEAN_PIER_TIP.x, y: OCEAN_PIER_TIP.y },
-                            { name: 'Playa del Sur & Surf', subtitle: 'Abierta · Tablas 3D', x: SOUTH_BEACH_CLUB_SPOT.x, y: SOUTH_BEACH_CLUB_SPOT.y },
-                          ].map((act) => (
-                            <button
-                              key={act.name}
-                              type="button"
-                              onClick={() => {
-                                sfx.tap();
-                                engineRef.current?.focusCoordinates(act.x, act.y);
-                                setActivitiesOpen(false);
-                                setMenuOpen(false);
-                              }}
-                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#3F362E] hover:bg-[#F7F3EB] transition flex items-center justify-between"
-                            >
-                              <span>{act.name}</span>
-                              <span className="text-[10px] text-[#8C7B6B] font-normal">{act.subtitle}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <ActivitiesMenuPanel
+                        open={activitiesOpen}
+                        cars={cars}
+                        platformerProgress={platformerProgress}
+                        onFocusCoords={(x, y) => {
+                          engineRef.current?.focusCoordinates(x, y);
+                          setActivitiesOpen(false);
+                          setMenuOpen(false);
+                        }}
+                      />
                     </div>
                   </div>
                 )}
@@ -2081,12 +2075,21 @@ export const MapWorkspace: React.FC<Props> = ({
       <SeaPortModal
         open={seaPortOpen}
         spotTitle={seaPortTitle}
+        shirtColor={profile?.shirtColor}
+        hatStyle={profile?.hatStyle}
         onClose={() => setSeaPortOpen(false)}
         onLaunchMapVessel={(slug) => {
           engineRef.current?.launchSeaVessel(slug);
         }}
         onApplyState={(next) => onApplyState?.(next)}
         onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Supermercado Mercadona — Arriba del Campo de Fútbol El Prado */}
+      <SupermarketModal
+        open={supermarketOpen}
+        onClose={() => setSupermarketOpen(false)}
+        onStateSync={(next) => onApplyState?.(next)}
       />
 
       {/* Inventario en cuadrículas sin deslizar */}
