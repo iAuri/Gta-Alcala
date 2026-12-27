@@ -1,4 +1,23 @@
-export type MusicScene = 'map' | 'church' | 'lounge';
+export type MusicScene =
+  | 'map'
+  | 'map-nature'
+  | 'map-beach'
+  | 'map-feria'
+  | 'church'
+  | 'lounge'
+  | 'salon'
+  | 'shop'
+  | 'mercadona'
+  | 'submarine'
+  | 'fairground'
+  | 'mine'
+  | 'hunting'
+  | 'fishing'
+  | 'surf'
+  | 'highway'
+  | 'platformer'
+  | 'pine-temple'
+  | 'safehouse';
 
 let audioCtx: AudioContext | null = null;
 let soundEnabled = true;
@@ -477,17 +496,150 @@ export const sfx = {
     n.start(now);
     n.stop(now + 0.62);
   },
+  templeCoin: (combo = 1) => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const boost = Math.min(10, Math.max(0, combo - 1)) * 22;
+    playSweepTone(ctx, { freq: 920 + boost, endFreq: 1180 + boost, duration: 0.08, gain: 0.09, type: 'triangle' }, now);
+    playSweepTone(ctx, { freq: 1380 + boost, duration: 0.14, gain: 0.075, type: 'sine' }, now + 0.055);
+  },
+  templeIdol: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [587.33, 740, 880, 1174.66].forEach((freq, idx) => {
+      playSweepTone(ctx, { freq, duration: 0.18, gain: 0.1, type: 'triangle' }, now + idx * 0.055);
+    });
+  },
+  templeJump: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 210, endFreq: 520, duration: 0.14, gain: 0.09, type: 'triangle' }, now);
+  },
+  templeSlide: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.frequency.exponentialRampToValueAtTime(340, now + 0.22);
+    bp.Q.setValueAtTime(1.4, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.12, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    n.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.26);
+  },
+  templeTurn: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 340, endFreq: 490, duration: 0.09, gain: 0.08, type: 'sine' }, now);
+  },
+  spikePop: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 620, endFreq: 1480, duration: 0.09, gain: 0.075, type: 'sawtooth' }, now);
+    playSweepTone(ctx, { freq: 180, endFreq: 95, duration: 0.1, gain: 0.09, type: 'triangle' }, now + 0.02);
+  },
+  templeStumble: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 150, endFreq: 52, duration: 0.28, gain: 0.2, type: 'sawtooth' }, now);
+    playSweepTone(ctx, { freq: 196, endFreq: 110, duration: 0.22, gain: 0.14, type: 'square' }, now + 0.03);
+  },
+  templeCrush: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(125, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.65);
+    sg.gain.setValueAtTime(0.32, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    sub.connect(sg);
+    sg.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.75);
+
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.24, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    n.connect(lp);
+    lp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.55);
+  },
+  boulderThud: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 86, endFreq: 34, duration: 0.18, gain: 0.11, type: 'sine' }, now);
+  },
 };
 
+function playSweepTone(
+  ctx: AudioContext,
+  opts: { freq: number; endFreq?: number; duration: number; gain: number; type: OscillatorType },
+  startAt: number,
+) {
+  const osc = ctx.createOscillator();
+  const vol = ctx.createGain();
+  osc.type = opts.type;
+  osc.frequency.setValueAtTime(opts.freq, startAt);
+  if (opts.endFreq && opts.endFreq !== opts.freq) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.endFreq), startAt + opts.duration);
+  }
+  vol.gain.setValueAtTime(0.001, startAt);
+  vol.gain.linearRampToValueAtTime(opts.gain, startAt + Math.min(0.015, opts.duration * 0.25));
+  vol.gain.exponentialRampToValueAtTime(0.0008, startAt + opts.duration);
+  osc.connect(vol);
+  vol.connect(ctx.destination);
+  osc.start(startAt);
+  osc.stop(startAt + opts.duration + 0.025);
+}
+
 // ---------------------------------------------------------------------------
-// Chill Procedural Soundtrack Synthesizer (3 Themes: 'map', 'church', 'lounge')
+// Chill & Atmospheric Multi-Track Playlist Synthesizer (Zero-Overlap Engine)
 // ---------------------------------------------------------------------------
 function mtof(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-/** Warm Rhodes / felt piano voice */
-function voiceRhodes(ctx: AudioContext, dest: AudioNode, midi: number, t: number, dur: number, gain: number) {
+type NodeTracker = (node: AudioScheduledSourceNode) => void;
+
+function regNode(track: NodeTracker | undefined, node: AudioScheduledSourceNode) {
+  if (track) track(node);
+}
+
+/** Warm Rhodes / felt electric piano voice */
+function voiceRhodes(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
   const f = mtof(midi);
   const osc1 = ctx.createOscillator();
   const osc2 = ctx.createOscillator();
@@ -499,12 +651,12 @@ function voiceRhodes(ctx: AudioContext, dest: AudioNode, midi: number, t: number
 
   osc2.type = 'triangle';
   osc2.frequency.setValueAtTime(f * 2, t);
-  harmonicGain.gain.setValueAtTime(0.2, t);
+  harmonicGain.gain.setValueAtTime(0.19, t);
   harmonicGain.gain.exponentialRampToValueAtTime(0.015, t + Math.min(0.45, dur * 0.5));
 
   env.gain.setValueAtTime(0.0001, t);
-  env.gain.linearRampToValueAtTime(gain, t + 0.045);
-  env.gain.exponentialRampToValueAtTime(gain * 0.55, t + dur * 0.45);
+  env.gain.linearRampToValueAtTime(gain, t + 0.042);
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.55), t + dur * 0.45);
   env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
   osc1.connect(env);
@@ -512,14 +664,120 @@ function voiceRhodes(ctx: AudioContext, dest: AudioNode, midi: number, t: number
   harmonicGain.connect(env);
   env.connect(dest);
 
+  regNode(track, osc1);
+  regNode(track, osc2);
   osc1.start(t);
   osc2.start(t);
   osc1.stop(t + dur + 0.05);
   osc2.stop(t + dur + 0.05);
 }
 
-/** Warm cathedral pipe-organ / string pad voice for Church theme */
-function voiceOrganPad(ctx: AudioContext, dest: AudioNode, midi: number, t: number, dur: number, gain: number) {
+/** Delicate C418-inspired felt piano voice (soft bloom + warm upper resonance) */
+function voiceFeltPiano(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const osc = ctx.createOscillator();
+  const over = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const overGain = ctx.createGain();
+  const env = ctx.createGain();
+
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(f, t);
+
+  over.type = 'sine';
+  over.frequency.setValueAtTime(f * 2, t);
+  overGain.gain.setValueAtTime(0.24, t);
+  overGain.gain.exponentialRampToValueAtTime(0.01, t + Math.min(0.9, dur * 0.55));
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(1450, t);
+  lp.frequency.exponentialRampToValueAtTime(520, t + dur);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + 0.032);
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.42), t + dur * 0.38);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  osc.connect(lp);
+  over.connect(overGain);
+  overGain.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, osc);
+  regNode(track, over);
+  osc.start(t);
+  over.start(t);
+  osc.stop(t + dur + 0.06);
+  over.stop(t + dur + 0.06);
+}
+
+/** Boutique deep-house electric chord stab / pad (clothing-store chic) */
+function voiceBoutiqueChord(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  cutoffHz = 1280,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const oscA = ctx.createOscillator();
+  const oscB = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const env = ctx.createGain();
+
+  oscA.type = 'sawtooth';
+  oscA.frequency.setValueAtTime(f, t);
+  oscA.detune.setValueAtTime(-6, t);
+
+  oscB.type = 'triangle';
+  oscB.frequency.setValueAtTime(f, t);
+  oscB.detune.setValueAtTime(6, t);
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(cutoffHz * 1.45, t);
+  lp.frequency.exponentialRampToValueAtTime(Math.max(360, cutoffHz * 0.65), t + dur);
+  lp.Q.setValueAtTime(1.1, t);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + 0.024);
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.48), t + dur * 0.52);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  oscA.connect(lp);
+  oscB.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, oscA);
+  regNode(track, oscB);
+  oscA.start(t);
+  oscB.start(t);
+  oscA.stop(t + dur + 0.05);
+  oscB.stop(t + dur + 0.05);
+}
+
+/** Warm cathedral pipe-organ / floating string pad voice */
+function voiceOrganPad(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
   const f = mtof(midi);
   const oscA = ctx.createOscillator();
   const oscB = ctx.createOscillator();
@@ -546,13 +804,63 @@ function voiceOrganPad(ctx: AudioContext, dest: AudioNode, midi: number, t: numb
   subMix.connect(env);
   env.connect(dest);
 
+  regNode(track, oscA);
+  regNode(track, oscB);
   oscA.start(t);
   oscB.start(t);
   oscA.stop(t + dur + 0.06);
   oscB.stop(t + dur + 0.06);
 }
 
-/** Delicate celesta / chime / nylon pluck */
+/** Macabre deep-sea abyssal lowpass drone */
+function voiceDarkDrone(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const oscA = ctx.createOscillator();
+  const oscB = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const env = ctx.createGain();
+
+  oscA.type = 'sawtooth';
+  oscA.frequency.setValueAtTime(f, t);
+  oscA.detune.setValueAtTime(-9, t);
+  oscA.detune.linearRampToValueAtTime(7, t + dur);
+
+  oscB.type = 'sine';
+  oscB.frequency.setValueAtTime(f * 0.5, t);
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(310, t);
+  lp.frequency.linearRampToValueAtTime(520, t + dur * 0.5);
+  lp.frequency.linearRampToValueAtTime(240, t + dur);
+  lp.Q.setValueAtTime(2.6, t);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + Math.min(0.85, dur * 0.35));
+  env.gain.setValueAtTime(gain * 0.88, t + dur * 0.72);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  oscA.connect(lp);
+  oscB.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, oscA);
+  regNode(track, oscB);
+  oscA.start(t);
+  oscB.start(t);
+  oscA.stop(t + dur + 0.06);
+  oscB.stop(t + dur + 0.06);
+}
+
+/** Delicate celesta / bell / nylon / marimba pluck */
 function voicePluckBell(
   ctx: AudioContext,
   dest: AudioNode,
@@ -561,6 +869,7 @@ function voicePluckBell(
   dur: number,
   gain: number,
   bright = false,
+  track?: NodeTracker,
 ) {
   const f = mtof(midi);
   const osc = ctx.createOscillator();
@@ -573,11 +882,11 @@ function voicePluckBell(
 
   over.type = 'sine';
   over.frequency.setValueAtTime(bright ? f * 2 : f * 3, t);
-  overGain.gain.setValueAtTime(bright ? 0.18 : 0.08, t);
-  overGain.gain.exponentialRampToValueAtTime(0.005, t + 0.35);
+  overGain.gain.setValueAtTime(bright ? 0.22 : 0.085, t);
+  overGain.gain.exponentialRampToValueAtTime(0.005, t + Math.min(0.35, dur * 0.7));
 
   env.gain.setValueAtTime(0.0001, t);
-  env.gain.linearRampToValueAtTime(gain, t + 0.018);
+  env.gain.linearRampToValueAtTime(gain, t + 0.014);
   env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
   osc.connect(env);
@@ -585,14 +894,110 @@ function voicePluckBell(
   overGain.connect(env);
   env.connect(dest);
 
+  regNode(track, osc);
+  regNode(track, over);
   osc.start(t);
   over.start(t);
   osc.stop(t + dur + 0.04);
   over.stop(t + dur + 0.04);
 }
 
-/** Round warm upright/acoustic bass pulse */
-function voiceWarmBass(ctx: AudioContext, dest: AudioNode, midi: number, t: number, dur: number, gain: number) {
+/** Acoustic lute / surf / stalking guitar pluck */
+function voiceGuitarPluck(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  cutoffHz = 1650,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const osc = ctx.createOscillator();
+  const sub = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const env = ctx.createGain();
+
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(f, t);
+  sub.type = 'sawtooth';
+  sub.frequency.setValueAtTime(f, t);
+
+  const subMix = ctx.createGain();
+  subMix.gain.setValueAtTime(0.28, t);
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(cutoffHz, t);
+  lp.frequency.exponentialRampToValueAtTime(420, t + Math.min(dur, 0.55));
+  lp.Q.setValueAtTime(1.2, t);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + 0.012);
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * 0.38), t + dur * 0.35);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  osc.connect(lp);
+  sub.connect(subMix);
+  subMix.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, osc);
+  regNode(track, sub);
+  osc.start(t);
+  sub.start(t);
+  osc.stop(t + dur + 0.04);
+  sub.stop(t + dur + 0.04);
+}
+
+/** Warm horn / cello swell for hunting trail & dramatic ambience */
+function voiceHornSwell(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const osc = ctx.createOscillator();
+  const lp = ctx.createBiquadFilter();
+  const env = ctx.createGain();
+
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(f, t);
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(340, t);
+  lp.frequency.linearRampToValueAtTime(760, t + dur * 0.45);
+  lp.frequency.linearRampToValueAtTime(320, t + dur);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + dur * 0.32);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  osc.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, osc);
+  osc.start(t);
+  osc.stop(t + dur + 0.05);
+}
+
+/** Round warm upright/acoustic or deep-house bass pulse */
+function voiceWarmBass(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  cutoffHz = 300,
+  track?: NodeTracker,
+) {
   const osc = ctx.createOscillator();
   const lp = ctx.createBiquadFilter();
   const env = ctx.createGain();
@@ -601,155 +1006,904 @@ function voiceWarmBass(ctx: AudioContext, dest: AudioNode, midi: number, t: numb
   osc.frequency.setValueAtTime(mtof(midi), t);
 
   lp.type = 'lowpass';
-  lp.frequency.setValueAtTime(280, t);
+  lp.frequency.setValueAtTime(cutoffHz, t);
 
   env.gain.setValueAtTime(0.0001, t);
-  env.gain.linearRampToValueAtTime(gain, t + 0.045);
+  env.gain.linearRampToValueAtTime(gain, t + 0.032);
   env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
   osc.connect(lp);
   lp.connect(env);
   env.connect(dest);
 
+  regNode(track, osc);
   osc.start(t);
   osc.stop(t + dur + 0.04);
 }
 
-/** Subtle brushed lo-fi percussion tick */
-function voiceSoftBrush(ctx: AudioContext, dest: AudioNode, t: number, gain: number) {
+/** Subtle brushed / hi-hat lo-fi percussion tick */
+function voiceSoftBrush(
+  ctx: AudioContext,
+  dest: AudioNode,
+  t: number,
+  gain: number,
+  freq = 2400,
+  dur = 0.085,
+  track?: NodeTracker,
+) {
   const src = ctx.createBufferSource();
   src.buffer = getSoftNoiseBuffer(ctx);
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(2200, t);
-  bp.Q.setValueAtTime(1.4, t);
+  bp.frequency.setValueAtTime(freq, t);
+  bp.Q.setValueAtTime(1.5, t);
   const env = ctx.createGain();
   env.gain.setValueAtTime(0.0001, t);
-  env.gain.linearRampToValueAtTime(gain, t + 0.008);
-  env.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  env.gain.linearRampToValueAtTime(gain, t + 0.006);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
   src.connect(bp);
   bp.connect(env);
   env.connect(dest);
+  regNode(track, src);
   src.start(t);
-  src.stop(t + 0.11);
+  src.stop(t + dur + 0.02);
+}
+
+/** Soft low kick / woodland frame-drum pulse */
+function voiceSoftKick(
+  ctx: AudioContext,
+  dest: AudioNode,
+  t: number,
+  gain: number,
+  startHz = 112,
+  endHz = 42,
+  track?: NodeTracker,
+) {
+  const osc = ctx.createOscillator();
+  const env = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(startHz, t);
+  osc.frequency.exponentialRampToValueAtTime(endHz, t + 0.11);
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + 0.008);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  osc.connect(env);
+  env.connect(dest);
+  regNode(track, osc);
+  osc.start(t);
+  osc.stop(t + 0.21);
 }
 
 // ---------------------------------------------------------------------------
-// Bar Schedulers for each Theme
+// Multi-Section Playlist Progressions (16+ bars per playlist so never dull)
 // ---------------------------------------------------------------------------
-// 1) "Brisa de Alcalá" — Sunlit Andalusian Chill (Map roaming, ~74 BPM)
-const MAP_BARS: { bass: number; chord: number[]; melody: (number | null)[] }[] = [
-  { bass: 41, chord: [53, 57, 60, 64], melody: [69, null, 72, 76, null, 74, 72, null] }, // Fmaj7
-  { bass: 40, chord: [52, 55, 59, 62], melody: [71, null, 74, null, 67, 71, null, 69] }, // Em7
-  { bass: 38, chord: [50, 53, 57, 60, 64], melody: [69, 72, null, 76, 74, null, 72, null] }, // Dm9
-  { bass: 36, chord: [48, 55, 59, 64], melody: [71, null, 67, 72, null, 64, 67, null] }, // Cmaj7
-  { bass: 45, chord: [57, 60, 64, 67], melody: [72, null, 76, 79, null, 76, 72, null] }, // Am7
-  { bass: 41, chord: [53, 57, 60, 64], melody: [74, null, 72, 69, null, 72, null, 67] }, // Fmaj7
-  { bass: 38, chord: [50, 53, 57, 60], melody: [69, 72, null, 74, null, 72, 69, null] }, // Dm7
-  { bass: 43, chord: [55, 59, 62, 64], melody: [67, null, 71, 74, null, 72, 71, null] }, // G6
+interface SimpleBar {
+  bass: number;
+  chord: number[];
+  melody: (number | null)[];
+  altMelody?: (number | null)[];
+}
+
+// 1) "Brisa de Alcalá" — Pueblo / Casco Histórico / Plaza Alta (2 tracks x 8 bars = 16 bars)
+const MAP_BARS: SimpleBar[] = [
+  // Track A: Paseo Soleado
+  { bass: 41, chord: [53, 57, 60, 64], melody: [69, null, 72, 76, null, 74, 72, null] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, null, 74, null, 67, 71, null, 69] },
+  { bass: 38, chord: [50, 53, 57, 60, 64], melody: [69, 72, null, 76, 74, null, 72, null] },
+  { bass: 36, chord: [48, 55, 59, 64], melody: [71, null, 67, 72, null, 64, 67, null] },
+  { bass: 45, chord: [57, 60, 64, 67], melody: [72, null, 76, 79, null, 76, 72, null] },
+  { bass: 41, chord: [53, 57, 60, 64], melody: [74, null, 72, 69, null, 72, null, 67] },
+  { bass: 38, chord: [50, 53, 57, 60], melody: [69, 72, null, 74, null, 72, 69, null] },
+  { bass: 43, chord: [55, 59, 62, 64], melody: [67, null, 71, 74, null, 72, 71, null] },
+  // Track B: Mirador al Atardecer
+  { bass: 36, chord: [52, 55, 59, 62], melody: [72, null, 76, null, 79, 76, 74, null] },
+  { bass: 45, chord: [55, 60, 64, 69], melody: [76, null, 72, 74, null, 69, 72, null] },
+  { bass: 41, chord: [53, 57, 60, 67], melody: [69, null, 74, 72, null, 69, 67, null] },
+  { bass: 43, chord: [55, 59, 62, 69], melody: [71, 74, null, 76, null, 74, 71, null] },
+  { bass: 40, chord: [52, 57, 59, 64], melody: [74, null, 71, 67, null, 69, 71, null] },
+  { bass: 45, chord: [57, 60, 64, 67], melody: [72, 76, null, 79, 76, null, 74, null] },
+  { bass: 38, chord: [50, 55, 57, 60], melody: [69, null, 72, 74, null, 76, 72, null] },
+  { bass: 43, chord: [55, 59, 62, 67], melody: [71, null, 74, null, 79, null, 74, null] },
 ];
 
-// 2) "Claustro y Campanas" — Sacred Ambient Parish (Church modal, ~52 BPM)
+// 2) "Sendero del Alcornocal" — Zona Natural / Pinar (G Major / E Minor pastoral, 16 bars)
+const NATURE_BARS: SimpleBar[] = [
+  { bass: 43, chord: [55, 59, 62, 66], melody: [71, null, 74, null, 78, 74, null, 71] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, 74, null, 76, null, 74, 71, null] },
+  { bass: 36, chord: [48, 55, 59, 64], melody: [72, null, 76, null, 79, null, 76, 74] },
+  { bass: 38, chord: [50, 57, 62, 66], melody: [74, null, 69, 71, null, 74, null, null] },
+  { bass: 47, chord: [59, 62, 66, 69], melody: [74, null, 78, 81, null, 78, 74, null] },
+  { bass: 40, chord: [52, 55, 59, 66], melody: [76, null, 74, 71, null, 67, 71, null] },
+  { bass: 45, chord: [57, 60, 64, 67], melody: [72, null, 76, null, 74, 72, 69, null] },
+  { bass: 38, chord: [50, 55, 57, 62], melody: [69, null, 71, 74, null, 72, 69, null] },
+  // B Section: Río y Sombra
+  { bass: 40, chord: [55, 59, 62, 66], melody: [79, null, 76, 74, null, 71, null, 69] },
+  { bass: 36, chord: [52, 55, 59, 62], melody: [71, null, 74, 76, null, 74, 72, null] },
+  { bass: 45, chord: [57, 60, 64, 69], melody: [76, 74, null, 72, null, 69, 71, null] },
+  { bass: 38, chord: [50, 54, 57, 62], melody: [74, null, 78, null, 76, 74, null, null] },
+  { bass: 43, chord: [55, 59, 62, 66], melody: [78, null, 76, 74, null, 71, 74, null] },
+  { bass: 36, chord: [48, 55, 59, 64], melody: [76, null, 79, null, 76, 74, 72, null] },
+  { bass: 45, chord: [57, 60, 64, 67], melody: [72, 74, null, 76, null, 74, 71, null] },
+  { bass: 38, chord: [50, 55, 57, 62], melody: [69, null, 74, null, 71, null, 67, null] },
+];
+
+// 3) "Horizonte del Sur" — Costa, Playa y Alta Mar Chill (Balearic Sunset, 16 bars)
+const BEACH_BARS: SimpleBar[] = [
+  { bass: 36, chord: [52, 55, 59, 62], melody: [72, null, 76, 79, null, 76, 74, null] },
+  { bass: 45, chord: [55, 60, 64, 67], melody: [72, 74, null, 76, null, 72, null, 69] },
+  { bass: 41, chord: [53, 57, 60, 64], melody: [69, null, 72, 76, null, 74, 72, null] },
+  { bass: 43, chord: [55, 59, 62, 64], melody: [71, null, 74, null, 72, 71, 67, null] },
+  { bass: 38, chord: [50, 53, 57, 60], melody: [69, 72, null, 74, 76, null, 72, null] },
+  { bass: 43, chord: [55, 59, 62, 69], melody: [74, null, 79, 76, null, 74, 71, null] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, null, 74, 76, null, 71, null, 67] },
+  { bass: 45, chord: [55, 60, 64, 67], melody: [69, null, 72, null, 76, null, 74, null] },
+  // B Section
+  { bass: 41, chord: [53, 57, 60, 67], melody: [76, null, 74, 72, null, 76, 79, null] },
+  { bass: 43, chord: [55, 59, 62, 67], melody: [79, 76, null, 74, null, 71, 74, null] },
+  { bass: 40, chord: [52, 55, 59, 64], melody: [76, null, 74, 71, null, 67, 71, null] },
+  { bass: 45, chord: [57, 60, 64, 69], melody: [72, null, 76, null, 79, 76, 72, null] },
+  { bass: 38, chord: [50, 53, 57, 64], melody: [74, null, 72, 69, null, 72, 74, null] },
+  { bass: 43, chord: [55, 59, 62, 64], melody: [76, 74, null, 71, null, 74, 72, null] },
+  { bass: 41, chord: [53, 57, 60, 64], melody: [72, null, 76, 74, null, 72, 69, null] },
+  { bass: 43, chord: [55, 59, 62, 67], melody: [71, null, 74, null, 79, null, 76, null] },
+];
+
+// 4) "Claustro y Campanas" — Iglesias (12 bars modal sacro)
 const CHURCH_BARS: { bass: number; chord: number[]; bells: (number | null)[] }[] = [
-  { bass: 38, chord: [50, 57, 64, 65], bells: [77, null, 81, null, null, 76, null, null] }, // Dm9
-  { bass: 46, chord: [53, 58, 62, 69], bells: [74, null, null, 77, null, null, 81, null] }, // Bbmaj7
-  { bass: 41, chord: [53, 60, 64, 69], bells: [81, null, 79, null, 76, null, null, null] }, // Fmaj7
-  { bass: 36, chord: [48, 55, 62, 64], bells: [74, null, null, 76, null, 79, null, null] }, // Cadd9
-  { bass: 43, chord: [55, 58, 62, 65], bells: [77, null, 74, null, null, 70, null, null] }, // Gm7
-  { bass: 38, chord: [50, 57, 62, 65], bells: [74, null, null, 77, null, 81, null, null] }, // Dm
-  { bass: 45, chord: [52, 57, 64, 67], bells: [79, null, 76, null, 72, null, null, null] }, // Am7
-  { bass: 38, chord: [50, 57, 64, 69], bells: [74, null, null, null, 81, null, null, null] }, // Dm(add9)
+  { bass: 38, chord: [50, 57, 64, 65], bells: [77, null, 81, null, null, 76, null, null] },
+  { bass: 46, chord: [53, 58, 62, 69], bells: [74, null, null, 77, null, null, 81, null] },
+  { bass: 41, chord: [53, 60, 64, 69], bells: [81, null, 79, null, 76, null, null, null] },
+  { bass: 36, chord: [48, 55, 62, 64], bells: [74, null, null, 76, null, 79, null, null] },
+  { bass: 43, chord: [55, 58, 62, 65], bells: [77, null, 74, null, null, 70, null, null] },
+  { bass: 38, chord: [50, 57, 62, 65], bells: [74, null, null, 77, null, 81, null, null] },
+  { bass: 45, chord: [52, 57, 64, 67], bells: [79, null, 76, null, 72, null, null, null] },
+  { bass: 38, chord: [50, 57, 64, 69], bells: [74, null, null, null, 81, null, null, null] },
+  { bass: 41, chord: [53, 57, 60, 64], bells: [77, null, 81, null, 84, null, 81, null] },
+  { bass: 43, chord: [55, 58, 62, 67], bells: [79, null, 77, null, 74, null, null, null] },
+  { bass: 45, chord: [52, 57, 61, 64], bells: [76, null, null, 79, null, 77, null, null] },
+  { bass: 38, chord: [50, 57, 62, 69], bells: [74, null, null, null, 81, null, 74, null] },
 ];
 
-// 3) "Sobremesa Chill" — Warm Lo-Fi Lounge (Negocios, Tienda, Misiones, Clanes, Ranking, ~78 BPM)
-const LOUNGE_BARS: { bass: number; chord: number[]; motif: (number | null)[] }[] = [
-  { bass: 40, chord: [52, 55, 59, 62, 66], motif: [71, null, 74, null, 78, null, 74, null] }, // Em9
-  { bass: 45, chord: [55, 61, 64, 66], motif: [73, null, null, 76, null, 73, null, 69] }, // A13
-  { bass: 38, chord: [54, 57, 61, 64], motif: [69, null, 73, 74, null, 78, null, null] }, // Dmaj9
-  { bass: 47, chord: [54, 57, 59, 62], motif: [71, null, 74, null, 69, null, null, 66] }, // Bm7
-  { bass: 43, chord: [55, 59, 62, 66, 69], motif: [74, null, 78, null, 81, null, 78, null] }, // Gmaj9
-  { bass: 42, chord: [54, 57, 61, 64], motif: [76, null, 73, null, 69, null, null, null] }, // F#m7
-  { bass: 40, chord: [52, 55, 59, 62, 66], motif: [71, null, null, 74, 78, null, 74, null] }, // Em9
-  { bass: 45, chord: [55, 59, 62, 64], motif: [71, null, 73, null, 76, null, 74, null] }, // A9sus4
+// 5) "Boutique & Pasarela" — Mercadona (Típica tienda de ropa: Nu-Disco / Deep House Chill en F#m9, 16 bars)
+const MERCADONA_BARS: { bass: number[]; chord: number[]; hook: (number | null)[] }[] = [
+  // Track A: Probadores Chic (F#m9 -> Bm9 -> Emaj9 -> C#m7)
+  { bass: [42, 42, 54, 42], chord: [54, 57, 61, 64, 68], hook: [76, null, 73, null, null, 76, 78, null] },
+  { bass: [35, 35, 47, 35], chord: [54, 57, 61, 62, 66], hook: [null, 74, null, 73, 71, null, 73, null] },
+  { bass: [40, 40, 52, 40], chord: [52, 56, 59, 63, 66], hook: [75, null, 71, null, 76, null, 75, null] },
+  { bass: [37, 37, 49, 44], chord: [52, 56, 59, 64], hook: [73, null, 71, 68, null, 71, null, 73] },
+  { bass: [38, 38, 50, 38], chord: [54, 57, 61, 64], hook: [76, null, 78, null, 81, null, 76, null] },
+  { bass: [37, 37, 49, 37], chord: [53, 56, 59, 64], hook: [75, null, 73, 71, null, 68, 71, null] },
+  { bass: [42, 42, 54, 49], chord: [54, 57, 61, 64, 68], hook: [73, null, 76, null, 78, 76, 73, null] },
+  { bass: [47, 47, 54, 49], chord: [54, 57, 59, 64], hook: [71, null, 73, 76, null, 78, null, 76] },
+  // Track B: Escaparate Nocturno (Amaj9 -> G#m7 -> F#m11 -> B13)
+  { bass: [45, 45, 57, 45], chord: [56, 59, 61, 64, 68], hook: [80, null, 76, null, 73, null, 76, 80] },
+  { bass: [44, 44, 56, 44], chord: [56, 59, 63, 66], hook: [78, null, 75, null, 71, null, 75, null] },
+  { bass: [42, 42, 54, 42], chord: [54, 57, 59, 64], hook: [73, null, 76, 78, null, 76, 73, null] },
+  { bass: [35, 35, 47, 37], chord: [54, 57, 59, 63], hook: [71, 75, null, 78, null, 75, 71, null] },
+  { bass: [38, 38, 50, 38], chord: [54, 57, 61, 64, 69], hook: [81, null, 78, null, 76, 73, null, 76] },
+  { bass: [40, 40, 52, 40], chord: [56, 59, 63, 66], hook: [78, null, 75, null, 71, 75, 78, null] },
+  { bass: [37, 37, 49, 44], chord: [52, 56, 59, 64], hook: [76, null, 73, null, 71, null, 68, null] },
+  { bass: [42, 42, 54, 47], chord: [54, 57, 61, 68], hook: [73, null, 76, null, 80, null, 76, null] },
 ];
 
-function scheduleBar(ctx: AudioContext, dest: AudioNode, scene: MusicScene, barIndex: number, startTime: number): number {
-  if (scene === 'map') {
-    const barDur = 3.2; // 8 eighth steps @ 0.40s
+// 6) "Fosa Abisal" — Submarino Abisal (Macabro, abismal, disonancias sutiles y sonar frío, 16 bars)
+const SUBMARINE_BARS: { drone: number; cluster: number[]; chime: (number | null)[]; pingStep: number | null }[] = [
+  { drone: 36, cluster: [48, 51, 59], chime: [72, null, null, 79, null, null, 78, null], pingStep: 1 }, // Cm(maj7)
+  { drone: 37, cluster: [49, 53, 55], chime: [null, 73, null, null, 79, null, null, 72], pingStep: null }, // Db(b5)
+  { drone: 36, cluster: [48, 51, 54], chime: [75, null, 78, null, null, 72, null, null], pingStep: 5 }, // Cm dim5
+  { drone: 31, cluster: [43, 49, 56], chime: [null, null, 74, null, 73, null, null, 67], pingStep: null }, // G tritone
+  { drone: 32, cluster: [44, 48, 55], chime: [72, null, null, 75, null, null, 79, null], pingStep: 2 }, // Abmaj7
+  { drone: 38, cluster: [50, 53, 60], chime: [null, 77, null, null, 75, null, 72, null], pingStep: null }, // D half-dim
+  { drone: 31, cluster: [43, 47, 56], chime: [79, null, null, 74, null, 73, null, null], pingStep: 4 }, // G7b9
+  { drone: 36, cluster: [48, 55, 62], chime: [null, null, 72, null, null, null, 78, null], pingStep: null },
+  // B Section: Presión Extrema
+  { drone: 34, cluster: [46, 51, 57], chime: [74, null, 81, null, null, 75, null, null], pingStep: 3 },
+  { drone: 35, cluster: [47, 50, 59], chime: [null, 77, null, 74, null, null, 71, null], pingStep: null },
+  { drone: 36, cluster: [48, 54, 59], chime: [78, null, null, 75, null, 72, null, null], pingStep: 6 },
+  { drone: 37, cluster: [49, 52, 58], chime: [null, null, 76, null, 73, null, null, 70], pingStep: null },
+  { drone: 32, cluster: [44, 51, 56], chime: [75, null, 79, null, null, 74, null, null], pingStep: 1 },
+  { drone: 31, cluster: [43, 49, 53], chime: [null, 73, null, null, 72, null, 67, null], pingStep: null },
+  { drone: 30, cluster: [42, 48, 54], chime: [78, null, null, 72, null, null, 66, null], pingStep: 5 },
+  { drone: 36, cluster: [48, 51, 58], chime: [null, 72, null, null, 78, null, null, null], pingStep: null },
+];
+
+// 7) "Cueva de Cuarzo" — Mina de la Sierra (Inspirada en Minecraft C418: Piano fieltro lento, pausas contemplativas, 16 bars)
+const MINE_BARS: { pad: number[]; piano: (number | null)[]; shimmer: number | null }[] = [
+  // Track A: Luz de Antorcha (A Maj9 / F#m9)
+  { pad: [45, 52, 61], piano: [69, null, 73, null, 76, null, null, null], shimmer: 85 },
+  { pad: [40, 52, 59], piano: [71, null, null, 76, null, 73, null, null], shimmer: null },
+  { pad: [42, 54, 61], piano: [73, null, 69, null, null, 76, null, 81], shimmer: 88 },
+  { pad: [38, 50, 57], piano: [78, null, null, 74, null, 73, null, null], shimmer: null },
+  { pad: [45, 56, 64], piano: [76, null, 73, null, 69, null, null, null], shimmer: 88 },
+  { pad: [37, 49, 56], piano: [null, 71, null, 73, null, 76, null, null], shimmer: null },
+  { pad: [38, 50, 57], piano: [74, null, null, 73, null, 69, null, null], shimmer: 81 },
+  { pad: [40, 52, 59], piano: [71, null, null, null, null, null, 76, null], shimmer: null },
+  // Track B: Vetilla de Diamante
+  { pad: [42, 54, 64], piano: [81, null, 78, null, 76, null, null, null], shimmer: 93 },
+  { pad: [38, 50, 59], piano: [74, null, null, 76, null, 78, null, null], shimmer: null },
+  { pad: [45, 57, 64], piano: [76, null, 73, null, 71, null, 69, null], shimmer: 85 },
+  { pad: [40, 52, 59], piano: [71, null, null, 73, null, null, null, null], shimmer: null },
+  { pad: [35, 47, 57], piano: [74, null, 73, null, 69, null, 71, null], shimmer: 88 },
+  { pad: [40, 52, 59], piano: [76, null, null, 74, null, 73, null, null], shimmer: null },
+  { pad: [38, 50, 57], piano: [69, null, 73, null, 76, null, 81, null], shimmer: 90 },
+  { pad: [45, 52, 61], piano: [76, null, null, null, 73, null, null, null], shimmer: null },
+];
+
+// 8) "Feria de Alcalá" — Parque de Atracciones (Alegre, divertida, saltarina, 16 bars)
+const FAIRGROUND_BARS: { bass: number[]; chord: number[]; lead: (number | null)[] }[] = [
+  { bass: [48, 55, 52, 55], chord: [60, 64, 67], lead: [72, 76, 79, null, 76, 79, 84, null] },
+  { bass: [43, 50, 47, 50], chord: [59, 62, 67], lead: [79, 77, 74, null, 71, 74, 79, null] },
+  { bass: [45, 52, 48, 52], chord: [57, 60, 64], lead: [76, 72, 76, 79, null, 76, 74, null] },
+  { bass: [41, 48, 45, 48], chord: [57, 60, 65], lead: [72, 74, 76, 77, 79, null, 74, null] },
+  { bass: [48, 55, 52, 55], chord: [60, 64, 67], lead: [84, 81, 79, 76, 79, null, 76, null] },
+  { bass: [41, 48, 45, 48], chord: [57, 60, 65], lead: [77, 76, 74, 72, 74, 77, 81, null] },
+  { bass: [38, 45, 41, 45], chord: [57, 60, 62], lead: [79, 77, 76, 74, 72, 74, 76, null] },
+  { bass: [43, 47, 50, 55], chord: [59, 62, 67], lead: [74, null, 79, 77, 74, 71, 74, null] },
+  // B Section: Noria y Tiovivo
+  { bass: [41, 48, 45, 53], chord: [57, 60, 65], lead: [81, null, 79, 77, 76, 77, 81, null] },
+  { bass: [43, 50, 47, 55], chord: [59, 62, 67], lead: [79, null, 77, 74, 71, 74, 79, null] },
+  { bass: [40, 47, 43, 52], chord: [55, 59, 64], lead: [76, 79, 83, null, 79, 76, 74, null] },
+  { bass: [45, 52, 48, 57], chord: [57, 60, 64], lead: [72, 76, 81, null, 79, 76, 72, null] },
+  { bass: [38, 45, 41, 50], chord: [53, 57, 62], lead: [74, 77, 81, 79, 77, 74, 72, null] },
+  { bass: [43, 50, 47, 55], chord: [59, 62, 67], lead: [74, 76, 79, 83, 81, 79, 74, null] },
+  { bass: [48, 55, 52, 55], chord: [60, 64, 69], lead: [76, 79, 84, null, 81, 79, 76, null] },
+  { bass: [43, 50, 48, 55], chord: [59, 62, 67], lead: [79, null, 74, null, 84, null, 79, null] },
+];
+
+// 9) "Rastro en el Pinar" — Caza en el Pinar (Soundtrack de acecho/cacería D dórico / Am, 16 bars)
+const HUNTING_BARS: { bass: number; ostinato: number[]; horn: number | null; accent: (number | null)[] }[] = [
+  { bass: 38, ostinato: [50, 57, 62, 57, 53, 57, 60, 57], horn: 62, accent: [null, null, 69, null, null, 72, null, null] },
+  { bass: 38, ostinato: [50, 57, 62, 57, 55, 57, 62, 57], horn: null, accent: [74, null, null, 72, null, null, 69, null] },
+  { bass: 34, ostinato: [46, 53, 58, 53, 50, 53, 57, 53], horn: 58, accent: [null, 69, null, null, 70, null, null, 69] },
+  { bass: 36, ostinato: [48, 55, 60, 55, 52, 55, 58, 55], horn: 60, accent: [67, null, null, 72, null, null, 70, null] },
+  { bass: 38, ostinato: [50, 57, 62, 57, 53, 57, 64, 57], horn: 65, accent: [null, null, 74, null, 76, null, 74, null] },
+  { bass: 33, ostinato: [45, 52, 57, 52, 48, 52, 55, 52], horn: 64, accent: [72, null, null, 69, null, 67, null, null] },
+  { bass: 34, ostinato: [46, 53, 58, 53, 50, 53, 58, 53], horn: null, accent: [null, 70, null, 74, null, null, 69, null] },
+  { bass: 33, ostinato: [45, 52, 57, 52, 49, 52, 57, 52], horn: 61, accent: [69, null, null, null, 73, null, null, null] },
+  // B Section: El Acecho entre Pinos
+  { bass: 38, ostinato: [50, 53, 57, 62, 57, 53, 50, 57], horn: 69, accent: [77, null, null, 74, null, null, 72, null] },
+  { bass: 36, ostinato: [48, 55, 60, 64, 60, 55, 52, 55], horn: null, accent: [76, null, 72, null, 74, null, null, null] },
+  { bass: 34, ostinato: [46, 50, 58, 62, 58, 53, 50, 53], horn: 65, accent: [null, 74, null, 77, null, null, 74, null] },
+  { bass: 33, ostinato: [45, 52, 57, 60, 57, 52, 48, 52], horn: 64, accent: [72, null, null, 69, null, 72, null, null] },
+  { bass: 31, ostinato: [43, 50, 55, 58, 55, 50, 46, 50], horn: 62, accent: [70, null, 74, null, 77, null, 74, null] },
+  { bass: 34, ostinato: [46, 53, 58, 62, 58, 53, 50, 53], horn: null, accent: [null, 70, null, 69, null, 67, null, null] },
+  { bass: 33, ostinato: [45, 52, 57, 61, 57, 52, 49, 52], horn: 64, accent: [69, null, 73, null, 76, null, null, null] },
+  { bass: 38, ostinato: [50, 57, 62, 65, 62, 57, 53, 50], horn: 62, accent: [74, null, null, null, 69, null, null, null] },
+];
+
+// 10) "Orilla del Lago" — Pesca (Serene lakeside harp & droplets in Dmaj7, 16 bars)
+const FISHING_BARS: SimpleBar[] = [
+  { bass: 38, chord: [54, 57, 61, 66], melody: [74, null, 78, 81, null, 78, null, 73] },
+  { bass: 43, chord: [55, 59, 62, 66], melody: [71, null, 74, 78, null, 74, 71, null] },
+  { bass: 47, chord: [54, 59, 62, 69], melody: [76, null, 74, null, 71, 74, null, null] },
+  { bass: 45, chord: [52, 57, 61, 66], melody: [73, null, 76, null, 78, null, 73, null] },
+  { bass: 40, chord: [52, 55, 59, 66], melody: [74, 76, null, 78, null, 74, 71, null] },
+  { bass: 45, chord: [55, 57, 61, 64], melody: [73, null, 69, 73, null, 76, null, null] },
+  { bass: 38, chord: [50, 57, 61, 64], melody: [74, null, 78, null, 81, null, 78, null] },
+  { bass: 43, chord: [55, 59, 62, 66], melody: [74, null, 71, null, 78, null, 74, null] },
+  { bass: 42, chord: [54, 57, 61, 64], melody: [81, null, 76, 73, null, 76, null, 74] },
+  { bass: 47, chord: [54, 59, 62, 66], melody: [74, null, 78, null, 81, 78, 74, null] },
+  { bass: 43, chord: [55, 59, 62, 69], melody: [79, null, 78, 74, null, 71, 74, null] },
+  { bass: 45, chord: [52, 57, 61, 64], melody: [73, null, 76, null, 73, 69, null, null] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, 74, null, 76, null, 74, 71, null] },
+  { bass: 45, chord: [57, 61, 64, 67], melody: [73, null, 76, 81, null, 78, 76, null] },
+  { bass: 38, chord: [54, 57, 61, 66], melody: [74, null, 78, null, 81, null, 86, null] },
+  { bass: 45, chord: [52, 57, 61, 64], melody: [76, null, 73, null, 74, null, null, null] },
+];
+
+// 11) "Rompiente Dorada" — Surf & Regata 3D (Sunny Surf-Rock Groove E -> B -> C#m -> A, 16 bars)
+const SURF_BARS: { bass: number[]; chord: number[]; guitar: (number | null)[] }[] = [
+  { bass: [40, 40, 47, 40], chord: [56, 59, 64], guitar: [76, 76, 75, 73, 71, null, 76, 75] },
+  { bass: [35, 35, 42, 35], chord: [54, 59, 63], guitar: [75, null, 71, 75, 78, null, 75, null] },
+  { bass: [37, 37, 44, 37], chord: [56, 61, 64], guitar: [73, 76, 80, null, 78, 76, 73, null] },
+  { bass: [33, 33, 40, 35], chord: [52, 57, 61], guitar: [73, 71, 69, null, 71, 73, 76, null] },
+  { bass: [40, 40, 47, 40], chord: [56, 59, 64], guitar: [76, 80, 83, null, 80, 78, 76, null] },
+  { bass: [35, 35, 42, 47], chord: [54, 59, 63], guitar: [78, 76, 75, 71, 75, null, 78, null] },
+  { bass: [33, 33, 40, 33], chord: [52, 57, 61], guitar: [76, null, 73, 76, 81, null, 76, null] },
+  { bass: [35, 35, 42, 47], chord: [54, 59, 63], guitar: [75, 78, 83, null, 78, 75, 71, null] },
+  // B Section: Cresta de la Ola
+  { bass: [37, 37, 44, 37], chord: [56, 61, 64], guitar: [80, null, 78, 76, 73, null, 76, 80] },
+  { bass: [32, 32, 39, 32], chord: [56, 59, 63], guitar: [78, null, 75, 71, 75, null, 78, null] },
+  { bass: [33, 33, 40, 33], chord: [57, 61, 64], guitar: [76, 78, 81, null, 80, 76, 73, null] },
+  { bass: [35, 35, 42, 35], chord: [54, 59, 63], guitar: [75, null, 78, 83, null, 78, 75, null] },
+  { bass: [40, 40, 47, 44], chord: [56, 59, 64], guitar: [83, 80, 76, null, 75, 76, 80, null] },
+  { bass: [33, 33, 40, 33], chord: [52, 57, 61], guitar: [81, null, 76, 73, 76, 81, null, null] },
+  { bass: [35, 35, 42, 35], chord: [54, 59, 63], guitar: [78, 75, 71, 75, 78, null, 83, null] },
+  { bass: [40, 40, 47, 40], chord: [56, 59, 64], guitar: [76, null, 80, null, 83, null, 76, null] },
+];
+
+// 12) "Asfalto Nocturno" — Autovía A-375 (Smooth Night-Drive Synthwave Am->F->C->G, 16 bars)
+const HIGHWAY_BARS: { bass: number[]; pad: number[]; arp: number[] }[] = [
+  { bass: [33, 33, 45, 33], pad: [57, 60, 64], arp: [69, 72, 76, 72, 69, 72, 76, 79] },
+  { bass: [29, 29, 41, 29], pad: [53, 57, 60], arp: [69, 72, 77, 72, 69, 72, 77, 76] },
+  { bass: [36, 36, 48, 36], pad: [55, 60, 64], arp: [67, 72, 76, 72, 67, 72, 76, 79] },
+  { bass: [31, 31, 43, 31], pad: [55, 59, 62], arp: [67, 71, 74, 71, 67, 71, 74, 79] },
+  { bass: [33, 33, 45, 33], pad: [57, 60, 64, 67], arp: [69, 72, 76, 79, 76, 72, 69, 76] },
+  { bass: [38, 38, 50, 38], pad: [53, 57, 62], arp: [69, 74, 77, 74, 69, 74, 77, 81] },
+  { bass: [29, 29, 41, 29], pad: [53, 57, 60, 64], arp: [69, 72, 76, 72, 69, 72, 77, 76] },
+  { bass: [28, 28, 40, 31], pad: [52, 56, 59], arp: [68, 71, 76, 71, 68, 71, 76, 79] },
+  { bass: [33, 45, 33, 45], pad: [57, 60, 64], arp: [76, 72, 69, 72, 79, 76, 72, 69] },
+  { bass: [29, 41, 29, 41], pad: [53, 57, 60], arp: [77, 72, 69, 72, 81, 77, 72, 69] },
+  { bass: [31, 43, 31, 43], pad: [55, 59, 62], arp: [74, 71, 67, 71, 79, 74, 71, 67] },
+  { bass: [36, 48, 35, 47], pad: [55, 60, 64], arp: [76, 72, 67, 72, 79, 74, 71, 67] },
+  { bass: [38, 50, 38, 50], pad: [53, 57, 62], arp: [77, 74, 69, 74, 81, 77, 74, 69] },
+  { bass: [36, 48, 36, 48], pad: [52, 55, 60], arp: [76, 72, 67, 72, 79, 76, 72, 67] },
+  { bass: [29, 41, 29, 41], pad: [53, 57, 60], arp: [72, 69, 65, 69, 76, 72, 69, 65] },
+  { bass: [28, 40, 28, 40], pad: [52, 56, 59], arp: [71, 68, 64, 68, 76, 71, 68, 64] },
+];
+
+// 13) "Mundos Saltarines" — Platformer Adventure (Bright cheerful bounce in G/C, 16 bars)
+const PLATFORMER_BARS: { bass: number[]; chord: number[]; lead: (number | null)[] }[] = [
+  { bass: [43, 50, 47, 50], chord: [55, 59, 62], lead: [74, null, 79, 78, 74, null, 71, 74] },
+  { bass: [40, 47, 43, 47], chord: [52, 55, 59], lead: [76, null, 74, 71, 72, null, 74, null] },
+  { bass: [36, 43, 40, 43], chord: [55, 60, 64], lead: [72, 76, 79, null, 76, 74, 72, null] },
+  { bass: [38, 45, 42, 45], chord: [54, 57, 62], lead: [74, null, 78, 81, null, 78, 74, null] },
+  { bass: [43, 50, 47, 50], chord: [55, 59, 62], lead: [79, 78, 74, 71, 74, null, 79, null] },
+  { bass: [36, 43, 40, 43], chord: [55, 60, 64], lead: [84, null, 81, 79, 76, null, 74, 72] },
+  { bass: [45, 52, 48, 52], chord: [57, 60, 64], lead: [72, 76, 81, null, 79, 76, 74, null] },
+  { bass: [38, 45, 42, 45], chord: [54, 57, 62], lead: [74, null, 78, 74, 81, null, 78, null] },
+  // B Section
+  { bass: [40, 47, 43, 47], chord: [55, 59, 64], lead: [76, 79, 83, null, 79, 76, 74, null] },
+  { bass: [47, 54, 50, 54], chord: [59, 62, 66], lead: [78, null, 81, 78, 74, null, 78, null] },
+  { bass: [36, 43, 40, 43], chord: [55, 60, 64], lead: [76, 79, 84, null, 81, 79, 76, null] },
+  { bass: [38, 45, 42, 45], chord: [54, 57, 62], lead: [78, null, 81, null, 86, null, 81, null] },
+  { bass: [43, 50, 47, 50], chord: [55, 59, 62], lead: [83, 79, 76, 74, 76, 79, 83, null] },
+  { bass: [36, 43, 40, 43], chord: [55, 60, 64], lead: [84, null, 79, 76, 72, null, 76, null] },
+  { bass: [38, 45, 42, 45], chord: [54, 57, 62], lead: [74, 78, 81, 78, 74, null, 71, null] },
+  { bass: [43, 50, 47, 55], chord: [55, 59, 62], lead: [79, null, 74, null, 79, null, null, null] },
+];
+
+// 14) "Escaparate Chic" — Tienda / Concesionario / Inventario / La Coracha (Neo-Soul chill Am9->D13->Gmaj9, 16 bars)
+const SHOP_BARS: SimpleBar[] = [
+  { bass: 45, chord: [55, 59, 60, 64], melody: [72, null, 76, 79, null, 76, 74, null] },
+  { bass: 38, chord: [54, 57, 60, 64], melody: [76, null, 72, null, 74, 72, 69, null] },
+  { bass: 43, chord: [54, 59, 62, 66], melody: [71, null, 74, 78, null, 74, null, 71] },
+  { bass: 36, chord: [52, 55, 59, 62], melody: [72, 74, null, 76, null, 72, 69, null] },
+  { bass: 42, chord: [54, 57, 60, 64], melody: [76, null, 74, 72, null, 69, 72, null] },
+  { bass: 47, chord: [54, 57, 60, 63], melody: [71, null, 75, null, 78, null, 75, null] },
+  { bass: 40, chord: [52, 55, 59, 62, 66], melody: [74, null, 71, 67, null, 71, 74, null] },
+  { bass: 45, chord: [55, 59, 62, 64], melody: [72, null, 76, null, 74, null, 71, null] },
+  { bass: 45, chord: [55, 59, 60, 67], melody: [79, null, 76, 74, null, 72, 74, null] },
+  { bass: 38, chord: [54, 57, 60, 66], melody: [78, null, 74, null, 76, 72, 69, null] },
+  { bass: 43, chord: [55, 59, 62, 66], melody: [74, 78, null, 81, null, 78, 74, null] },
+  { bass: 36, chord: [52, 55, 59, 64], melody: [76, null, 72, null, 74, 71, 67, null] },
+  { bass: 41, chord: [53, 57, 60, 64], melody: [69, null, 72, 76, null, 74, 72, null] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, null, 74, null, 76, null, 74, null] },
+  { bass: 38, chord: [50, 55, 57, 60], melody: [72, 74, null, 76, null, 72, 69, null] },
+  { bass: 43, chord: [55, 59, 62, 67], melody: [71, null, 74, null, 79, null, 74, null] },
+];
+
+// 15) "Club Terciopelo" — Salón de Juegos (Warm Smoked Jazz Chill Fm9->Bb13->Ebmaj9, 12 bars)
+const SALON_BARS: SimpleBar[] = [
+  { bass: 41, chord: [53, 56, 60, 63, 67], melody: [75, null, 72, null, 77, null, 75, null] },
+  { bass: 46, chord: [56, 60, 62, 67], melody: [74, null, null, 77, null, 74, 70, null] },
+  { bass: 39, chord: [55, 58, 62, 65], melody: [72, null, 74, 75, null, 79, null, null] },
+  { bass: 36, chord: [52, 55, 58, 63], melody: [75, null, 72, null, 70, null, 67, null] },
+  { bass: 41, chord: [53, 56, 60, 63], melody: [72, 75, null, 79, null, 77, 75, null] },
+  { bass: 46, chord: [56, 60, 62, 65], melody: [74, null, 77, null, 79, null, 74, null] },
+  { bass: 39, chord: [55, 58, 62, 67], melody: [79, null, 75, 74, null, 72, 70, null] },
+  { bass: 43, chord: [53, 58, 62, 65], melody: [72, null, 75, null, 74, null, 70, null] },
+  { bass: 44, chord: [56, 60, 63, 67], melody: [75, null, 79, 82, null, 79, 75, null] },
+  { bass: 41, chord: [53, 57, 60, 63], melody: [77, null, 75, 72, null, 69, 72, null] },
+  { bass: 46, chord: [56, 60, 62, 67], melody: [74, 77, null, 79, null, 77, 74, null] },
+  { bass: 39, chord: [55, 58, 62, 65], melody: [75, null, 72, null, 70, null, 74, null] },
+];
+
+// 16) "Sobremesa Chill" — Menús y Zonas Sociales (16 bars Lo-Fi Em9 -> A13 -> Dmaj9 -> Bm7)
+const LOUNGE_BARS: SimpleBar[] = [
+  { bass: 40, chord: [52, 55, 59, 62, 66], melody: [71, null, 74, null, 78, null, 74, null] },
+  { bass: 45, chord: [55, 61, 64, 66], melody: [73, null, null, 76, null, 73, null, 69] },
+  { bass: 38, chord: [54, 57, 61, 64], melody: [69, null, 73, 74, null, 78, null, null] },
+  { bass: 47, chord: [54, 57, 59, 62], melody: [71, null, 74, null, 69, null, null, 66] },
+  { bass: 43, chord: [55, 59, 62, 66, 69], melody: [74, null, 78, null, 81, null, 78, null] },
+  { bass: 42, chord: [54, 57, 61, 64], melody: [76, null, 73, null, 69, null, null, null] },
+  { bass: 40, chord: [52, 55, 59, 62, 66], melody: [71, null, null, 74, 78, null, 74, null] },
+  { bass: 45, chord: [55, 59, 62, 64], melody: [71, null, 73, null, 76, null, 74, null] },
+  // B Section
+  { bass: 38, chord: [54, 57, 61, 66], melody: [78, null, 74, 73, null, 69, 73, null] },
+  { bass: 47, chord: [54, 57, 61, 62], melody: [74, null, 78, null, 81, 78, 74, null] },
+  { bass: 40, chord: [52, 55, 59, 66], melody: [76, null, 74, 71, null, 74, 78, null] },
+  { bass: 45, chord: [55, 61, 64, 67], melody: [76, null, 73, null, 71, null, 69, null] },
+  { bass: 43, chord: [55, 59, 62, 66], melody: [74, 76, null, 78, null, 74, 71, null] },
+  { bass: 42, chord: [54, 57, 61, 64], melody: [73, null, 76, null, 73, 69, null, null] },
+  { bass: 40, chord: [52, 55, 59, 62], melody: [71, null, 74, 78, null, 76, 74, null] },
+  { bass: 45, chord: [55, 59, 62, 64], melody: [73, null, 76, null, 74, null, 71, null] },
+];
+
+// 17) "Huida del Ídolo" — Gran Pinar del Sur Temple Run (16 bars D Dorian heroic brass + tribal pulse)
+interface TempleBar {
+  bass: number;
+  chord: number[];
+  ostinato: number[];
+  brass: (number | null)[];
+}
+
+const PINE_TEMPLE_BARS: TempleBar[] = [
+  { bass: 38, chord: [50, 57, 62], ostinato: [62, 65, 69, 65, 62, 69, 72, 69], brass: [74, null, null, 77, null, 76, 74, null] },
+  { bass: 38, chord: [50, 57, 60], ostinato: [62, 65, 69, 65, 60, 67, 72, 67], brass: [null, null, 79, null, 77, null, 74, null] },
+  { bass: 34, chord: [46, 53, 58], ostinato: [58, 62, 65, 62, 58, 65, 70, 65], brass: [70, null, 74, null, 77, null, null, 76] },
+  { bass: 36, chord: [48, 55, 60], ostinato: [60, 64, 67, 64, 60, 67, 72, 67], brass: [72, null, 76, 79, null, 76, 74, null] },
+  { bass: 38, chord: [50, 57, 62], ostinato: [62, 65, 69, 74, 69, 65, 62, 69], brass: [81, null, null, 79, 77, null, 74, null] },
+  { bass: 41, chord: [53, 60, 65], ostinato: [65, 69, 72, 69, 65, 60, 65, 69], brass: [77, null, 79, null, 81, null, null, 79] },
+  { bass: 36, chord: [48, 55, 60], ostinato: [60, 64, 67, 72, 67, 64, 60, 67], brass: [76, null, 74, 72, null, 74, 76, null] },
+  { bass: 33, chord: [45, 52, 57], ostinato: [57, 61, 64, 69, 64, 61, 57, 64], brass: [74, null, 73, null, 76, null, 81, null] },
+  // B Section — Tense Bridge & Boulder Surge
+  { bass: 38, chord: [50, 55, 62], ostinato: [62, 67, 69, 67, 62, 69, 74, 69], brass: [74, 76, 77, null, 81, null, 79, null] },
+  { bass: 34, chord: [46, 53, 58], ostinato: [58, 62, 65, 70, 65, 62, 58, 65], brass: [77, null, 74, null, 70, null, 74, null] },
+  { bass: 36, chord: [48, 55, 60], ostinato: [60, 64, 67, 72, 67, 64, 60, 67], brass: [79, null, 76, null, 72, null, 76, 79] },
+  { bass: 38, chord: [50, 57, 62], ostinato: [62, 65, 69, 74, 72, 69, 65, 62], brass: [81, null, null, 79, 77, 74, null, null] },
+  { bass: 31, chord: [43, 50, 55], ostinato: [55, 58, 62, 67, 62, 58, 55, 62], brass: [74, null, 79, null, 77, null, 74, null] },
+  { bass: 34, chord: [46, 53, 58], ostinato: [58, 62, 65, 70, 65, 62, 58, 65], brass: [77, null, 79, null, 82, null, 81, null] },
+  { bass: 36, chord: [48, 55, 60], ostinato: [60, 64, 67, 72, 76, 72, 67, 64], brass: [79, null, 81, null, 84, null, 81, 79] },
+  { bass: 33, chord: [45, 52, 57], ostinato: [57, 61, 64, 69, 73, 69, 64, 61], brass: [76, null, 79, null, 81, null, 76, null] },
+];
+
+function scheduleBar(
+  ctx: AudioContext,
+  dest: AudioNode,
+  scene: MusicScene,
+  barIndex: number,
+  startTime: number,
+  track: NodeTracker,
+): number {
+  const cycle = Math.floor(barIndex / 16);
+
+  if (scene === 'map' || scene === 'map-nature' || scene === 'map-beach') {
+    const bars =
+      scene === 'map-nature' ? NATURE_BARS : scene === 'map-beach' ? BEACH_BARS : MAP_BARS;
+    const barDur = scene === 'map-beach' ? 2.84 : scene === 'map-nature' ? 3.36 : 3.2;
     const step = barDur / 8;
-    const data = MAP_BARS[barIndex % MAP_BARS.length];
+    const data = bars[barIndex % bars.length];
 
-    // Gentle acoustic guitar / Rhodes strum on beat 1 & warm sustain
     data.chord.forEach((n, idx) => {
-      voiceRhodes(ctx, dest, n, startTime + idx * 0.032, barDur * 0.92, 0.026);
+      voiceRhodes(ctx, dest, n, startTime + idx * 0.032, barDur * 0.9, 0.024, track);
     });
-    // Soft re-touch on beat 3
-    data.chord.slice(1).forEach((n, idx) => {
-      voiceRhodes(ctx, dest, n, startTime + step * 4 + idx * 0.025, step * 3.6, 0.015);
-    });
+    if (barIndex % 2 === 1 || scene === 'map-beach') {
+      data.chord.slice(1).forEach((n, idx) => {
+        voiceRhodes(ctx, dest, n, startTime + step * 4 + idx * 0.022, step * 3.5, 0.014, track);
+      });
+    }
 
-    voiceWarmBass(ctx, dest, data.bass, startTime, step * 3.8, 0.055);
-    voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 5, step * 2.7, 0.038);
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 3.7, 0.052, 290, track);
+    voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 5, step * 2.6, 0.034, 270, track);
+
+    if (scene === 'map-beach') {
+      voiceSoftBrush(ctx, dest, startTime + step * 2, 0.012, 2800, 0.075, track);
+      voiceSoftBrush(ctx, dest, startTime + step * 6, 0.012, 2800, 0.075, track);
+    }
 
     data.melody.forEach((note, sIdx) => {
       if (note !== null) {
-        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 2.4, 0.028, false);
+        const oct = cycle % 2 === 1 && sIdx % 4 === 2 ? note + 12 : note;
+        if (scene === 'map-nature') {
+          voiceFeltPiano(ctx, dest, oct, startTime + sIdx * step, step * 2.5, 0.03, track);
+        } else {
+          voicePluckBell(
+            ctx,
+            dest,
+            oct,
+            startTime + sIdx * step,
+            step * 2.3,
+            0.027,
+            scene === 'map-beach',
+            track,
+          );
+        }
       }
     });
     return barDur;
   }
 
   if (scene === 'church') {
-    const barDur = 4.4; // Slow, meditative 8 steps @ 0.55s
+    const barDur = 4.2;
     const step = barDur / 8;
     const data = CHURCH_BARS[barIndex % CHURCH_BARS.length];
 
     data.chord.forEach((n) => {
-      voiceOrganPad(ctx, dest, n, startTime, barDur * 1.04, 0.026);
+      voiceOrganPad(ctx, dest, n, startTime, barDur * 1.02, 0.025, track);
     });
-    voiceWarmBass(ctx, dest, data.bass, startTime, barDur * 0.96, 0.042);
+    voiceWarmBass(ctx, dest, data.bass, startTime, barDur * 0.94, 0.04, 240, track);
 
     data.bells.forEach((note, sIdx) => {
       if (note !== null) {
-        voicePluckBell(ctx, dest, note, startTime + sIdx * step, 2.2, 0.03, true);
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, 2.1, 0.028, true, track);
       }
     });
     return barDur;
   }
 
-  // 'lounge'
-  const barDur = 3.04; // 8 eighth steps @ 0.38s
+  if (scene === 'submarine') {
+    // "Fosa Abisal" — Slow, eerie, macabre deep-sea ambience
+    const barDur = 3.84; // ~62.5 BPM slow dread
+    const step = barDur / 8;
+    const data = SUBMARINE_BARS[barIndex % SUBMARINE_BARS.length];
+
+    voiceDarkDrone(ctx, dest, data.drone, startTime, barDur * 1.02, 0.044, track);
+    data.cluster.forEach((n, idx) => {
+      voiceOrganPad(ctx, dest, n, startTime + idx * 0.09, barDur * 0.95, 0.018, track);
+    });
+
+    // Hollow hull thump on beat 1 & heartbeat pulse on beat 3
+    voiceSoftKick(ctx, dest, startTime, 0.055, 68, 28, track);
+    if (barIndex % 2 === 0) {
+      voiceSoftKick(ctx, dest, startTime + step * 3.5, 0.032, 62, 26, track);
+    }
+
+    // Cold distant hydrophone chimes + eerie tritone sonar echo
+    data.chime.forEach((note, sIdx) => {
+      if (note !== null) {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 3.1, 0.022, false, track);
+      }
+    });
+    if (data.pingStep !== null) {
+      const pingTime = startTime + data.pingStep * step;
+      voicePluckBell(ctx, dest, 86, pingTime, 1.85, 0.017, true, track);
+    }
+    return barDur;
+  }
+
+  if (scene === 'mercadona') {
+    // "Boutique & Pasarela" — Chic clothing store Deep House / Nu-Disco chill (~114 BPM)
+    const barDur = 2.112; // 8 eighth steps @ 0.264s (~113.6 BPM)
+    const step = barDur / 8;
+    const data = MERCADONA_BARS[barIndex % MERCADONA_BARS.length];
+    const cutoff = 980 + ((barIndex % 8) / 7) * 520;
+
+    // Steady four-on-the-floor soft muted boutique kick + crisp offbeat hats
+    for (let k = 0; k < 4; k++) {
+      voiceSoftKick(ctx, dest, startTime + k * step * 2, 0.048, 108, 44, track);
+      voiceSoftBrush(ctx, dest, startTime + (k * 2 + 1) * step, 0.017, 4600, 0.065, track);
+    }
+    // Soft rim/clap accent on beats 2 & 4
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.021, 1850, 0.095, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.021, 1850, 0.095, track);
+
+    // Syncopated chic electric chord stabs
+    data.chord.forEach((n, idx) => {
+      voiceBoutiqueChord(ctx, dest, n, startTime + idx * 0.01, step * 2.7, 0.018, cutoff, track);
+      voiceBoutiqueChord(ctx, dest, n, startTime + step * 3 + idx * 0.01, step * 2.9, 0.016, cutoff * 1.15, track);
+      if (barIndex % 2 === 1) {
+        voiceBoutiqueChord(ctx, dest, n, startTime + step * 6.5 + idx * 0.008, step * 1.5, 0.012, cutoff, track);
+      }
+    });
+
+    // Bouncy deep-house octave bass
+    data.bass.forEach((b, bIdx) => {
+      voiceWarmBass(ctx, dest, b, startTime + bIdx * step * 2, step * 1.65, 0.064, 340, track);
+    });
+
+    // Minimal stylish Rhodes/bell hook
+    data.hook.forEach((note, sIdx) => {
+      if (note !== null) {
+        const oct = cycle % 2 === 1 && sIdx === 0 ? note + 12 : note;
+        voiceRhodes(ctx, dest, oct, startTime + sIdx * step, step * 1.9, 0.026, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'mine') {
+    // "Cueva de Cuarzo" — C418 Minecraft-inspired contemplative felt piano + drifting pad
+    const barDur = 3.84; // Calm, spacious ~62.5 BPM
+    const step = barDur / 8;
+    const data = MINE_BARS[barIndex % MINE_BARS.length];
+
+    data.pad.forEach((n) => {
+      voiceOrganPad(ctx, dest, n, startTime, barDur * 1.05, 0.018, track);
+    });
+
+    data.piano.forEach((note, sIdx) => {
+      if (note !== null) {
+        const n = cycle % 2 === 1 && sIdx % 2 === 0 ? note + 12 : note;
+        voiceFeltPiano(ctx, dest, n, startTime + sIdx * step, step * 4.2, 0.044, track);
+      }
+    });
+
+    if (data.shimmer !== null && (barIndex % 2 === 0 || cycle % 2 === 1)) {
+      voicePluckBell(ctx, dest, data.shimmer, startTime + step * 5.5, 2.2, 0.014, true, track);
+    }
+    return barDur;
+  }
+
+  if (scene === 'fairground' || scene === 'map-feria') {
+    // "Feria de Alcalá" — Upbeat, playful carnival marimba & bouncy bass
+    const barDur = scene === 'map-feria' ? 2.4 : 2.12;
+    const step = barDur / 8;
+    const data = FAIRGROUND_BARS[barIndex % FAIRGROUND_BARS.length];
+    const scaleGain = scene === 'map-feria' ? 0.72 : 1.0;
+
+    for (let k = 0; k < 4; k++) {
+      voiceWarmBass(ctx, dest, data.bass[k], startTime + k * step * 2, step * 1.5, 0.05 * scaleGain, 320, track);
+      voiceSoftKick(ctx, dest, startTime + k * step * 2, 0.032 * scaleGain, 118, 48, track);
+      voiceSoftBrush(ctx, dest, startTime + (k * 2 + 1) * step, 0.016 * scaleGain, 3600, 0.06, track);
+    }
+
+    // Peppy offbeat fairground chords ("oom-pah" cheerful bounce)
+    data.chord.forEach((n) => {
+      voicePluckBell(ctx, dest, n, startTime + step, step * 1.1, 0.015 * scaleGain, true, track);
+      voicePluckBell(ctx, dest, n, startTime + step * 3, step * 1.1, 0.015 * scaleGain, true, track);
+      voicePluckBell(ctx, dest, n, startTime + step * 5, step * 1.1, 0.015 * scaleGain, true, track);
+      voicePluckBell(ctx, dest, n, startTime + step * 7, step * 1.1, 0.015 * scaleGain, true, track);
+    });
+
+    data.lead.forEach((note, sIdx) => {
+      if (note !== null) {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 1.65, 0.029 * scaleGain, true, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'hunting') {
+    // "Rastro en el Pinar" — Wilderness hunting soundtrack (D Dorian stalking lute, horn, frame drum)
+    const barDur = 3.04; // ~79 BPM tense-chill pacing
+    const step = barDur / 8;
+    const data = HUNTING_BARS[barIndex % HUNTING_BARS.length];
+
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 5.2, 0.056, 230, track);
+    if (data.horn !== null) {
+      voiceHornSwell(ctx, dest, data.horn, startTime + step * 0.5, barDur * 0.78, 0.024, track);
+    }
+
+    // Earthy frame-drum heartbeat
+    voiceSoftKick(ctx, dest, startTime, 0.052, 92, 38, track);
+    voiceSoftKick(ctx, dest, startTime + step * 3, 0.034, 86, 36, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.013, 1450, 0.09, track);
+
+    // Watchful plucked ostinato
+    data.ostinato.forEach((note, sIdx) => {
+      const gain = sIdx % 2 === 0 ? 0.022 : 0.015;
+      voiceGuitarPluck(ctx, dest, note, startTime + sIdx * step, step * 1.7, gain, 1180, track);
+    });
+
+    data.accent.forEach((note, sIdx) => {
+      if (note !== null) {
+        voiceFeltPiano(ctx, dest, note, startTime + sIdx * step, step * 2.6, 0.025, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'fishing') {
+    // "Orilla del Lago" — Peaceful lakeside arpeggio & water bell chimes
+    const barDur = 3.52;
+    const step = barDur / 8;
+    const data = FISHING_BARS[barIndex % FISHING_BARS.length];
+
+    data.chord.forEach((n, idx) => {
+      voiceRhodes(ctx, dest, n, startTime + idx * 0.075, barDur * 0.88, 0.021, track);
+    });
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 4.5, 0.044, 240, track);
+
+    data.melody.forEach((note, sIdx) => {
+      if (note !== null) {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 2.7, 0.024, false, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'surf') {
+    // "Rompiente Dorada" — Sunny Indie Surf Groove (~108 BPM)
+    const barDur = 2.22;
+    const step = barDur / 8;
+    const data = SURF_BARS[barIndex % SURF_BARS.length];
+
+    data.bass.forEach((b, idx) => {
+      voiceWarmBass(ctx, dest, b, startTime + idx * step * 2, step * 1.6, 0.056, 330, track);
+    });
+    voiceSoftKick(ctx, dest, startTime, 0.046, 108, 44, track);
+    voiceSoftKick(ctx, dest, startTime + step * 3, 0.036, 104, 42, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.02, 2600, 0.08, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.02, 2600, 0.08, track);
+
+    data.chord.forEach((n) => {
+      voiceRhodes(ctx, dest, n, startTime, step * 3.2, 0.019, track);
+      voiceRhodes(ctx, dest, n, startTime + step * 4, step * 3.4, 0.017, track);
+    });
+
+    data.guitar.forEach((note, sIdx) => {
+      if (note !== null) {
+        voiceGuitarPluck(ctx, dest, note, startTime + sIdx * step, step * 1.5, 0.026, 1950, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'highway') {
+    // "Asfalto Nocturno" — Smooth Night-Drive Synthwave Chill (~110 BPM)
+    const barDur = 2.18;
+    const step = barDur / 8;
+    const data = HIGHWAY_BARS[barIndex % HIGHWAY_BARS.length];
+
+    data.pad.forEach((n) => {
+      voiceBoutiqueChord(ctx, dest, n, startTime, barDur * 0.94, 0.018, 920, track);
+    });
+    data.bass.forEach((b, idx) => {
+      voiceWarmBass(ctx, dest, b, startTime + idx * step * 2, step * 1.75, 0.062, 340, track);
+    });
+    voiceSoftKick(ctx, dest, startTime, 0.05, 114, 40, track);
+    voiceSoftKick(ctx, dest, startTime + step * 4, 0.048, 114, 40, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.022, 2100, 0.09, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.022, 2100, 0.09, track);
+
+    data.arp.forEach((note, sIdx) => {
+      const oct = cycle % 2 === 1 && sIdx >= 4 ? note + 12 : note;
+      voiceGuitarPluck(ctx, dest, oct, startTime + sIdx * step, step * 1.2, 0.018, 1250, track);
+    });
+    return barDur;
+  }
+
+  if (scene === 'platformer') {
+    // "Mundos Saltarines" — Cheerful retro-chill adventure (~116 BPM)
+    const barDur = 2.06;
+    const step = barDur / 8;
+    const data = PLATFORMER_BARS[barIndex % PLATFORMER_BARS.length];
+
+    data.bass.forEach((b, idx) => {
+      voiceWarmBass(ctx, dest, b, startTime + idx * step * 2, step * 1.5, 0.054, 340, track);
+    });
+    voiceSoftKick(ctx, dest, startTime, 0.042, 115, 45, track);
+    voiceSoftKick(ctx, dest, startTime + step * 4, 0.038, 115, 45, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.018, 3200, 0.07, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.018, 3200, 0.07, track);
+
+    data.chord.forEach((n) => {
+      voiceRhodes(ctx, dest, n, startTime + step * 2, step * 2.2, 0.016, track);
+      voiceRhodes(ctx, dest, n, startTime + step * 6, step * 1.8, 0.015, track);
+    });
+
+    data.lead.forEach((note, sIdx) => {
+      if (note !== null) {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 1.6, 0.028, true, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'pine-temple') {
+    // "Huida del Ídolo" — Driving cinematic temple chase (~132 BPM)
+    const barDur = 1.82;
+    const step = barDur / 8;
+    const data = PINE_TEMPLE_BARS[barIndex % PINE_TEMPLE_BARS.length];
+
+    // Driving timpani / hand-drum pattern
+    voiceSoftKick(ctx, dest, startTime, 0.062, 112, 40, track);
+    voiceSoftKick(ctx, dest, startTime + step * 3, 0.044, 102, 38, track);
+    voiceSoftKick(ctx, dest, startTime + step * 4.5, 0.052, 110, 40, track);
+    voiceSoftKick(ctx, dest, startTime + step * 6, 0.042, 98, 36, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.022, 2700, 0.08, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.024, 2900, 0.08, track);
+
+    // Syncopated adventure bass pulse
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 2.5, 0.064, 340, track);
+    voiceWarmBass(ctx, dest, data.bass, startTime + step * 3, step * 1.5, 0.052, 320, track);
+    voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 6, step * 1.6, 0.056, 330, track);
+
+    // Wooden marimba / bamboo ostinato
+    data.ostinato.forEach((note, sIdx) => {
+      voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 0.92, 0.028, false, track);
+    });
+
+    // Heroic warm brass-horn stabs
+    data.chord.forEach((n, idx) => {
+      voiceBoutiqueChord(ctx, dest, n, startTime + idx * 0.014, step * 2.6, 0.016, 1120, track);
+    });
+    data.brass.forEach((note, sIdx) => {
+      if (note !== null) {
+        const oct = cycle % 2 === 1 && sIdx >= 4 ? note + 12 : note;
+        voiceBoutiqueChord(ctx, dest, oct, startTime + sIdx * step, step * 1.9, 0.024, 1520, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'shop') {
+    // "Escaparate Chic" — Tienda / Concesionario / Inventario / La Coracha
+    const barDur = 2.64;
+    const step = barDur / 8;
+    const data = SHOP_BARS[barIndex % SHOP_BARS.length];
+
+    data.chord.forEach((n, idx) => {
+      voiceRhodes(ctx, dest, n, startTime + idx * 0.02, step * 3.5, 0.024, track);
+      voiceRhodes(ctx, dest, n, startTime + step * 3.5 + idx * 0.016, step * 3.8, 0.018, track);
+    });
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 3.4, 0.052, 290, track);
+    voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 5, step * 2.4, 0.036, 280, track);
+    voiceSoftKick(ctx, dest, startTime, 0.034, 96, 40, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.016, 2800, 0.07, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.016, 2800, 0.07, track);
+
+    data.melody.forEach((note, sIdx) => {
+      if (note !== null) {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 2.1, 0.024, false, track);
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'salon') {
+    // "Club Terciopelo" — Smoked Velvet Jazz Chill
+    const barDur = 3.2;
+    const step = barDur / 8;
+    const data = SALON_BARS[barIndex % SALON_BARS.length];
+
+    data.chord.forEach((n, idx) => {
+      voiceRhodes(ctx, dest, n, startTime + idx * 0.026, step * 3.6, 0.024, track);
+      voiceRhodes(ctx, dest, n, startTime + step * 4.5 + idx * 0.02, step * 3.0, 0.018, track);
+    });
+    // Walking upright bass notes
+    voiceWarmBass(ctx, dest, data.bass, startTime, step * 2.1, 0.052, 260, track);
+    voiceWarmBass(ctx, dest, data.bass + 3, startTime + step * 2, step * 1.9, 0.044, 260, track);
+    voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 4, step * 2.0, 0.046, 260, track);
+    voiceWarmBass(ctx, dest, data.bass + 5, startTime + step * 6, step * 1.8, 0.042, 260, track);
+
+    voiceSoftBrush(ctx, dest, startTime + step * 2, 0.014, 2600, 0.08, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 5, 0.011, 2900, 0.06, track);
+    voiceSoftBrush(ctx, dest, startTime + step * 6, 0.014, 2600, 0.08, track);
+
+    data.melody.forEach((note, sIdx) => {
+      if (note !== null) {
+        voiceFeltPiano(ctx, dest, note, startTime + sIdx * step, step * 2.3, 0.028, track);
+      }
+    });
+    return barDur;
+  }
+
+  // 'lounge' or 'safehouse' ("Sobremesa Chill" / "En Casa")
+  const barDur = scene === 'safehouse' ? 3.36 : 3.04;
   const step = barDur / 8;
   const data = LOUNGE_BARS[barIndex % LOUNGE_BARS.length];
 
-  // Rhodes jazzy chord stab on beat 1 and syncopated "and" of 2
   data.chord.forEach((n, idx) => {
-    voiceRhodes(ctx, dest, n, startTime + idx * 0.018, step * 3.1, 0.025);
-    voiceRhodes(ctx, dest, n, startTime + step * 3 + idx * 0.015, step * 4.2, 0.02);
+    voiceRhodes(ctx, dest, n, startTime + idx * 0.018, step * 3.1, 0.025, track);
+    voiceRhodes(ctx, dest, n, startTime + step * 3 + idx * 0.015, step * 4.2, 0.02, track);
   });
 
-  voiceWarmBass(ctx, dest, data.bass, startTime, step * 3.2, 0.052);
-  voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 4.5, step * 2.6, 0.035);
+  voiceWarmBass(ctx, dest, data.bass, startTime, step * 3.2, 0.052, 280, track);
+  voiceWarmBass(ctx, dest, data.bass + 7, startTime + step * 4.5, step * 2.6, 0.035, 270, track);
 
-  // Gentle lo-fi brush offbeats
-  voiceSoftBrush(ctx, dest, startTime + step * 2, 0.014);
-  voiceSoftBrush(ctx, dest, startTime + step * 6, 0.014);
+  voiceSoftBrush(ctx, dest, startTime + step * 2, 0.014, 2200, 0.09, track);
+  voiceSoftBrush(ctx, dest, startTime + step * 6, 0.014, 2200, 0.09, track);
+  if (scene === 'safehouse') {
+    voiceSoftKick(ctx, dest, startTime, 0.036, 94, 40, track);
+  }
 
-  data.motif.forEach((note, sIdx) => {
+  data.melody.forEach((note, sIdx) => {
     if (note !== null) {
-      voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 2.1, 0.022, false);
+      if (scene === 'safehouse') {
+        voiceFeltPiano(ctx, dest, note, startTime + sIdx * step, step * 2.3, 0.026, track);
+      } else {
+        voicePluckBell(ctx, dest, note, startTime + sIdx * step, step * 2.1, 0.022, false, track);
+      }
     }
   });
   return barDur;
 }
 
 // ---------------------------------------------------------------------------
-// Music Playback Controller (overrides stack + crossfading + autoplay unlock)
+// Isolated Per-Scene Playback Controller (Zero Overlap + Priority Overrides)
 // ---------------------------------------------------------------------------
+interface SceneOverrideEntry {
+  scene: MusicScene;
+  priority: number;
+  seq: number;
+}
+
+interface SceneChannel {
+  scene: MusicScene;
+  gain: GainNode;
+  sources: Set<AudioScheduledSourceNode>;
+  cleanupTimer: number | null;
+}
+
 let baseScene: MusicScene | null = null;
-const sceneOverrides = new Map<string, MusicScene>();
-let activeScene: MusicScene | null = null;
+const sceneOverrides = new Map<string, SceneOverrideEntry>();
+let overrideSeq = 0;
+
+let activeChannel: SceneChannel | null = null;
+const retiringChannels = new Set<SceneChannel>();
 let barCounter = 0;
 let nextBarTime = 0;
 let schedulerTimer: number | null = null;
@@ -757,11 +1911,86 @@ let unlockBound = false;
 
 function getEffectiveScene(): MusicScene | null {
   if (sceneOverrides.size > 0) {
-    let latest: MusicScene | null = null;
-    for (const s of sceneOverrides.values()) latest = s;
-    if (latest) return latest;
+    let best: SceneOverrideEntry | null = null;
+    for (const entry of sceneOverrides.values()) {
+      if (
+        !best ||
+        entry.priority > best.priority ||
+        (entry.priority === best.priority && entry.seq > best.seq)
+      ) {
+        best = entry;
+      }
+    }
+    if (best) return best.scene;
   }
   return baseScene;
+}
+
+function forceDisposeChannel(ch: SceneChannel) {
+  if (ch.cleanupTimer !== null) {
+    window.clearTimeout(ch.cleanupTimer);
+    ch.cleanupTimer = null;
+  }
+  for (const src of ch.sources) {
+    try {
+      src.onended = null;
+      src.stop();
+    } catch {
+      // already stopped
+    }
+    try {
+      src.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+  ch.sources.clear();
+  try {
+    ch.gain.disconnect();
+  } catch {
+    // ignore
+  }
+  retiringChannels.delete(ch);
+}
+
+function retireChannel(ch: SceneChannel | null, ctx: AudioContext | null, immediate = false) {
+  if (!ch) return;
+  if (ch === activeChannel) {
+    activeChannel = null;
+  }
+  if (!ctx || immediate) {
+    forceDisposeChannel(ch);
+    return;
+  }
+  retiringChannels.add(ch);
+  const now = ctx.currentTime;
+  ch.gain.gain.cancelScheduledValues(now);
+  ch.gain.gain.setValueAtTime(Math.max(0.0001, ch.gain.gain.value), now);
+  ch.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+  ch.cleanupTimer = window.setTimeout(() => {
+    forceDisposeChannel(ch);
+  }, 260);
+}
+
+function retireAllChannels(ctx: AudioContext | null, immediate = false) {
+  retireChannel(activeChannel, ctx, immediate);
+  for (const r of Array.from(retiringChannels)) {
+    if (immediate) forceDisposeChannel(r);
+  }
+}
+
+function createSceneChannel(ctx: AudioContext, dryIn: GainNode, scene: MusicScene): SceneChannel {
+  const gain = ctx.createGain();
+  const now = ctx.currentTime;
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(1.0, now + 0.42);
+  gain.connect(dryIn);
+  return {
+    scene,
+    gain,
+    sources: new Set<AudioScheduledSourceNode>(),
+    cleanupTimer: null,
+  };
 }
 
 function stopScheduler() {
@@ -772,35 +2001,37 @@ function stopScheduler() {
 }
 
 function tickScheduler() {
-  if (!soundEnabled || typeof document !== 'undefined' && document.hidden) return;
+  if (!soundEnabled || (typeof document !== 'undefined' && document.hidden)) return;
   const target = getEffectiveScene();
-  if (!target) return;
-
   const ctx = audioCtx;
+  if (!target) {
+    retireChannel(activeChannel, ctx, false);
+    return;
+  }
   if (!ctx || ctx.state !== 'running') return;
-  const bus = ensureMusicBus(ctx);
+  const dryIn = ensureMusicBus(ctx);
 
-  if (target !== activeScene) {
-    activeScene = target;
+  if (!activeChannel || activeChannel.scene !== target) {
+    const hadPrevious = Boolean(activeChannel);
+    retireChannel(activeChannel, ctx, false);
+    activeChannel = createSceneChannel(ctx, dryIn, target);
     barCounter = 0;
-    nextBarTime = ctx.currentTime + 0.08;
-    // Gentle dip & swell when changing soundtrack
-    if (musicMasterGain) {
-      const now = ctx.currentTime;
-      musicMasterGain.gain.cancelScheduledValues(now);
-      musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
-      musicMasterGain.gain.linearRampToValueAtTime(0.08, now + 0.16);
-      musicMasterGain.gain.linearRampToValueAtTime(0.52, now + 0.72);
-    }
+    nextBarTime = ctx.currentTime + (hadPrevious ? 0.18 : 0.06);
   }
 
-  // Schedule slightly ahead so timing is rock-solid
-  const horizon = ctx.currentTime + 1.2;
-  if (nextBarTime < ctx.currentTime - 0.5) {
-    nextBarTime = ctx.currentTime + 0.08;
+  const channel = activeChannel;
+  const horizon = ctx.currentTime + 0.78;
+  if (nextBarTime < ctx.currentTime - 0.45) {
+    nextBarTime = ctx.currentTime + 0.06;
   }
+  const trackNode: NodeTracker = (node) => {
+    channel.sources.add(node);
+    node.onended = () => {
+      channel.sources.delete(node);
+    };
+  };
   while (nextBarTime < horizon) {
-    const dur = scheduleBar(ctx, bus, activeScene, barCounter, nextBarTime);
+    const dur = scheduleBar(ctx, channel.gain, channel.scene, barCounter, nextBarTime, trackNode);
     barCounter++;
     nextBarTime += dur;
   }
@@ -825,7 +2056,9 @@ function ensureSchedulerRunning() {
     window.addEventListener('pointerdown', handleUnlock, { passive: true });
     window.addEventListener('keydown', handleUnlock, { passive: true });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && soundEnabled && audioCtx?.state === 'running') {
+      if (document.hidden) {
+        retireAllChannels(audioCtx, true);
+      } else if (soundEnabled && audioCtx?.state === 'running') {
         nextBarTime = audioCtx.currentTime + 0.12;
         tickScheduler();
       }
@@ -838,30 +2071,40 @@ function ensureSchedulerRunning() {
   }
 
   if (schedulerTimer === null) {
-    schedulerTimer = window.setInterval(tickScheduler, 320);
+    schedulerTimer = window.setInterval(tickScheduler, 240);
   }
 }
 
 export function setMusicScene(scene: MusicScene | null) {
+  if (baseScene === scene) return;
   baseScene = scene;
-  if (scene) {
+  if (scene || sceneOverrides.size > 0) {
     ensureSchedulerRunning();
     tickScheduler();
-  } else if (sceneOverrides.size === 0) {
-    activeScene = null;
+  } else {
+    retireChannel(activeChannel, audioCtx, false);
     stopScheduler();
   }
 }
 
-export function pushMusicOverride(key: string, scene: MusicScene) {
-  sceneOverrides.set(key, scene);
+export function pushMusicOverride(key: string, scene: MusicScene, priority = 10) {
+  const existing = sceneOverrides.get(key);
+  if (existing && existing.scene === scene && existing.priority === priority) return;
+  overrideSeq += 1;
+  sceneOverrides.set(key, { scene, priority, seq: overrideSeq });
   ensureSchedulerRunning();
   tickScheduler();
 }
 
 export function popMusicOverride(key: string) {
+  if (!sceneOverrides.has(key)) return;
   sceneOverrides.delete(key);
-  tickScheduler();
+  if (getEffectiveScene()) {
+    tickScheduler();
+  } else {
+    retireChannel(activeChannel, audioCtx, false);
+    stopScheduler();
+  }
 }
 
 export function isSoundEnabled() {
@@ -880,7 +2123,7 @@ export function setSoundEnabled(next: boolean) {
     const now = audioCtx.currentTime;
     musicMasterGain.gain.cancelScheduledValues(now);
     musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
-    musicMasterGain.gain.linearRampToValueAtTime(next ? 0.52 : 0, now + 0.25);
+    musicMasterGain.gain.linearRampToValueAtTime(next ? 0.52 : 0, now + 0.22);
   }
 
   if (next) {
@@ -895,7 +2138,7 @@ export function setSoundEnabled(next: boolean) {
       ensureSchedulerRunning();
     }
   } else {
-    activeScene = null;
+    retireAllChannels(audioCtx, true);
     stopScheduler();
   }
 }

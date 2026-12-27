@@ -2009,7 +2009,7 @@ export function createSouthDeepPineForestBiome(
     if (py < 1645 && px < 595) continue;
     if (isNearPurchasableCabin(px, py, 94)) continue;
     if (px >= 640 && px <= 1035 && Math.abs(py - (1580 + (px - 645) * 0.14)) < 26) continue;
-    if (Math.hypot(px - SOUTH_PINE_SPOT.x, py - SOUTH_PINE_SPOT.y) < 42) continue;
+    if (Math.hypot(px - SOUTH_PINE_SPOT.x, py - SOUTH_PINE_SPOT.y) < 84) continue;
     // Keep main trail clear
     const trailX = 668 + Math.sin(py * 0.004) * 32;
     if (Math.abs(px - trailX) < 38) continue;
@@ -2115,45 +2115,243 @@ export function createSouthDeepPineForestBiome(
   fernInst.computeBoundingSphere();
   group.add(fernInst);
 
-  // 5. Timber Gran Pinar del Sur Signpost & Interactive Landmark
+  // 5. Epic Subterranean Dragon / Crocodile Maw Temple Entrance (Gran Pinar del Sur)
   const signG = new THREE.Group();
-  signG.position.set(to3DX(SOUTH_PINE_SPOT.x), getTerrainHeight(SOUTH_PINE_SPOT.x, SOUTH_PINE_SPOT.y), to3DZ(SOUTH_PINE_SPOT.y));
-  const pineSignTex = makeBoardSignTexture({
-    badge: 'RESERVA SUR',
-    badgeBg: '#15803D',
-    badgeText: '#F0FDF4',
-    title: 'Gran Pinar del Sur',
-    lines: ['Pinos piñoneros centenarios,', 'arroyo seco y senderos profundos'],
-    bg: '#1F3A26',
-    border: '#86EFAC',
-  });
-  const pPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.4, 8), brWood);
-  pPost.position.set(0, 1.2, 0);
-  const pBoard = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.4, 1.7),
-    new THREE.MeshBasicMaterial({ map: pineSignTex, side: THREE.DoubleSide }),
+  signG.position.set(
+    to3DX(SOUTH_PINE_SPOT.x),
+    getTerrainHeight(SOUTH_PINE_SPOT.x, SOUTH_PINE_SPOT.y),
+    to3DZ(SOUTH_PINE_SPOT.y),
   );
-  pBoard.position.set(0, 2.15, 0);
-  signG.add(pPost, pBoard);
+
+  const mawRockMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3834,
+    map: textures.stone,
+    roughness: 0.94,
+    metalness: 0.06,
+  });
+  const mawDarkRockMat = new THREE.MeshStandardMaterial({
+    color: 0x22201e,
+    map: textures.stone,
+    roughness: 0.96,
+    metalness: 0.08,
+  });
+  const mawScaleMat = new THREE.MeshStandardMaterial({
+    color: 0x28362a,
+    map: textures.stone,
+    roughness: 0.82,
+    metalness: 0.14,
+  });
+  const mawMossMat = new THREE.MeshStandardMaterial({
+    color: 0x3e6229,
+    roughness: 0.92,
+  });
+  const fangMat = new THREE.MeshStandardMaterial({
+    color: 0xe6dcc5,
+    roughness: 0.38,
+    metalness: 0.06,
+  });
+  const hornMat = new THREE.MeshStandardMaterial({
+    color: 0x161413,
+    roughness: 0.45,
+    metalness: 0.25,
+  });
+  const voidAbyssMat = new THREE.MeshBasicMaterial({ color: 0x050608 });
+  const dragonEyeMat = new THREE.MeshBasicMaterial({ color: 0xff8a1f });
+  const altarEmberMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  const templeJadeGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x10b981,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const ironBrazierMat = new THREE.MeshStandardMaterial({
+    color: 0x292524,
+    roughness: 0.55,
+    metalness: 0.75,
+  });
+
+  // Back & Side Cavern Mountain Mound wrapping around the dragon skull
+  const moundSpecs: [number, number, number, number, number, number][] = [
+    [0, 2.2, -2.2, 4.4, 2.6, 2.9],
+    [-2.7, 1.4, -1.2, 2.2, 1.8, 2.6],
+    [2.7, 1.4, -1.2, 2.2, 1.8, 2.6],
+    [-3.6, 0.8, 0.3, 1.6, 1.2, 2.0],
+    [3.6, 0.8, 0.3, 1.6, 1.2, 2.0],
+    [0, 3.6, -2.4, 3.1, 1.5, 2.3],
+  ];
+  for (const [mx, my, mz, sx, sy, sz] of moundSpecs) {
+    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 1), mawRockMat);
+    boulder.position.set(mx, my, mz);
+    boulder.scale.set(sx, sy, sz);
+    boulder.rotation.set(mx * 0.12, mz * 0.18, sy * 0.08);
+    boulder.castShadow = !isSoftwareGl;
+    boulder.receiveShadow = true;
+    signG.add(boulder);
+  }
+
+  // Moss patches creeping over the giant cavern mound
+  for (const [lx, ly, lz, sc] of [
+    [-2.2, 3.0, -1.4, 1.2],
+    [2.4, 2.8, -1.5, 1.15],
+    [-0.9, 4.3, -1.2, 1.35],
+    [1.1, 4.1, -1.6, 1.1],
+    [-3.4, 1.8, 0.4, 0.95],
+    [3.3, 1.9, 0.2, 1.0],
+  ] as const) {
+    const moss = new THREE.Mesh(new THREE.DodecahedronGeometry(sc, 0), mawMossMat);
+    moss.scale.set(1.3, 0.38, 1.2);
+    moss.position.set(lx, ly, lz);
+    signG.add(moss);
+  }
+
+  // Pitch-black Subterranean Tunnel Throat & Descending Steps
+  const throatFrame = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.3, 3.2), mawDarkRockMat);
+  throatFrame.position.set(0, 1.65, -1.1);
+  signG.add(throatFrame);
+
+  const abyssVoid = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.6, 1.2), voidAbyssMat);
+  abyssVoid.position.set(0, 1.35, -0.35);
+  signG.add(abyssVoid);
+
+  // Subtle emerald-amber subterranean idol glow inside the deep throat
+  const innerGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.5), templeJadeGlowMat);
+  innerGlow.position.set(0, 0.95, 0.28);
+  signG.add(innerGlow);
+
+  for (let st = 0; st < 5; st++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(3.6 - st * 0.14, 0.24, 0.65), mawRockMat);
+    step.position.set(0, 0.32 - st * 0.14, 2.25 - st * 0.56);
+    step.receiveShadow = true;
+    signG.add(step);
+  }
+
+  // Lower Jaw Forecourt Curb (Jagged Stone Jawline + Lower Fangs)
+  for (const side of [-1, 1]) {
+    const lowJawSide = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.58, 3.6), mawScaleMat);
+    lowJawSide.position.set(side * 2.05, 0.28, 1.25);
+    lowJawSide.rotation.y = side * -0.18;
+    lowJawSide.castShadow = !isSoftwareGl;
+    signG.add(lowJawSide);
+
+    for (let f = 0; f < 4; f++) {
+      const fHeight = f === 0 ? 0.85 : 0.58 + (f % 2) * 0.14;
+      const lFang = new THREE.Mesh(new THREE.ConeGeometry(0.14, fHeight, 6), fangMat);
+      lFang.position.set(side * (1.72 + f * 0.14), 0.52 + fHeight * 0.42, 2.65 - f * 0.72);
+      lFang.rotation.z = side * 0.16;
+      lFang.rotation.x = 0.14;
+      signG.add(lFang);
+    }
+  }
+
+  // Colossal Upper Dragon / Crocodile Snout & Armored Skull Arch
+  const cranium = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.45, 3.4), mawScaleMat);
+  cranium.position.set(0, 3.85, -0.35);
+  cranium.castShadow = !isSoftwareGl;
+  signG.add(cranium);
+
+  const snoutBridge = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.92, 2.6), mawScaleMat);
+  snoutBridge.position.set(0, 3.35, 1.45);
+  snoutBridge.rotation.x = 0.16;
+  snoutBridge.castShadow = !isSoftwareGl;
+  signG.add(snoutBridge);
+
+  const snoutTip = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.78, 1.25), mawDarkRockMat);
+  snoutTip.position.set(0, 3.05, 2.55);
+  snoutTip.rotation.x = 0.22;
+  snoutTip.castShadow = !isSoftwareGl;
+  signG.add(snoutTip);
+
+  // Dorsal Ridge Spikes & Sweeping Obsidian Horns
+  for (let r = 0; r < 5; r++) {
+    const ridge = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.78, 5), hornMat);
+    ridge.position.set(0, 4.75 - r * 0.26, -1.5 + r * 0.85);
+    ridge.rotation.x = -0.35;
+    signG.add(ridge);
+  }
+  for (const side of [-1, 1]) {
+    // Giant main swept horns + secondary brow horns
+    const mainHorn = new THREE.Mesh(new THREE.ConeGeometry(0.32, 2.15, 7), hornMat);
+    mainHorn.position.set(side * 2.25, 4.95, -0.95);
+    mainHorn.rotation.z = side * -0.42;
+    mainHorn.rotation.x = -0.58;
+    mainHorn.castShadow = !isSoftwareGl;
+
+    const midHorn = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.35, 6), hornMat);
+    midHorn.position.set(side * 2.45, 4.25, 0.15);
+    midHorn.rotation.z = side * -0.52;
+    midHorn.rotation.x = -0.42;
+
+    // Armored Brow Shield + Blazing Molten Dragon Eye + Glowing Nostril Vent
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.45, 1.25), mawDarkRockMat);
+    brow.position.set(side * 1.65, 4.02, 1.12);
+    brow.rotation.z = side * -0.25;
+
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.26, 10, 8), dragonEyeMat);
+    eye.scale.set(0.85, 0.75, 1.3);
+    eye.position.set(side * 1.68, 3.72, 1.48);
+
+    const nostrilMound = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), mawScaleMat);
+    nostrilMound.position.set(side * 0.95, 3.45, 2.68);
+    const nostrilGlow = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), altarEmberMat);
+    nostrilGlow.position.set(side * 0.98, 3.42, 2.95);
+
+    signG.add(mainHorn, midHorn, brow, eye, nostrilMound, nostrilGlow);
+
+    // 5 Razor Upper Fangs curving down along the upper jaw
+    for (let uf = 0; uf < 5; uf++) {
+      const fLen = uf === 0 ? 1.18 : 0.72 + ((uf + 1) % 2) * 0.22;
+      const uFang = new THREE.Mesh(new THREE.ConeGeometry(uf === 0 ? 0.19 : 0.14, fLen, 6), fangMat);
+      uFang.position.set(
+        side * (1.28 + uf * 0.2),
+        2.78 - fLen * 0.36 + uf * 0.06,
+        2.82 - uf * 0.62,
+      );
+      uFang.rotation.x = Math.PI + 0.12;
+      uFang.rotation.z = side * -0.08;
+      signG.add(uFang);
+    }
+
+    // Flanking Carved Stone Obelisk Torch Braziers at the Jaws' Entrance
+    const brazierCol = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.65, 0.85), mawRockMat);
+    brazierCol.position.set(side * 3.45, 0.82, 2.95);
+    brazierCol.castShadow = !isSoftwareGl;
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.24, 0.36, 8), ironBrazierMat);
+    bowl.position.set(side * 3.45, 1.78, 2.95);
+    const fireCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), altarEmberMat);
+    fireCore.position.set(side * 3.45, 2.15, 2.95);
+    signG.add(brazierCol, bowl, fireCore);
+  }
+
+  // Colliders ONLY around solid back & side rock flanks so player walks right up to the open jaws
+  for (const [ox, oz, radPx] of [
+    [0, -2.1, 34],
+    [-2.8, -0.5, 24],
+    [2.8, -0.5, 24],
+  ] as const) {
+    colliders.push({
+      cx: SOUTH_PINE_SPOT.x + ox / WORLD_SCALE,
+      cy: SOUTH_PINE_SPOT.y + oz / WORLD_SCALE,
+      r: radPx,
+    });
+  }
 
   const southLandmark = LANDMARKS.find((l) => l.id === 'pinar-profundo');
   if (southLandmark) {
-    const pLabel = createLabelSprite(southLandmark.name, {
-      bg: 'rgba(20, 83, 45, 0.94)',
-      border: '#86EFAC',
-      color: '#FFFFFF',
-      scale: 0.024,
+    const pLabel = createLabelSprite('Boca del Ídolo · Templo 3D', {
+      bg: 'rgba(68, 24, 10, 0.94)',
+      border: '#F59E0B',
+      color: '#FEF3C7',
+      scale: 0.028,
     });
-    pLabel.position.set(0, 3.85, 0);
+    pLabel.position.set(0, 6.2, 0.5);
     signG.add(pLabel);
 
     const pineHit = new THREE.Mesh(
-      new THREE.BoxGeometry(4.5, 4.2, 4.5),
+      new THREE.BoxGeometry(8.2, 6.2, 7.2),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    pineHit.position.set(0, 2.0, 0);
+    pineHit.position.set(0, 2.8, 0.4);
     pineHit.layers.set(1);
-    pineHit.userData = { kind: 'landmark', landmark: southLandmark };
+    pineHit.userData = { kind: 'pine_temple', landmark: southLandmark };
     signG.add(pineHit);
     hitProxies.push(pineHit);
   }

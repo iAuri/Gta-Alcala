@@ -52,6 +52,9 @@ export function SeaVoyage3D({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  const exitHandlerRef = useRef<() => void>(() => onCancel());
 
   const vessel = getSeaVesselDef(vesselSlug);
 
@@ -436,6 +439,15 @@ export function SeaVoyage3D({
       });
     };
 
+    exitHandlerRef.current = () => {
+      if (elapsed >= 3 || travelZ >= 40 || rings > 0 || fishCaught > 0) {
+        finishVoyage();
+      } else {
+        ended = true;
+        cancelRef.current();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if (k === 'a' || k === 'arrowleft') inputRef.current.left = true;
@@ -747,11 +759,15 @@ export function SeaVoyage3D({
           </div>
           <button
             type="button"
-            onClick={onCancel}
-            className="flex items-center gap-1 rounded-lg bg-slate-950/95 hover:bg-slate-800 border border-slate-600 px-3 py-1.5 text-xs font-bold text-white shadow-lg"
+            onClick={() => exitHandlerRef.current()}
+            className={`flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold text-white shadow-lg ${
+              hud.distanceMeters >= 60 || hud.rings > 0 || hud.fishCaught > 0
+                ? 'bg-emerald-700/95 hover:bg-emerald-600 border-emerald-400/60'
+                : 'bg-slate-950/95 hover:bg-slate-800 border-slate-600'
+            }`}
           >
             <X className="w-4 h-4" />
-            <span>Salir</span>
+            <span>{hud.distanceMeters >= 60 || hud.rings > 0 || hud.fishCaught > 0 ? 'Cobrar' : 'Salir'}</span>
           </button>
           </div>
         </div>

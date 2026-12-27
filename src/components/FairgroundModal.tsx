@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Coins, Flame, Play, RotateCcw, Sparkles, Ticket, X } from 'lucide-react';
 import { FAIRGROUND_DAILY_CAP, FAIRGROUND_RIDES, type FairgroundRideDef } from '../shared/constants.ts';
 import { authFetch } from '../lib/firebase.ts';
-import { popMusicOverride, pushMusicOverride, sfx } from '../lib/audio.ts';
+import { sfx } from '../lib/audio.ts';
 
 type RideId = FairgroundRideDef['id'];
 
@@ -63,7 +63,6 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
 
   useEffect(() => {
     void loadStatus();
-    pushMusicOverride('fairground', 'lounge');
     const timer = window.setInterval(() => {
       setStatus((prev) =>
         prev.cooldownLeftSec > 0 ? { ...prev, cooldownLeftSec: prev.cooldownLeftSec - 1 } : prev,
@@ -71,7 +70,6 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
     }, 1000);
     return () => {
       window.clearInterval(timer);
-      popMusicOverride('fairground');
     };
   }, []);
 

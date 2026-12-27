@@ -1,5 +1,5 @@
 export const GAME_ASSETS = {
-  heroPanorama: '/src/assets/images/hero_alcala_panorama_1798021682971.jpg',
+  heroPanorama: '/src/assets/images/gta_alcala_loading_screen_1798332320822.jpg',
   castle: '/src/assets/images/castle_alcala_card_1798021683350.jpg',
   alameda: '/src/assets/images/plaza_alameda_card_1798021683423.jpg',
   salon: '/src/assets/images/salon_juegos_card_1798021683923.jpg',

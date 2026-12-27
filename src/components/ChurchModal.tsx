@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Church, Coins, HeartHandshake, Loader2, Sparkles, X } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
-import { popMusicOverride, pushMusicOverride } from '../lib/audio.ts';
 import type { ChurchStatusResponse } from '../shared/types.ts';
 
 interface Props {
@@ -57,8 +56,6 @@ export const ChurchModal: React.FC<Props> = ({
 
   useEffect(() => {
     void loadStatus();
-    pushMusicOverride('church', 'church');
-    return () => popMusicOverride('church');
   }, []);
 
   const step = status?.step ?? 5;

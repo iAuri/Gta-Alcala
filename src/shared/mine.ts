@@ -45,7 +45,7 @@ export interface MinePickaxeDef {
   emissive?: string;
 }
 
-export const MINE_DAILY_SELL_CAP = 10_000;
+export const MINE_DAILY_SELL_CAP = 8_000;
 
 export const MINE_BOUNDS = {
   minX: -19,

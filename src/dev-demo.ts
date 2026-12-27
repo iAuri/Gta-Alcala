@@ -116,6 +116,11 @@ import {
   computeCheckoutRewardGzc,
   computeThiefCatchRewardGzc,
 } from './shared/supermarket.ts';
+import {
+  PINE_TEMPLE_DAILY_CAP,
+  computePineTempleRewardGzc,
+  getPineTempleMedal,
+} from './shared/pineTemple.ts';
 import { PLATFORMER_LEVELS, getPlatformerLevel } from './shared/platformer.ts';
 import {
   pickRandomChestSpot,
@@ -608,10 +613,14 @@ function computeWallet(): WalletInfo {
   const propertiesIncomePerHour = demoState.properties
     .filter((p) => p.ownerUserId === 1)
     .reduce((sum, p) => sum + p.currentIncomePerHour, 0);
-  const passiveItemsIncomePerHour = demoState.passiveItems.reduce(
-    (sum, item) => sum + item.incomePerHour * item.ownedQty,
-    0,
-  );
+  const boutiqueIncomePerHour = demoState.shopItems.filter(
+    (item) => item.category === 'boutique' && item.owned,
+  ).length;
+  const passiveItemsIncomePerHour =
+    demoState.passiveItems.reduce(
+      (sum, item) => sum + item.incomePerHour * item.ownedQty,
+      0,
+    ) + boutiqueIncomePerHour;
   const clanCosmeticsIncomePerHour = demoState.clanCosmetics.reduce(
     (sum, c) => sum + c.incomePerHour * c.quantity,
     0,
@@ -1366,16 +1375,26 @@ export function createDevDemoRouter(): express.Router {
       res.status(404).json({ error: 'Artículo no encontrado.' });
       return;
     }
+    if (item.effectType !== 'ammo' && item.effectType !== 'clan_restore' && item.owned) {
+      res.status(400).json({ error: 'Ya posees este artículo.' });
+      return;
+    }
     if (!debitDemoTotal(item.price)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
     }
     demoState.totalSpent += item.price;
+    const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
     if (item.effectType === 'ammo') {
       demoState.profile.ammo += Math.max(1, Number(item.effectValue) || 100);
     } else if (item.effectType !== 'clan_restore') {
+      if (equipSlots.includes(item.effectType)) {
+        for (const s of demoState.shopItems) {
+          if (s.effectType === item.effectType) s.equipped = false;
+        }
+      }
       item.owned = true;
-      item.equipped = true;
+      item.equipped = equipSlots.includes(item.effectType);
     }
     if (item.effectType === 'hat') demoState.profile.hatStyle = item.effectValue;
     if (item.effectType === 'accessory') demoState.profile.accessory = item.effectValue;
@@ -1391,10 +1410,28 @@ export function createDevDemoRouter(): express.Router {
       res.status(404).json({ error: 'No posees este artículo.' });
       return;
     }
+    const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
+    if (equipSlots.includes(item.effectType)) {
+      for (const s of demoState.shopItems) {
+        if (s.effectType === item.effectType) s.equipped = false;
+      }
+    }
     if (item.effectType === 'hat') demoState.profile.hatStyle = item.effectValue;
     if (item.effectType === 'accessory') demoState.profile.accessory = item.effectValue;
     if (item.effectType === 'shirt') demoState.profile.shirtColor = item.effectValue;
     item.equipped = true;
+    res.json({ state: buildBootstrap() });
+  });
+
+  router.post('/shop/:id/unequip', (req, res) => {
+    const item = demoState.shopItems.find((s) => s.id === Number(req.params.id));
+    if (!item || !item.owned) {
+      res.status(404).json({ error: 'No posees este artículo.' });
+      return;
+    }
+    item.equipped = false;
+    if (item.effectType === 'hat') demoState.profile.hatStyle = 'ninguno';
+    if (item.effectType === 'accessory') demoState.profile.accessory = 'ninguno';
     res.json({ state: buildBootstrap() });
   });
 
@@ -2805,7 +2842,10 @@ export function createDevDemoRouter(): express.Router {
     const tricks = Math.max(0, Math.floor(Number(req.body?.tricks) || 0));
     const durationSec = Math.max(2, Math.min(90, Number(req.body?.durationSec) || 10));
     const vesselSlug = String(req.body?.vesselSlug ?? DEFAULT_SEA_VESSEL_SLUG);
-    if (!demoState.seaVessels.some((v) => v.modelSlug === vesselSlug)) {
+    if (
+      vesselSlug !== DEFAULT_SEA_VESSEL_SLUG &&
+      !demoState.seaVessels.some((v) => v.modelSlug === vesselSlug)
+    ) {
       res.status(403).json({ error: 'No posees esa embarcación.' });
       return;
     }
@@ -2817,17 +2857,23 @@ export function createDevDemoRouter(): express.Router {
       demoState.seaEarnedToday = 0;
     }
     const remainingCap = Math.max(0, vesselDef.dailyCap - demoState.seaEarnedToday);
-    const rewardGzc = Math.min(
-      remainingCap,
-      computeSeaVoyageRewardGzc({
-        distanceMeters,
-        rings,
-        fishCaught,
-        tricks,
-        durationSec,
-        vesselSlug,
-      }),
-    );
+    const rawReward = computeSeaVoyageRewardGzc({
+      distanceMeters,
+      rings,
+      fishCaught,
+      tricks,
+      durationSec,
+      vesselSlug,
+    });
+    const rewardGzc = Math.min(remainingCap, rawReward);
+    const zeroReason: 'cap' | 'short' | null =
+      rewardGzc > 0
+        ? null
+        : remainingCap <= 0
+          ? 'cap'
+          : rawReward <= 0
+            ? 'short'
+            : 'cap';
     const score = Math.round(distanceMeters * 0.6 + rings * 85 + fishCaught * 110 + tricks * 95);
     const isNewRecord = score > demoState.seaBestScore;
     demoState.seaBestScore = Math.max(demoState.seaBestScore, score);
@@ -2852,6 +2898,8 @@ export function createDevDemoRouter(): express.Router {
     res.json({
       ok: true,
       rewardGzc,
+      zeroReason,
+      remainingCap: Math.max(0, remainingCap - rewardGzc),
       xpGained,
       prestigeGained,
       isNewRecord,
@@ -3455,6 +3503,124 @@ export function createDevDemoRouter(): express.Router {
       balance: demoState.balance,
       xpGained: !isPractice && rewardGzc > 0 ? Math.min(35, Math.max(5, Math.round(rewardGzc / 24))) : 0,
       prestigeGained: !isPractice ? (kind === 'thief_caught' ? 2 : 1) : 0,
+      state: !isPractice && rewardGzc > 0 ? buildBootstrap() : undefined,
+    });
+  });
+
+  // El Sendero del Ídolo — Gran Pinar del Sur (Temple Run 3D)
+  const demoPineTemple = {
+    dayKey: '',
+    earnedToday: 0,
+    runsToday: 0,
+    bestDistanceM: 0,
+    bestScore: 0,
+    sessions: new Map<string, { practice: boolean; finished: boolean }>(),
+  };
+
+  function syncDemoPineTempleDay(): string {
+    const { dayKey, nextReset } = getDailyResetWindow();
+    if (demoPineTemple.dayKey !== dayKey) {
+      demoPineTemple.dayKey = dayKey;
+      demoPineTemple.earnedToday = 0;
+      demoPineTemple.runsToday = 0;
+      demoPineTemple.sessions.clear();
+    }
+    return nextReset.toISOString();
+  }
+
+  router.get('/pine-temple/state', (_req, res) => {
+    const nextResetIso = syncDemoPineTempleDay();
+    const remainingCap = Math.max(0, PINE_TEMPLE_DAILY_CAP - demoPineTemple.earnedToday);
+    res.json({
+      earnedToday: demoPineTemple.earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap,
+      practice: remainingCap <= 0,
+      balance: demoState.balance,
+      nextResetIso,
+      runsToday: demoPineTemple.runsToday,
+      bestDistanceM: demoPineTemple.bestDistanceM,
+      bestScore: demoPineTemple.bestScore,
+      leaderboard:
+        demoPineTemple.bestDistanceM > 0
+          ? [
+              {
+                rank: 1,
+                userId: 1,
+                name: demoState.profile.nickname,
+                bestDistanceM: demoPineTemple.bestDistanceM,
+                bestScore: demoPineTemple.bestScore,
+                medalName: getPineTempleMedal(demoPineTemple.bestDistanceM).name,
+              },
+            ]
+          : [],
+    });
+  });
+
+  router.post('/pine-temple/start', (_req, res) => {
+    const nextResetIso = syncDemoPineTempleDay();
+    const remainingCap = Math.max(0, PINE_TEMPLE_DAILY_CAP - demoPineTemple.earnedToday);
+    const sessionId = crypto.randomBytes(20).toString('hex');
+    const practice = remainingCap <= 0;
+    demoPineTemple.sessions.set(sessionId, { practice, finished: false });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday: demoPineTemple.earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap,
+      nextResetIso,
+    });
+  });
+
+  router.post('/pine-temple/finish', (req, res) => {
+    syncDemoPineTempleDay();
+    const sessionId = String(req.body?.sessionId ?? '');
+    const sess = demoPineTemple.sessions.get(sessionId);
+    if (!sess || sess.finished) {
+      res.status(403).json({ error: 'Sesión de carrera inválida.' });
+      return;
+    }
+    sess.finished = true;
+    const distanceM = Math.max(0, Math.min(20_000, Math.round(Number(req.body?.distanceM ?? 0))));
+    const score = Math.max(0, Math.round(Number(req.body?.score ?? 0)));
+    const relics = Math.max(0, Math.round(Number(req.body?.relics ?? 0)));
+    const idols = Math.max(0, Math.round(Number(req.body?.idols ?? 0)));
+    const maxCombo = Math.max(1, Math.round(Number(req.body?.maxCombo ?? 1)));
+    const nearMisses = Math.max(0, Math.round(Number(req.body?.nearMisses ?? 0)));
+
+    const medal = getPineTempleMedal(distanceM);
+    const newRecord = distanceM > demoPineTemple.bestDistanceM;
+    demoPineTemple.bestDistanceM = Math.max(demoPineTemple.bestDistanceM, distanceM);
+    demoPineTemple.bestScore = Math.max(demoPineTemple.bestScore, score);
+    demoPineTemple.runsToday += 1;
+
+    const remBefore = Math.max(0, PINE_TEMPLE_DAILY_CAP - demoPineTemple.earnedToday);
+    const isPractice = sess.practice || remBefore <= 0;
+    const baseReward = computePineTempleRewardGzc({ distanceM, relics, idols, maxCombo, nearMisses });
+    let rewardGzc = 0;
+    if (!isPractice && baseReward > 0) {
+      rewardGzc = Math.min(baseReward, remBefore);
+      demoState.balance += rewardGzc;
+      demoPineTemple.earnedToday += rewardGzc;
+    }
+    const remAfter = Math.max(0, PINE_TEMPLE_DAILY_CAP - demoPineTemple.earnedToday);
+    res.json({
+      ok: true,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remAfter <= 0,
+      earnedToday: demoPineTemple.earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap: remAfter,
+      balance: demoState.balance,
+      xpGained: !isPractice && rewardGzc > 0 ? Math.min(55, Math.max(6, Math.round(rewardGzc / 14))) : 0,
+      prestigeGained: !isPractice && distanceM >= 220 ? 2 : 0,
+      newRecord,
+      bestDistanceM: demoPineTemple.bestDistanceM,
+      bestScore: demoPineTemple.bestScore,
+      medal,
       state: !isPractice && rewardGzc > 0 ? buildBootstrap() : undefined,
     });
   });

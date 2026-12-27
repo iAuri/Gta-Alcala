@@ -23,7 +23,7 @@ import {
   signInWithGoogle,
 } from './lib/firebase.ts';
 import { GAME_ASSETS } from './lib/assets.ts';
-import { isSoundEnabled, setMusicScene, setSoundEnabled, sfx } from './lib/audio.ts';
+import { isSoundEnabled, popMusicOverride, pushMusicOverride, setMusicScene, setSoundEnabled, sfx } from './lib/audio.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
@@ -518,14 +518,33 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [activeUid, loadBootstrap]);
 
-  // Sync chill procedural soundtrack with current game screen
+  const hasLoadedGame = Boolean(gameState);
+
+  // Sync procedural soundtrack playlists with current tab & safehouse modal
   useEffect(() => {
-    if (!activeUid || !gameState) {
+    if (!activeUid || !hasLoadedGame) {
       setMusicScene(null);
       return;
     }
-    setMusicScene(tab === 'mapa' ? 'map' : 'lounge');
-  }, [activeUid, gameState, tab]);
+    if (tab === 'mapa') {
+      setMusicScene('map');
+    } else if (tab === 'tienda') {
+      setMusicScene('shop');
+    } else if (tab === 'salon') {
+      setMusicScene('salon');
+    } else {
+      setMusicScene('lounge');
+    }
+  }, [activeUid, hasLoadedGame, tab]);
+
+  useEffect(() => {
+    if (activeUid && hasLoadedGame && safehouseProp) {
+      pushMusicOverride('safehouse', 'safehouse', 30);
+      return () => popMusicOverride('safehouse');
+    }
+    popMusicOverride('safehouse');
+    return undefined;
+  }, [activeUid, hasLoadedGame, safehouseProp]);
 
   // Broadcast live activity status to multiplayer room whenever tab or map modal changes
   useEffect(() => {
@@ -1149,6 +1168,21 @@ export default function App() {
     }
   };
 
+  const handleUnequipShopItem = async (id: number) => {
+    setBusyKey(`eq-${id}`);
+    try {
+      const res = await authFetch(`/api/shop/${id}/unequip`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        sfx.tap();
+        setGameState(data.state as BootstrapResponse);
+        showToast('Prenda quitada del personaje.', 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handlePlayerDied = async () => {
     try {
       const res = await authFetch('/api/combat/death', { method: 'POST' });
@@ -1350,10 +1384,34 @@ export default function App() {
   // 1. Loading screen
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7F3EB]">
-        <div className="text-center space-y-2">
-          <div className="font-display text-2xl font-bold text-[#241E1A]">Alcalá de los Gazules</div>
-          <p className="text-sm text-[#6B5B45]">Abriendo las puertas del pueblo…</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#0C0F17] text-white p-6 relative overflow-hidden select-none">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(212,168,83,0.15)_0%,transparent_70%)]" />
+        <div className="relative z-10 flex flex-col items-center space-y-6 text-center max-w-md">
+          {/* Glowing Diamond Emblem Logo */}
+          <div className="relative w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center">
+            <div className="absolute inset-0 rounded-3xl bg-gradient-to-tr from-amber-600 via-yellow-500 to-amber-300 opacity-35 blur-xl animate-pulse" />
+            <div className="relative w-full h-full rounded-3xl bg-gradient-to-br from-[#1E293B] via-[#0F172A] to-black border-2 border-amber-400/60 shadow-2xl flex items-center justify-center rotate-45">
+              <span className="font-display text-4xl sm:text-5xl font-black text-amber-300 drop-shadow-[0_0_15px_rgba(251,191,36,0.8)] -rotate-45">
+                ◆
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[11px] font-extrabold uppercase tracking-[0.3em] text-amber-400">
+              Grand Theft Auto
+            </div>
+            <h1 className="font-display text-2xl sm:text-3xl font-black tracking-wider text-white uppercase drop-shadow-md">
+              Alcalá de los Gazules
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 font-medium tracking-wide">
+              Abriendo las puertas del gran imperio andaluz…
+            </p>
+          </div>
+
+          <div className="w-48 h-1.5 rounded-full bg-slate-800 border border-slate-700 overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-amber-500 to-yellow-300 animate-pulse w-3/4 rounded-full" />
+          </div>
         </div>
       </div>
     );
@@ -1383,15 +1441,13 @@ export default function App() {
           <div className="w-full lg:w-[460px] bg-white p-7 sm:p-10 flex flex-col justify-center gap-6 border-t lg:border-t-0 lg:border-l border-[#E7E0D3]">
             <div className="space-y-2">
               <div className="text-xs font-semibold text-[#C2522C]">
-                Cádiz · Multijugador online · Dinero ficticio
+                GTA Alcalá de los Gazules · Multijugador online · Cádiz
               </div>
               <h1 className="hidden lg:block font-display text-4xl font-bold text-[#241E1A] leading-tight text-balance">
-                ALCALÁ: EL PODER DEL PUEBLO
+                GTA ALCALÁ DE LOS GAZULES
               </h1>
               <p className="text-sm sm:text-base text-[#4F443A] leading-relaxed">
-                Empieza con <strong>1.000 GazulCoins</strong>. Recorre las plazas y calles de Alcalá
-                en un mapa interactivo, compra propiedades y objetos pasivos, reta a los 7 clanes
-                y juega en el Salón de Juegos con tus amigos.
+                El objetivo principal es convertirte en el rey del pueblo: <strong>quien consiga más propiedades y conquiste el majestuoso Castillo de 15 millones de GZC es quien gana la partida</strong>. Explora libremente el vasto mapa en 3D y 2.5D, atiende el Supermercado Mercadona, pica oro y diamantes en la Mina de la Sierra, surfea en la Playa del Sur, caza en el Gran Pinar, pilota coches a +200 km/h en la Autovía, compite en regatas, pesca en el lago o compra conjuntos de moda en la Boutique Cristal.
               </p>
             </div>
 
@@ -1459,21 +1515,42 @@ export default function App() {
   // 3. Authenticated loading / error state
   if (!gameState) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7F3EB] p-6">
-        <div className="max-w-sm w-full rounded-2xl bg-white border border-[#E7E0D3] p-6 text-center space-y-4">
-          <h2 className="font-display text-xl font-bold text-[#241E1A]">
-            {bootError ? 'No se pudo cargar tu partida' : 'Cargando Alcalá de los Gazules…'}
-          </h2>
-          {bootError && (
-            <>
-              <p className="text-sm text-[#6B5B45]">{bootError}</p>
-              <button
-                onClick={() => void loadBootstrap()}
-                className="w-full py-2.5 rounded-xl bg-[#C2522C] text-white text-sm font-semibold"
-              >
-                Reintentar
-              </button>
-            </>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#0C0F17] text-white p-6 relative overflow-hidden select-none">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(212,168,83,0.18)_0%,transparent_75%)]" />
+        <div className="relative z-10 flex flex-col items-center space-y-6 text-center max-w-md">
+          {/* Animated Cycling Logo Emblem */}
+          <div className="relative w-28 h-28 flex items-center justify-center">
+            <div className="absolute inset-0 rounded-3xl bg-gradient-to-tr from-amber-600 via-yellow-500 to-amber-300 opacity-40 blur-xl animate-pulse" />
+            <div className="relative w-full h-full rounded-3xl bg-gradient-to-br from-[#1E293B] via-[#0F172A] to-black border-2 border-amber-400/70 shadow-2xl flex items-center justify-center rotate-45 transform transition-transform duration-700 hover:scale-105">
+              <span className="font-display text-4xl font-black text-amber-300 drop-shadow-[0_0_15px_rgba(251,191,36,0.9)] -rotate-45 animate-bounce">
+                ◆
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[11px] font-extrabold uppercase tracking-[0.35em] text-amber-400">
+              Grand Theft Auto
+            </div>
+            <h1 className="font-display text-2xl sm:text-3xl font-black tracking-wider text-white uppercase drop-shadow-lg">
+              Alcalá de los Gazules
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 font-medium tracking-wide">
+              {bootError ? bootError : 'Sincronizando partida y conectando con el servidor…'}
+            </p>
+          </div>
+
+          {bootError ? (
+            <button
+              onClick={() => void loadBootstrap()}
+              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black uppercase tracking-wider transition shadow-lg"
+            >
+              Reintentar Conexión
+            </button>
+          ) : (
+            <div className="w-56 h-2 rounded-full bg-slate-800 border border-slate-700 overflow-hidden shadow-inner">
+              <div className="h-full bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-300 animate-pulse w-4/5 rounded-full" />
+            </div>
           )}
         </div>
       </div>
@@ -1642,6 +1719,9 @@ export default function App() {
             onCollectIncome={() => void handleCollectIncome()}
             onOpenSalon={() => setTab('salon')}
             shopItems={gameState.shopItems}
+            onBuyShopItem={(id) => void handleBuyShopItem(id)}
+            onEquipShopItem={(id) => void handleEquipShopItem(id)}
+            onUnequipShopItem={(id) => void handleUnequipShopItem(id)}
             onPlayerDied={handlePlayerDied}
             onSendCombatMessage={sendCoopMessage}
             onSubscribeCombat={subscribeCombatMessages}

@@ -17,6 +17,7 @@ import {
   Users,
   Anchor,
   Waves,
+  Trophy,
 } from 'lucide-react';
 import { sfx } from '../lib/audio.ts';
 
@@ -41,9 +42,190 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.35-boutique-cristal-avatar-y-templo',
+    label: 'Boutique Cristal, Nuevo Avatar Limpio y Sendero del Ídolo sin Botones',
+    tag: 'Última actualización',
+    summary:
+      'Estrenamos la gran Boutique Cristal acristalada a la derecha del Mercadona con más de 35 prendas y accesorios cosméticos, rediseñamos el personaje base eliminando los solapamientos faciales con un caminar natural y limpiamos los botones visuales en El Sendero del Ídolo manteniendo el deslizamiento táctil y flechas de teclado.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Boutique Cristal · Moda Alcalá a la Derecha de Mercadona',
+        description:
+          'Nuevo pabellón acristalado con maniquíes, percheros y escaparates llenos de ropa: atuendos completos (traje, gabardina, streetwear, chándal, chaleco), camisas, pantalones, gorras, sombreros, bufandas, mochilas, auriculares y gafas (+1 GZC/h simbólico solo cosmético).',
+      },
+      {
+        icon: Users,
+        title: 'Rediseño Total del Personaje Base y Animación de Caminar',
+        description:
+          'Eliminadas las capas faciales que generaban sombras tipo barba o gráficos superpuestos; ahora el rostro es limpio y estilizado y las piernas y brazos se mueven con zancada y braceo naturales.',
+      },
+      {
+        icon: Compass,
+        title: 'Sendero del Ídolo 3D: Pantalla Despejada y Gestos Intactos',
+        description:
+          'Retirados los botones visuales y la barra inferior en pantalla para disfrutar toda la vista; sigue funcionando deslizando el dedo en móvil (arriba/abajo/izquierda/derecha) y con las flechas del teclado.',
+      },
+    ],
+  },
+  {
+    version: 'v4.34-sendero-idolo-premio-2500',
+    label: 'Sendero del Ídolo 3D: Límite de 2.500 GZC en una Sola Carrera',
+    tag: 'Anterior',
+    summary: 'Subido el premio máximo por partida en El Sendero del Ídolo de 650 GZC a 2.500 GZC para que puedas llevarte hasta 2.500 GasolCoins de tirón en una buena carrera.',
+    items: [
+      {
+        icon: Wallet,
+        title: 'Hasta 2.500 GZC de Tirón por Partida',
+        description: 'Eliminado el tope de 650 GZC por intento: ahora si alcanzas la puntuación en una sola carrera te llevas directamente hasta 2.500 GZC (dentro del tope diario).',
+      },
+    ],
+  },
+  {
+    version: 'v4.33-sendero-idolo-boca-dragon-camaras',
+    label: 'Gran Pinar: Boca Subterránea del Dragón y Cámaras Sin Obstáculos',
+    tag: 'Anterior',
+    summary: 'La entrada al Sendero del Ídolo 3D en el Gran Pinar del Sur ahora es un monumento subterráneo esculpido con forma de fauces de dragón/cocodrilo, y las cámaras del minijuego se mantienen siempre despejadas sin tapar nunca la vista con la roca gigante ni los pinos al girar.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Monumental Entrada Subterránea de Dragón',
+        description: 'Sustituido el cartel del Gran Pinar del Sur por unas fauces gigantes de piedra con colmillos, cuernos, ojos ardientes, pebeteros con fuego y escaleras que descienden al túnel oscuro.',
+      },
+      {
+        icon: Shield,
+        title: 'Visión Frontal Despejada en Todo Momento',
+        description: 'La cámara de persecución ahora corre siempre por delante de la roca gigante y los pinos bordean el sendero sin interponerse jamás al girar en las esquinas.',
+      },
+    ],
+  },
+  {
+    version: 'v4.32-sendero-idolo-precision-pinchos-monedas',
+    label: 'Sendero del Ídolo 3D: Colisiones Exactas entre Monedas y Pinchos',
+    tag: 'Anterior',
+    summary: 'Corregido el desfase de distancia tras girar en las esquinas de 90° que provocaba pinchos invisibles al recoger monedas, además de ajustar con precisión real la altura de salto y el ancho de los carriles seguros.',
+    items: [
+      {
+        icon: CheckCircle2,
+        title: 'Sincronización Perfecta Tras Cada Giro',
+        description: 'Corregido el cálculo de distancia al doblar las esquinas para que las trampas, monedas, puentes y la roca coincidan siempre milimétricamente con tu posición real.',
+      },
+      {
+        icon: Shield,
+        title: 'Pinchos Fieles al Visual y Carriles Libres',
+        description: 'Las trampas de pinchos solo golpean cuando han salido del suelo y dentro de su anchura exacta, evitando pinchazos fantasma al recoger reliquias en el carril contiguo.',
+      },
+    ],
+  },
+  {
+    version: 'v4.31-sendero-idolo-cuevas-procedural-camara',
+    label: 'Sendero del Ídolo 3D: Cuevas, Puentes Rotos y Recorrido Aleatorio',
+    tag: 'Anterior',
+    summary: 'Mejora completa de jugabilidad, visibilidad y generación procedural en El Sendero del Ídolo: ahora cada partida crea un circuito aleatorio diferente con cuevas iluminadas, murciélagos, puentes de madera que se derrumban ante tus ojos, águilas volando por el cañón y cámara justa.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Recorrido 100% Procedural y Aleatorio',
+        description: 'Cada carrera genera un trazado distinto entre ruinas de piedra seca, cuevas, puentes colgantes y giros de 90° para que nunca dependas de memorizar el camino.',
+      },
+      {
+        icon: Shield,
+        title: 'Cuevas con Murciélagos y Puentes Derrumbándose',
+        description: 'Adéntrate en túneles de piedra con estalactitas, cristales y murciélagos reales en vuelo, y salta a tiempo cuando las tablas agrietadas de los puentes caigan al barranco.',
+      },
+      {
+        icon: Trophy,
+        title: 'Cámara Amplia, Águilas y Cero Trampas Ciegas',
+        description: 'Alejada la cámara trasera y de puente para anticipar siempre los pinchos y giros; además, mientras corre la cámara frontal frente a la bola gigante se desactivan pinchos y muros delante para hacerlo justo y disfrutable.',
+      },
+    ],
+  },
+  {
+    version: 'v4.30-sendero-idolo-gran-pinar-3d',
+    label: 'Gran Pinar del Sur: El Sendero del Ídolo 3D',
+    tag: 'Anterior',
+    summary: 'Nuevo juego de aventura 3D en el corazón del Gran Pinar del Sur al más puro estilo Temple Run e Indiana Jones: corre por ruinas de piedra seca, madera envejecida y pinos centenarios huyendo de una bola gigante con cámaras dinámicas y recompensas reales en GZC.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Bola Gigante Persiguiendo y Cámaras de Película',
+        description: 'Incluye vista trasera clásica, cámara frontal inversa con la bola rodándote encima, ángulo lateral sobre puentes colgantes, plano aéreo y giros de 90 grados entre ruinas de piedra seca y madera.',
+      },
+      {
+        icon: Shield,
+        title: 'Pinchos Emergentes, Trampas y Puentes Rotos',
+        description: 'Esquiva losas de pinchos que salen de golpe hacia arriba, troncos con cuchillas oscilantes, vigas bajas y precipicios mientras recoges reliquias, ídolos dorados y potenciadores.',
+      },
+      {
+        icon: Trophy,
+        title: 'Tope Diario, Medallas, Ranking y Música Propia',
+        description: 'Suma hasta 3.000 GZC diarios con pagos verificados, compite por distancia en el ranking global y disfruta de una banda sonora épica de aventura exclusiva para el templo.',
+      },
+    ],
+  },
+  {
+    version: 'v4.29-bosque-inicio-pinos-soundtrack',
+    label: 'Soundtrack del Bosque justo al Empezar los Pinos',
+    tag: 'Anterior',
+    summary: 'Ajustada la frontera musical del mapa para que la música normal del mundo siga sonando hasta la entrada del pinar y el tema del bosque arranque exactamente donde empiezan los pinos y la Cabaña de Caza.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Transición exacta en la Cabaña de Caza y el Pinar',
+        description: 'La música normal del mundo acompaña todo el recorrido por el pueblo y el parque hasta llegar a la linde de los pinos, donde entra de golpe el soundtrack del bosque.',
+      },
+    ],
+  },
+  {
+    version: 'v4.28-playlists-zonas-y-actividades',
+    label: 'Playlists por Zonas, Actividades y Cero Solapamientos',
+    tag: 'Anterior',
+    summary: 'Nueva banda sonora dinámica con playlists variadas (16 compases cada una) adaptadas a cada zona del mapa, tienda y minijuego, además de un motor de audio aislado por canales para que nunca se solapen al entrar o salir.',
+    items: [
+      {
+        icon: Waves,
+        title: 'Submarino, Mina, Mercadona y Caza con estilo propio',
+        description: 'Ambiente oscuro y macabro en el Submarino Abisal, piano fieltro estilo Minecraft en la Mina, ritmo de tienda de ropa en Mercadona, soundtrack de acecho en Caza y feria divertida en Atracciones.',
+      },
+      {
+        icon: Compass,
+        title: 'Cambio automático según zona y actividad',
+        description: 'Al caminar por el pueblo, el pinar, la playa o entrar en la Tienda, Salón, Autovía, Pesca, Surf, Iglesia o Casa, la música evoluciona sin repetirse.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Transiciones limpias sin solapamientos',
+        description: 'Cada escena usa su propio canal con fundido suave y corte limpio de notas anteriores al cambiar de pestaña o entrar en cualquier tienda o actividad.',
+      },
+    ],
+  },
+  {
+    version: 'v4.27-surf-recompensas-gzc-fix',
+    label: 'Tabla de Surf: Arreglo de Recompensas GZC',
+    tag: 'Anterior',
+    summary: 'Corregido el fallo que impedía cobrar GZC al jugar con la tabla de surf. Ahora la tabla gratuita siempre valida correctamente tus travesías, salir tras surfear cobra lo ganado y la interfaz avisa con claridad qué modo paga GZC y por qué si llegas al tope diario.',
+    items: [
+      {
+        icon: Wallet,
+        title: 'Cobro garantizado con la tabla de surf',
+        description: 'Eliminado el bloqueo que rechazaba la tabla gratuita al guardar la partida, asegurando el ingreso de GZC en cada regata.',
+      },
+      {
+        icon: Waves,
+        title: 'Salir cobra tu recorrido',
+        description: 'El botón de salida pasa a ser "Cobrar" al avanzar en la regata para registrar tus metros, aros, peces y saltos en vez de perderlos.',
+      },
+      {
+        icon: Anchor,
+        title: 'Avisos claros en el puerto',
+        description: 'Ahora se distingue claramente la Regata 3D (que paga GZC) del paseo libre en el mapa, y se indica si alcanzas el tope diario.',
+      },
+    ],
+  },
+  {
     version: 'v4.26-lupa-y-actividades-guia-luminosa',
     label: 'Lupa y Actividades: Guía Luminosa Parpadeante',
-    tag: 'Última actualización',
+    tag: 'Anterior',
     summary: 'El botón de la lupa se ilumina parpadeando al entrar al juego o tras 1 hora. Al abrir la lupa, el botón "Actividades" también parpadea para guiarte y se detiene en cuanto lo abres.',
     items: [
       {

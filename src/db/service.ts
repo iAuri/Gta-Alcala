@@ -471,10 +471,16 @@ export async function computeWalletInfo(
     .innerJoin(passiveItems, eq(playerPassiveItems.itemId, passiveItems.id))
     .where(eq(playerPassiveItems.userId, userId));
 
-  const passiveItemsIncomePerHour = ownedPassives.reduce(
-    (sum, row) => sum + row.qty * row.incomePerHour,
-    0,
-  );
+  const ownedBoutiqueRows = await db
+    .select({ id: shopItems.id })
+    .from(inventory)
+    .innerJoin(shopItems, eq(inventory.shopItemId, shopItems.id))
+    .where(and(eq(inventory.userId, userId), eq(shopItems.category, 'boutique')));
+  const boutiqueIncomePerHour = ownedBoutiqueRows.length;
+
+  const passiveItemsIncomePerHour =
+    ownedPassives.reduce((sum, row) => sum + row.qty * row.incomePerHour, 0) +
+    boutiqueIncomePerHour;
 
   // Add passive income from Clan Chest cosmetics
   const ownedCosmetics = await db

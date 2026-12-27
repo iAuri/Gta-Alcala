@@ -35,7 +35,7 @@ import type {
   PlayerCarInfo,
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
-import { popMusicOverride, pushMusicOverride, sfx } from '../lib/audio.ts';
+import { sfx } from '../lib/audio.ts';
 import { createSkyDome, createStudioRenderer } from '../game/threeShared.ts';
 
 interface Props {
@@ -352,10 +352,6 @@ export const HighwayModal: React.FC<Props> = ({
 
   useEffect(() => {
     void fetchLeaderboard();
-    pushMusicOverride('highway', 'lounge');
-    return () => {
-      popMusicOverride('highway');
-    };
   }, [fetchLeaderboard]);
 
   const shiftLane = useCallback((delta: -1 | 1) => {

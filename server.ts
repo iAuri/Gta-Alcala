@@ -191,6 +191,14 @@ import {
   computeCheckoutRewardGzc,
   computeThiefCatchRewardGzc,
 } from './src/shared/supermarket.ts';
+import {
+  PINE_TEMPLE_DAILY_CAP,
+  PINE_TEMPLE_MIN_ELAPSED_MS,
+  PINE_TEMPLE_SESSION_TTL_MS,
+  computePineTempleRewardGzc,
+  getPineTempleMedal,
+  type PineTempleLeaderboardEntry,
+} from './src/shared/pineTemple.ts';
 import type {
   HighwayLeaderboardEntry,
   MinePlayerStateInfo,
@@ -658,8 +666,8 @@ const profileSchema = z.object({
   nickname: z.string().trim().min(2).max(22).optional(),
   avatarStyle: z.enum(['vecino', 'alcalde', 'explorador', 'feria', 'estratega']).optional(),
   shirtColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-  hatStyle: z.enum(['ninguno', 'gorra', 'sombrero']).optional(),
-  accessory: z.enum(['ninguno', 'gafas']).optional(),
+  hatStyle: z.string().trim().min(1).max(32).optional(),
+  accessory: z.string().trim().min(1).max(32).optional(),
   favoriteColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   clanId: z.number().int().positive().nullable().optional(),
   onboardingDone: z.boolean().optional(),
@@ -2562,23 +2570,24 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
           .where(eq(clans.id, prof.clanId));
       }
 
+      const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
       if (item.effectType !== 'clan_restore' && item.effectType !== 'ammo') {
-        if (item.effectType === 'weapon') {
-          const allWeaponItems = await tx
+        if (equipSlots.includes(item.effectType)) {
+          const sameSlotItems = await tx
             .select({ id: shopItems.id })
             .from(shopItems)
-            .where(eq(shopItems.effectType, 'weapon'));
-          for (const w of allWeaponItems) {
+            .where(eq(shopItems.effectType, item.effectType));
+          for (const slotItem of sameSlotItems) {
             await tx
               .update(inventory)
               .set({ equipped: false })
-              .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, w.id)));
+              .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, slotItem.id)));
           }
         }
         await tx.insert(inventory).values({
           userId: user.id,
           shopItemId: item.id,
-          equipped: ['hat', 'accessory', 'shirt', 'weapon'].includes(item.effectType),
+          equipped: equipSlots.includes(item.effectType),
         });
       }
 
@@ -2626,23 +2635,26 @@ app.post('/api/shop/:id/equip', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
+    if (equipSlots.includes(inv.item.effectType)) {
+      const sameSlotItems = await db
+        .select({ id: shopItems.id })
+        .from(shopItems)
+        .where(eq(shopItems.effectType, inv.item.effectType));
+      for (const slotItem of sameSlotItems) {
+        await db
+          .update(inventory)
+          .set({ equipped: false })
+          .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, slotItem.id)));
+      }
+    }
+
     if (inv.item.effectType === 'hat') {
       await db.update(profiles).set({ hatStyle: inv.item.effectValue }).where(eq(profiles.userId, user.id));
     } else if (inv.item.effectType === 'accessory') {
       await db.update(profiles).set({ accessory: inv.item.effectValue }).where(eq(profiles.userId, user.id));
     } else if (inv.item.effectType === 'shirt') {
       await db.update(profiles).set({ shirtColor: inv.item.effectValue }).where(eq(profiles.userId, user.id));
-    } else if (inv.item.effectType === 'weapon') {
-      const allWeaponItems = await db
-        .select({ id: shopItems.id })
-        .from(shopItems)
-        .where(eq(shopItems.effectType, 'weapon'));
-      for (const w of allWeaponItems) {
-        await db
-          .update(inventory)
-          .set({ equipped: false })
-          .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, w.id)));
-      }
     }
 
     await db.update(inventory).set({ equipped: true }).where(eq(inventory.id, inv.inv.id));
@@ -2650,6 +2662,36 @@ app.post('/api/shop/:id/equip', requireAuth, async (req: AuthRequest, res) => {
     res.json({ state });
   } catch (error) {
     handleError(res, error, 'No se pudo equipar el artículo.');
+  }
+});
+
+app.post('/api/shop/:id/unequip', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const shopId = Number(req.params.id);
+    const user = await loadAccount(req);
+    const [inv] = await db
+      .select({ inv: inventory, item: shopItems })
+      .from(inventory)
+      .innerJoin(shopItems, eq(inventory.shopItemId, shopItems.id))
+      .where(and(eq(inventory.userId, user.id), eq(inventory.shopItemId, shopId)))
+      .limit(1);
+
+    if (!inv) {
+      res.status(404).json({ error: 'No posees este artículo.' });
+      return;
+    }
+
+    await db.update(inventory).set({ equipped: false }).where(eq(inventory.id, inv.inv.id));
+    if (inv.item.effectType === 'hat') {
+      await db.update(profiles).set({ hatStyle: 'ninguno' }).where(eq(profiles.userId, user.id));
+    } else if (inv.item.effectType === 'accessory') {
+      await db.update(profiles).set({ accessory: 'ninguno' }).where(eq(profiles.userId, user.id));
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo quitar el artículo.');
   }
 });
 
@@ -5353,6 +5395,7 @@ async function buildSeaPortState(userId: number): Promise<SeaPortStateResponse> 
   let leaderboard: SeaLeaderboardEntry[] = [];
   let walletBalance = 0;
 
+  let fetchedEarnedToday: number | null = null;
   try {
     const [dbRows, earnedTodayVal, walletRes, dbRecord, leaderboardRows] = await Promise.all([
       db.select().from(playerSeaVessels).where(eq(playerSeaVessels.userId, userId)).orderBy(asc(playerSeaVessels.id)),
@@ -5365,7 +5408,8 @@ async function buildSeaPortState(userId: number): Promise<SeaPortStateResponse> 
         .orderBy(desc(seaVoyageRecords.bestScore), desc(seaVoyageRecords.bestDistanceMeters))
         .limit(20),
     ]);
-    rows = dbRows;
+    rows = dbRows.length > 0 ? dbRows : (memoryVesselsStore.get(userId) ?? []);
+    fetchedEarnedToday = earnedTodayVal;
     myRecord = dbRecord[0];
     walletBalance = Number(walletRes[0]?.balance ?? 0);
     leaderboard = leaderboardRows.map((entry, idx) => ({
@@ -5398,7 +5442,7 @@ async function buildSeaPortState(userId: number): Promise<SeaPortStateResponse> 
     }
   }
 
-  const earnedToday = await getSeaEarnedToday(userId);
+  const earnedToday = fetchedEarnedToday ?? (await getSeaEarnedToday(userId));
   const ownedVessels: PlayerSeaVesselInfo[] = rows.map((r) => ({
     id: r.id,
     modelSlug: r.modelSlug,
@@ -5406,6 +5450,16 @@ async function buildSeaPortState(userId: number): Promise<SeaPortStateResponse> 
     isActive: r.isActive,
     purchasedAt: r.purchasedAt instanceof Date ? r.purchasedAt.toISOString() : new Date().toISOString(),
   }));
+  if (!ownedVessels.some((v) => v.modelSlug === DEFAULT_SEA_VESSEL_SLUG)) {
+    const starterDef = getSeaVesselDef(DEFAULT_SEA_VESSEL_SLUG);
+    ownedVessels.unshift({
+      id: 0,
+      modelSlug: starterDef.slug,
+      paintColor: starterDef.hullColor,
+      isActive: ownedVessels.length === 0,
+      purchasedAt: new Date().toISOString(),
+    });
+  }
 
   let activeRow = ownedVessels.find((v) => v.isActive) ?? ownedVessels[0];
   if (!activeRow) {
@@ -5595,24 +5649,51 @@ app.post('/api/sea/select', requireAuth, async (req: AuthRequest, res) => {
         .where(and(eq(playerSeaVessels.userId, user.id), eq(playerSeaVessels.modelSlug, def.slug)))
         .limit(1);
 
-      if (!owned) {
+      if (!owned && def.slug !== DEFAULT_SEA_VESSEL_SLUG) {
         res.status(403).json({ error: 'Todavía no has adquirido esta embarcación.' });
         return;
       }
 
-      await db.transaction(async (tx) => {
-        await tx
+      if (owned) {
+        await db.transaction(async (tx) => {
+          await tx
+            .update(playerSeaVessels)
+            .set({ isActive: false })
+            .where(eq(playerSeaVessels.userId, user.id));
+          await tx
+            .update(playerSeaVessels)
+            .set({ isActive: true })
+            .where(eq(playerSeaVessels.id, owned.id));
+        });
+      } else {
+        // Starter surfboard always available even if DB row was missing
+        await db
           .update(playerSeaVessels)
           .set({ isActive: false })
           .where(eq(playerSeaVessels.userId, user.id));
-        await tx
-          .update(playerSeaVessels)
-          .set({ isActive: true })
-          .where(eq(playerSeaVessels.id, owned.id));
-      });
+        await db
+          .insert(playerSeaVessels)
+          .values({
+            userId: user.id,
+            modelSlug: def.slug,
+            paintColor: def.hullColor,
+            isActive: true,
+          })
+          .onConflictDoNothing();
+      }
     } catch {
       // Memory fallback select
       const list = memoryVesselsStore.get(user.id) ?? [];
+      if (def.slug === DEFAULT_SEA_VESSEL_SLUG && !list.some((v) => v.modelSlug === def.slug)) {
+        list.push({
+          id: user.id * 100 + 1,
+          userId: user.id,
+          modelSlug: def.slug,
+          paintColor: def.hullColor,
+          isActive: true,
+          purchasedAt: new Date(),
+        });
+      }
       const target = list.find((v) => v.modelSlug === def.slug);
       if (!target) {
         res.status(403).json({ error: 'Todavía no has adquirido esta embarcación.' });
@@ -5661,7 +5742,7 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
-    let ownedSlugs = new Set<string>();
+    const ownedSlugs = new Set<string>([DEFAULT_SEA_VESSEL_SLUG]);
     let activeSlug = DEFAULT_SEA_VESSEL_SLUG;
     try {
       const ownedRows = await db
@@ -5671,6 +5752,13 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
       for (const r of ownedRows) {
         ownedSlugs.add(r.modelSlug);
         if (r.isActive) activeSlug = r.modelSlug;
+      }
+      if (ownedRows.length === 0) {
+        const list = memoryVesselsStore.get(user.id) ?? [];
+        for (const r of list) {
+          ownedSlugs.add(r.modelSlug);
+          if (r.isActive) activeSlug = r.modelSlug;
+        }
       }
     } catch {
       const list = memoryVesselsStore.get(user.id) ?? [];
@@ -5709,6 +5797,14 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
       vesselSlug: vesselDef.slug,
     });
     const rewardGzc = Math.min(rawReward, remainingCap);
+    const zeroReason: 'cap' | 'short' | null =
+      rewardGzc > 0
+        ? null
+        : remainingCap <= 0
+          ? 'cap'
+          : rawReward <= 0
+            ? 'short'
+            : 'cap';
     seaLastCompleteByUser.set(user.id, Date.now());
 
     let isNewRecord = false;
@@ -5757,18 +5853,20 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
             .where(eq(wallets.userId, user.id))
             .returning();
 
-          await tx.insert(transactions).values({
-            userId: user.id,
-            type: 'sea_voyage',
-            amount: rewardGzc,
-            balanceAfter: updatedWallet.balance,
-            description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
-            refId: `sea-${vesselDef.slug}`,
-          });
+          if (updatedWallet) {
+            await tx.insert(transactions).values({
+              userId: user.id,
+              type: 'sea_voyage',
+              amount: rewardGzc,
+              balanceAfter: updatedWallet.balance,
+              description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
+              refId: `sea-${vesselDef.slug}`,
+            });
+          }
         }
       });
     } catch {
-      // Memory fallback voyage record & reward
+      // Memory fallback voyage record & atomic wallet reward
       let rec = memoryVoyageRecordsStore.get(user.id);
       if (!rec) {
         isNewRecord = computedScore > 0;
@@ -5796,17 +5894,25 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
       memoryVoyageRecordsStore.set(user.id, rec);
 
       if (rewardGzc > 0) {
-        const [w] = await db.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
-        const nextBal = (w?.balance ?? 0) + rewardGzc;
-        await db.update(wallets).set({ balance: nextBal, totalEarned: (w?.totalEarned ?? 0) + rewardGzc }).where(eq(wallets.userId, user.id));
-        await db.insert(transactions).values({
-          userId: user.id,
-          type: 'sea_voyage',
-          amount: rewardGzc,
-          balanceAfter: nextBal,
-          description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
-          refId: `sea-${vesselDef.slug}`,
-        });
+        const [updatedWallet] = await db
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${rewardGzc}`,
+            totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+        if (updatedWallet) {
+          await db.insert(transactions).values({
+            userId: user.id,
+            type: 'sea_voyage',
+            amount: rewardGzc,
+            balanceAfter: updatedWallet.balance,
+            description: `Alta Mar (${vesselDef.name}): ${computedScore} pts · ${validatedDist} m`,
+            refId: `sea-${vesselDef.slug}`,
+          });
+        }
       }
     }
 
@@ -5824,6 +5930,8 @@ app.post('/api/sea/complete', requireAuth, async (req: AuthRequest, res) => {
     res.json({
       ok: true,
       rewardGzc,
+      zeroReason,
+      remainingCap: Math.max(0, remainingCap - rewardGzc),
       xpGained,
       prestigeGained,
       isNewRecord,
@@ -6268,6 +6376,289 @@ app.post('/api/supermarket/event', requireAuth, async (req: AuthRequest, res) =>
     });
   } catch (error) {
     handleError(res, error, 'Error registrando la acción del supermercado.');
+  }
+});
+
+// 7.d El Sendero del Ídolo — Gran Pinar del Sur (Temple Run 3D)
+interface PineTempleSession {
+  userId: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+  practice: boolean;
+  finished: boolean;
+}
+const pineTempleSessions = new Map<string, PineTempleSession>();
+
+function prunePineTempleSessions(nowMs = Date.now()) {
+  if (pineTempleSessions.size < 64) return;
+  for (const [id, sess] of pineTempleSessions.entries()) {
+    if (sess.expiresAtMs <= nowMs || sess.finished) {
+      pineTempleSessions.delete(id);
+    }
+  }
+}
+
+async function getPineTempleStats(userId: number, client: Pick<typeof db, 'select'> = db) {
+  const { start, nextReset } = getDailyResetWindow();
+  const nextResetIso = nextReset.toISOString();
+
+  const [[earnedRow], [bestRow]] = await Promise.all([
+    client
+      .select({
+        earned: sql<number>`COALESCE(SUM(${transactions.amount}), 0)::int`,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.type, 'pine_temple_run'),
+          gt(transactions.amount, 0),
+          gte(transactions.createdAt, start),
+        ),
+      ),
+    client
+      .select({
+        bestDistanceM: sql<number>`COALESCE(MAX(${gameHistory.multiplierPct}), 0)::int`,
+        bestScore: sql<number>`COALESCE(MAX(${gameHistory.payout}), 0)::int`,
+        runsToday: sql<number>`COALESCE(SUM(CASE WHEN ${gameHistory.createdAt} >= ${start} THEN 1 ELSE 0 END), 0)::int`,
+      })
+      .from(gameHistory)
+      .where(
+        and(
+          eq(gameHistory.userId, userId),
+          eq(gameHistory.gameType, 'pine_temple'),
+        ),
+      ),
+  ]);
+
+  const earnedToday = Math.max(0, Number(earnedRow?.earned ?? 0));
+  const remainingCap = Math.max(0, PINE_TEMPLE_DAILY_CAP - earnedToday);
+  const bestDistanceM = Math.max(0, Number(bestRow?.bestDistanceM ?? 0));
+  const bestScore = Math.max(0, Number(bestRow?.bestScore ?? 0));
+  const runsToday = Math.max(0, Number(bestRow?.runsToday ?? 0));
+
+  return { earnedToday, remainingCap, nextResetIso, bestDistanceM, bestScore, runsToday };
+}
+
+async function fetchPineTempleLeaderboard(): Promise<PineTempleLeaderboardEntry[]> {
+  const rows = await db
+    .select({
+      userId: gameHistory.userId,
+      nickname: profiles.nickname,
+      username: profiles.username,
+      bestDistanceM: sql<number>`COALESCE(MAX(${gameHistory.multiplierPct}), 0)::int`,
+      bestScore: sql<number>`COALESCE(MAX(${gameHistory.payout}), 0)::int`,
+    })
+    .from(gameHistory)
+    .innerJoin(profiles, eq(profiles.userId, gameHistory.userId))
+    .where(eq(gameHistory.gameType, 'pine_temple'))
+    .groupBy(gameHistory.userId, profiles.nickname, profiles.username)
+    .orderBy(desc(sql`MAX(${gameHistory.multiplierPct})`), desc(sql`MAX(${gameHistory.payout})`))
+    .limit(10);
+
+  return rows.map((r, i) => {
+    const dist = Math.max(0, Number(r.bestDistanceM ?? 0));
+    return {
+      rank: i + 1,
+      userId: r.userId,
+      name: r.nickname || r.username || 'Explorador',
+      bestDistanceM: dist,
+      bestScore: Math.max(0, Number(r.bestScore ?? 0)),
+      medalName: getPineTempleMedal(dist).name,
+    };
+  });
+}
+
+app.get('/api/pine-temple/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const [stats, walletRow, leaderboard] = await Promise.all([
+      getPineTempleStats(user.id),
+      db.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1),
+      fetchPineTempleLeaderboard(),
+    ]);
+    res.json({
+      earnedToday: stats.earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap: stats.remainingCap,
+      practice: stats.remainingCap <= 0,
+      balance: walletRow[0]?.balance ?? 0,
+      nextResetIso: stats.nextResetIso,
+      runsToday: stats.runsToday,
+      bestDistanceM: stats.bestDistanceM,
+      bestScore: stats.bestScore,
+      leaderboard,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando el Sendero del Ídolo en el Pinar.');
+  }
+});
+
+app.post('/api/pine-temple/start', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const nowMs = Date.now();
+    prunePineTempleSessions(nowMs);
+    const stats = await getPineTempleStats(user.id);
+    const sessionId = crypto.randomBytes(24).toString('hex');
+    const practice = stats.remainingCap <= 0;
+    pineTempleSessions.set(sessionId, {
+      userId: user.id,
+      startedAtMs: nowMs,
+      expiresAtMs: nowMs + PINE_TEMPLE_SESSION_TTL_MS,
+      practice,
+      finished: false,
+    });
+    res.json({
+      ok: true,
+      sessionId,
+      practice,
+      earnedToday: stats.earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap: stats.remainingCap,
+      nextResetIso: stats.nextResetIso,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo iniciar la carrera en el Sendero del Pinar.');
+  }
+});
+
+app.post('/api/pine-temple/finish', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        sessionId: z.string().min(16).max(96),
+        distanceM: z.number().int().min(0).max(50_000),
+        score: z.number().int().min(0).max(2_000_000),
+        relics: z.number().int().min(0).max(5_000),
+        idols: z.number().int().min(0).max(200).default(0),
+        maxCombo: z.number().int().min(1).max(200).default(1),
+        nearMisses: z.number().int().min(0).max(500).default(0),
+        elapsedMs: z.number().int().min(0).max(3_600_000).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de carrera no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const sess = pineTempleSessions.get(parsed.data.sessionId);
+    const nowMs = Date.now();
+    if (!sess || sess.userId !== user.id || sess.expiresAtMs <= nowMs || sess.finished) {
+      res.status(403).json({ error: 'Sesión de carrera inválida o ya finalizada.' });
+      return;
+    }
+
+    sess.finished = true;
+    const serverElapsedMs = Math.max(PINE_TEMPLE_MIN_ELAPSED_MS, nowMs - sess.startedAtMs);
+    const plausibleMaxDist = Math.max(90, Math.round((serverElapsedMs / 1000) * 38));
+    const safeDistanceM = Math.min(parsed.data.distanceM, plausibleMaxDist);
+    const safeRelics = Math.min(parsed.data.relics, Math.max(5, Math.round(safeDistanceM * 0.65)));
+    const safeIdols = Math.min(parsed.data.idols, Math.max(0, Math.floor(safeDistanceM / 30) + 1));
+
+    const medal = getPineTempleMedal(safeDistanceM);
+    const baseReward = computePineTempleRewardGzc({
+      distanceM: safeDistanceM,
+      relics: safeRelics,
+      idols: safeIdols,
+      maxCombo: parsed.data.maxCombo,
+      nearMisses: parsed.data.nearMisses,
+    });
+
+    let rewardGzc = 0;
+    let earnedToday = 0;
+    let remainingCap = 0;
+    let balance = 0;
+    let isPractice = sess.practice;
+    let bestDistanceM = safeDistanceM;
+    let bestScore = parsed.data.score;
+    let newRecord = false;
+
+    await db.transaction(async (tx) => {
+      const stats = await getPineTempleStats(user.id, tx);
+      earnedToday = stats.earnedToday;
+      remainingCap = stats.remainingCap;
+      newRecord = safeDistanceM > stats.bestDistanceM;
+      bestDistanceM = Math.max(stats.bestDistanceM, safeDistanceM);
+      bestScore = Math.max(stats.bestScore, parsed.data.score);
+
+      await tx.insert(gameHistory).values({
+        userId: user.id,
+        gameType: 'pine_temple',
+        betAmount: safeRelics,
+        choice: `${safeDistanceM}m`,
+        resultText: medal.name,
+        multiplierPct: safeDistanceM,
+        payout: parsed.data.score,
+        won: true,
+      });
+
+      if (remainingCap <= 0 || sess.practice || baseReward <= 0) {
+        isPractice = remainingCap <= 0 || sess.practice;
+        const [w] = await tx
+          .select({ balance: wallets.balance })
+          .from(wallets)
+          .where(eq(wallets.userId, user.id))
+          .limit(1);
+        balance = w?.balance ?? 0;
+        return;
+      }
+
+      rewardGzc = Math.min(baseReward, remainingCap);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${rewardGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      balance = updatedWallet.balance;
+      earnedToday += rewardGzc;
+      remainingCap = Math.max(0, PINE_TEMPLE_DAILY_CAP - earnedToday);
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'pine_temple_run',
+        amount: rewardGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Sendero del Ídolo (${safeDistanceM} m · ${safeRelics} reliquias)`,
+        refId: `pine-temple-${safeDistanceM}m`,
+      });
+    });
+
+    const xpGained = !isPractice && rewardGzc > 0 ? Math.min(55, Math.max(6, Math.round(rewardGzc / 14))) : 0;
+    const prestigeGained = !isPractice && safeDistanceM >= 220 ? (safeDistanceM >= 480 ? 4 : 2) : 0;
+    if (!isPractice && rewardGzc > 0) {
+      await addXpAndPrestige(user.id, xpGained, prestigeGained);
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const state =
+      !isPractice && rewardGzc > 0 ? await getBootstrapState(user.uid, user.email) : undefined;
+
+    res.json({
+      ok: true,
+      rewardGzc,
+      practice: isPractice,
+      hitCap: remainingCap <= 0,
+      earnedToday,
+      dailyCap: PINE_TEMPLE_DAILY_CAP,
+      remainingCap,
+      balance,
+      xpGained,
+      prestigeGained,
+      newRecord,
+      bestDistanceM,
+      bestScore,
+      medal,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el resultado del Sendero del Pinar.');
   }
 });
 

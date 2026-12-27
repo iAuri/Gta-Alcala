@@ -10,6 +10,7 @@ import {
   MINE_SPOT,
   OCEAN_PIER_TIP,
   SOUTH_BEACH_CLUB_SPOT,
+  SOUTH_PINE_SPOT,
   SUPERMARKET_SPOT,
 } from '../shared/constants.ts';
 import { PLATFORMER_LEVELS, PLATFORMER_PORTAL } from '../shared/platformer.ts';
@@ -39,6 +40,7 @@ interface LiveActivityCaps {
   sea?: CapProgress;
   submarine?: CapProgress;
   supermarket?: CapProgress;
+  pineTemple?: CapProgress;
 }
 
 interface ActivityEntry {
@@ -83,7 +85,8 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
       fetchJson('/api/sea/state'),
       fetchJson('/api/submarine/state'),
       fetchJson('/api/supermarket/state'),
-    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market]) => {
+      fetchJson('/api/pine-temple/state'),
+    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market, temple]) => {
       if (cancelled) return;
       const next: LiveActivityCaps = {};
 
@@ -141,6 +144,14 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
           cap: Number(market.value.dailyCap ?? 0),
         };
       }
+      if (temple.status === 'fulfilled' && temple.value) {
+        const bestDist = Number(temple.value.bestDistanceM ?? 0);
+        next.pineTemple = {
+          earned: Number(temple.value.earnedToday ?? 0),
+          cap: Number(temple.value.dailyCap ?? 0),
+          extraNote: bestDist > 0 ? `Récord: ${bestDist.toLocaleString('es-ES')} m` : undefined,
+        };
+      }
 
       setCaps(next);
       setLoading(false);
@@ -158,6 +169,17 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
     const totalCars = CAR_MODELS.length;
 
     return [
+      {
+        key: 'sendero-pinar',
+        name: 'El Sendero del Ídolo',
+        subtitle: 'Gran Pinar · Ruinas 3D',
+        x: SOUTH_PINE_SPOT.x,
+        y: SOUTH_PINE_SPOT.y,
+        current: caps.pineTemple?.earned,
+        target: caps.pineTemple?.cap,
+        unit: 'GZC',
+        extraNote: caps.pineTemple?.extraNote,
+      },
       {
         key: 'supermercado',
         name: 'Supermercado Mercadona',

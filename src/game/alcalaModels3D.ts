@@ -2200,29 +2200,30 @@ export function createLandmarkGroup(
   const isLaCoracha = lm.id === 'la-coracha';
   const isDealership = lm.id === 'concesionario';
   const isSupermarket = lm.id === 'supermercado-mercadona';
+  const isBoutique = lm.id === 'boutique-cristal';
   const isHighway = lm.id === 'autovia-a375';
   const isNaturalZone = lm.zone === 'zona-natural';
   const isChurch = lm.id === 'iglesia-san-jorge' || lm.id === 'iglesia-victoria';
 
   // Fitted stone courtyard/foundation pad under landmarks (skipped for highway tarmac)
   if (!isHighway) {
-    const padH = isDealership || isSupermarket ? 0.85 : 0.26;
+    const padH = isDealership || isSupermarket || isBoutique ? 0.85 : 0.26;
     const stonePad = new THREE.Mesh(
       new THREE.BoxGeometry(
-        isSupermarket ? 14.6 : isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
+        isSupermarket ? 14.6 : isBoutique ? 11.2 : isDealership ? 11.2 : isSalon ? 9.2 : isChurch ? 7.4 : isLaCoracha ? 8.2 : isFountain ? 4.8 : 5.4,
         padH,
-        isSupermarket ? 10.6 : isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
+        isSupermarket ? 10.6 : isBoutique ? 10.4 : isDealership ? 7.6 : isSalon ? 6.8 : isChurch ? 6.6 : isLaCoracha ? 6.2 : isFountain ? 4.8 : 4.8,
       ),
       new THREE.MeshStandardMaterial({
-        color: isSupermarket ? 0x334155 : isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
-        map: isSupermarket || isDealership ? undefined : isNaturalZone ? textures.stone : textures.townStone,
-        bumpMap: isSupermarket || isDealership ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
+        color: isBoutique ? 0x1e293b : isSupermarket ? 0x334155 : isDealership ? 0x1e293b : isNaturalZone ? 0xbcb5a6 : isSalon ? 0x2f2830 : 0xd9d2c4,
+        map: isSupermarket || isDealership || isBoutique ? undefined : isNaturalZone ? textures.stone : textures.townStone,
+        bumpMap: isSupermarket || isDealership || isBoutique ? undefined : isNaturalZone ? textures.stoneBump : textures.townStoneBump,
         bumpScale: 0.14,
-        roughness: isSupermarket ? 0.78 : isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
-        metalness: isDealership ? 0.18 : 0.02,
+        roughness: isBoutique ? 0.45 : isSupermarket ? 0.78 : isDealership ? 0.52 : isSalon ? 0.6 : 0.86,
+        metalness: isDealership || isBoutique ? 0.16 : 0.02,
       }),
     );
-    stonePad.position.y = isDealership || isSupermarket ? 0.26 - padH * 0.5 : 0.13;
+    stonePad.position.y = isDealership || isSupermarket || isBoutique ? 0.26 - padH * 0.5 : 0.13;
     stonePad.receiveShadow = true;
     group.add(stonePad);
   }
@@ -3402,6 +3403,290 @@ export function createLandmarkGroup(
       panel.position.set(sx, 4.35, 0.35);
       group.add(panel);
     }
+  } else if (isBoutique) {
+    // =========================================================================
+    // BOUTIQUE CRISTAL · MODA ALCALÁ — Pabellón acristalado lleno de ropa
+    // =========================================================================
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf8f5ef, roughness: 0.35, metalness: 0.05 });
+    const darkMarbleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.18 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a853, roughness: 0.24, metalness: 0.86 });
+    const steelRackMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.88 });
+    const obsidianFrameMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.32, metalness: 0.72 });
+    const mannequinBodyMat = new THREE.MeshStandardMaterial({ color: 0xf3eee6, roughness: 0.48, metalness: 0.04 });
+    const warmCeilingGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff8e7 });
+    const crystalGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      roughness: 0.04,
+      metalness: 0.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      opacity: 0.22,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    // Bright interior terrazzo showroom floor
+    const interiorFloor = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.1, 6.2), marbleMat);
+    interiorFloor.position.set(0, 0.3, -1.15);
+    interiorFloor.receiveShadow = true;
+    group.add(interiorFloor);
+
+    // Subtle stone entrance terrace step in front (+Z)
+    const terrace = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.1, 2.2), marbleMat);
+    terrace.position.set(0, 0.28, 3.1);
+    terrace.receiveShadow = true;
+    group.add(terrace);
+
+    // Interior showroom ceiling LED light strips (visible inside)
+    for (const lz of [-2.8, -1.2, 0.4]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.06, 0.16), warmCeilingGlowMat);
+      strip.position.set(0, 3.68, lz);
+      group.add(strip);
+    }
+
+    // 6 Dressed Window Mannequins behind front & side glass walls
+    const mannequinSpecs: { x: number; z: number; yaw: number; coatHex: number; pantsHex: number; hatHex?: number }[] = [
+      { x: -3.55, z: 1.15, yaw: 0.25, coatHex: 0xe11d48, pantsHex: 0x111827, hatHex: 0xeadbc8 },
+      { x: -2.45, z: 1.15, yaw: 0.1, coatHex: 0x1d4ed8, pantsHex: 0xc2a878 },
+      { x: 2.45, z: 1.15, yaw: -0.1, coatHex: 0xd6c3a5, pantsHex: 0x1e293b, hatHex: 0x312e81 },
+      { x: 3.55, z: 1.15, yaw: -0.25, coatHex: 0x10b981, pantsHex: 0x18181b, hatHex: 0xf59e0b },
+      { x: -3.95, z: -0.5, yaw: Math.PI / 2, coatHex: 0xca8a04, pantsHex: 0x1e3a5f },
+      { x: 3.95, z: -0.5, yaw: -Math.PI / 2, coatHex: 0x7c3aed, pantsHex: 0x475569, hatHex: 0x18181b },
+    ];
+    for (const m of mannequinSpecs) {
+      const mGroup = new THREE.Group();
+      mGroup.position.set(m.x, 0.35, m.z);
+      mGroup.rotation.y = m.yaw;
+
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.42, 0.18, 18), darkMarbleMat);
+      plinth.position.y = 0.09;
+      mGroup.add(plinth);
+      const brassRim = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.02, 8, 20), brassMat);
+      brassRim.rotation.x = Math.PI / 2;
+      brassRim.position.y = 0.18;
+      mGroup.add(brassRim);
+
+      const legsMat = new THREE.MeshStandardMaterial({ color: m.pantsHex, roughness: 0.68 });
+      const lLegM = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.56, 6, 10), legsMat);
+      lLegM.position.set(-0.11, 0.56, 0);
+      const rLegM = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.56, 6, 10), legsMat);
+      rLegM.position.set(0.11, 0.56, 0);
+      mGroup.add(lLegM, rLegM);
+
+      const coatMat = new THREE.MeshStandardMaterial({ color: m.coatHex, roughness: 0.55 });
+      const torsoM = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.68, 14), coatMat);
+      torsoM.position.y = 1.24;
+      const shoulderL = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.44, 6, 8), coatMat);
+      shoulderL.position.set(-0.24, 1.2, 0);
+      shoulderL.rotation.z = 0.12;
+      const shoulderR = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.44, 6, 8), coatMat);
+      shoulderR.position.set(0.24, 1.2, 0);
+      shoulderR.rotation.z = -0.12;
+      const headM = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), mannequinBodyMat);
+      headM.position.y = 1.74;
+      mGroup.add(torsoM, shoulderL, shoulderR, headM);
+
+      if (m.hatHex) {
+        const hatMatM = new THREE.MeshStandardMaterial({ color: m.hatHex, roughness: 0.5 });
+        const brimM = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.03, 14), hatMatM);
+        brimM.position.y = 1.84;
+        const crownM = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.13, 14), hatMatM);
+        crownM.position.y = 1.91;
+        mGroup.add(brimM, crownM);
+      }
+      group.add(mGroup);
+    }
+
+    // 5 Double Clothing Racks stuffed with vivid colorful garments
+    const garmentPalette = [
+      0xf8fafc, 0x18181b, 0x1d4ed8, 0x881337, 0xc2410c, 0x14532d,
+      0xe11d48, 0xca8a04, 0x7c3aed, 0x0891b2, 0xd6c3a5, 0x10b981,
+    ];
+    const rackPositions: [number, number][] = [
+      [-3.1, -1.4],
+      [-1.1, -1.4],
+      [1.1, -1.4],
+      [3.1, -1.4],
+      [-2.2, -3.15],
+      [2.2, -3.15],
+    ];
+    rackPositions.forEach(([rx, rz], rIdx) => {
+      const rGroup = new THREE.Group();
+      rGroup.position.set(rx, 0.35, rz);
+
+      const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.45, 8), steelRackMat);
+      postL.position.set(-0.74, 0.72, 0);
+      const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.45, 8), steelRackMat);
+      postR.position.set(0.74, 0.72, 0);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.56, 8), brassMat);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(0, 1.42, 0);
+      const basePlate = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.42), darkMarbleMat);
+      basePlate.position.set(0, 0.025, 0);
+      rGroup.add(postL, postR, bar, basePlate);
+
+      for (let g = 0; g < 6; g++) {
+        const col = garmentPalette[(rIdx * 5 + g * 2) % garmentPalette.length];
+        const gx = -0.6 + g * 0.24;
+        const clothMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.62 });
+        const garment = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.72 + (g % 2) * 0.14, 0.46), clothMat);
+        garment.position.set(gx, 1.0, 0);
+        rGroup.add(garment);
+        const hanger = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.01, 6, 10, Math.PI), brassMat);
+        hanger.position.set(gx, 1.4, 0);
+        rGroup.add(hanger);
+      }
+      group.add(rGroup);
+    });
+
+    // Back Accessory & Folded Clothes Wall Cabinet + Central Hat/Glasses Island
+    const backDisplay = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 0.55), marbleMat);
+    backDisplay.position.set(0, 1.45, -3.7);
+    group.add(backDisplay);
+    for (let row = 0; row < 3; row++) {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.05, 0.62), brassMat);
+      shelf.position.set(0, 0.95 + row * 0.62, -3.65);
+      group.add(shelf);
+      for (let col = 0; col < 5; col++) {
+        const stackCol = garmentPalette[(row * 4 + col) % garmentPalette.length];
+        const stack = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.22, 0.38),
+          new THREE.MeshStandardMaterial({ color: stackCol, roughness: 0.6 }),
+        );
+        stack.position.set(-1.12 + col * 0.56, 1.09 + row * 0.62, -3.62);
+        group.add(stack);
+      }
+    }
+
+    // Center island display table with hats, sunglasses cases & luxury bag
+    const island = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.78, 0.95), marbleMat);
+    island.position.set(0, 0.74, 0.15);
+    group.add(island);
+    const islandGlassCase = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.24, 0.52), crystalGlassMat);
+    islandGlassCase.position.set(-0.38, 1.25, 0.15);
+    islandGlassCase.renderOrder = 4;
+    group.add(islandGlassCase);
+    const miniHatMat = new THREE.MeshStandardMaterial({ color: 0xeadbc8, roughness: 0.5 });
+    const miniHat = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.09, 12), miniHatMat);
+    miniHat.position.set(0.32, 1.18, 0.15);
+    const miniCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.1, 10), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.75, roughness: 0.25 }));
+    miniCrown.position.set(0.62, 1.18, 0.12);
+    group.add(miniHat, miniCrown);
+
+    // Structural Sleek Columns & Beams framing All-Glass Curtain Walls
+    const colPositions: [number, number][] = [
+      [-4.75, 1.92],
+      [-1.7, 1.92],
+      [1.7, 1.92],
+      [4.75, 1.92],
+      [-4.75, -1.15],
+      [4.75, -1.15],
+      [-4.75, -4.18],
+      [-1.7, -4.18],
+      [1.7, -4.18],
+      [4.75, -4.18],
+    ];
+    for (const [cx, cz] of colPositions) {
+      const colMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.65, 0.14), obsidianFrameMat);
+      colMesh.position.set(cx, 2.12, cz);
+      colMesh.castShadow = true;
+      group.add(colMesh);
+    }
+
+    // Perimeter low marble sill + brass top fascia cornice
+    const topRingF = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.52, 0.24), obsidianFrameMat);
+    topRingF.position.set(0, 3.85, 1.92);
+    const topRingB = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.52, 0.24), obsidianFrameMat);
+    topRingB.position.set(0, 3.85, -4.18);
+    const topRingL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 6.26), obsidianFrameMat);
+    topRingL.position.set(-4.75, 3.85, -1.13);
+    const topRingR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 6.26), obsidianFrameMat);
+    topRingR.position.set(4.75, 3.85, -1.13);
+    const brassTrimF = new THREE.Mesh(new THREE.BoxGeometry(9.86, 0.08, 0.28), brassMat);
+    brassTrimF.position.set(0, 3.58, 1.92);
+    group.add(topRingF, topRingB, topRingL, topRingR, brassTrimF);
+
+    // Crystal Panoramic Curtain Glass Panes (Front Left, Front Right, Sliding Door, Left, Right, Back, Skylight Roof)
+    const frontGlassLeft = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.25), crystalGlassMat);
+    frontGlassLeft.position.set(-3.22, 1.95, 1.92);
+    frontGlassLeft.renderOrder = 3;
+    const frontGlassRight = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.25), crystalGlassMat);
+    frontGlassRight.position.set(3.22, 1.95, 1.92);
+    frontGlassRight.renderOrder = 3;
+    // Double glass sliding entrance doors with brass handles
+    const doorGlassL = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 2.75), crystalGlassMat);
+    doorGlassL.position.set(-0.82, 1.7, 1.88);
+    doorGlassL.renderOrder = 3;
+    const doorGlassR = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 2.75), crystalGlassMat);
+    doorGlassR.position.set(0.82, 1.7, 1.88);
+    doorGlassR.renderOrder = 3;
+    const handleL = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), brassMat);
+    handleL.position.set(-0.14, 1.45, 1.94);
+    const handleR = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), brassMat);
+    handleR.position.set(0.14, 1.45, 1.94);
+
+    const sideGlassL = new THREE.Mesh(new THREE.PlaneGeometry(6.05, 3.25), crystalGlassMat);
+    sideGlassL.rotation.y = Math.PI / 2;
+    sideGlassL.position.set(-4.75, 1.95, -1.13);
+    sideGlassL.renderOrder = 3;
+    const sideGlassR = new THREE.Mesh(new THREE.PlaneGeometry(6.05, 3.25), crystalGlassMat);
+    sideGlassR.rotation.y = Math.PI / 2;
+    sideGlassR.position.set(4.75, 1.95, -1.13);
+    sideGlassR.renderOrder = 3;
+    const backGlass = new THREE.Mesh(new THREE.PlaneGeometry(9.4, 3.25), crystalGlassMat);
+    backGlass.position.set(0, 1.95, -4.18);
+    backGlass.renderOrder = 3;
+    const skylightGlass = new THREE.Mesh(new THREE.PlaneGeometry(9.4, 6.0), crystalGlassMat);
+    skylightGlass.rotation.x = -Math.PI / 2;
+    skylightGlass.position.set(0, 3.92, -1.13);
+    skylightGlass.renderOrder = 3;
+    // Roof mullions
+    for (const mx of [-2.4, 0, 2.4]) {
+      const roofBeam = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 6.08), obsidianFrameMat);
+      roofBeam.position.set(mx, 3.94, -1.13);
+      group.add(roofBeam);
+    }
+
+    group.add(
+      frontGlassLeft,
+      frontGlassRight,
+      doorGlassL,
+      doorGlassR,
+      handleL,
+      handleR,
+      sideGlassL,
+      sideGlassR,
+      backGlass,
+      skylightGlass,
+    );
+
+    // Illuminated Luxury Boutique Signboard above glass facade
+    const signCanvas = document.createElement('canvas');
+    signCanvas.width = 512;
+    signCanvas.height = 96;
+    const sctx = signCanvas.getContext('2d')!;
+    sctx.fillStyle = '#18181B';
+    sctx.fillRect(0, 0, 512, 96);
+    sctx.strokeStyle = '#D4A853';
+    sctx.lineWidth = 4;
+    sctx.strokeRect(4, 4, 504, 88);
+    sctx.fillStyle = '#F8FAFC';
+    sctx.font = '800 38px Georgia, serif';
+    sctx.textAlign = 'center';
+    sctx.textBaseline = 'middle';
+    sctx.fillText('BOUTIQUE CRISTAL', 256, 38);
+    sctx.fillStyle = '#D4A853';
+    sctx.font = '600 18px system-ui, sans-serif';
+    sctx.fillText('MODA · ROPA · COSMÉTICOS', 256, 70);
+    const signTex = new THREE.CanvasTexture(signCanvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const signMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.2, 0.92),
+      new THREE.MeshBasicMaterial({ map: signTex }),
+    );
+    signMesh.position.set(0, 3.98, 2.06);
+    group.add(signMesh);
   } else {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(3.8, 2.5, 3.2),
@@ -3432,19 +3717,19 @@ export function createLandmarkGroup(
     void 0;
 
   const label = createLabelSprite(lm.name, {
-    bg: isSupermarket ? 'rgba(0, 117, 74, 0.95)' : isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
-    border: isSupermarket ? '#FB923C' : isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
+    bg: isBoutique ? 'rgba(24, 24, 27, 0.94)' : isSupermarket ? 'rgba(0, 117, 74, 0.95)' : isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
+    border: isBoutique ? '#D4A853' : isSupermarket ? '#FB923C' : isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
     color: '#FFFFFF',
     scale: 0.025,
   });
-  label.position.set(isHighway ? 0.5 : 0, isSupermarket ? 6.0 : isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
+  label.position.set(isHighway ? 0.5 : 0, isBoutique ? 5.8 : isSupermarket ? 6.0 : isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
   group.add(label);
 
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(isSupermarket ? 14.2 : isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isSupermarket ? 5.2 : isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isSupermarket ? 10.2 : isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
+    new THREE.BoxGeometry(isBoutique ? 11.2 : isSupermarket ? 14.2 : isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isBoutique ? 5.2 : isSupermarket ? 5.2 : isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isBoutique ? 9.8 : isSupermarket ? 10.2 : isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.set(isHighway ? -1.8 : 0, isSupermarket ? 2.4 : isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
+  hitProxy.position.set(isHighway ? -1.8 : 0, isBoutique ? 2.4 : isSupermarket ? 2.4 : isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
   hitProxy.layers.set(1);
   hitProxy.userData = { kind: 'landmark', landmark: lm };
   group.add(hitProxy);

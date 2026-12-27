@@ -41,6 +41,7 @@ interface SeaPortModalProps {
   onLaunchMapVessel: (vesselSlug: string) => void;
   onApplyState?: (state: BootstrapResponse) => void;
   onNotify?: (text: string) => void;
+  onModeChange?: (mode: 'menu' | 'surf' | 'submarine') => void;
 }
 
 type PortTab = 'play' | 'submarine' | 'fleet' | 'ranking';
@@ -48,6 +49,8 @@ type PortTab = 'play' | 'submarine' | 'fleet' | 'ranking';
 interface LastVoyageSummary {
   result: SeaVoyageResult;
   rewardGzc: number;
+  zeroReason?: 'cap' | 'short' | null;
+  dailyCap?: number;
   xpGained: number;
   prestigeGained: number;
   isNewRecord: boolean;
@@ -69,6 +72,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
   onLaunchMapVessel,
   onApplyState,
   onNotify,
+  onModeChange,
 }) => {
   const [tab, setTab] = useState<PortTab>('submarine');
   const [seaState, setSeaState] = useState<SeaPortStateResponse | null>(null);
@@ -118,6 +122,15 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
     setLastSummary(null);
     void loadSeaState();
   }, [open, loadSeaState]);
+
+  useEffect(() => {
+    if (!onModeChange) return;
+    if (!open) {
+      onModeChange('menu');
+      return;
+    }
+    onModeChange(playingSub ? 'submarine' : playing3D ? 'surf' : 'menu');
+  }, [open, playingSub, playing3D, onModeChange]);
 
   useEffect(() => {
     if (!open || cooldownLeft <= 0) return;
@@ -180,6 +193,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
           try {
             const res = await authFetch('/api/sea/complete', {
               method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(result),
             });
             const data = await res.json();
@@ -197,9 +211,20 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
             }
             const rewardGzc = Number(data.rewardGzc ?? 0);
             const score = Number(data.score ?? result.score);
+            const zeroReason =
+              rewardGzc > 0
+                ? null
+                : (data.zeroReason as 'cap' | 'short' | null | undefined) ??
+                  (nextSea.remainingCap <= 0
+                    ? 'cap'
+                    : result.distanceMeters < 60 && result.rings === 0 && result.fishCaught === 0
+                      ? 'short'
+                      : 'cap');
             setLastSummary({
               result,
               rewardGzc,
+              zeroReason,
+              dailyCap: nextSea.dailyCap,
               xpGained: Number(data.xpGained ?? 0),
               prestigeGained: Number(data.prestigeGained ?? 0),
               isNewRecord: Boolean(data.isNewRecord),
@@ -212,6 +237,15 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
               );
             } else {
               sfx.tap();
+              if (zeroReason === 'cap') {
+                onNotify?.(
+                  `Tope diario de surf alcanzado (${nextSea.dailyCap.toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`,
+                );
+              } else {
+                onNotify?.(
+                  'Travesía demasiado corta: recorre al menos 60 m o cruza un aro para ganar GZC.',
+                );
+              }
             }
           } catch {
             sfx.lose();
@@ -401,7 +435,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         <Sparkles className="w-4 h-4 text-amber-300" />
                       </div>
                       <p className="text-xs text-sky-100 leading-snug">
-                        45s en circuito oceánico 3D: cruza aros dorados, captura cardúmenes, salta rampas y esquiva arrecifes y tiburones.
+                        <strong>Gana GZC</strong> en circuito oceánico 3D de 45s: cruza aros dorados, captura cardúmenes, salta rampas y esquiva arrecifes y tiburones.
                       </p>
                     </button>
 
@@ -422,17 +456,27 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         <Waves className="w-4 h-4 text-teal-200" />
                       </div>
                       <p className="text-xs text-teal-100 leading-snug">
-                        Sal directamente al océano abierto de Alcalá frente a tus vecinos, surfea olas y salta crestas con Espacio.
+                        <strong>Paseo libre · sin GZC:</strong> sal al océano abierto de Alcalá frente a tus vecinos, surfea olas y salta crestas con Espacio.
                       </p>
                     </button>
                   </div>
 
                   {/* Last voyage summary card */}
                   {lastSummary && (
-                    <div className="rounded-2xl bg-gradient-to-br from-emerald-50 to-sky-50 border border-emerald-300 p-4 space-y-3 shadow-sm">
+                    <div
+                      className={`rounded-2xl p-4 space-y-3 shadow-sm border ${
+                        lastSummary.rewardGzc > 0
+                          ? 'bg-gradient-to-br from-emerald-50 to-sky-50 border-emerald-300'
+                          : 'bg-gradient-to-br from-amber-50 to-orange-50 border-amber-300'
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                          <CheckCircle2
+                            className={`w-5 h-5 ${
+                              lastSummary.rewardGzc > 0 ? 'text-emerald-600' : 'text-amber-600'
+                            }`}
+                          />
                           <span className="font-display font-bold text-slate-900">
                             Resultado de la Travesía
                           </span>
@@ -445,10 +489,26 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         )}
                       </div>
 
+                      {lastSummary.rewardGzc <= 0 && (
+                        <div className="rounded-xl bg-amber-100/80 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-950">
+                          {lastSummary.zeroReason === 'cap'
+                            ? `Tope diario alcanzado (${(lastSummary.dailyCap ?? seaState.dailyCap).toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`
+                            : 'Travesía demasiado corta: recorre al menos 60 m o cruza un aro para ganar GZC.'}
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                        <div className="rounded-xl bg-white p-2.5 border border-emerald-200">
+                        <div
+                          className={`rounded-xl bg-white p-2.5 border ${
+                            lastSummary.rewardGzc > 0 ? 'border-emerald-200' : 'border-amber-200'
+                          }`}
+                        >
                           <div className="text-slate-500">Ganancia</div>
-                          <div className="font-mono-num text-base font-black text-emerald-700">
+                          <div
+                            className={`font-mono-num text-base font-black ${
+                              lastSummary.rewardGzc > 0 ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
                             +{lastSummary.rewardGzc.toLocaleString('es-ES')} GZC
                           </div>
                         </div>

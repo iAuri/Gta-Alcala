@@ -5,6 +5,7 @@ import {
   Car,
   ChevronDown,
   Clock,
+  Compass,
   Crosshair,
   Flame,
   Gamepad2,
@@ -21,6 +22,7 @@ import {
   RotateCw,
   Search,
   Shield,
+  ShoppingBag,
   Target,
   TrendingUp,
   Volume2,
@@ -28,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { AlcalaMapEngine, type SeaHudState, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
+import { EyeOpeningTransition } from './EyeOpeningTransition.tsx';
 import {
   CONCESIONARIO_SPOT,
   FAIRGROUND_SPOT,
@@ -45,6 +48,7 @@ import {
   SOUTH_PINE_SPOT,
   ZONES,
   getNpcPollenUnitPrice,
+  getOceanShoreX,
   getPollenOfferTier,
   type ChestLootTier,
   type ClanCosmeticTier,
@@ -52,7 +56,7 @@ import {
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import { getPropertyImage } from '../lib/assets.ts';
-import { sfx } from '../lib/audio.ts';
+import { popMusicOverride, pushMusicOverride, sfx, type MusicScene } from '../lib/audio.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
@@ -86,11 +90,25 @@ import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
 import { MineCaveModal } from './MineCaveModal.tsx';
+import { PineTempleModal } from './PineTempleModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
 import { RealtimeChatModal } from './RealtimeChatModal.tsx';
 import { SeaPortModal } from './SeaPortModal.tsx';
 import { SupermarketModal } from './SupermarketModal.tsx';
+import { BoutiqueModal } from './BoutiqueModal.tsx';
 import { ActivitiesMenuPanel } from './ActivitiesMenuPanel.tsx';
+
+type MapAudioBiome = 'town' | 'nature' | 'beach' | 'feria';
+
+function detectMapAudioBiome(x: number, y: number, zone?: ZoneId): MapAudioBiome {
+  if (x < 50 && y > 350) return 'beach';
+  if (zone === 'feria' || (zone === undefined && x >= 1520 && y >= 420 && y < 860)) return 'feria';
+  const isPineForest =
+    (y >= 1390 && x >= getOceanShoreX(y) + 275) ||
+    Math.hypot(x - HUNTING_CABIN_SPOT.x, y - HUNTING_CABIN_SPOT.y) <= 130;
+  if (isPineForest) return 'nature';
+  return 'town';
+}
 
 interface Props {
   profile: PlayerProfile;
@@ -170,6 +188,9 @@ interface Props {
   onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onCollectIncome: () => void;
   onOpenSalon: () => void;
+  onBuyShopItem?: (id: number) => void;
+  onEquipShopItem?: (id: number) => void;
+  onUnequipShopItem?: (id: number) => void;
   onPlayerDied: () => void;
   onSendCombatMessage: (payload: Record<string, unknown>) => void;
   onSubscribeCombat: (cb: (msg: Record<string, unknown>) => void) => () => void;
@@ -468,6 +489,9 @@ export const MapWorkspace: React.FC<Props> = ({
   onServiceCar,
   onCollectIncome,
   onOpenSalon,
+  onBuyShopItem,
+  onEquipShopItem,
+  onUnequipShopItem,
   onPlayerDied,
   onSendCombatMessage,
   onSubscribeCombat,
@@ -517,13 +541,21 @@ export const MapWorkspace: React.FC<Props> = ({
   const [highwayOpen, setHighwayOpen] = useState(false);
   const [mineOpen, setMineOpen] = useState(false);
   const [seaPortOpen, setSeaPortOpen] = useState(false);
+  const [seaPortMode, setSeaPortMode] = useState<'menu' | 'surf' | 'submarine'>('menu');
   const [supermarketOpen, setSupermarketOpen] = useState(false);
+  const [boutiqueOpen, setBoutiqueOpen] = useState(false);
+  const [pineTempleOpen, setPineTempleOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
   const [nearForest, setNearForest] = useState(false);
+  const [nearPineTemple, setNearPineTemple] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
   const [nearSeaPort, setNearSeaPort] = useState(false);
+  const [nearBoutique, setNearBoutique] = useState(false);
+  const [mapBiome, setMapBiome] = useState<MapAudioBiome>(() =>
+    detectMapAudioBiome(profile.posX, profile.posY),
+  );
   const [nearNpc, setNearNpc] = useState<{ id: number; name: string } | null>(null);
   const [sellingNpc, setSellingNpc] = useState<{ id: number; name: string } | null>(null);
   const [activeChurchName, setActiveChurchName] = useState('Iglesia de la Victoria');
@@ -626,7 +658,9 @@ export const MapWorkspace: React.FC<Props> = ({
       highwayOpen ||
       mineOpen ||
       seaPortOpen ||
-      supermarketOpen;
+      supermarketOpen ||
+      boutiqueOpen ||
+      pineTempleOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -649,6 +683,8 @@ export const MapWorkspace: React.FC<Props> = ({
     mineOpen,
     seaPortOpen,
     supermarketOpen,
+    boutiqueOpen,
+    pineTempleOpen,
     chatOpen,
     sellingNpc,
     selectedChest,
@@ -681,8 +717,12 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [sellingNpc]);
 
   useEffect(() => {
-    const modalActivity = supermarketOpen
+    const modalActivity = pineTempleOpen
+      ? 'En el Sendero del Ídolo'
+      : supermarketOpen
       ? 'En el Mercadona'
+      : boutiqueOpen
+      ? 'En Boutique Cristal'
       : seaPortOpen
       ? 'En Alta Mar'
       : mineOpen
@@ -714,7 +754,9 @@ export const MapWorkspace: React.FC<Props> = ({
                                 : null;
     onModalActivityChange?.(modalActivity);
   }, [
+    pineTempleOpen,
     supermarketOpen,
+    boutiqueOpen,
     seaPortOpen,
     mineOpen,
     highwayOpen,
@@ -732,6 +774,88 @@ export const MapWorkspace: React.FC<Props> = ({
     seaHud.ridingVesselSlug,
     onModalActivityChange,
   ]);
+
+  useEffect(() => {
+    if (!isActive) {
+      popMusicOverride('map-workspace');
+      return;
+    }
+
+    let next: MusicScene = 'map';
+    let priority = 10;
+
+    if (pineTempleOpen) {
+      next = 'pine-temple';
+      priority = 20;
+    } else if (supermarketOpen) {
+      next = 'mercadona';
+      priority = 20;
+    } else if (seaPortOpen) {
+      next = seaPortMode === 'submarine' ? 'submarine' : seaPortMode === 'surf' ? 'surf' : 'map-beach';
+      priority = 20;
+    } else if (mineOpen) {
+      next = 'mine';
+      priority = 20;
+    } else if (huntingOpen) {
+      next = 'hunting';
+      priority = 20;
+    } else if (fishingOpen) {
+      next = 'fishing';
+      priority = 20;
+    } else if (fairgroundOpen) {
+      next = 'fairground';
+      priority = 20;
+    } else if (platformerOpen) {
+      next = 'platformer';
+      priority = 20;
+    } else if (highwayOpen) {
+      next = 'highway';
+      priority = 20;
+    } else if (churchOpen) {
+      next = 'church';
+      priority = 20;
+    } else if (dealershipOpen || laCorachaOpen || inventoryOpen || boutiqueOpen) {
+      next = 'shop';
+      priority = 20;
+    } else if (seaHud.ridingVesselSlug || nearSeaPort || mapBiome === 'beach') {
+      next = 'map-beach';
+      priority = 10;
+    } else if (mapBiome === 'feria') {
+      next = 'map-feria';
+      priority = 10;
+    } else if (mapBiome === 'nature') {
+      next = 'map-nature';
+      priority = 10;
+    }
+
+    pushMusicOverride('map-workspace', next, priority);
+  }, [
+    isActive,
+    pineTempleOpen,
+    supermarketOpen,
+    boutiqueOpen,
+    seaPortOpen,
+    seaPortMode,
+    mineOpen,
+    huntingOpen,
+    fishingOpen,
+    fairgroundOpen,
+    platformerOpen,
+    highwayOpen,
+    churchOpen,
+    dealershipOpen,
+    laCorachaOpen,
+    inventoryOpen,
+    seaHud.ridingVesselSlug,
+    nearSeaPort,
+    mapBiome,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      popMusicOverride('map-workspace');
+    };
+  }, []);
 
   useEffect(() => {
     engineRef.current?.setSelfActivity(activityLabel ?? null);
@@ -762,6 +886,9 @@ export const MapWorkspace: React.FC<Props> = ({
         highwayOpen ||
         mineOpen ||
         seaPortOpen ||
+        supermarketOpen ||
+        boutiqueOpen ||
+        pineTempleOpen ||
         chatOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
@@ -788,9 +915,13 @@ export const MapWorkspace: React.FC<Props> = ({
           setFishingOpen(true);
         } else if (nearForest) {
           setHuntingOpen(true);
+        } else if (nearPineTemple) {
+          setPineTempleOpen(true);
         } else if (nearSeaPort) {
           setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
           setSeaPortOpen(true);
+        } else if (nearBoutique) {
+          setBoutiqueOpen(true);
         } else if (nearNpc && pollenCount > 0) {
           setSellingNpc({ id: nearNpc.id, name: nearNpc.name });
         } else if (nearHighway) {
@@ -818,8 +949,10 @@ export const MapWorkspace: React.FC<Props> = ({
     seaHud.ridingVesselSlug,
     nearLake,
     nearForest,
+    nearPineTemple,
     nearHighway,
     nearSeaPort,
+    nearBoutique,
     nearNpc,
     pollenCount,
     platformerOpen,
@@ -833,6 +966,9 @@ export const MapWorkspace: React.FC<Props> = ({
     highwayOpen,
     mineOpen,
     seaPortOpen,
+    supermarketOpen,
+    boutiqueOpen,
+    pineTempleOpen,
     chatOpen,
     selectedChest,
     clanChestModalMode,
@@ -929,6 +1065,18 @@ export const MapWorkspace: React.FC<Props> = ({
           setSupermarketOpen(true);
           return;
         }
+        if (lm.id === 'boutique-cristal') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          setBoutiqueOpen(true);
+          return;
+        }
+        if (lm.id === 'pinar-profundo') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          setPineTempleOpen(true);
+          return;
+        }
         setSelectedLandmark(lm);
         if (lm.id === 'salon-juegos') {
           onOpenSalon();
@@ -1002,6 +1150,17 @@ export const MapWorkspace: React.FC<Props> = ({
       onHuntingProximityChange: (near) => {
         setNearForest(near);
       },
+      onOpenPineTemple: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        sfx.tap();
+        setPineTempleOpen(true);
+      },
+      onPineTempleProximityChange: (near) => {
+        setNearPineTemple(near);
+      },
       onOpenSeaPort: () => {
         setSelectedProp(null);
         setSelectedLandmark(null);
@@ -1013,6 +1172,9 @@ export const MapWorkspace: React.FC<Props> = ({
       onSeaProximityChange: (near) => {
         setNearSeaPort(near);
       },
+      onBoutiqueProximityChange: (near) => {
+        setNearBoutique(near);
+      },
       onSeaStateChange: (state) => {
         setSeaHud(state);
       },
@@ -1020,6 +1182,8 @@ export const MapWorkspace: React.FC<Props> = ({
         setNearNpc(npc);
       },
       onPlayerMove: (x, y, zone, extras) => {
+        const nextBiome = detectMapAudioBiome(x, y, zone);
+        setMapBiome((prev) => (prev === nextBiome ? prev : nextBiome));
         onMoveEmitRef.current(x, y, zone, extras);
       },
       onWalkSecond: () => {
@@ -1166,13 +1330,14 @@ export const MapWorkspace: React.FC<Props> = ({
       remotePlayers,
       wallet.pendingIncome > 0,
       myUid,
+      shopItems,
     );
     engineRef.current?.syncOwnedCars(cars);
     if (selectedProp) {
       const fresh = properties.find((p) => p.id === selectedProp.id);
       if (fresh) setSelectedProp(fresh);
     }
-  }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid, cars]);
+  }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid, cars, shopItems]);
 
   useEffect(() => {
     if (isActive && focusProperty && engineRef.current) {
@@ -1197,6 +1362,7 @@ export const MapWorkspace: React.FC<Props> = ({
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#D9E8F2] select-none">
+      <EyeOpeningTransition onComplete={() => {}} />
       <div ref={canvasMountRef} className="block w-full h-full touch-none" />
 
       {/* Top-left Investigar dropdown */}
@@ -1410,10 +1576,10 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !nearBoutique && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
           {seaHud.ridingVesselSlug ? (
@@ -1545,6 +1711,22 @@ export const MapWorkspace: React.FC<Props> = ({
                 [E]
               </span>
             </button>
+          ) : nearPineTemple ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setPineTempleOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#92400E] via-[#B45309] to-[#78350F] hover:brightness-110 active:scale-95 text-amber-50 text-xs font-bold shadow-xl border border-amber-300/60 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar en El Sendero del Ídolo 3D (tecla E)"
+            >
+              <Compass className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Sendero del Ídolo 3D</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
           ) : nearSeaPort ? (
             <button
               type="button"
@@ -1559,6 +1741,22 @@ export const MapWorkspace: React.FC<Props> = ({
               <Anchor className="w-4 h-4 shrink-0 text-amber-300" />
               <span>Puerto & Surf 3D</span>
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearBoutique ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setBoutiqueOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#18181B] hover:bg-[#27272A] active:scale-95 text-amber-100 text-xs font-bold shadow-xl border border-amber-400/60 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar en Boutique Cristal · Moda Alcalá (tecla E)"
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Entrar en Boutique Cristal</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-white/15 text-[10px] font-mono-num">
                 [E]
               </span>
             </button>
@@ -2130,6 +2328,16 @@ export const MapWorkspace: React.FC<Props> = ({
         onNotify={(text) => onNotify?.(text)}
       />
 
+      {/* Gran Pinar del Sur · El Sendero del Ídolo 3D (Templo / Bola Gigante) */}
+      <PineTempleModal
+        open={pineTempleOpen}
+        shirtColor={profile.shirtColor}
+        hatStyle={profile.hatStyle}
+        onClose={() => setPineTempleOpen(false)}
+        onStateSync={(nextState) => onApplyState?.(nextState)}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
       {/* Lonja de La Coracha (Venta de peces y caza + Tiendas de Pesca y Caza) */}
       <LaCorachaModal
         open={laCorachaOpen}
@@ -2197,6 +2405,7 @@ export const MapWorkspace: React.FC<Props> = ({
         shirtColor={profile?.shirtColor}
         hatStyle={profile?.hatStyle}
         onClose={() => setSeaPortOpen(false)}
+        onModeChange={setSeaPortMode}
         onLaunchMapVessel={(slug) => {
           engineRef.current?.launchSeaVessel(slug);
         }}
@@ -2209,6 +2418,19 @@ export const MapWorkspace: React.FC<Props> = ({
         open={supermarketOpen}
         onClose={() => setSupermarketOpen(false)}
         onStateSync={(next) => onApplyState?.(next)}
+      />
+
+      {/* Boutique Cristal · Moda Alcalá — A la derecha del Mercadona */}
+      <BoutiqueModal
+        open={boutiqueOpen}
+        profile={profile}
+        wallet={wallet}
+        shopItems={shopItems}
+        busyKey={busyKey}
+        onBuyShopItem={(id) => onBuyShopItem?.(id)}
+        onEquipShopItem={(id) => onEquipShopItem?.(id)}
+        onUnequipShopItem={(id) => onUnequipShopItem?.(id)}
+        onClose={() => setBoutiqueOpen(false)}
       />
 
       {/* Inventario en cuadrículas sin deslizar */}

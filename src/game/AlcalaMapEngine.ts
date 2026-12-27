@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  BOUTIQUE_SPOT,
   CAR_MODELS_BY_SLUG,
   COMBAT_KILL_REWARD_GZC,
   computeEffectiveCarStats,
@@ -21,6 +22,7 @@ import {
   OCEAN_PIER_TIP,
   SHARK_HOME_POS,
   SOUTH_BEACH_CLUB_SPOT,
+  SOUTH_PINE_SPOT,
   STREET_SIGNS,
   TOWN_NPC_NAMES,
   WORLD_HEIGHT,
@@ -42,6 +44,7 @@ import type {
   PlayerCarInfo,
   PlayerProfile,
   PropertyInfo,
+  ShopItemInfo,
 } from '../shared/types.ts';
 import {
   createNorthMountainsAndMineBiome,
@@ -435,8 +438,11 @@ export interface MapCallbacks {
   onFishingProximityChange?: (near: boolean) => void;
   onOpenHunting?: (nearCabin: boolean) => void;
   onHuntingProximityChange?: (near: boolean) => void;
+  onOpenPineTemple?: () => void;
+  onPineTempleProximityChange?: (near: boolean) => void;
   onOpenSeaPort?: (nearCoast: boolean) => void;
   onSeaProximityChange?: (near: boolean) => void;
+  onBoutiqueProximityChange?: (near: boolean) => void;
   onSeaStateChange?: (state: SeaHudState) => void;
   onNpcProximityChange?: (npc: { id: number; name: string } | null) => void;
   onPlayerMove: (
@@ -484,7 +490,7 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
   { x: 228, y: 108, r: 22, kind: 'olive' },
   { x: 235, y: 315, r: 24, kind: 'olive' },
   { x: 645, y: 245, r: 22, kind: 'olive' },
-  { x: 1120, y: 920, r: 26, kind: 'olive' },
+  { x: 1175, y: 985, r: 24, kind: 'olive' },
   { x: 1240, y: 1110, r: 30, kind: 'cork' },
   { x: 1410, y: 1085, r: 28, kind: 'olive' },
   { x: 1560, y: 1010, r: 32, kind: 'cork' },
@@ -572,6 +578,7 @@ export class AlcalaMapEngine {
   private minZoom = 0.55;
   private maxZoom = 1.9;
   private followPlayer = true;
+  private awakeningTime = 4.5;
 
   private playerX = 930;
   private playerY = 620;
@@ -624,8 +631,11 @@ export class AlcalaMapEngine {
   private lastFishingNear = false;
   private forestAnimator: ((elapsed: number) => void) | null = null;
   private lastHuntingNear = false;
+  private lastPineTempleNear = false;
   private lastHighwayNear = false;
+  private lastBoutiqueNear = false;
   private palmCrowns: THREE.Group[] = [];
+  private shopItems: ShopItemInfo[] = [];
   private oceanAnimator: ((elapsed: number) => void) | null = null;
   private sharkUpdater: ((px: number, py: number, yaw: number, elapsed: number, chasing: boolean) => void) | null = null;
   private sharkX: number = Number(SHARK_HOME_POS.x);
@@ -1349,9 +1359,13 @@ export class AlcalaMapEngine {
     remotePlayers: OnlinePlayer[],
     hasPendingIncome: boolean,
     myUid?: string,
+    shopItems?: ShopItemInfo[],
   ) {
     const isInitialSync = !this.profile;
     this.profile = profile;
+    if (shopItems) {
+      this.shopItems = shopItems;
+    }
     if (myUid) {
       this.myUid = myUid;
     } else if (!this.myUid) {
@@ -1422,11 +1436,17 @@ export class AlcalaMapEngine {
 
   private syncSelfAvatar(profile: PlayerProfile) {
     const act = this.selfActivity ?? '';
-    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${profile.favoriteColor ?? ''}|${act}`;
+    const equippedPants = this.shopItems.find((s) => s.effectType === 'pants' && s.equipped)?.effectValue ?? '';
+    const equippedOutfit = this.shopItems.find((s) => s.effectType === 'outfit' && s.equipped)?.effectValue ?? 'default';
+    const equippedAccessory = profile.accessory || 'ninguno';
+    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${equippedAccessory}|${equippedPants}|${equippedOutfit}|${profile.favoriteColor ?? ''}|${act}`;
     if (!this.selfAvatar) {
       this.selfAvatar = createAvatarRig({
         shirtColor: profile.shirtColor,
         hatStyle: profile.hatStyle,
+        accessory: equippedAccessory,
+        pantsColor: equippedPants || undefined,
+        outfitStyle: equippedOutfit,
         isSelf: true,
         scale: 1.05,
         castShadow: !this.studio.isSoftwareGl,
@@ -1435,7 +1455,11 @@ export class AlcalaMapEngine {
     }
     if (this.selfAppearanceKey !== key) {
       this.selfAppearanceKey = key;
-      this.selfAvatar.setAppearance(profile.shirtColor, profile.hatStyle);
+      this.selfAvatar.setAppearance(profile.shirtColor, profile.hatStyle, {
+        accessory: equippedAccessory,
+        pantsColor: equippedPants || undefined,
+        outfitStyle: equippedOutfit,
+      });
       this.renderAvatarLabel(
         this.selfAvatar.labelSlot,
         `${profile.nickname} (Tú)`,
@@ -1557,6 +1581,14 @@ export class AlcalaMapEngine {
           maxX: lm.x + 72,
           minY: lm.y - 54,
           maxY: lm.y + 20,
+        });
+      } else if (lm.id === 'boutique-cristal') {
+        list.push({
+          kind: 'box',
+          minX: lm.x - 62,
+          maxX: lm.x + 62,
+          minY: lm.y - 54,
+          maxY: lm.y + 24,
         });
       } else if (lm.id === 'autovia-a375') {
         // Keep the central 3-lane highway start wide open for driving onto; collide only along North/South guardrails
@@ -3246,6 +3278,7 @@ export class AlcalaMapEngine {
       'lake',
       'hunting_cabin',
       'hunting_forest',
+      'pine_temple',
       'chest',
       'property',
       'landmark',
@@ -3269,6 +3302,8 @@ export class AlcalaMapEngine {
     } else if (data.kind === 'hunting_cabin' || data.kind === 'hunting_forest') {
       const near = this.drivenCarId === null && isNearHuntingSpot(this.playerX, this.playerY);
       this.callbacks.onOpenHunting?.(near);
+    } else if (data.kind === 'pine_temple') {
+      this.callbacks.onOpenPineTemple?.();
     } else if (data.kind === 'chest' && data.chest) {
       this.callbacks.onSelectChest(data.chest);
     } else if (data.kind === 'property' && data.property) {
@@ -3725,7 +3760,9 @@ export class AlcalaMapEngine {
           groundY,
           to3DZ(this.playerY),
         );
-        if (postInOcean) {
+        if (this.awakeningTime > 0) {
+          this.selfAvatar.animateAwakening(4.5 - this.awakeningTime);
+        } else if (postInOcean) {
           this.selfAvatar.animateSwim(this.elapsed, moving, this.playerYaw);
         } else {
           this.selfAvatar.animateWalk(this.elapsed, moving, this.playerYaw);
@@ -3832,11 +3869,27 @@ export class AlcalaMapEngine {
       this.callbacks.onHuntingProximityChange?.(nearHunting);
     }
 
+    const nearPineTemple =
+      this.drivenCarId === null &&
+      Math.hypot(this.playerX - SOUTH_PINE_SPOT.x, this.playerY - SOUTH_PINE_SPOT.y) <= 78;
+    if (nearPineTemple !== this.lastPineTempleNear) {
+      this.lastPineTempleNear = nearPineTemple;
+      this.callbacks.onPineTempleProximityChange?.(nearPineTemple);
+    }
+
     const nearHighway =
       Math.hypot(this.playerX - HIGHWAY_SPOT.x, this.playerY - HIGHWAY_SPOT.y) <= HIGHWAY_ENTRY_RADIUS;
     if (nearHighway !== this.lastHighwayNear) {
       this.lastHighwayNear = nearHighway;
       this.callbacks.onHighwayProximityChange?.(nearHighway);
+    }
+
+    const nearBoutique =
+      this.drivenCarId === null &&
+      Math.hypot(this.playerX - BOUTIQUE_SPOT.x, this.playerY - BOUTIQUE_SPOT.y) <= 90;
+    if (nearBoutique !== this.lastBoutiqueNear) {
+      this.lastBoutiqueNear = nearBoutique;
+      this.callbacks.onBoutiqueProximityChange?.(nearBoutique);
     }
 
     let closestNpc: NpcEntity3D | null = null;
@@ -3905,12 +3958,36 @@ export class AlcalaMapEngine {
     const pitchH = dist * 0.72;
     const pitchY = dist * 0.69;
 
-    this.camera.position.set(
-      tx + Math.sin(this.camYaw) * pitchH,
-      ty + pitchY,
-      tz + Math.cos(this.camYaw) * pitchH,
-    );
-    _camTarget.set(tx, ty, tz);
+    let finalCamX = tx + Math.sin(this.camYaw) * pitchH;
+    let finalCamY = ty + pitchY;
+    let finalCamZ = tz + Math.cos(this.camYaw) * pitchH;
+
+    let targetLookX = tx;
+    let targetLookY = ty;
+    let targetLookZ = tz;
+
+    if (this.awakeningTime > 0) {
+      this.awakeningTime = Math.max(0, this.awakeningTime - dt);
+      const progress = 1 - (this.awakeningTime / 4.5);
+      const eased = progress * progress * (3 - 2 * progress);
+
+      // Start right at the character's face / head height looking closely
+      const startCamX = tx + Math.sin(this.camYaw) * 1.1;
+      const startCamY = ty + 0.65;
+      const startCamZ = tz + Math.cos(this.camYaw) * 1.1;
+      const startLookY = ty + 0.55;
+
+      finalCamX = THREE.MathUtils.lerp(startCamX, finalCamX, eased);
+      finalCamY = THREE.MathUtils.lerp(startCamY, finalCamY, eased);
+      finalCamZ = THREE.MathUtils.lerp(startCamZ, finalCamZ, eased);
+
+      const lookY = THREE.MathUtils.lerp(startLookY, ty, eased);
+      _camTarget.set(tx, lookY, tz);
+    } else {
+      _camTarget.set(tx, ty, tz);
+    }
+
+    this.camera.position.set(finalCamX, finalCamY, finalCamZ);
     this.camera.lookAt(_camTarget);
 
     // Keep procedural sky dome & texel-snapped high-res shadow frustum anchored to view
