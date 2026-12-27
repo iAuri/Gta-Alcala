@@ -21,6 +21,7 @@ import {
 } from '../shared/constants.ts';
 import { createRoadRibbon, getTerrainHeight, to3DX, to3DZ, WORLD_SCALE } from './alcalaModels3D.ts';
 import { createLabelSprite, type ProceduralTextures } from './threeShared.ts';
+import { getRealismTextures, getStratifiedRockGeometry } from './alcalaRealism3D.ts';
 
 export interface BiomeColliderCircle {
   cx: number;
@@ -816,14 +817,15 @@ export function createWestBeachAndOceanBiome(
 
   const oceanMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: 0.14,
-    metalness: 0.06,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.1,
+    roughness: 0.06,
+    metalness: 0.04,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    reflectivity: 0.98,
     bumpMap: textures.waterBump,
-    bumpScale: 0.08,
+    bumpScale: 0.09,
     transparent: true,
-    opacity: isSoftwareGl ? 0.9 : 0.86,
+    opacity: isSoftwareGl ? 0.92 : 0.9,
   });
 
   oceanMat.onBeforeCompile = (shader) => {
@@ -836,6 +838,7 @@ export function createWestBeachAndOceanBiome(
         uniform float uTime;
         varying float vShoreDist;
         varying float vWaveCrest;
+        varying vec3 vOceanWorldPos;
         `,
       )
       .replace(
@@ -846,10 +849,12 @@ export function createWestBeachAndOceanBiome(
           cos(position.x * 0.17 + uTime * 1.45) * 0.17 * 0.21
           - sin(position.z * 0.13 - uTime * 1.15 + position.x * 0.06) * 0.06 * 0.14
           + cos((position.x + position.z) * 0.29 + uTime * 2.1) * 0.29 * 0.065
+          + cos(position.x * 0.58 - position.z * 0.42 + uTime * 2.9) * 0.045
         ) * shoreFadeN;
         float dHz = (
           -sin(position.z * 0.13 - uTime * 1.15 + position.x * 0.06) * 0.13 * 0.14
           + cos((position.x + position.z) * 0.29 + uTime * 2.1) * 0.29 * 0.065
+          - sin(position.x * 0.58 - position.z * 0.42 + uTime * 2.9) * 0.04
         ) * shoreFadeN;
         objectNormal = normalize(vec3(-dHx, 1.0, -dHz));
         `,
@@ -867,6 +872,7 @@ export function createWestBeachAndOceanBiome(
         transformed.y += tide + waveDisp;
         vShoreDist = aShoreDist;
         vWaveCrest = waveDisp;
+        vOceanWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         `,
       );
 
@@ -877,6 +883,7 @@ export function createWestBeachAndOceanBiome(
         uniform float uTime;
         varying float vShoreDist;
         varying float vWaveCrest;
+        varying vec3 vOceanWorldPos;
         `,
       )
       .replace(
@@ -884,28 +891,71 @@ export function createWestBeachAndOceanBiome(
         `#include <color_fragment>
         float tideAdj = sin(uTime * 0.24) * 14.0;
         float dSea = -(vShoreDist - tideAdj);
-        float shallowMask = smoothstep(0.0, 58.0, dSea);
-        float deepMask = smoothstep(42.0, 220.0, dSea);
+        float crystalMask = smoothstep(0.0, 28.0, dSea);
+        float shallowMask = smoothstep(14.0, 76.0, dSea);
+        float deepMask = smoothstep(55.0, 235.0, dSea);
+
+        // Multi-directional fine capillary water ripples
+        vec2 wp = vOceanWorldPos.xz;
+        float r1 = sin(wp.x * 0.65 + wp.y * 0.22 + uTime * 2.1);
+        float r2 = sin(wp.x * 0.28 - wp.y * 0.72 + uTime * 1.7);
+        float r3 = sin((wp.x + wp.y) * 1.15 - uTime * 2.8);
+        float r4 = cos((wp.x * 0.9 - wp.y * 1.1) + uTime * 3.1);
+        float ripple = (r1 + r2 + r3 * 0.65 + r4 * 0.5) * 0.25;
+
+        // Luminous Mediterranean water depth palette
+        vec3 colCrystal = vec3(0.24, 0.78, 0.80);
+        vec3 colTurquoise = vec3(0.08, 0.58, 0.72);
+        vec3 colAzure = vec3(0.04, 0.34, 0.58);
+        vec3 colDeep = vec3(0.02, 0.16, 0.36);
+
+        vec3 waterCol = mix(colCrystal, colTurquoise, crystalMask);
+        waterCol = mix(waterCol, colAzure, shallowMask);
+        waterCol = mix(waterCol, colDeep, deepMask);
+
+        // Golden-cyan animated solar caustics dancing over shallow sandbed
+        float cA = sin(wp.x * 0.92 + wp.y * 0.74 + uTime * 1.9);
+        float cB = cos(wp.x * 0.81 - wp.y * 1.05 - uTime * 1.5);
+        float caustics = pow(max(0.0, cA * cB), 2.5);
+        float causticZone = smoothstep(68.0, 4.0, dSea) * smoothstep(-3.0, 4.0, dSea);
+        waterCol += vec3(0.32, 0.44, 0.40) * caustics * causticZone * 0.65;
+
+        // Crisp sky Fresnel reflection + sunlit wave sparkle glitter
+        vec3 rippleN = normalize(vec3(
+          (r1 * 0.22 + r3 * 0.14 + r4 * 0.12),
+          1.0,
+          (r2 * 0.22 - r3 * 0.12 + r4 * 0.14)
+        ));
+        vec3 viewDir = normalize(cameraPosition - vOceanWorldPos);
+        float fresnel = pow(1.0 - max(dot(rippleN, viewDir), 0.0), 3.6);
+        vec3 skyRefl = mix(vec3(0.58, 0.79, 0.94), vec3(0.88, 0.95, 1.0), fresnel * 0.65);
+        waterCol = mix(waterCol, skyRefl, clamp(fresnel * 0.62, 0.0, 0.68));
+
+        vec3 sunDir = normalize(vec3(0.55, 0.72, 0.42));
+        vec3 halfV = normalize(sunDir + viewDir);
+        float glintSharp = pow(max(dot(rippleN, halfV), 0.0), 96.0);
+        float glintBroad = pow(max(dot(rippleN, halfV), 0.0), 18.0);
+        waterCol += vec3(1.0, 0.96, 0.86) * (glintSharp * 0.95 + glintBroad * 0.16);
+
+        // Organic lacy breaking surf foam (broken up by multi-freq wave noise, zero flat stripes!)
+        float lacyNoise = 0.5 + 0.3 * sin(wp.y * 0.45 + wp.x * 0.28 + uTime * 1.1)
+                        + 0.2 * cos(wp.y * 1.35 - wp.x * 0.92 - uTime * 1.8);
+        float surfWave = sin(dSea * 0.28 - uTime * 2.2 + vWaveCrest * 4.2 + ripple * 1.6);
+        float surfBand = smoothstep(0.42, 0.88, surfWave + (lacyNoise - 0.5) * 0.55)
+                       * smoothstep(48.0, 2.0, dSea) * smoothstep(-5.0, 1.5, dSea);
+        float edgeWash = smoothstep(8.5, -1.0, dSea) * smoothstep(-8.5, 0.2, dSea)
+                       * smoothstep(0.18, 0.65, lacyNoise + 0.25);
+        float crestFoam = smoothstep(0.22, 0.38, vWaveCrest + ripple * 0.09)
+                        * smoothstep(18.0, 88.0, dSea) * 0.58;
 
         vec3 colFoam = vec3(0.95, 0.98, 1.0);
-        vec3 colTurquoise = vec3(0.18, 0.67, 0.72);
-        vec3 colAtlantic = vec3(0.07, 0.34, 0.56);
-        vec3 colAbyss = vec3(0.03, 0.16, 0.34);
-
-        vec3 waterCol = mix(colTurquoise, colAtlantic, shallowMask);
-        waterCol = mix(waterCol, colAbyss, deepMask);
-
-        // Surf foam swash bands breaking along beach shoreline
-        float surfWave = sin(dSea * 0.32 - uTime * 2.45 + vWaveCrest * 5.0);
-        float surfBand = smoothstep(0.35, 0.85, surfWave) * smoothstep(42.0, 3.0, dSea) * smoothstep(-4.0, 2.0, dSea);
-        float edgeWash = smoothstep(7.5, -1.5, dSea) * smoothstep(-8.0, -0.5, dSea);
-        float crestFoam = smoothstep(0.24, 0.39, vWaveCrest) * smoothstep(20.0, 90.0, dSea) * 0.52;
-
-        float totalFoam = clamp(surfBand * 0.88 + edgeWash * 0.9 + crestFoam, 0.0, 1.0);
+        float totalFoam = clamp(surfBand * 0.88 + edgeWash * 0.92 + crestFoam, 0.0, 1.0);
         diffuseColor.rgb = mix(waterCol, colFoam, totalFoam);
-        // Smooth shore transparency fade so tide laps gently onto wet sand
-        float edgeAlpha = smoothstep(-7.5, 4.0, dSea);
-        diffuseColor.a *= clamp(edgeAlpha * (0.86 + totalFoam * 0.14), 0.0, 1.0);
+
+        // Translucent crystal shallows revealing golden seabed fading smoothly onto wet sand
+        float edgeAlpha = smoothstep(-7.5, 3.5, dSea);
+        float depthAlpha = mix(0.36, 0.94, smoothstep(0.0, 52.0, dSea));
+        diffuseColor.a *= clamp(edgeAlpha * (depthAlpha + totalFoam * (1.0 - depthAlpha)), 0.0, 1.0);
         `,
       );
   };
@@ -951,14 +1001,16 @@ export function createWestBeachAndOceanBiome(
   duneInst.computeBoundingSphere();
   group.add(duneInst);
 
-  // 3. COASTAL SHORELINE ROCKS (InstancedMesh)
-  const coastalRockGeo = new THREE.DodecahedronGeometry(0.62, 1);
+  // 3. COASTAL SHORELINE ROCKS (Stratified Limestone Geology InstancedMesh)
+  const coastalRt = getRealismTextures(textures.townStone.anisotropy || 8);
+  const coastalRockGeo = getStratifiedRockGeometry(0, 'flat');
   const coastalRockMat = new THREE.MeshStandardMaterial({
-    color: 0x857f74,
-    map: textures.stone,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.16,
-    roughness: 0.9,
+    color: 0xa69d8e,
+    map: coastalRt.rockAlbedo,
+    bumpMap: coastalRt.rockBump,
+    roughnessMap: coastalRt.rockRough,
+    bumpScale: 0.24,
+    roughness: 0.92,
   });
   const rockInst = new THREE.InstancedMesh(coastalRockGeo, coastalRockMat, 48);
   rockInst.castShadow = !isSoftwareGl;
@@ -1062,10 +1114,23 @@ export function createWestBeachAndOceanBiome(
     const hut = new THREE.Mesh(new THREE.BoxGeometry(1.85, 1.5, 1.85), cabinWood);
     hut.position.y = 3.22;
     hut.castShadow = !isSoftwareGl;
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.72, 0.8, 4), blueRoof);
-    roof.rotation.y = Math.PI / 4;
-    roof.position.y = 4.34;
-    roof.castShadow = !isSoftwareGl;
+    // Overhanging gable coastal lifeguard roof (no pyramid cone!)
+    const roofG = new THREE.Group();
+    roofG.position.y = 4.02;
+    const slopeGeo = new THREE.BoxGeometry(2.45, 0.1, 1.38);
+    const slopeL = new THREE.Mesh(slopeGeo, blueRoof);
+    slopeL.position.set(0, 0.34, -0.58);
+    slopeL.rotation.x = 0.52;
+    slopeL.castShadow = !isSoftwareGl;
+    const slopeR = new THREE.Mesh(slopeGeo, blueRoof);
+    slopeR.position.set(0, 0.34, 0.58);
+    slopeR.rotation.x = -0.52;
+    slopeR.castShadow = !isSoftwareGl;
+    const ridgeBar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.5, 6), poleWoodMat);
+    ridgeBar.rotation.z = Math.PI / 2;
+    ridgeBar.position.y = 0.7;
+    roofG.add(slopeL, slopeR, ridgeBar);
+    const roof = roofG;
     const buoyRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.28, 0.08, 8, 16),
       new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 }),
@@ -1231,10 +1296,22 @@ export function createWestBeachAndOceanBiome(
     shackCounter.position.set(-0.38, 0.64, 0);
     shackCounter.castShadow = !isSoftwareGl;
 
-    const shackRoof = new THREE.Mesh(new THREE.ConeGeometry(2.6, 1.15, 4), surfRoofMat);
-    shackRoof.rotation.y = Math.PI / 4;
-    shackRoof.position.set(0.95, 2.88, 0);
-    shackRoof.castShadow = !isSoftwareGl;
+    // Pitched coastal surf shack gable roof with timber ridge
+    const shackRoof = new THREE.Group();
+    shackRoof.position.set(0.95, 2.38, 0);
+    const srGeo = new THREE.BoxGeometry(3.05, 0.12, 1.95);
+    const srL = new THREE.Mesh(srGeo, surfRoofMat);
+    srL.position.set(0, 0.42, -0.86);
+    srL.rotation.x = 0.48;
+    srL.castShadow = !isSoftwareGl;
+    const srR = new THREE.Mesh(srGeo, surfRoofMat);
+    srR.position.set(0, 0.42, 0.86);
+    srR.rotation.x = -0.48;
+    srR.castShadow = !isSoftwareGl;
+    const srRidge = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.12, 8), timberDarkMat);
+    srRidge.rotation.z = Math.PI / 2;
+    srRidge.position.y = 0.86;
+    shackRoof.add(srL, srR, srRidge);
 
     const awning = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.1, 2.95), awningAmberMat);
     awning.position.set(-0.68, 2.08, 0);
@@ -1517,13 +1594,15 @@ export function createNorthMountainsAndMineBiome(
   );
 
   // 2. Stratified Mountain Boulders & Crags (InstancedMesh)
-  const cragGeo = new THREE.DodecahedronGeometry(0.95, 1);
+  const mountainRt = getRealismTextures(textures.townStone.anisotropy || 8);
+  const cragGeo = getStratifiedRockGeometry(1, 'crag');
   const cragMat = new THREE.MeshStandardMaterial({
-    color: 0x80796d,
-    map: textures.stone,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.2,
-    roughness: 0.92,
+    color: 0x9c9487,
+    map: mountainRt.rockAlbedo,
+    bumpMap: mountainRt.rockBump,
+    roughnessMap: mountainRt.rockRough,
+    bumpScale: 0.3,
+    roughness: 0.93,
   });
   const maxCrags = 185;
   const cragInst = new THREE.InstancedMesh(cragGeo, cragMat, maxCrags);
@@ -1609,31 +1688,34 @@ export function createNorthMountainsAndMineBiome(
   mineGroup.position.set(to3DX(MINE_SPOT.x), mineBaseY, to3DZ(MINE_SPOT.y));
 
   const rockFaceMat = new THREE.MeshStandardMaterial({
-    color: 0x625e58,
-    map: textures.stone,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.24,
-    roughness: 0.94,
+    color: 0x777168,
+    map: mountainRt.rockAlbedo,
+    bumpMap: mountainRt.rockBump,
+    roughnessMap: mountainRt.rockRough,
+    bumpScale: 0.32,
+    roughness: 0.95,
   });
   const timberMat = new THREE.MeshStandardMaterial({ color: 0x5d3d23, roughness: 0.88 });
   const ironMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.78, roughness: 0.34 });
 
-  // Sculpted rugged cliff massif behind the portal
-  const cliffCore = new THREE.Mesh(new THREE.DodecahedronGeometry(4.4, 1), rockFaceMat);
-  cliffCore.scale.set(1.55, 1.15, 0.95);
-  cliffCore.position.set(0, 2.3, -2.5);
+  // Sculpted rugged stratified cliff massif behind the portal
+  const cliffCore = new THREE.Mesh(getStratifiedRockGeometry(0, 'cliff'), rockFaceMat);
+  cliffCore.scale.set(4.8, 3.8, 3.2);
+  cliffCore.position.set(0, 2.0, -2.6);
   cliffCore.castShadow = !isSoftwareGl;
   cliffCore.receiveShadow = true;
 
-  const cliffLeft = new THREE.Mesh(new THREE.DodecahedronGeometry(2.7, 1), rockFaceMat);
-  cliffLeft.scale.set(1.2, 1.05, 0.9);
-  cliffLeft.position.set(-4.1, 1.35, -1.35);
+  const cliffLeft = new THREE.Mesh(getStratifiedRockGeometry(1, 'cliff'), rockFaceMat);
+  cliffLeft.scale.set(2.5, 2.4, 2.1);
+  cliffLeft.position.set(-4.1, 1.25, -1.35);
+  cliffLeft.rotation.y = 0.45;
   cliffLeft.castShadow = !isSoftwareGl;
   cliffLeft.receiveShadow = true;
 
-  const cliffRight = new THREE.Mesh(new THREE.DodecahedronGeometry(2.8, 1), rockFaceMat);
-  cliffRight.scale.set(1.25, 1.1, 0.95);
-  cliffRight.position.set(4.15, 1.45, -1.4);
+  const cliffRight = new THREE.Mesh(getStratifiedRockGeometry(2, 'cliff'), rockFaceMat);
+  cliffRight.scale.set(2.65, 2.5, 2.2);
+  cliffRight.position.set(4.15, 1.35, -1.4);
+  cliffRight.rotation.y = -0.35;
   cliffRight.castShadow = !isSoftwareGl;
   cliffRight.receiveShadow = true;
 
@@ -1940,53 +2022,61 @@ export function createSouthDeepPineForestBiome(
   const trunkGeo = mergeGeometries(trunkParts, false);
   trunkParts.forEach((g) => g.dispose());
 
-  const makeCanopyLobe = (r: number, sx: number, sy: number, sz: number, tx: number, ty: number, tz: number, ry: number) => {
-    const lobe = prepPart(new THREE.IcosahedronGeometry(r, 1));
-    lobe.scale(sx, sy, sz);
-    lobe.rotateY(ry);
-    lobe.translate(tx, ty, tz);
-    return lobe;
+  const forestRt = getRealismTextures(textures.townStone.anisotropy || 8);
+
+  const makePineCard = (w: number, h: number, tx: number, ty: number, tz: number, rx: number, ry: number, rz: number) => {
+    const p = prepPart(new THREE.PlaneGeometry(w, h));
+    p.rotateX(rx);
+    p.rotateY(ry);
+    p.rotateZ(rz);
+    p.translate(tx, ty, tz);
+    return p;
   };
 
-  const lowPuffs: THREE.BufferGeometry[] = [
-    makeCanopyLobe(1.12, 1.22, 0.5, 1.12, 0.52, 3.35, 0.28, 0.4),
-    makeCanopyLobe(1.06, 1.16, 0.48, 1.2, -0.58, 3.28, 0.22, 1.7),
-    makeCanopyLobe(1.02, 1.14, 0.46, 1.08, 0.08, 3.3, -0.56, 2.9),
-    makeCanopyLobe(0.92, 1.05, 0.45, 1.05, -0.18, 3.45, 0.06, 0.9),
+  const lowCards: THREE.BufferGeometry[] = [
+    makePineCard(3.1, 2.0, 0.45, 3.25, 0.25, 0.42, 0.3, 0.1),
+    makePineCard(2.9, 1.9, -0.55, 3.18, 0.22, -0.35, 1.65, -0.12),
+    makePineCard(3.0, 1.95, 0.08, 3.22, -0.52, 0.4, 2.9, 0.08),
+    makePineCard(3.4, 2.8, 0, 3.35, 0, Math.PI * 0.46, 0.2, 0.05),
+    makePineCard(2.8, 2.5, 0.15, 3.28, 0.1, -Math.PI * 0.44, 1.25, -0.06),
   ];
-  const crownLowGeo = mergeGeometries(lowPuffs, false);
-  lowPuffs.forEach((g) => g.dispose());
+  const crownLowGeo = mergeGeometries(lowCards, false);
+  lowCards.forEach((g) => g.dispose());
 
-  const topPuffs: THREE.BufferGeometry[] = [
-    makeCanopyLobe(1.08, 1.18, 0.46, 1.12, 0.04, 3.92, 0.06, 0.2),
-    makeCanopyLobe(0.86, 1.12, 0.42, 0.98, 0.42, 3.82, -0.26, 1.4),
-    makeCanopyLobe(0.84, 1.06, 0.42, 1.08, -0.38, 3.8, 0.3, 2.5),
+  const topCards: THREE.BufferGeometry[] = [
+    makePineCard(2.9, 1.85, 0.04, 3.88, 0.06, 0.28, 0.15, 0),
+    makePineCard(2.6, 1.75, 0.38, 3.78, -0.22, -0.32, 1.45, 0.1),
+    makePineCard(2.6, 1.75, -0.35, 3.76, 0.26, 0.3, 2.55, -0.1),
+    makePineCard(3.1, 2.7, 0, 3.92, 0, Math.PI * 0.48, 0.75, 0),
   ];
-  const crownTopGeo = mergeGeometries(topPuffs, false);
-  topPuffs.forEach((g) => g.dispose());
+  const crownTopGeo = mergeGeometries(topCards, false);
+  topCards.forEach((g) => g.dispose());
 
   const maxPines = 145;
   const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x5d3e28,
-    bumpMap: textures.stuccoBump,
-    bumpScale: 0.16,
-    roughness: 0.94,
+    color: 0xffffff,
+    map: forestRt.corkBarkAlbedo,
+    bumpMap: forestRt.barkBump,
+    bumpScale: 0.26,
+    roughness: 0.95,
   });
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, maxPines);
   trunkInst.castShadow = !isSoftwareGl;
   trunkInst.receiveShadow = true;
 
   const pineLeafLowMat = new THREE.MeshStandardMaterial({
-    color: 0x2d5628,
-    bumpMap: textures.meadowBump,
-    bumpScale: 0.14,
+    color: 0xd0e2c8,
+    map: forestRt.pineCard,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
     roughness: 0.88,
   });
   const pineLeafTopMat = new THREE.MeshStandardMaterial({
-    color: 0x3b6931,
-    bumpMap: textures.meadowBump,
-    bumpScale: 0.12,
-    roughness: 0.85,
+    color: 0xe6f2de,
+    map: forestRt.pineCard,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.84,
   });
   const crownLowInst = new THREE.InstancedMesh(crownLowGeo, pineLeafLowMat, maxPines);
   const crownTopInst = new THREE.InstancedMesh(crownTopGeo, pineLeafTopMat, maxPines);
@@ -2051,12 +2141,15 @@ export function createSouthDeepPineForestBiome(
   crownTopInst.computeBoundingSphere();
   group.add(trunkInst, crownLowInst, crownTopInst);
 
-  // 4. Mossy Woodland Boulders & Ferns (InstancedMesh)
-  const fRockGeo = new THREE.DodecahedronGeometry(0.55, 1);
+  // 4. Mossy Woodland Boulders & Ferns (Stratified Rocks + Alpha-Cutout Fern Tufts)
+  const fRockGeo = getStratifiedRockGeometry(3, 'boulder');
   const fRockMat = new THREE.MeshStandardMaterial({
-    color: 0x6f7562,
-    map: textures.stone,
-    roughness: 0.92,
+    color: 0x8a8f7a,
+    map: forestRt.rockAlbedo,
+    bumpMap: forestRt.rockBump,
+    roughnessMap: forestRt.rockRough,
+    bumpScale: 0.24,
+    roughness: 0.94,
   });
   const fRockInst = new THREE.InstancedMesh(fRockGeo, fRockMat, 95);
   fRockInst.receiveShadow = true;
@@ -2071,18 +2164,18 @@ export function createSouthDeepPineForestBiome(
     if (Math.abs(px - trailX) < 34) continue;
     if (Math.hypot(px - 680, py - creekCenterY) < 42) continue;
     const gy = getTerrainHeight(px, py);
-    dummy.position.set(to3DX(px), gy + 0.06, to3DZ(py));
-    dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
-    const rx = 0.7 + rand() * 1.1;
-    const ry = 0.45 + rand() * 0.55;
-    const rz = 0.7 + rand() * 1.1;
+    dummy.position.set(to3DX(px), gy + 0.04, to3DZ(py));
+    dummy.rotation.set((rand() - 0.5) * 0.2, rand() * Math.PI * 2, (rand() - 0.5) * 0.2);
+    const rx = 0.52 + rand() * 0.72;
+    const ry = 0.45 + rand() * 0.45;
+    const rz = 0.52 + rand() * 0.72;
     dummy.scale.set(rx, ry, rz);
     dummy.updateMatrix();
     fRockInst.setMatrixAt(frCount++, dummy.matrix);
     colliders.push({
       cx: px,
       cy: py,
-      r: Math.max(5.5, Math.round((0.48 * Math.max(rx, rz)) / WORLD_SCALE)),
+      r: Math.max(5.5, Math.round((0.68 * Math.max(rx, rz)) / WORLD_SCALE)),
     });
   }
   fRockInst.count = frCount;
@@ -2090,10 +2183,20 @@ export function createSouthDeepPineForestBiome(
   fRockInst.computeBoundingSphere();
   group.add(fRockInst);
 
-  const fernGeo = new THREE.DodecahedronGeometry(0.36, 0);
-  fernGeo.scale(1.3, 0.52, 1.3);
-  fernGeo.translate(0, 0.14, 0);
-  const fernMat = new THREE.MeshStandardMaterial({ color: 0x4b7732, roughness: 0.88 });
+  const fp1 = prepPart(new THREE.PlaneGeometry(0.95, 0.72));
+  fp1.translate(0, 0.32, 0);
+  const fp2 = fp1.clone();
+  fp2.rotateY(Math.PI * 0.5);
+  const fernGeo = mergeGeometries([fp1, fp2], false);
+  fp1.dispose();
+  fp2.dispose();
+  const fernMat = new THREE.MeshStandardMaterial({
+    color: 0xa4c97e,
+    map: forestRt.grassTuftCard,
+    alphaTest: 0.35,
+    side: THREE.DoubleSide,
+    roughness: 0.9,
+  });
   const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, 105);
   let fnCount = 0;
   for (let i = 0; i < 240 && fnCount < 105; i++) {
@@ -2178,27 +2281,42 @@ export function createSouthDeepPineForestBiome(
     [3.6, 0.8, 0.3, 1.6, 1.2, 2.0],
     [0, 3.6, -2.4, 3.1, 1.5, 2.3],
   ];
-  for (const [mx, my, mz, sx, sy, sz] of moundSpecs) {
-    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 1), mawRockMat);
+  const mawRockRealMat = new THREE.MeshStandardMaterial({
+    color: 0x4f4b44,
+    map: forestRt.rockAlbedo,
+    bumpMap: forestRt.rockBump,
+    roughnessMap: forestRt.rockRough,
+    bumpScale: 0.3,
+    roughness: 0.94,
+    metalness: 0.05,
+  });
+  for (let mIdx = 0; mIdx < moundSpecs.length; mIdx++) {
+    const [mx, my, mz, sx, sy, sz] = moundSpecs[mIdx];
+    const boulder = new THREE.Mesh(
+      getStratifiedRockGeometry(mIdx % 4, 'cliff'),
+      mawRockRealMat,
+    );
     boulder.position.set(mx, my, mz);
-    boulder.scale.set(sx, sy, sz);
-    boulder.rotation.set(mx * 0.12, mz * 0.18, sy * 0.08);
+    boulder.scale.set(sx * 0.85, sy * 0.95, sz * 0.85);
+    boulder.rotation.set(mx * 0.08, mz * 0.16, sy * 0.04);
     boulder.castShadow = !isSoftwareGl;
     boulder.receiveShadow = true;
     signG.add(boulder);
   }
 
   // Moss patches creeping over the giant cavern mound
-  for (const [lx, ly, lz, sc] of [
+  const mossSpecs: [number, number, number, number][] = [
     [-2.2, 3.0, -1.4, 1.2],
     [2.4, 2.8, -1.5, 1.15],
     [-0.9, 4.3, -1.2, 1.35],
     [1.1, 4.1, -1.6, 1.1],
     [-3.4, 1.8, 0.4, 0.95],
     [3.3, 1.9, 0.2, 1.0],
-  ] as const) {
-    const moss = new THREE.Mesh(new THREE.DodecahedronGeometry(sc, 0), mawMossMat);
-    moss.scale.set(1.3, 0.38, 1.2);
+  ];
+  for (let mi = 0; mi < mossSpecs.length; mi++) {
+    const [lx, ly, lz, sc] = mossSpecs[mi];
+    const moss = new THREE.Mesh(getStratifiedRockGeometry(mi % 3, 'flat'), mawMossMat);
+    moss.scale.set(sc * 1.2, sc * 0.45, sc * 1.1);
     moss.position.set(lx, ly, lz);
     signG.add(moss);
   }

@@ -111,7 +111,7 @@ export const ClanChestModal: React.FC<Props> = ({
             <div>
               <h3 className="font-display text-lg font-bold leading-tight">Cofre de Clanes</h3>
               <p className="text-[11px] text-purple-200/80">
-                1 cofre cada 24h · Cosméticos con renta pasiva (+GZC/h)
+                Se renueva cada día a las 10:00 h · Cosméticos con renta pasiva (+GZC/h)
               </p>
             </div>
           </div>

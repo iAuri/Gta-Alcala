@@ -68,6 +68,10 @@ export function clampWorldBroadcastPosition(x: number, y: number): { x: number; 
 
 export const INITIAL_ADMIN_EMAIL = 'AURI.EL.XULO.2015@gmail.com'.toLowerCase();
 
+export function isAuriAdminEmail(email: string | null | undefined): boolean {
+  return (email ?? '').trim().toLowerCase() === INITIAL_ADMIN_EMAIL;
+}
+
 export const PRESTIGE_TITLES: { minPrestige: number; title: string }[] = [
   { minPrestige: 0, title: 'Forastero' },
   { minPrestige: 100, title: 'Vecino' },
@@ -117,10 +121,10 @@ export const PROPERTY_LEVEL_NAMES = [
   'Patrimonio supremo',
 ];
 
-export const PROPERTY_LEVEL_MULTIPLIERS = [1, 1.45, 2.0, 2.75, 3.8, 5.1, 6.7, 8.6, 11.0, 14.0];
+export const PROPERTY_LEVEL_MULTIPLIERS = [1, 1.55, 2.45, 3.85, 5.9, 8.8, 12.8, 18.25, 25.5, 35.0];
 
 export function propertyUpgradeCost(basePrice: number, currentLevel: number): number {
-  const factor = [0.65, 1.25, 2.2, 3.8, 6.2, 9.8, 15.0, 22.5, 33.0][currentLevel - 1] ?? 99;
+  const factor = [0.6, 1.0, 1.6, 2.4, 3.5, 5.0, 7.0, 9.5, 13.0][currentLevel - 1] ?? 99;
   return Math.round(basePrice * factor);
 }
 
@@ -128,6 +132,10 @@ export function propertyIncomeAtLevel(baseIncome: number, level: number): number
   const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
   const mult = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, level - 1))] ?? 1;
   return Math.round(baseIncome * mult);
+}
+
+export function balancedPropertyIncomeForPrice(basePrice: number): number {
+  return Math.max(1, Math.round(Math.max(1, basePrice) * 0.0008));
 }
 
 export const ZONES: ZoneDefinition[] = [
@@ -251,10 +259,10 @@ export const STREET_SIGNS = [
   { x: 760, y: 540, text: 'C/ Ildefonso Romero' },
   { x: 1060, y: 580, text: 'Paseo de la Playa' },
   { x: 1210, y: 690, text: 'C/ Nuestra Señora' },
-  { x: 540, y: 780, text: 'Camino de la Coracha' },
+  { x: 540, y: 742, text: 'Camino de la Coracha' },
   { x: 1185, y: 965, text: 'Vereda de las Fincas' },
   { x: 1420, y: 350, text: 'Barriada Los Larios' },
-  { x: 980, y: 320, text: 'Barrio Blancaazul' },
+  { x: 980, y: 290, text: 'Barrio Blancaazul' },
   { x: 935, y: 1245, text: 'Barrio El Prado' },
   { x: 1662, y: 300, text: 'Camino de Domingo' },
 ];
@@ -362,7 +370,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí no se adelgaza ni subiendo la cuesta del Castillo.',
     category: 'Negocio',
     basePrice: 7500,
-    baseIncomePerHour: 14,
+    baseIncomePerHour: 6,
     prestigeReward: 40,
     unlockLevel: 1,
     mapX: 1230,
@@ -379,7 +387,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Más rentables las pipas de sal que la bolsa.',
     category: 'Comercio',
     basePrice: 10500,
-    baseIncomePerHour: 20,
+    baseIncomePerHour: 8,
     prestigeReward: 55,
     unlockLevel: 1,
     mapX: 1125,
@@ -396,7 +404,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Con libreta de fiado certificada por la vecindad.',
     category: 'Comercio',
     basePrice: 15000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 12,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 1355,
@@ -413,7 +421,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Un sábado aquí levanta más que un fondo de inversión.',
     category: 'Hostelería',
     basePrice: 24000,
-    baseIncomePerHour: 46,
+    baseIncomePerHour: 19,
     prestigeReward: 110,
     unlockLevel: 1,
     mapX: 1160,
@@ -430,7 +438,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'El mejor pescado, la mejor chacina y el mejor pregón.',
     category: 'Mercado',
     basePrice: 36000,
-    baseIncomePerHour: 80,
+    baseIncomePerHour: 29,
     prestigeReward: 160,
     unlockLevel: 1,
     mapX: 1320,
@@ -447,7 +455,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Escaparate privilegiado para presumir delante de los amigos.',
     category: 'Comercio',
     basePrice: 60000,
-    baseIncomePerHour: 112,
+    baseIncomePerHour: 48,
     prestigeReward: 230,
     unlockLevel: 2,
     mapX: 1020,
@@ -464,7 +472,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Si no has visto una peli aquí, aún eres forastero.',
     category: 'Cultura',
     basePrice: 135000,
-    baseIncomePerHour: 160,
+    baseIncomePerHour: 108,
     prestigeReward: 420,
     unlockLevel: 2,
     mapX: 775,
@@ -481,7 +489,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Mucho mármol, pero cuidado al barrer el patio con levante.',
     category: 'Patrimonio',
     basePrice: 270000,
-    baseIncomePerHour: 325,
+    baseIncomePerHour: 216,
     prestigeReward: 780,
     unlockLevel: 3,
     mapX: 605,
@@ -498,7 +506,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Prestigio del bueno y paredes con más años que el hambre.',
     category: 'Patrimonio',
     basePrice: 450000,
-    baseIncomePerHour: 500,
+    baseIncomePerHour: 360,
     prestigeReward: 1200,
     unlockLevel: 4,
     mapX: 505,
@@ -515,7 +523,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Si lo compras tú, el Lagarti te va a mirar regular.',
     category: 'Institución',
     basePrice: 1200000,
-    baseIncomePerHour: 900,
+    baseIncomePerHour: 960,
     prestigeReward: 2600,
     unlockLevel: 5,
     mapX: 730,
@@ -532,7 +540,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí se decide dónde van las luces de feria (de mentira).',
     category: 'Institución',
     basePrice: 3000000,
-    baseIncomePerHour: 1950,
+    baseIncomePerHour: 2400,
     prestigeReward: 5500,
     unlockLevel: 6,
     mapX: 930,
@@ -549,7 +557,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'El Castillo no se compra con cuatro monedas, criatura.',
     category: 'Legendario',
     basePrice: 15000000,
-    baseIncomePerHour: 5200,
+    baseIncomePerHour: 12000,
     prestigeReward: 15000,
     unlockLevel: 8,
     mapX: 380,
@@ -566,7 +574,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aire puro y renta tranquila sin prisas gaditanas.',
     category: 'Finca',
     basePrice: 195000,
-    baseIncomePerHour: 215,
+    baseIncomePerHour: 156,
     prestigeReward: 520,
     unlockLevel: 3,
     mapX: 1320,
@@ -583,7 +591,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Con vistas a la sierra y wifi regulero, pero qué paz.',
     category: 'Vivienda',
     basePrice: 9000,
-    baseIncomePerHour: 8,
+    baseIncomePerHour: 7,
     prestigeReward: 25,
     unlockLevel: 1,
     mapX: 255,
@@ -600,7 +608,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Agua fresca a dos pasos y tertulia asegurada.',
     category: 'Vivienda',
     basePrice: 9000,
-    baseIncomePerHour: 8,
+    baseIncomePerHour: 7,
     prestigeReward: 25,
     unlockLevel: 1,
     mapX: 575,
@@ -617,7 +625,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Estrenando barriada y con el mejor sol de la mañana.',
     category: 'Vivienda',
     basePrice: 9000,
-    baseIncomePerHour: 8,
+    baseIncomePerHour: 7,
     prestigeReward: 25,
     unlockLevel: 1,
     mapX: 1420,
@@ -634,7 +642,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí no hace falta ventilador ni en pleno agosto.',
     category: 'Vivienda',
     basePrice: 16200,
-    baseIncomePerHour: 12,
+    baseIncomePerHour: 13,
     prestigeReward: 35,
     unlockLevel: 1,
     mapX: 1295,
@@ -668,7 +676,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Caballos, huerto y cielo despejado gaditano para contar estrellas.',
     category: 'Finca',
     basePrice: 28500,
-    baseIncomePerHour: 50,
+    baseIncomePerHour: 23,
     prestigeReward: 125,
     unlockLevel: 2,
     mapX: 1815,
@@ -685,7 +693,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Sales en chanclas y en diez segundos estás en el agua.',
     category: 'Vivienda',
     basePrice: 37800,
-    baseIncomePerHour: 24,
+    baseIncomePerHour: 30,
     prestigeReward: 65,
     unlockLevel: 2,
     mapX: 825,
@@ -702,7 +710,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'La envidia del verano con la tumbona puesta desde mayo.',
     category: 'Vivienda',
     basePrice: 61200,
-    baseIncomePerHour: 38,
+    baseIncomePerHour: 49,
     prestigeReward: 95,
     unlockLevel: 3,
     mapX: 1135,
@@ -719,7 +727,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Ojo con tirar bomba que te sanciona el socorrista.',
     category: 'Ocio',
     basePrice: 84000,
-    baseIncomePerHour: 125,
+    baseIncomePerHour: 67,
     prestigeReward: 320,
     unlockLevel: 3,
     mapX: 980,
@@ -736,7 +744,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Se escuchan los goles antes de que entren por la tele.',
     category: 'Vivienda',
     basePrice: 43200,
-    baseIncomePerHour: 26,
+    baseIncomePerHour: 35,
     prestigeReward: 70,
     unlockLevel: 2,
     mapX: 750,
@@ -753,7 +761,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Quien pierde la tanda de penaltis paga los refrescos.',
     category: 'Vivienda',
     basePrice: 67500,
-    baseIncomePerHour: 40,
+    baseIncomePerHour: 54,
     prestigeReward: 105,
     unlockLevel: 3,
     mapX: 1120,
@@ -770,7 +778,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí cada falta se discute durante media hora mínimo.',
     category: 'Deporte',
     basePrice: 108000,
-    baseIncomePerHour: 150,
+    baseIncomePerHour: 86,
     prestigeReward: 380,
     unlockLevel: 3,
     mapX: 935,
@@ -788,7 +796,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Buenas vistas, cero cuestas al volver y aire de la sierra.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 2,
     mapX: 250,
@@ -805,7 +813,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Se duerme con la ventana abierta escuchando el campo.',
     category: 'Vivienda',
     basePrice: 162000,
-    baseIncomePerHour: 90,
+    baseIncomePerHour: 130,
     prestigeReward: 215,
     unlockLevel: 2,
     mapX: 415,
@@ -822,7 +830,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Ideal para hacer pierna subiendo con las bolsas del súper.',
     category: 'Vivienda',
     basePrice: 198000,
-    baseIncomePerHour: 106,
+    baseIncomePerHour: 158,
     prestigeReward: 250,
     unlockLevel: 2,
     mapX: 555,
@@ -839,7 +847,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'En agosto no hace falta ni ventilador.',
     category: 'Vivienda',
     basePrice: 252000,
-    baseIncomePerHour: 128,
+    baseIncomePerHour: 202,
     prestigeReward: 300,
     unlockLevel: 3,
     mapX: 290,
@@ -856,7 +864,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Quien corona el Picacho se gana unas buenas migas aquí.',
     category: 'Posada',
     basePrice: 105000,
-    baseIncomePerHour: 150,
+    baseIncomePerHour: 84,
     prestigeReward: 360,
     unlockLevel: 3,
     mapX: 440,
@@ -874,7 +882,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Tranquilidad absoluta y sitio de sobra para aparcar.',
     category: 'Vivienda',
     basePrice: 144000,
-    baseIncomePerHour: 82,
+    baseIncomePerHour: 115,
     prestigeReward: 195,
     unlockLevel: 2,
     mapX: 1345,
@@ -891,7 +899,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Si traes pan de pueblo y aceite, te adoptan los vecinos.',
     category: 'Vivienda',
     basePrice: 180000,
-    baseIncomePerHour: 98,
+    baseIncomePerHour: 144,
     prestigeReward: 230,
     unlockLevel: 2,
     mapX: 1515,
@@ -908,7 +916,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Parada obligatoria para tostada con manteca colorá.',
     category: 'Venta',
     basePrice: 75000,
-    baseIncomePerHour: 115,
+    baseIncomePerHour: 60,
     prestigeReward: 275,
     unlockLevel: 3,
     mapX: 1695,
@@ -925,7 +933,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Ideal para desconectar del grupo de WhatsApp del clan.',
     category: 'Vivienda',
     basePrice: 279000,
-    baseIncomePerHour: 138,
+    baseIncomePerHour: 223,
     prestigeReward: 325,
     unlockLevel: 3,
     mapX: 1500,
@@ -942,7 +950,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Patio grande, porche con sombra y nivelazo en el pueblo.',
     category: 'Finca',
     basePrice: 114000,
-    baseIncomePerHour: 162,
+    baseIncomePerHour: 91,
     prestigeReward: 385,
     unlockLevel: 3,
     mapX: 1705,
@@ -960,7 +968,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Desde la azotea vigilas a todo el pueblo con prismáticos.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 280,
@@ -977,7 +985,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Buena sombra incluso en agosto gaditano.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 480,
@@ -994,7 +1002,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Las campanadas te despiertan gratis cada mañana.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 590,
@@ -1011,7 +1019,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Compacta, barata y con más solera que el ayuntamiento.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 295,
@@ -1028,7 +1036,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí no falta ambiente en Semana Santa ni un día.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 430,
@@ -1045,7 +1053,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'De aquí salen los mejores pestiños de la manzana.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 435,
@@ -1062,7 +1070,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Silencio, cal blanca y cero atascos.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 645,
@@ -1079,7 +1087,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Por tu puerta pasa medio pueblo todos los días.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 855,
@@ -1096,7 +1104,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí los vecinos se conocen hasta el turno de la panadería.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 685,
@@ -1113,7 +1121,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Pequeñita pero en el mismísimo centro.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 815,
@@ -1130,7 +1138,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Sales de casa y ya hueles los churros de la Alameda.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 1090,
@@ -1147,7 +1155,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'A dos minutos de la confitería y de los bares.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 1225,
@@ -1164,7 +1172,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Haces la compra en zapatillas de estar por casa.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 1410,
@@ -1181,7 +1189,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'El mejor balcón para ver pasar las carrozas de feria.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 1455,
@@ -1198,7 +1206,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Cruce estratégico entre la tienda, el bar y el parque.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 1245,
@@ -1215,7 +1223,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Económica, céntrica y con vistas a la fuente.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 1090,
@@ -1232,7 +1240,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Porche enorme para barbacoas de domingo con el clan.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 1460,
@@ -1249,7 +1257,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Con huerto incluido y aire limpio de la campiña.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 1180,
@@ -1266,7 +1274,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Estrenando barrio y cerca del camino a Domingo.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 1325,
@@ -1283,7 +1291,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Ideal para ver la puesta de sol sobre Los Larios.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 1525,
@@ -1300,7 +1308,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'La más asequible del barrio de la piscina.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 895,
@@ -1317,7 +1325,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Con toallas secándose al sol todo el verano.',
     category: 'Vivienda',
     basePrice: 90000,
-    baseIncomePerHour: 56,
+    baseIncomePerHour: 72,
     prestigeReward: 135,
     unlockLevel: 1,
     mapX: 1065,
@@ -1334,7 +1342,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Escuchas el pitido final desde el sofá.',
     category: 'Vivienda',
     basePrice: 45000,
-    baseIncomePerHour: 30,
+    baseIncomePerHour: 36,
     prestigeReward: 75,
     unlockLevel: 1,
     mapX: 755,
@@ -1351,7 +1359,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Aquí vienen a celebrar el tercer tiempo todo el equipo.',
     category: 'Vivienda',
     basePrice: 135000,
-    baseIncomePerHour: 78,
+    baseIncomePerHour: 108,
     prestigeReward: 185,
     unlockLevel: 1,
     mapX: 1110,
@@ -1369,7 +1377,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Desayuno entre pinos piñoneros y cero ruido de coches.',
     category: 'Vivienda',
     basePrice: 68000,
-    baseIncomePerHour: 46,
+    baseIncomePerHour: 54,
     prestigeReward: 115,
     unlockLevel: 2,
     mapX: 310,
@@ -1386,7 +1394,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Ideal para desaparecer del grupo del clan el fin de semana.',
     category: 'Vivienda',
     basePrice: 71000,
-    baseIncomePerHour: 50,
+    baseIncomePerHour: 57,
     prestigeReward: 125,
     unlockLevel: 2,
     mapX: 1025,
@@ -1403,7 +1411,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Siempre huele a café de puchero y resina de pino.',
     category: 'Refugio',
     basePrice: 74500,
-    baseIncomePerHour: 88,
+    baseIncomePerHour: 60,
     prestigeReward: 195,
     unlockLevel: 3,
     mapX: 520,
@@ -1421,7 +1429,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Desde el porche ves subir la bruma del Atlántico y el castillo abajo.',
     category: 'Vivienda',
     basePrice: 66000,
-    baseIncomePerHour: 44,
+    baseIncomePerHour: 53,
     prestigeReward: 110,
     unlockLevel: 2,
     mapX: 255,
@@ -1438,7 +1446,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Con la chimenea a tope mientras los mineros pican piedra abajo.',
     category: 'Vivienda',
     basePrice: 72000,
-    baseIncomePerHour: 52,
+    baseIncomePerHour: 58,
     prestigeReward: 130,
     unlockLevel: 2,
     mapX: 665,
@@ -1455,7 +1463,7 @@ export const SEED_PROPERTIES = [
     humorTag: 'Un caldo caliente aquí arriba vale su peso en esmeraldas.',
     category: 'Refugio',
     basePrice: 76000,
-    baseIncomePerHour: 92,
+    baseIncomePerHour: 61,
     prestigeReward: 205,
     unlockLevel: 3,
     mapX: 1265,
@@ -2371,7 +2379,7 @@ export const LANDMARKS = [
   { id: 'puerta-villa', name: 'Puerta de la Villa', zone: 'casco-historico' as ZoneId, x: 560, y: 400, humor: 'Antigua entrada entre murallas blancas.' },
   { id: 'iglesia-victoria', name: 'Iglesia de la Victoria', zone: 'alameda' as ZoneId, x: 840, y: 690, humor: 'Dona de 5 en 5 GZC para convertirte en devoto y sumar ingresos pasivos semanales.' },
   { id: 'salon-juegos', name: 'Salón de Juegos de Alcalá', zone: 'alameda' as ZoneId, x: 1045, y: 540, humor: 'Todo con GazulCoins ficticios, ¡suerte y cabeza!' },
-  { id: 'la-coracha', name: 'La Coracha', zone: 'zona-natural' as ZoneId, x: 310, y: 790, humor: 'Rutas, sombra y aire limpio de la sierra.' },
+  { id: 'la-coracha', name: 'La Coracha', zone: 'zona-natural' as ZoneId, x: 385, y: 845, humor: 'Rutas, sombra y aire limpio de la sierra.' },
   { id: 'fuente-salada', name: 'Fuente de la Salada', zone: 'zona-natural' as ZoneId, x: 465, y: 920, humor: 'Agua fresca para seguir subiendo cuestas.' },
   { id: 'parque-felix', name: 'Parque Félix R. de la Fuente', zone: 'zona-natural' as ZoneId, x: 640, y: 900, humor: 'Punto de encuentro entre árboles y naturaleza.' },
   { id: 'mirador-alcornocales', name: 'Mirador Los Alcornocales', zone: 'zona-natural' as ZoneId, x: 250, y: 980, humor: 'Vistas espectaculares de la sierra de Cádiz.' },
@@ -2780,32 +2788,147 @@ export const CHEST_SPAWN_SPOTS: { x: number; y: number; zone: ZoneId }[] = [
   // Alameda
   { x: 895, y: 640, zone: 'alameda' },
   { x: 1020, y: 615, zone: 'alameda' },
-  { x: 940, y: 790, zone: 'alameda' },
+  { x: 935, y: 750, zone: 'alameda' },
   // Zona Comercial
   { x: 1215, y: 635, zone: 'zona-comercial' },
   { x: 1415, y: 545, zone: 'zona-comercial' },
   { x: 1435, y: 700, zone: 'zona-comercial' },
   // Zona Natural / La Coracha
-  { x: 185, y: 805, zone: 'zona-natural' },
+  { x: 318, y: 838, zone: 'zona-natural' },
   { x: 375, y: 895, zone: 'zona-natural' },
   { x: 485, y: 1030, zone: 'zona-natural' },
   { x: 660, y: 985, zone: 'zona-natural' },
   // Afueras
-  { x: 1235, y: 935, zone: 'afueras' },
+  { x: 1272, y: 920, zone: 'afueras' },
   { x: 1485, y: 1035, zone: 'afueras' },
   { x: 1640, y: 965, zone: 'afueras' },
   // Barriada Los Larios & Finca de Domingo
-  { x: 1380, y: 315, zone: 'los-larios' },
+  { x: 1380, y: 328, zone: 'los-larios' },
   { x: 1665, y: 175, zone: 'los-larios' },
   { x: 1935, y: 320, zone: 'los-larios' },
   // Barrio Blancaazul
   { x: 895, y: 270, zone: 'blancaazul' },
   { x: 1075, y: 275, zone: 'blancaazul' },
   // Barrio El Prado
-  { x: 820, y: 1060, zone: 'el-prado' },
-  { x: 1055, y: 1065, zone: 'el-prado' },
+  { x: 820, y: 1094, zone: 'el-prado' },
+  { x: 1055, y: 1094, zone: 'el-prado' },
   { x: 935, y: 1295, zone: 'el-prado' },
 ];
+
+export interface PavedCarRoadDef {
+  id: 'main' | 'autovia-link' | 'el-prado' | 'east-boulevard';
+  widthPx: number;
+  yBias: number;
+  turnaroundStart?: boolean;
+  turnaroundEnd?: boolean;
+  pts: [number, number][];
+}
+
+export const CAR_ROAD_NETWORK: PavedCarRoadDef[] = [
+  {
+    id: 'main',
+    widthPx: 36,
+    yBias: 0.132,
+    turnaroundStart: true,
+    turnaroundEnd: false,
+    pts: [
+      [-85, 778],
+      [95, 778],
+      [240, 776],
+      [390, 774],
+      [540, 778],
+      [685, 784],
+      [835, 795],
+      [965, 806],
+      [1090, 818],
+      [1245, 828],
+      [1410, 845],
+      [1565, 868],
+      [1725, 888],
+      [1890, 888],
+    ],
+  },
+  {
+    id: 'autovia-link',
+    widthPx: 30,
+    yBias: 0.124,
+    pts: [
+      [170, 970],
+      [184, 922],
+      [188, 835],
+      [202, 790],
+      [242, 776],
+    ],
+  },
+  {
+    id: 'el-prado',
+    widthPx: 28,
+    yBias: 0.126,
+    turnaroundEnd: true,
+    pts: [
+      [795, 792],
+      [798, 885],
+      [802, 995],
+      [825, 1058],
+      [970, 1062],
+      [1108, 1062],
+    ],
+  },
+  {
+    id: 'east-boulevard',
+    widthPx: 28,
+    yBias: 0.128,
+    turnaroundEnd: true,
+    pts: [
+      [1890, 888],
+      [1976, 845],
+      [1985, 630],
+      [1970, 420],
+      [1820, 380],
+      [1620, 380],
+      [1425, 380],
+      [1265, 380],
+      [1160, 350],
+      [1005, 325],
+      [860, 325],
+    ],
+  },
+];
+
+export function isPointOnPavedRoad(px: number, py: number, extraMarginPx = 0): boolean {
+  for (let r = 0; r < CAR_ROAD_NETWORK.length; r++) {
+    const road = CAR_ROAD_NETWORK[r];
+    const halfTotalPx = road.widthPx * 0.5 + 3 + extraMarginPx;
+    const halfTotalSq = halfTotalPx * halfTotalPx;
+    const pts = road.pts;
+
+    if (road.turnaroundStart && pts.length > 0) {
+      const [sx, sy] = pts[0];
+      const padR = halfTotalPx + 9;
+      if ((px - sx) * (px - sx) + (py - sy) * (py - sy) <= padR * padR) return true;
+    }
+    if (road.turnaroundEnd && pts.length > 0) {
+      const [ex, ey] = pts[pts.length - 1];
+      const padR = halfTotalPx + 9;
+      if ((px - ex) * (px - ex) + (py - ey) * (py - ey) <= padR * padR) return true;
+    }
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const ax = pts[i][0];
+      const ay = pts[i][1];
+      const bx = pts[i + 1][0];
+      const by = pts[i + 1][1];
+      const vx = bx - ax;
+      const vy = by - ay;
+      const lenSq = vx * vx + vy * vy;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq)) : 0;
+      const dx = px - (ax + t * vx);
+      const dy = py - (ay + t * vy);
+      if (dx * dx + dy * dy <= halfTotalSq) return true;
+    }
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // Organic Deformed Lake (Zona Natural / Norte de La Coracha) & Fishing System
@@ -2896,7 +3019,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 120,
-    basePrice: 40,
+    basePrice: 80,
     minGrams: 95,
     maxGrams: 240,
     description: 'Pequeño pez plateado muy habitual en las orillas tranquilas del lago.',
@@ -2914,7 +3037,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 110,
-    basePrice: 48,
+    basePrice: 96,
     minGrams: 180,
     maxGrams: 430,
     description: 'Clásica de río gaditano; pica rápido pero intenta zafarse a media agua.',
@@ -2932,7 +3055,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 100,
-    basePrice: 55,
+    basePrice: 110,
     minGrams: 220,
     maxGrams: 540,
     description: 'Brillo cobrizo bajo los juncos; resistente pero predecible.',
@@ -2950,7 +3073,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 90,
-    basePrice: 64,
+    basePrice: 128,
     minGrams: 340,
     maxGrams: 820,
     description: 'Nadador de fondo con bigotes sensibles; busca siempre las rocas.',
@@ -2968,7 +3091,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#475569',
     rarityBg: '#F1F5F9',
     weight: 70,
-    basePrice: 72,
+    basePrice: 144,
     minGrams: 260,
     maxGrams: 610,
     description: 'Pez inquieto de aguas limpias muy apreciado en La Coracha.',
@@ -2988,7 +3111,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 75,
-    basePrice: 120,
+    basePrice: 240,
     minGrams: 460,
     maxGrams: 1180,
     description: 'Salta con fuerza en cuanto siente el anzuelo; cambios secos de altura.',
@@ -3006,7 +3129,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityBg: '#DCFCE7',
     rarityColor: '#15803D',
     weight: 70,
-    basePrice: 132,
+    basePrice: 264,
     minGrams: 550,
     maxGrams: 1320,
     description: 'Acecha entre el fango y los cañaverales; tirones pesados al fondo.',
@@ -3024,7 +3147,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 65,
-    basePrice: 142,
+    basePrice: 284,
     minGrams: 360,
     maxGrams: 890,
     description: 'Colores vivos bajo el sol andaluz; nerviosa y rápida en zig-zag.',
@@ -3042,7 +3165,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 60,
-    basePrice: 156,
+    basePrice: 312,
     minGrams: 680,
     maxGrams: 1650,
     description: 'Depredador combativo junto al embarcadero; sube en flecha hacia la superficie.',
@@ -3060,7 +3183,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#15803D',
     rarityBg: '#DCFCE7',
     weight: 50,
-    basePrice: 172,
+    basePrice: 344,
     minGrams: 500,
     maxGrams: 1150,
     description: 'Escurridiza y veloz; alterna parones bruscos con sprints verticales.',
@@ -3080,7 +3203,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 45,
-    basePrice: 320,
+    basePrice: 640,
     minGrams: 1250,
     maxGrams: 2950,
     description: 'Destellos rosas y esmeralda; su lucha acrobática pone a prueba tu pulso.',
@@ -3098,7 +3221,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 40,
-    basePrice: 375,
+    basePrice: 750,
     minGrams: 1850,
     maxGrams: 4500,
     description: 'Mandíbula de acero y embestidas violentas; no sueltes el sedal ni un segundo.',
@@ -3116,7 +3239,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 35,
-    basePrice: 435,
+    basePrice: 870,
     minGrams: 3200,
     maxGrams: 7600,
     description: 'Fósil viviente blindado; su peso arrastra la caña de extremo a extremo.',
@@ -3134,7 +3257,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#7C3AED',
     rarityBg: '#EDE9FE',
     weight: 30,
-    basePrice: 495,
+    basePrice: 990,
     minGrams: 4600,
     maxGrams: 11200,
     description: 'Coloso nocturno del lago; latigazos repentinos hacia las profundidades.',
@@ -3154,7 +3277,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#B45309',
     rarityBg: '#FEF3C7',
     weight: 30,
-    basePrice: 1180,
+    basePrice: 2360,
     minGrams: 6200,
     maxGrams: 14800,
     description: 'Escamas de oro puro forjadas en las leyendas de la sierra. Solo maestros la sacan.',
@@ -3172,7 +3295,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#B45309',
     rarityBg: '#FEF3C7',
     weight: 20,
-    basePrice: 1700,
+    basePrice: 3400,
     minGrams: 8500,
     maxGrams: 18500,
     description: 'El mito acuático de Alcalá: velocidad endiablada, fintas imposibles y gloria eterna.',
@@ -3192,7 +3315,7 @@ export const FISH_SPECIES: FishSpeciesDef[] = [
     rarityColor: '#DC2626',
     rarityBg: '#FEE2E2',
     weight: 0, // nunca sale en tiradas normales; solo por racha de 100 sin legendario
-    basePrice: 5600,
+    basePrice: 5000,
     minGrams: 1850000,
     maxGrams: 3400000,
     description: 'Coloso prehistórico despertado tras 100 capturas sin legendario. Velocidad descomunal y furia imparable.',
@@ -4672,7 +4795,7 @@ export const SEA_VESSELS: SeaVesselDef[] = [
     hullColor: '#06B6D4',
     accentColor: '#FEF08A',
     multiplier: 1.0,
-    maxRunReward: 280,
+    maxRunReward: 2200,
     dailyCap: 2200,
     description: 'Tabla ligera gratuita de la Playa del Sur. Perfecta para cabalgar la rompiente y saltar crestas.',
   },
@@ -4689,7 +4812,7 @@ export const SEA_VESSELS: SeaVesselDef[] = [
     hullColor: '#F97316',
     accentColor: '#FFFFFF',
     multiplier: 1.25,
-    maxRunReward: 360,
+    maxRunReward: 2800,
     dailyCap: 2800,
     description: 'Fibra de carbono con doble quilla. Mayor impulso aéreo en saltos sobre las olas (+25% GZC).',
   },
@@ -4706,7 +4829,7 @@ export const SEA_VESSELS: SeaVesselDef[] = [
     hullColor: '#0EA5E9',
     accentColor: '#FACC15',
     multiplier: 1.5,
-    maxRunReward: 460,
+    maxRunReward: 3500,
     dailyCap: 3500,
     description: 'Turbina deportiva muy veloz y ágil entre boyas. Protege del tiburón en el mar del mapa (+50% GZC).',
   },
@@ -4723,7 +4846,7 @@ export const SEA_VESSELS: SeaVesselDef[] = [
     hullColor: '#F8FAFC',
     accentColor: '#0369A1',
     multiplier: 1.85,
-    maxRunReward: 580,
+    maxRunReward: 4400,
     dailyCap: 4400,
     description: 'Casco marinero con radar de cardúmenes dorados y máxima estabilidad en oleaje (+85% GZC).',
   },
@@ -4740,7 +4863,7 @@ export const SEA_VESSELS: SeaVesselDef[] = [
     hullColor: '#FEFCE8',
     accentColor: '#B91C1C',
     multiplier: 2.25,
-    maxRunReward: 720,
+    maxRunReward: 5400,
     dailyCap: 5400,
     description: 'Embarcación insignia del puerto de Alcalá: potencia bimotor, estela imperial y tope diario superior (+125% GZC).',
   },
@@ -4769,15 +4892,15 @@ export function computeSeaVoyageRewardGzc(params: {
 
   if (safeDist < 60 && safeRings === 0 && safeFish === 0) return 0;
 
+  // Sin límite por partida única: el servidor aplica el tope diario del barco o tabla equipada.
   const baseRaw =
-    safeDist * 0.11 +
-    safeRings * 14 +
-    safeFish * 20 +
-    safeTricks * 16 +
-    Math.min(45, safeDur) * 1.4;
+    safeDist * 0.18 +
+    safeRings * 26 +
+    safeFish * 34 +
+    safeTricks * 28 +
+    Math.min(45, safeDur) * 2.4;
 
-  const scaled = Math.round(baseRaw * vessel.multiplier);
-  return Math.max(0, Math.min(vessel.maxRunReward, scaled));
+  return Math.max(0, Math.round(baseRaw * vessel.multiplier));
 }
 
 

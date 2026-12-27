@@ -181,7 +181,7 @@ interface Props {
   onBuyProperty: (id: number) => void;
   onUpgradeProperty: (id: number) => void;
   onSetSafehouse?: (id: number) => void;
-  onEnterSafehouse?: (prop: PropertyInfo) => void;
+  onEnterSafehouse?: (prop: PropertyInfo, initialView?: 'hub' | 'grow' | 'garage' | 'vault') => void;
   onSellPollen?: (grams: number, npcId: number) => Promise<void>;
   onBuyCar?: (modelSlug: string) => Promise<void>;
   onSelectCar?: (carId: number) => Promise<void>;
@@ -205,6 +205,8 @@ interface Props {
   onNotify?: (text: string) => void;
   showUpdateTab?: boolean;
   onOpenUpdates?: () => void;
+  focusTarget?: { x: number; y: number; name: string } | null;
+  onFocusTargetHandled?: () => void;
 }
 
 const LUPA_LAST_OPENED_KEY = 'alcala_lupa_last_opened';
@@ -506,6 +508,8 @@ export const MapWorkspace: React.FC<Props> = ({
   onNotify,
   showUpdateTab = false,
   onOpenUpdates,
+  focusTarget,
+  onFocusTargetHandled,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<AlcalaMapEngine | null>(null);
@@ -1349,6 +1353,14 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [isActive, focusProperty]);
 
   useEffect(() => {
+    if (isActive && focusTarget && engineRef.current) {
+      engineRef.current.refreshSize();
+      engineRef.current.focusCoordinates(focusTarget.x, focusTarget.y);
+      onFocusTargetHandled?.();
+    }
+  }, [isActive, focusTarget, onFocusTargetHandled]);
+
+  useEffect(() => {
     if (humorQuotes.length === 0) return;
     const timer = window.setInterval(() => {
       setActiveQuote(humorQuotes[Math.floor(Math.random() * humorQuotes.length)]);
@@ -1474,7 +1486,7 @@ export const MapWorkspace: React.FC<Props> = ({
                       <div className="flex items-center justify-between px-1 text-[9px] font-bold uppercase tracking-wider text-[#92400E]">
                         <span className="flex items-center gap-1">
                           <Gift className="w-3 h-3 text-[#B45309]" />
-                          Cofres diarios (24h)
+                          Cofres diarios (10:00 h)
                         </span>
                         <span className="font-mono-num">
                           {chests.filter((c) => c.kind !== 'hourly' && c.available).length}/

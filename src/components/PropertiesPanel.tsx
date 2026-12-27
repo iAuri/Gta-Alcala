@@ -12,6 +12,7 @@ import {
   Lock,
   Package,
   Radio,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
   UtensilsCrossed,
@@ -24,6 +25,7 @@ import type {
   WalletInfo,
 } from '../shared/types.ts';
 import { getPropertyImage } from '../lib/assets.ts';
+import { sfx } from '../lib/audio.ts';
 
 interface Props {
   profile: PlayerProfile;
@@ -37,7 +39,8 @@ interface Props {
   onCollectIncome: () => void;
   onFocusOnMap: (prop: PropertyInfo) => void;
   onSetSafehouse: (id: number) => void;
-  onEnterSafehouse: (prop: PropertyInfo) => void;
+  onEnterSafehouse: (prop: PropertyInfo, initialView?: 'hub' | 'grow' | 'garage' | 'vault') => void;
+  onNotify?: (text: string) => void;
 }
 
 function renderPassiveIcon(iconName: string) {
@@ -81,6 +84,7 @@ export const PropertiesPanel: React.FC<Props> = ({
   onFocusOnMap,
   onSetSafehouse,
   onEnterSafehouse,
+  onNotify,
 }) => {
   const [tab, setTab] = useState<'mias' | 'pasivos' | 'propiedades'>('mias');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
@@ -90,6 +94,22 @@ export const PropertiesPanel: React.FC<Props> = ({
   const filteredProps =
     zoneFilter === 'todas' ? properties : properties.filter((p) => p.zone === zoneFilter);
   const ownedPassivesCount = passiveItems.reduce((sum, item) => sum + item.ownedQty, 0);
+
+  const handleOpenVault = () => {
+    sfx.tap();
+    const mySafehouse =
+      (profile.safehousePropertyId ? properties.find((p) => p.id === profile.safehousePropertyId) : null) ??
+      myProps[0];
+    if (mySafehouse) {
+      if (!profile.safehousePropertyId) {
+        onSetSafehouse(mySafehouse.id);
+      }
+      onEnterSafehouse(mySafehouse, 'vault');
+    } else {
+      onNotify?.('Compra primero una casa o propiedad para tener acceso a tu caja fuerte privada.');
+      setTab('propiedades');
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -115,13 +135,23 @@ export const PropertiesPanel: React.FC<Props> = ({
             {wallet.incomeMultiplierPct + wallet.clanIncomeBonusPct}%
           </div>
         </div>
-        <button
-          onClick={onCollectIncome}
-          disabled={wallet.pendingIncome <= 0 || busyKey === 'collect'}
-          className="px-5 py-3 rounded-xl bg-[#3F5A36] text-white text-sm font-semibold hover:bg-[#32492B] disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap shrink-0 min-h-[44px]"
-        >
-          {busyKey === 'collect' ? 'Recogiendo…' : 'Recoger renta'}
-        </button>
+        <div className="flex flex-col gap-2 shrink-0 w-full sm:w-auto">
+          <button
+            onClick={onCollectIncome}
+            disabled={wallet.pendingIncome <= 0 || busyKey === 'collect'}
+            className="w-full px-5 py-3 rounded-xl bg-[#3F5A36] text-white text-sm font-semibold hover:bg-[#32492B] disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap shrink-0 min-h-[44px] flex items-center justify-center gap-2 shadow-xs"
+          >
+            {busyKey === 'collect' ? 'Recogiendo…' : 'Recoger renta'}
+          </button>
+          <button
+            onClick={handleOpenVault}
+            className="w-full px-5 py-2.5 rounded-xl bg-[#241E1A] text-amber-200 hover:bg-[#352C26] hover:text-amber-100 text-xs font-bold transition whitespace-nowrap shrink-0 min-h-[40px] flex items-center justify-center gap-2 border border-amber-900/30 shadow-xs"
+            title="Entrar directamente a la caja fuerte privada y cámara acorazada"
+          >
+            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>Caja fuerte privada</span>
+          </button>
+        </div>
       </div>
 
       {/* Section tabs */}

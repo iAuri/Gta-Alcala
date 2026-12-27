@@ -578,9 +578,9 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                         </div>
                       </div>
                       <div className="rounded-xl bg-slate-50 p-2.5">
-                        <div className="text-slate-500">Tope por regata</div>
+                        <div className="text-slate-500">Premio por regata</div>
                         <div className="font-mono-num font-bold text-emerald-700">
-                          {activeVessel.maxRunReward} GZC
+                          Sin tope
                         </div>
                       </div>
                       <div className="rounded-xl bg-slate-50 p-2.5">
@@ -594,7 +594,9 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                     {/* Daily Cap Bar */}
                     <div className="rounded-xl bg-sky-50 border border-sky-200 p-3 space-y-1.5">
                       <div className="flex items-center justify-between text-xs font-bold">
-                        <span className="text-sky-900">Límite diario de Alta Mar y Playa del Sur</span>
+                        <span className="text-sky-900">
+                          Límite diario de Surf y Regata 3D ({activeVessel.name})
+                        </span>
                         <span className="font-mono-num text-sky-800">
                           {seaState.earnedToday.toLocaleString('es-ES')} /{' '}
                           {seaState.dailyCap.toLocaleString('es-ES')} GZC
@@ -632,7 +634,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
               {tab === 'fleet' && (
                 <div className="space-y-3">
                   <div className="text-xs text-slate-600">
-                    Mejora tu equipamiento náutico en el Muelle de Alta Mar o la Playa del Sur para navegar más rápido, ganar más GZC por regata y ampliar el límite diario.
+                    El Muelle de Alta Mar y la Playa del Sur forman el mismo club náutico: tu tabla o barco equipado marca la velocidad, el multiplicador y el límite diario de Surf y Regata 3D (sin tope por partida). El Submarino Abisal funciona aparte con su propio cupo diario.
                   </div>
 
                   <div className="grid grid-cols-1 gap-3">
@@ -673,7 +675,7 @@ export const SeaPortModal: React.FC<SeaPortModalProps> = ({
                                 {v.speed} u/s
                               </span>
                               <span className="text-sky-700">x{v.multiplier.toFixed(2)} GZC</span>
-                              <span className="text-emerald-700">Máx {v.maxRunReward}/regata</span>
+                              <span className="text-emerald-700">Sin tope/regata</span>
                               <span className="text-amber-700">
                                 Tope {v.dailyCap.toLocaleString('es-ES')}/día
                               </span>

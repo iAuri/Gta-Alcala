@@ -42,9 +42,387 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.52-equidad-precios-niveles',
+    label: 'Igualdad Total por Precio y Subidas de Nivel',
+    tag: 'Última actualización',
+    summary:
+      'Igualado el rendimiento base de todas las propiedades al 0,08% por hora de su precio (0,8 GZC/h por cada 1.000 GZC) y reajustadas las subidas de nivel 1 a 10 para que cada reforma devuelva ingresos proporcionales al coste invertido.',
+    items: [
+      {
+        icon: Wallet,
+        title: 'Mismo Retorno por GazulCoin en Todo el Mapa',
+        description:
+          'Todas las casas, refugios, mercados, comercios y monumentos rinden exactamente en proporción a su precio (Confitería Fini: 6 GZC/h, Mercado de Abastos: 29 GZC/h, casas de 90k: 72 GZC/h, Castillo: 12.000 GZC/h).',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Niveles 1 a 10 Equilibrados',
+        description:
+          'Las reformas ya no pierden rentabilidad al subir de nivel: el coste de cada nivel (x0,6 a x13) va emparejado con su multiplicador de renta (hasta x35 en Nv.10) para garantizar igualdad real entre jugadores.',
+      },
+    ],
+  },
+  {
+    version: 'v4.51-ajuste-renta-mitad-propiedades',
+    label: 'Renta por Hora de Propiedades Ajustada al 50%',
+    tag: 'Actualización anterior',
+    summary:
+      'Reducidos a la mitad los GazulCoins por hora de todas las propiedades, casas, negocios y monumentos manteniendo intactas las cuentas, saldos y los objetos pasivos.',
+    items: [
+      {
+        icon: TrendingUp,
+        title: 'Mitad de Renta en Casas, Negocios y Monumentos',
+        description:
+          'Todas las propiedades mantienen su escala proporcional al precio de compra pero generan la mitad de GZC/h base (desde 7 GZC/h en Confitería Fini hasta 6.624 GZC/h en el Castillo de Alcalá).',
+      },
+      {
+        icon: Wallet,
+        title: 'Cuentas y Objetos Sin Cambios',
+        description:
+          'Los saldos, propiedades adquiridas, reformas y los ingresos de objetos pasivos permanecen exactamente igual.',
+      },
+    ],
+  },
+  {
+    version: 'v4.50-balance-ingresos-propiedades',
+    label: 'Ingresos por Hora Balanceados Según Precio',
+    tag: 'Actualización anterior',
+    summary:
+      'Reequilibrados los GazulCoins por hora de todas las propiedades del mapa (mercados, comercios, viviendas, cabañas, refugios, fincas y monumentos) para que la renta guarde proporción directa y justa con su precio de compra.',
+    items: [
+      {
+        icon: TrendingUp,
+        title: 'Escala Justa en Todas las Propiedades',
+        description:
+          'A mayor precio de compra, siempre obtienes mayor GZC/h: el Mercado de Abastos (36k) pasa a 58 GZC/h, los refugios de montaña y pinar (~75k) suben a 112–114 GZC/h, y las viviendas y grandes monumentos ajustan su rendimiento a su coste real.',
+      },
+      {
+        icon: Wallet,
+        title: 'Progresión Coherente de Nivel 1 a Nivel 10',
+        description:
+          'Tanto al comprar como al reformar cualquier propiedad, cada inversión superior ofrece un retorno horario superior sin desfases entre casas, refugios y negocios.',
+      },
+    ],
+  },
+  {
+    version: 'v4.49-trafico-activo-senderos-redondeados',
+    label: 'Tráfico Vivo y Caminos Redondeados Sin Colisiones',
+    tag: 'Actualización anterior',
+    summary:
+      'Corregido el bloqueo entre carriles opuestos para que todos los coches NPC circulen continuamente con giro de ruedas y esquive inteligente, y rediseñados todos los caminos de arena y calles empedradas con bordes curvos suaves y trazados libres de edificios y árboles.',
+    items: [
+      {
+        icon: Car,
+        title: 'Circulación Continua y Esquive de Carril',
+        description:
+          'Los vehículos distinguen su propio carril del sentido contrario, giran sus ruedas al rodar, esquivan coches aparcados y trazan curvas y rotondas suaves sin quedarse parados.',
+      },
+      {
+        icon: Compass,
+        title: 'Caminos de Arena con Bordes Redondeados',
+        description:
+          'Las carreteras convencionales de arena y piedra lucen extremos redondeados, transiciones suaves hacia la hierba y recorridos ajustados que no chocan con vallas, casas ni árboles.',
+      },
+    ],
+  },
+  {
+    version: 'v4.48-carretera-visible-trafico',
+    label: 'Nueva Carretera Central y Tráfico Inteligente',
+    tag: 'Actualización anterior',
+    summary:
+      'Construida una carretera asfaltada de doble carril a lo largo de todo el corredor central esquivando cada casa y monumento, rediseñado el tráfico de coches NPC para circular por su carril sobre el asfalto sin atravesar paredes y retiradas las monedas giratorias sobre las viviendas compradas.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Carretera de Asfalto Visible y Libre de Obstáculos',
+        description:
+          'Nuevo trazado curvo con asfalto granítico, bordillos y marcas viales que cruza de oeste a este, conecta la Autovía y El Prado y rodea Feria, Los Larios y Blancaazul sin solaparse con ninguna casa, árbol ni edificio.',
+      },
+      {
+        icon: Car,
+        title: 'Coches NPC por Carril y Sin Atravesar Paredes',
+        description:
+          'Los vehículos autónomos siguen rutas reales por su carril derecho con ruedas apoyadas sobre la calzada, frenan en curvas y detrás de peatones u otros coches, y respetan todas las colisiones del mapa.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Fachadas Limpias en Casas Compradas',
+        description:
+          'Retiradas las monedas doradas giratorias que flotaban sobre las propiedades adquiridas manteniendo intacta la recogida de ingresos pasivos.',
+      },
+    ],
+  },
+  {
+    version: 'v4.46-tapas-cofres-alineadas',
+    label: 'Alineación Perfecta de Tapas de Cofres',
+    tag: 'Actualización anterior',
+    summary:
+      'Corregida la orientación de las tapas en los cofres 3D: el arca medieval alinea su tapa abovedada a lo ancho de la caja y la arqueta real de clanes endereza su techo mansarda escalonado junto con sus aristas doradas.',
+    items: [
+      {
+        icon: Lock,
+        title: 'Cofre Diario — Tapa Abovedada Alineada',
+        description:
+          'Eliminada la rotación extra de 90° en la tapa cilíndrica para que encaje exactamente entre los dos cierres laterales y bajo las bandas de hierro.',
+      },
+      {
+        icon: Trophy,
+        title: 'Cofre de Clanes — Techo Mansarda Recto y Simétrico',
+        description:
+          'Aplicada la rotación antes del escalado en la tapa escalonada y ajustadas las molduras doradas de esquina para un encaje exacto.',
+      },
+    ],
+  },
+  {
+    version: 'v4.45-tres-cofres-realistas',
+    label: 'Tres Cofres Históricos 3D Totalmente Distintos',
+    tag: 'Anterior',
+    summary:
+      'Cada uno de los 3 tipos de cofre cuenta ahora con un diseño arquitectónico histórico propio, silueta única y texturas procedurales hiperrealistas inspiradas en piezas de museo reales.',
+    items: [
+      {
+        icon: Lock,
+        title: 'Cofre Diario — Arca Medieval de Roble y Hierro Forjado',
+        description:
+          'Duelas de roble envejecido con veta y nudos, patines inferiores de madera, tapa abovedada, crucetas en X de hierro forjado, clavos piramidales y candado colgante.',
+      },
+      {
+        icon: Compass,
+        title: 'Cofre Horario (1h) — Baúl Marinero de Caoba y Latón',
+        description:
+          'Perfil trapezoidal inclinado con tapa plana rematada, esquineras de latón con pátina verdosa, correas de cuero con hebillas, asas de cabo trenzado y brújula-cronómetro frontal.',
+      },
+      {
+        icon: Trophy,
+        title: 'Cofre de Clanes — Arqueta Real de Ébano, Terciopelo y Oro',
+        description:
+          'Patas de bola doradas, pilastras acanaladas, paneles capitoné en terciopelo púrpura, tapa mansarda escalonada con corona real en la cima y escudo con amatista engastada.',
+      },
+    ],
+  },
+  {
+    version: 'v4.44-nitidez-zoom-lejano',
+    label: 'Nitidez Total al Alejar la Cámara',
+    tag: 'Anterior',
+    summary:
+      'Corregido el pixelado al hacer zoom máximo hacia atrás: la resolución adaptativa ya nunca baja por debajo de nitidez nativa, las etiquetas y bocadillos incorporan mipmaps trilineales, el filtrado anisotrópico sube a 8x y las sombras cubren un radio mayor a 1536px con bordes suaves.',
+    items: [
+      {
+        icon: Gauge,
+        title: 'Imagen Nítida en Zoom Máximo sin Perder Fluidez',
+        description:
+          'Evitado el descenso sub-píxel de resolución al alejar la vista, manteniendo las optimizaciones de FPS en sombras dosificadas, NPCs lejanos y shaders.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Textos, Texturas y Sombras Suaves de Lejos',
+        description:
+          'Mipmaps trilineales en todos los carteles flotantes, filtrado anisotrópico 8x y sombras PCFSoft a 1536px para eliminar el parpadeo y los dientes de sierra.',
+      },
+    ],
+  },
+  {
+    version: 'v4.43-optimizacion-fps-y-coracha',
+    label: 'Optimización de FPS y ajuste de La Coracha bajo "Zona Natural"',
+    tag: 'Anterior',
+    summary:
+      'Gran optimización de rendimiento para eliminar tirones y subir FPS sin perder realismo visual: sombras inteligentes, resolución dinámica, menos carga de shaders en personajes y luces, terreno y vegetación más ligeros y caché de bocadillos de vecinos. Además, La Coracha baja un poco para dejar completamente visible la etiqueta "Zona Natural".',
+    items: [
+      {
+        icon: Gauge,
+        title: 'Más FPS y Cero Tirones en Tiempo Real',
+        description:
+          'Sombras optimizadas con actualización inteligente, resolución adaptativa automática, menos sobredibujado en hierba y niebla, terreno más ligero, eliminación de luces dinámicas redundantes en el Salón, materiales PBR eficientes en NPCs y caché de bocadillos.',
+      },
+      {
+        icon: Compass,
+        title: 'Etiqueta "Zona Natural" Despejada',
+        description:
+          'La tienda La Coracha se desplaza ligeramente hacia abajo para que el cartel flotante de Zona Natural se vea limpio justo encima.',
+      },
+    ],
+  },
+  {
+    version: 'v4.42-reubicacion-la-coracha',
+    label: 'Reubicación de la tienda La Coracha',
+    tag: 'Anterior',
+    summary:
+      'Se ha desplazado la tienda La Coracha un poco hacia la derecha para alejarla de los árboles y la vivienda oeste, manteniéndola bien separada de los caminos y de la Fuente de la Salada.',
+    items: [
+      {
+        icon: Compass,
+        title: 'La Coracha más a la derecha',
+        description:
+          'Movida la ubicación (junto con su colisión e icono en el mapa) a un punto más despejado entre la avenida principal y el sendero sur.',
+      },
+    ],
+  },
+  {
+    version: 'v4.41-cofres-mercadona-estadio-hierba-hiperrealista',
+    label: 'Cofres, Mercadona, Estadio de Fútbol, Hierba Luminosa, Niebla y Suelos Mezclados',
+    tag: 'Anterior',
+    summary:
+      'Rediseño 3D hiperrealista de los cofres (roble biselado, herrajes, candado y gema), del Mercadona "Nuevo Modelo de Tienda Eficiente" (cristalera con interior iluminado, parking con cargadores EV, carros metálicos y placas solares) y del campo de fútbol El Prado (césped rayado FIFA, porterías con red translúcida, banquillos y focos). Además se ha corregido la hierba oscura añadiendo translucidez solar, se han fundido las últimas losas de piedra bajo las casas y se ha incorporado bruma atmosférica realista en la sierra, el pinar y el mar.',
+    items: [
+      {
+        icon: Trophy,
+        title: 'Cofres, Mercadona y Estadio de Fútbol Hiperrealistas',
+        description:
+          'Los cofres estrenan madera de duelas, arcos metálicos con remaches, asas, candado y halo suave. El Mercadona reproduce una tienda eficiente con interior visible, paso de cebra, plazas EV y tótem. El campo de fútbol añade líneas reglamentarias, redes con malla real, banderines, banquillos y torres de iluminación.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Hierba Natural Más Luminosa y Suelos de Casas Fundidos',
+        description:
+          'Corregido el doble oscurecimiento de las matas de hierba con tonos reales mediterráneos y brillo traslúcido a contraluz. Eliminados los discos y rectángulos rígidos bajo las casas, cabañas y monumentos restantes para que se integren de forma orgánica en el terreno.',
+      },
+      {
+        icon: Waves,
+        title: 'Niebla y Bruma Atmosférica en Sierra, Pinar y Costa',
+        description:
+          'Ajustada la perspectiva aérea y añadidas capas suaves de niebla matutina en movimiento sobre los valles de la sierra norte, el pinar profundo y el horizonte del océano.',
+      },
+    ],
+  },
+  {
+    version: 'v4.40-pueblo-organico-playa-mar-hiperrealista',
+    label: 'Pueblo Orgánico, Fin de las Casas Pirámide, Verde Natural, Playa Dorada y Mar Hiperrealista',
+    tag: 'Anterior',
+    summary:
+      'Se han eliminado los suelos cuadrados y bordes artificiales del pueblo sustituyéndolos por empedrados orgánicos que se funden con la tierra, se han sustituido todas las casas y edificios que aún tenían techo piramidal amarillo o cónico (incluyendo monumentos, La Coracha, finca de Domingo y chiringuitos de playa), se ha aclarado el verde del campo a tonos primaverales reales y se ha recuperado la playa de arena dorada con un mar hiperrealista.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Suelos del Pueblo Orgánicos y Sin Ladrillos Cuadrados',
+        description:
+          'Los distritos y plazas pierden los rectángulos rígidos y las losas cuadradas bajo cada casa: ahora siguen contornos irregulares y difuminan sus bordes hacia el terreno y los caminos de tierra.',
+      },
+      {
+        icon: Shield,
+        title: 'Todas las Casas y Edificios Sin Techos Pirámide',
+        description:
+          'Sustituidos los cubos blancos con cono amarillo en monumentos genéricos, la lonja de La Coracha, el cortijo y cuadras de Domingo, la torre de socorrismo y el club surf por tejados reales a dos o cuatro aguas con teja árabe y ventanas en las cuatro fachadas.',
+      },
+      {
+        icon: Waves,
+        title: 'Praderas Más Claras, Playa de Arena Dorada y Mar Hiperrealista',
+        description:
+          'Corregida la mezcla de textura base que oscurecía el césped y ocultaba la arena: ahora el campo luce un verde natural luminoso, la playa recupera arena dorada con ondas de viento y arena húmeda en la orilla, y el océano refleja el cielo con Fresnel, cáusticas submarinas, destellos solares y espuma natural en las olas.',
+      },
+    ],
+  },
+  {
+    version: 'v4.39-mapa-3d-hiperrealista',
+    label: 'Mapa 3D Hiperrealista: Castillo, Casas, Árboles, Rocas, Fuentes, Portal y Gorros Corregidos',
+    tag: 'Anterior',
+    summary:
+      'Auditoría completa y rediseño hiperrealista de todo el mundo 3D de Alcalá manteniendo intactas las mecánicas, hitboxes y economía: castillo monumental con sillería y Torre del Homenaje, casas Pueblo Blanco con teja árabe y ventanas de cristal, árboles y pinos con follaje botánico real, rocas estratificadas, praderas 3D con viento, fuentes de azulejo andaluz con chorros de agua, nuevo portal tallado en piedra para Mundo Saltarín y ajuste completo de gorros/sombreros sin recortes en la frente.',
+    items: [
+      {
+        icon: Shield,
+        title: 'Castillo de Alcalá Monumental y Casas Pueblo Blanco',
+        description:
+          'El castillo se alza ahora con basamento rocoso, murallas altas de sillería almenadas, cuatro torres esquineras, Torre del Homenaje con ajimeces y rastrillo de hierro. Las casas sustituyen las cajas/pirámides por tejados a cuatro aguas de teja árabe con alero, chimenea, puertas de roble, ventanas de cristal reflectante con rejas de forja y maceteros de geranios.',
+      },
+      {
+        icon: Compass,
+        title: 'Árboles Botánicos, Pinar Sur, Rocas Estratificadas y Hierba 3D',
+        description:
+          'Olivos, alcornoques, naranjos, palmeras y pinos piñoneros cuentan ahora con cortezas realistas, ramas orgánicas y capas de hojas con recorte alfa. Todas las rocas circulares de la costa, sierra, mina, lago, coto y templo se han sustituido por geología estratificada con fracturas reales, junto a matas de hierba 3D mecidas por el viento y sombreado de roca en pendientes.',
+      },
+      {
+        icon: Waves,
+        title: 'Fuentes de Azulejo Andaluz y Nuevo Portal de Mundo Saltarín',
+        description:
+          'Las fuentes de La Alameda y Fuente Salada incorporan base octogonal, cuenco esculpido con mosaico de azulejo azul y blanco, caños de bronce y cuatro chorros de agua en arco animados. La entrada de Mundo Saltarín deja atrás la tubería cartoon y se transforma en un arco antiguo tallado en piedra con braseros, runas doradas y vórtice esmeralda animado.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Corrección Total de Gorros y Sombreros en Personajes',
+        description:
+          'Se han recalculado los radios, alturas y capas de gorras, gorros de lana, boinas, sombreros, bandanas, viseras y pasamontañas para eliminar por completo que la frente o el pelo atraviesen las prendas.',
+      },
+    ],
+  },
+  {
+    version: 'v4.38-caza-hiperrealista',
+    label: 'Caza Hiperrealista: Bosque de Alcornocales y las 19 Especies Rediseñadas',
+    tag: 'Anterior',
+    summary:
+      'La mecánica, probabilidades, munición y premios de la caza siguen exactamente iguales, pero todo el apartado gráfico pasa a ser hiperrealista: alcornocal real iluminado por el sol y bosque nocturno brumoso para eventos míticos, mira telescópica con retícula mildot, cartuchos realistas y diseños anatómicos detallados en las 19 especies con fotografías en los trofeos legendarios y míticos.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Escenarios Reales de Los Alcornocales y Eventos Míticos',
+        description:
+          'El rastreo y el disparo transcurren ahora sobre fotografías reales del alcornocal de Alcalá y un bosque brumoso nocturno durante los eventos míticos, con mira óptica mildot, cartuchos de escopeta e impactos nítidos.',
+      },
+      {
+        icon: Trophy,
+        title: 'Las 19 Especies con Anatomía Realista y Fotos de Trofeo',
+        description:
+          'Eliminadas las figuras geométricas simples: cada mamífero, ave e insecto tiene silueta, pelaje, plumaje o quitina propios y ojos realistas, además de fotografías reales para el Oso Pardo, Lince Ibérico, Ciervo Albino Sagrado y Espíritu del Alcornocal.',
+      },
+    ],
+  },
+  {
+    version: 'v4.37-pesca-hiperrealista',
+    label: 'Pesca Hiperrealista: Lago de La Coracha y las 17 Especies Rediseñadas',
+    tag: 'Anterior',
+    summary:
+      'La mecánica, probabilidades y premios de la pesca siguen exactamente iguales, pero ahora todo el apartado visual es hiperrealista: escena fotográfica del lago de La Coracha y tormenta abismal del Megalodón, columna de agua con burbujas y luz cáustica, fotografías reales para las capturas icónicas y anatomía detallada única para cada una de las 17 especies.',
+    items: [
+      {
+        icon: Waves,
+        title: 'Escenarios Fotográficos del Lago y del Abismo',
+        description:
+          'El lance, la picada y la pelea transcurren ahora sobre una fotografía realista del lago de La Coracha (y una tormenta abismal oscura cuando sale el Megalodón), con corcho realista, sedal tenso, ondas y burbujas.',
+      },
+      {
+        icon: Trophy,
+        title: 'Las 17 Especies con Diseño Anatómico Realista y Fotos',
+        description:
+          'Eliminado el estilo de dibujo cartoon: cada especie (alburno, barbo, anguila, lucio, esturión, siluro, perca sol, black bass, truchas, carpa imperial, rey del Barbate y megalodón) tiene su propia silueta, escamas, aletas con radios y ojos realistas, además de capturas fotográficas en los trofeos principales.',
+      },
+    ],
+  },
+  {
+    version: 'v4.36-surf-sin-tope-peces-x2-reinicio-10am',
+    label: 'Surf sin Tope por Partida, Peces x2, Reinicio a las 10:00 h y Club Náutico Unificado',
+    tag: 'Anterior',
+    summary:
+      'El minijuego de Surf y Regata 3D paga más y elimina el tope por una sola partida (manteniendo el límite diario de tu embarcación), los peces del lago valen el doble, todos los sistemas diarios se renuevan juntos a las 10:00 h (hora de España) y simplificamos el menú de Actividades unificando Muelle y Playa en una sola entrada clara.',
+    items: [
+      {
+        icon: Waves,
+        title: 'Surf y Regata 3D: Más Recompensa y Sin Tope por Partida',
+        description:
+          'Subimos la ganancia por distancia, aros, peces y trucos y eliminamos el límite máximo por una sola regata. Ahora puedes llevarte todo lo que consigas en una sola partida hasta completar el cupo diario de tu tabla o barco comprado.',
+      },
+      {
+        icon: Wallet,
+        title: 'Pesca en el Lago: Valor de Todos los Peces x2',
+        description:
+          'Todas las especies del lago pagan el doble de GZC al venderlas, el tope diario de venta se mantiene en 8.000 GZC y el Megalodón Abismal queda ajustado en 5.000 GZC base.',
+      },
+      {
+        icon: Clock,
+        title: 'Reinicio Unificado a las 10:00 h (Hora de España)',
+        description:
+          'Misiones diarias (y semanales los lunes a las 10:00 h), recompensa diaria, cofre de clanes y todos los cofres dorados diarios se renuevan siempre a las 10:00 h, independientemente de la hora en que los abriste o cobraste.',
+      },
+      {
+        icon: Anchor,
+        title: 'Actividades Más Claras: Surf y Barcos 3D',
+        description:
+          'Unificamos las entradas duplicadas de Muelle de Alta Mar y Playa del Sur en una sola opción "Surf y Barcos 3D" cuyo límite diario depende de tu tabla o barco equipado (el Submarino Abisal sigue con su propio cupo aparte).',
+      },
+    ],
+  },
+  {
     version: 'v4.35-boutique-cristal-avatar-y-templo',
     label: 'Boutique Cristal, Nuevo Avatar Limpio y Sendero del Ídolo sin Botones',
-    tag: 'Última actualización',
+    tag: 'Anterior',
     summary:
       'Estrenamos la gran Boutique Cristal acristalada a la derecha del Mercadona con más de 35 prendas y accesorios cosméticos, rediseñamos el personaje base eliminando los solapamientos faciales con un caminar natural y limpiamos los botones visuales en El Sendero del Ídolo manteniendo el deslizamiento táctil y flechas de teclado.',
     items: [

@@ -48,6 +48,7 @@ import {
   DEFAULT_FISHING_HOOK_SLUG,
   DEFAULT_FISHING_ROD_SLUG,
   DEFAULT_GAME_CONFIG,
+  FISH_DAILY_SELL_CAP,
   FISH_SPECIES,
   FISH_SPECIES_BY_SLUG,
   FISHING_HOOKS,
@@ -62,6 +63,7 @@ import {
   HUNTING_SHOTGUNS,
   HUNTING_SHOTGUNS_BY_SLUG,
   INITIAL_ADMIN_EMAIL,
+  isAuriAdminEmail,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
   WORLD_SYNC_PADDING,
@@ -74,6 +76,7 @@ import {
   computeTitleFromPrestige,
   getChurchRankTitle,
   getDailyResetWindow,
+  getWeeklyResetWindow,
   getEffectiveFishingTier,
   getPropertyMaxLevel,
   propertyIncomeAtLevel,
@@ -116,11 +119,7 @@ function todayKey(): string {
 }
 
 function weekKey(): string {
-  const now = new Date();
-  const jan1 = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
-  const diffDays = Math.floor((now.getTime() - jan1.getTime()) / 86400000);
-  const week = Math.ceil((diffDays + jan1.getUTCDay() + 1) / 7);
-  return `${now.getUTCFullYear()}-W${week}`;
+  return getWeeklyResetWindow().weekKey;
 }
 
 export async function getGameConfig(): Promise<GameConfig> {
@@ -144,7 +143,7 @@ export async function getGameConfig(): Promise<GameConfig> {
 export async function getOrCreateUserAccount(uid: string, email: string, displayName?: string) {
   await ensureSeedData();
   const normalizedEmail = (email || '').trim().toLowerCase();
-  const isInitialAdmin = normalizedEmail === INITIAL_ADMIN_EMAIL;
+  const isInitialAdmin = isAuriAdminEmail(normalizedEmail);
 
   try {
     const [user] = await db
@@ -156,9 +155,7 @@ export async function getOrCreateUserAccount(uid: string, email: string, display
       })
       .onConflictDoUpdate({
         target: users.uid,
-        set: isInitialAdmin
-          ? { email: normalizedEmail || `${uid}@alcala.local`, isAdmin: true }
-          : { email: normalizedEmail || `${uid}@alcala.local` },
+        set: { email: normalizedEmail || `${uid}@alcala.local`, isAdmin: isInitialAdmin },
       })
       .returning();
 
@@ -756,16 +753,24 @@ export async function fetchPlayerChests(userId: number): Promise<ChestInfo[]> {
   }
 
   const nowMs = Date.now();
+  const { start: dailyStart } = getDailyResetWindow(new Date(nowMs));
+  const dailyStartMs = dailyStart.getTime();
   return rows.map((r) => {
     const hourly = isHourlyChestSlot(r.slotIndex);
+    const available = hourly
+      ? !r.respawnAt || r.respawnAt.getTime() <= nowMs
+      : !r.openedAt ||
+        r.openedAt.getTime() < dailyStartMs ||
+        !r.respawnAt ||
+        r.respawnAt.getTime() <= nowMs;
     return {
       id: r.id,
       slotIndex: r.slotIndex,
       mapX: r.mapX,
       mapY: r.mapY,
       zone: r.zone,
-      available: !r.respawnAt || r.respawnAt.getTime() <= nowMs,
-      respawnAt: r.respawnAt ? r.respawnAt.toISOString() : null,
+      available,
+      respawnAt: available ? null : r.respawnAt ? r.respawnAt.toISOString() : null,
       lastReward: r.lastReward,
       lastRarity: r.lastRarity,
       kind: hourly ? 'hourly' : 'daily',
@@ -817,13 +822,20 @@ export async function fetchPlayerClanChest(userId: number, usedCoords: Set<strin
   }
 
   const nowMs = Date.now();
+  const { start: dailyStart } = getDailyResetWindow(new Date(nowMs));
+  const dailyStartMs = dailyStart.getTime();
+  const available =
+    !row.openedAt ||
+    row.openedAt.getTime() < dailyStartMs ||
+    !row.respawnAt ||
+    row.respawnAt.getTime() <= nowMs;
   return {
     id: row.id,
     mapX: row.mapX,
     mapY: row.mapY,
     zone: row.zone,
-    available: !row.respawnAt || row.respawnAt.getTime() <= nowMs,
-    respawnAt: row.respawnAt ? row.respawnAt.toISOString() : null,
+    available,
+    respawnAt: available ? null : row.respawnAt ? row.respawnAt.toISOString() : null,
     lastItemSlug: row.lastItemSlug,
   };
 }
@@ -940,7 +952,8 @@ export function rollRandomFishCatch(
   const biasedRatio = Math.min(1, Math.max(0, Math.pow(u, 1 / weightBias)));
   const weightGrams = Math.round(chosen.minGrams + biasedRatio * span);
   const valueMult = 1 + rod.valueBonusPct / 100;
-  const valueGzc = Math.max(1, Math.round(chosen.basePrice * (0.88 + biasedRatio * 0.44) * valueMult));
+  const rawValueGzc = Math.max(1, Math.round(chosen.basePrice * (0.88 + biasedRatio * 0.44) * valueMult));
+  const valueGzc = isMegalodon ? Math.min(FISH_DAILY_SELL_CAP, rawValueGzc) : rawValueGzc;
   const effectiveDifficulty = computeEffectiveFishingDifficulty(chosen, rod.slug, hook.slug);
 
   return { species: chosen, weightGrams, valueGzc, effectiveDifficulty, effectiveTier, isMegalodon };
@@ -1228,16 +1241,17 @@ export async function getBootstrapState(
     visitedZones = ['alameda'];
   }
 
+  const { start: dailyStart } = getDailyResetWindow();
   const dailyAvailable =
     !profile.lastDailyClaimAt ||
-    Date.now() - profile.lastDailyClaimAt.getTime() >= 20 * 60 * 60 * 1000;
+    profile.lastDailyClaimAt.getTime() < dailyStart.getTime();
 
   return {
     user: {
       id: user.id,
       uid: user.uid,
       email: user.email,
-      isAdmin: user.isAdmin,
+      isAdmin: isAuriAdminEmail(user.email),
       isSuspended: user.isSuspended,
     },
     profile: {

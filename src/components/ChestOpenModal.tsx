@@ -84,7 +84,7 @@ export const ChestOpenModal: React.FC<Props> = ({ chest, onClose, onOpenChest })
 
   const isMythic = result?.rarity === 'mitico';
   const isHourly = chest.kind === 'hourly';
-  const respawnText = isHourly ? '1 hora' : '24 horas';
+  const respawnText = isHourly ? 'tras 1 hora' : 'mañana a las 10:00 h';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">
@@ -106,7 +106,7 @@ export const ChestOpenModal: React.FC<Props> = ({ chest, onClose, onOpenChest })
                 {isHourly ? 'Cofre Horario de Alcalá' : 'Cofre de Alcalá'}
               </h3>
               <p className="text-[11px] text-stone-400">
-                Reaparece en otro lugar tras {respawnText}
+                Reaparece en otro lugar {respawnText}
               </p>
             </div>
           </div>

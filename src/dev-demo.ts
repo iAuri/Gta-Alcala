@@ -231,6 +231,10 @@ interface DemoState {
   seaBestDistanceMeters: number;
   seaTotalVoyages: number;
   seaLastCompleteAt: number;
+  missionsDayKey: string;
+  missionsWeekKey: string;
+  chestOpenedAt: Map<number, string>;
+  clanChestOpenedAt: string | null;
 }
 
 function createInitialDemoState(): DemoState {
@@ -519,6 +523,10 @@ function createInitialDemoState(): DemoState {
     seaBestDistanceMeters: 0,
     seaTotalVoyages: 0,
     seaLastCompleteAt: 0,
+    missionsDayKey: getDailyResetWindow().dayKey,
+    missionsWeekKey: getWeeklyResetWindow().weekKey,
+    chestOpenedAt: new Map<number, string>(),
+    clanChestOpenedAt: null as string | null,
   };
 }
 
@@ -597,7 +605,52 @@ function addXp(xp: number, prestige: number) {
   demoState.profile.title = computeTitleFromPrestige(demoState.profile.prestige);
 }
 
+function syncDemoDailyResets() {
+  const { start: dailyStart, dayKey } = getDailyResetWindow();
+  const { weekKey } = getWeeklyResetWindow();
+  const dailyStartMs = dailyStart.getTime();
+  const nowMs = Date.now();
+
+  if (demoState.missionsDayKey !== dayKey) {
+    demoState.missionsDayKey = dayKey;
+    for (const m of demoState.missions) {
+      if (m.period === 'daily') {
+        m.progress = 0;
+        m.completed = false;
+        m.claimed = false;
+      }
+    }
+  }
+  if (demoState.missionsWeekKey !== weekKey) {
+    demoState.missionsWeekKey = weekKey;
+    for (const m of demoState.missions) {
+      if (m.period === 'weekly') {
+        m.progress = 0;
+        m.completed = false;
+        m.claimed = false;
+      }
+    }
+  }
+
+  for (const c of demoState.chests) {
+    if (isHourlyChestSlot(c.slotIndex)) continue;
+    const openedIso = demoState.chestOpenedAt.get(c.id);
+    const openedMs = openedIso ? new Date(openedIso).getTime() : 0;
+    const respawnMs = c.respawnAt ? new Date(c.respawnAt).getTime() : 0;
+    if (!openedMs || openedMs < dailyStartMs || !respawnMs || respawnMs <= nowMs) {
+      c.respawnAt = null;
+    }
+  }
+
+  const clanOpenedMs = demoState.clanChestOpenedAt ? new Date(demoState.clanChestOpenedAt).getTime() : 0;
+  const clanRespawnMs = demoState.clanChest.respawnAt ? new Date(demoState.clanChest.respawnAt).getTime() : 0;
+  if (!clanOpenedMs || clanOpenedMs < dailyStartMs || !clanRespawnMs || clanRespawnMs <= nowMs) {
+    demoState.clanChest.respawnAt = null;
+  }
+}
+
 function bumpMission(metric: string, delta: number, absoluteValue?: number) {
+  syncDemoDailyResets();
   for (const m of demoState.missions) {
     if (m.metric !== metric || m.claimed) continue;
     m.progress =
@@ -665,19 +718,40 @@ function computeWallet(): WalletInfo {
 }
 
 function buildBootstrap(): BootstrapResponse {
+  syncDemoDailyResets();
   const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
   const now = Date.now();
-  const chests = demoState.chests.map((c) => ({
-    ...c,
-    available: !c.respawnAt || new Date(c.respawnAt).getTime() <= now,
-  }));
+  const { start: dailyStart } = getDailyResetWindow();
+  const dailyStartMs = dailyStart.getTime();
+  const chests = demoState.chests.map((c) => {
+    const isHourly = isHourlyChestSlot(c.slotIndex);
+    const available = isHourly
+      ? !c.respawnAt || new Date(c.respawnAt).getTime() <= now
+      : (() => {
+          const openedIso = demoState.chestOpenedAt.get(c.id);
+          const openedMs = openedIso ? new Date(openedIso).getTime() : 0;
+          return !openedMs || openedMs < dailyStartMs || !c.respawnAt || new Date(c.respawnAt).getTime() <= now;
+        })();
+    return {
+      ...c,
+      respawnAt: available ? null : c.respawnAt,
+      available,
+    };
+  });
+  const clanOpenedMs = demoState.clanChestOpenedAt ? new Date(demoState.clanChestOpenedAt).getTime() : 0;
+  const clanChestAvailable =
+    !clanOpenedMs ||
+    clanOpenedMs < dailyStartMs ||
+    !demoState.clanChest.respawnAt ||
+    new Date(demoState.clanChest.respawnAt).getTime() <= now;
   const clanChest = {
     ...demoState.clanChest,
-    available: !demoState.clanChest.respawnAt || new Date(demoState.clanChest.respawnAt).getTime() <= now,
+    respawnAt: clanChestAvailable ? null : demoState.clanChest.respawnAt,
+    available: clanChestAvailable,
   };
   const dailyAvailable =
     !demoState.profile.lastDailyClaimAt ||
-    now - new Date(demoState.profile.lastDailyClaimAt).getTime() >= 20 * 3600_000;
+    new Date(demoState.profile.lastDailyClaimAt).getTime() < dailyStartMs;
 
   return {
     user: {
@@ -1207,6 +1281,14 @@ export function createDevDemoRouter(): express.Router {
   });
 
   router.post('/wallet/daily-reward', (_req, res) => {
+    const { start: dailyStart } = getDailyResetWindow();
+    if (
+      demoState.profile.lastDailyClaimAt &&
+      new Date(demoState.profile.lastDailyClaimAt).getTime() >= dailyStart.getTime()
+    ) {
+      res.status(400).json({ error: 'Ya cobraste tu recompensa diaria de hoy. Vuelve a las 10:00 h.' });
+      return;
+    }
     const reward = DEFAULT_GAME_CONFIG.dailyRewardBase + demoState.profile.level * 25;
     demoState.balance += reward;
     demoState.totalEarned += reward;
@@ -1252,11 +1334,32 @@ export function createDevDemoRouter(): express.Router {
   });
 
   router.post('/chests/:id/open', (req, res) => {
+    syncDemoDailyResets();
     const id = Number(req.params.id);
     const chest = demoState.chests.find((c) => c.id === id);
     if (!chest) {
       res.status(404).json({ error: 'Cofre no encontrado.' });
       return;
+    }
+    const isHourly = isHourlyChestSlot(chest.slotIndex);
+    const now = new Date();
+    const { start: dailyStart, nextReset: nextDailyReset } = getDailyResetWindow();
+    if (isHourly) {
+      if (chest.respawnAt && new Date(chest.respawnAt).getTime() > now.getTime()) {
+        res.status(400).json({ error: 'Este cofre horario aún no ha reaparecido.' });
+        return;
+      }
+    } else {
+      const openedIso = demoState.chestOpenedAt.get(chest.id);
+      if (
+        openedIso &&
+        new Date(openedIso).getTime() >= dailyStart.getTime() &&
+        chest.respawnAt &&
+        new Date(chest.respawnAt).getTime() > now.getTime()
+      ) {
+        res.status(400).json({ error: 'Este cofre ya fue abierto hoy. Reaparecerá mañana a las 10:00 h.' });
+        return;
+      }
     }
     const tier = rollChestLoot();
     const usedCoords = new Set(demoState.chests.filter((c) => c.id !== id).map((c) => `${c.mapX},${c.mapY}`));
@@ -1266,9 +1369,10 @@ export function createDevDemoRouter(): express.Router {
     chest.zone = nextSpot.zone;
     chest.lastReward = tier.amount;
     chest.lastRarity = tier.rarity;
-    chest.respawnAt = new Date(
-      Date.now() + (isHourlyChestSlot(chest.slotIndex) ? HOURLY_CHEST_RESPAWN_HOURS : CHEST_RESPAWN_HOURS) * 3600_000,
-    ).toISOString();
+    chest.respawnAt = isHourly
+      ? new Date(now.getTime() + HOURLY_CHEST_RESPAWN_HOURS * 3600_000).toISOString()
+      : nextDailyReset.toISOString();
+    demoState.chestOpenedAt.set(chest.id, now.toISOString());
     if (tier.amount > 0) {
       demoState.balance += tier.amount;
       demoState.totalEarned += tier.amount;
@@ -1279,6 +1383,18 @@ export function createDevDemoRouter(): express.Router {
   });
 
   router.post('/clan-chest/open', (_req, res) => {
+    syncDemoDailyResets();
+    const now = new Date();
+    const { start: dailyStart, nextReset: nextDailyReset } = getDailyResetWindow();
+    if (
+      demoState.clanChestOpenedAt &&
+      new Date(demoState.clanChestOpenedAt).getTime() >= dailyStart.getTime() &&
+      demoState.clanChest.respawnAt &&
+      new Date(demoState.clanChest.respawnAt).getTime() > now.getTime()
+    ) {
+      res.status(400).json({ error: 'Ya abriste el cofre de clanes de hoy. Reaparecerá mañana a las 10:00 h.' });
+      return;
+    }
     const item = rollClanCosmetic();
     const existing = demoState.clanCosmetics.find((c) => c.slug === item.slug);
     if (existing) {
@@ -1291,7 +1407,8 @@ export function createDevDemoRouter(): express.Router {
     demoState.clanChest.mapY = nextSpot.y;
     demoState.clanChest.zone = nextSpot.zone;
     demoState.clanChest.lastItemSlug = item.slug;
-    demoState.clanChest.respawnAt = new Date(Date.now() + CHEST_RESPAWN_HOURS * 3600_000).toISOString();
+    demoState.clanChest.respawnAt = nextDailyReset.toISOString();
+    demoState.clanChestOpenedAt = now.toISOString();
     addXp(25, 18);
     res.json({ item, isDuplicate: Boolean(existing), respawnAt: demoState.clanChest.respawnAt, state: buildBootstrap() });
   });

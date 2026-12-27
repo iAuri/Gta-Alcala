@@ -150,6 +150,7 @@ import {
   getOceanShoreX,
   getPropertyMaxLevel,
   getSeaVesselDef,
+  isAuriAdminEmail,
   isHourlyChestSlot,
   isPointInOceanWater,
   propertyIncomeAtLevel,
@@ -770,11 +771,12 @@ app.post('/api/wallet/daily-reward', requireAuth, async (req: AuthRequest, res) 
       return;
     }
 
+    const { start: dailyStart } = getDailyResetWindow();
     if (
       profile.lastDailyClaimAt &&
-      Date.now() - profile.lastDailyClaimAt.getTime() < 20 * 60 * 60 * 1000
+      profile.lastDailyClaimAt.getTime() >= dailyStart.getTime()
     ) {
-      res.status(400).json({ error: 'Ya cobraste tu recompensa diaria de hoy. Vuelve más tarde.' });
+      res.status(400).json({ error: 'Ya cobraste tu recompensa diaria de hoy. Vuelve a las 10:00 h.' });
       return;
     }
 
@@ -951,15 +953,26 @@ app.post('/api/chests/:id/open', requireAuth, async (req: AuthRequest, res) => {
         throw Object.assign(new Error('Cofre no encontrado.'), { status: 404 });
       }
       const isHourly = isHourlyChestSlot(chest.slotIndex);
-      const respawnHours = isHourly ? HOURLY_CHEST_RESPAWN_HOURS : CHEST_RESPAWN_HOURS;
-      const respawnAt = new Date(now.getTime() + respawnHours * 60 * 60 * 1000);
+      const { start: dailyStart, nextReset: nextDailyReset } = getDailyResetWindow(now);
+      const respawnAt = isHourly
+        ? new Date(now.getTime() + HOURLY_CHEST_RESPAWN_HOURS * 60 * 60 * 1000)
+        : nextDailyReset;
 
-      if (chest.respawnAt && chest.respawnAt.getTime() > now.getTime()) {
+      const stillOnCooldown = isHourly
+        ? Boolean(chest.respawnAt && chest.respawnAt.getTime() > now.getTime())
+        : Boolean(
+            chest.openedAt &&
+              chest.openedAt.getTime() >= dailyStart.getTime() &&
+              chest.respawnAt &&
+              chest.respawnAt.getTime() > now.getTime(),
+          );
+
+      if (stillOnCooldown) {
         throw Object.assign(
           new Error(
             isHourly
               ? 'Este cofre horario ya fue abierto. Reaparecerá en otro sitio en 1 hora.'
-              : 'Este cofre ya fue abierto. Reaparecerá en otro sitio en 24 horas.',
+              : 'Este cofre ya fue abierto hoy. Reaparecerá mañana a las 10:00 h.',
           ),
           { status: 400 },
         );
@@ -1051,12 +1064,13 @@ app.post('/api/chests/:id/open', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// 4d. Open daily Clan Cosmetics Chest (1 per player, 24h respawn at random spot)
+// 4d. Open daily Clan Cosmetics Chest (1 per player, resets daily at 10:00 Europe/Madrid)
 app.post('/api/clan-chest/open', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await loadAccount(req);
     const now = new Date();
-    const respawnAt = new Date(now.getTime() + CHEST_RESPAWN_HOURS * 60 * 60 * 1000);
+    const { start: dailyStart, nextReset: nextDailyReset } = getDailyResetWindow(now);
+    const respawnAt = nextDailyReset;
 
     const outcome = await db.transaction(async (tx) => {
       const [chest] = await tx
@@ -1068,9 +1082,15 @@ app.post('/api/clan-chest/open', requireAuth, async (req: AuthRequest, res) => {
       if (!chest) {
         throw Object.assign(new Error('Cofre de clanes no encontrado.'), { status: 404 });
       }
-      if (chest.respawnAt && chest.respawnAt.getTime() > now.getTime()) {
+      const stillOnCooldown = Boolean(
+        chest.openedAt &&
+          chest.openedAt.getTime() >= dailyStart.getTime() &&
+          chest.respawnAt &&
+          chest.respawnAt.getTime() > now.getTime(),
+      );
+      if (stillOnCooldown) {
         throw Object.assign(
-          new Error('Ya abriste el Cofre de Clanes hoy. Vuelve en 24 horas.'),
+          new Error('Ya abriste el Cofre de Clanes hoy. Vuelve mañana a las 10:00 h.'),
           { status: 400 },
         );
       }
@@ -7186,8 +7206,14 @@ app.post('/api/missions/:id/claim', requireAuth, async (req: AuthRequest, res) =
         .from(missionProgress)
         .where(and(eq(missionProgress.userId, user.id), eq(missionProgress.missionId, m.id)))
         .limit(1);
-      if (!mp || !mp.completed) {
-        throw Object.assign(new Error('Aún no has completado esta misión.'), { status: 400 });
+      const expectedResetDate =
+        m.period === 'daily'
+          ? getDailyResetWindow().dayKey
+          : m.period === 'weekly'
+            ? getWeeklyResetWindow().weekKey
+            : 'permanent';
+      if (!mp || (m.period !== 'legendary' && mp.resetDate !== expectedResetDate) || !mp.completed) {
+        throw Object.assign(new Error('Aún no has completado esta misión en el periodo actual.'), { status: 400 });
       }
       if (mp.claimed) {
         throw Object.assign(new Error('Ya reclamaste esta recompensa.'), { status: 400 });
@@ -7631,7 +7657,7 @@ app.get('/api/transactions', requireAuth, async (req: AuthRequest, res) => {
 async function requireAdmin(req: AuthRequest, res: express.Response, next: express.NextFunction) {
   try {
     const user = await loadAccount(req);
-    if (!user.isAdmin) {
+    if (!user.isAdmin || !isAuriAdminEmail(user.email)) {
       res.status(403).json({ error: 'Acceso exclusivo para el administrador.' });
       return;
     }

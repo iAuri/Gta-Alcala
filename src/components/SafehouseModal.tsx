@@ -83,6 +83,7 @@ interface TuningDraft {
 interface Props {
   open: boolean;
   property: PropertyInfo | null;
+  initialView?: 'hub' | 'grow' | 'garage' | 'vault';
   profile: PlayerProfile;
   wallet: WalletInfo;
   growPots: GrowPotInfo[];
@@ -115,6 +116,7 @@ function formatDuration(ms: number): string {
 export const SafehouseModal: React.FC<Props> = ({
   open,
   property,
+  initialView = 'hub',
   profile,
   wallet,
   growPots,
@@ -130,7 +132,7 @@ export const SafehouseModal: React.FC<Props> = ({
   onDepositVault,
   onWithdrawVault,
 }) => {
-  const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>('hub');
+  const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>(initialView);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [selectedPotSlot, setSelectedPotSlot] = useState<number>(0);
   const [wateringSlot, setWateringSlot] = useState<number | null>(null);
@@ -150,14 +152,14 @@ export const SafehouseModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) return;
-    setView('hub');
+    setView(initialView ?? 'hub');
     setDraft(null);
     setVaultInput('');
     setVaultMode('deposit');
     setSelectedPotSlot(0);
     const timer = window.setInterval(() => setClockNow(Date.now()), 15000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, [open, initialView]);
 
   useEffect(() => {
     if (!open) return;

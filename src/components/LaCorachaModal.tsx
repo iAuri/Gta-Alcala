@@ -665,10 +665,10 @@ export function LaCorachaModal({
                     style={{ borderColor: species.rarityColor }}
                   >
                     <div
-                      className="flex h-12 w-14 shrink-0 items-center justify-center rounded-xl"
-                      style={{ backgroundColor: species.rarityBg }}
+                      className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-gradient-to-b from-[#0E3340] to-[#06181F]"
+                      style={{ borderColor: species.rarityColor }}
                     >
-                      <FishIllustration species={species} size={46} />
+                      <FishIllustration species={species} size={64} variant="photo" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -746,10 +746,10 @@ export function LaCorachaModal({
                     style={{ borderColor: species.rarityColor }}
                   >
                     <div
-                      className="flex h-12 w-14 shrink-0 items-center justify-center rounded-xl"
-                      style={{ backgroundColor: species.rarityBg }}
+                      className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-gradient-to-b from-[#1B3022] to-[#09140E]"
+                      style={{ borderColor: species.rarityColor }}
                     >
-                      <AnimalIllustration species={species} size={46} />
+                      <AnimalIllustration species={species} size={64} variant="photo" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">

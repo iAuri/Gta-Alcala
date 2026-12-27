@@ -623,24 +623,22 @@ export function InventoryModal({
                   {enrichedFish.slice(0, 10).map(({ entry, species }) => (
                     <div
                       key={species.slug}
-                      className="relative flex flex-col items-center justify-between rounded-xl border p-1 text-center shadow-2xs"
+                      className="relative flex flex-col items-center justify-between rounded-xl border p-1.5 text-center shadow-2xs bg-gradient-to-b from-[#0F313C] to-[#071820]"
                       style={{
-                        backgroundColor: species.rarityBg,
                         borderColor: species.rarityColor,
                       }}
                       title={`${species.name} (${species.rarityLabel}) · x${entry.quantity} · ${entry.totalValueGzc} GZC`}
                     >
                       <span
-                        className="absolute top-0.5 right-1 font-mono text-[9px] font-black"
-                        style={{ color: species.rarityColor }}
+                        className="absolute top-0.5 right-1 font-mono-num text-[9px] font-bold text-amber-200"
                       >
                         x{entry.quantity}
                       </span>
-                      <FishIllustration species={species} size={30} />
-                      <span className="w-full truncate text-[9px] font-extrabold text-[#241E1A] leading-tight">
+                      <FishIllustration species={species} size={44} className="my-0.5" />
+                      <span className="w-full truncate text-[9px] font-bold text-white leading-tight">
                         {species.name.split(' ')[0]}
                       </span>
-                      <span className="font-mono text-[8px] font-bold text-[#6B5B45] leading-none">
+                      <span className="font-mono-num text-[8px] font-semibold text-cyan-200/85 leading-none">
                         {entry.totalValueGzc} GZC
                       </span>
                     </div>
@@ -666,24 +664,20 @@ export function InventoryModal({
                 {enrichedHunt.slice(0, 10).map(({ entry, species }) => (
                   <div
                     key={species.slug}
-                    className="relative flex flex-col items-center justify-between rounded-xl border p-1 text-center shadow-2xs"
+                    className="relative flex flex-col items-center justify-between rounded-xl border p-1.5 text-center shadow-2xs bg-gradient-to-b from-[#192D21] to-[#0A140E]"
                     style={{
-                      backgroundColor: species.rarityBg,
                       borderColor: species.rarityColor,
                     }}
                     title={`${species.name} (${species.rarityLabel}) · x${entry.quantity} · ${entry.totalValueGzc} GZC`}
                   >
-                    <span
-                      className="absolute top-0.5 right-1 font-mono text-[9px] font-black"
-                      style={{ color: species.rarityColor }}
-                    >
+                    <span className="absolute top-0.5 right-1 font-mono-num text-[9px] font-bold text-amber-200">
                       x{entry.quantity}
                     </span>
-                    <AnimalIllustration species={species} size={30} />
-                    <span className="w-full truncate text-[9px] font-extrabold text-[#241E1A] leading-tight">
+                    <AnimalIllustration species={species} size={42} className="my-0.5" />
+                    <span className="w-full truncate text-[9px] font-bold text-white leading-tight">
                       {species.name.split(' ')[0]}
                     </span>
-                    <span className="font-mono text-[8px] font-bold text-[#6B5B45] leading-none">
+                    <span className="font-mono-num text-[8px] font-semibold text-emerald-200/85 leading-none">
                       {entry.totalValueGzc} GZC
                     </span>
                   </div>

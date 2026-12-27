@@ -17,6 +17,7 @@ import type {
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
+import { GAME_ASSETS, getHuntPhotoUrl } from '../lib/assets.ts';
 import { AnimalIllustration } from './AnimalIllustration.tsx';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
@@ -551,122 +552,142 @@ export function HuntingModal({
   const activeSpecies = rolled?.species ?? rolledRef.current?.species ?? null;
   const activeParams = activeSpecies ? getHuntTargetParams(activeSpecies) : null;
   const isActiveMythic = activeSpecies?.rarity === 'mitico';
-  const mythicFieldBg =
-    activeSpecies?.slug === 'espiritu-alcornocal'
-      ? 'linear-gradient(180deg, #1a0609 0%, #450a0a 45%, #09090b 100%)'
-      : activeSpecies?.slug === 'ciervo-albino'
-        ? 'linear-gradient(180deg, #0c192c 0%, #1e3a5f 44%, #0f2933 100%)'
-        : activeSpecies?.slug === 'ciervo-volante-oro'
-          ? 'linear-gradient(180deg, #1c1917 0%, #451a03 45%, #14261c 100%)'
-          : 'linear-gradient(180deg, #1e0b36 0%, #4a1d6e 44%, #0f172a 100%)';
+  const forestBackdrop = isActiveMythic ? GAME_ASSETS.huntingForestMythic : GAME_ASSETS.huntingForestDay;
+  const caughtPhotoUrl = phase === 'caught' && rolled ? getHuntPhotoUrl(rolled.species.slug) : null;
+  const isCaughtMythic = phase === 'caught' && rolled?.species.rarity === 'mitico';
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040906]/82 backdrop-blur-sm p-3 select-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`w-full max-w-md rounded-2xl border-2 border-[#3F5A36] bg-[#FAF8F5] shadow-2xl overflow-hidden ${
-          recoilUi ? 'animate-mega-shake' : ''
-        }`}
+        className={`relative w-full max-w-md rounded-2xl border overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.75)] bg-[#0A1510] text-white ${
+          isActiveMythic ? 'border-fuchsia-400/70 animate-mega-glow' : 'border-white/15'
+        } ${recoilUi ? 'animate-mega-shake' : ''}`}
       >
-        <div className="flex items-center justify-between bg-[#2F4728] px-4 py-3 text-white">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15">
-              <Crosshair className="h-5 w-5 text-emerald-300" />
+        {/* Full-bleed atmospheric forest header */}
+        <div className="relative px-4 py-3.5 overflow-hidden border-b border-white/12">
+          <img
+            src={forestBackdrop}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-50"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#07110C]/92 via-[#0F2017]/75 to-[#07110C]/92" />
+          <div className="relative flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-300/35 bg-black/40 text-amber-300">
+                <Crosshair className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-lg font-bold leading-tight text-white truncate">
+                  Caza en el Pinar
+                </h2>
+                <p className="text-[11px] font-medium text-emerald-100/85 truncate font-mono-num">
+                  {equippedShotgunDef.name} · {equippedShotgunDef.capacity} balas · {equippedShotgunUsesLabel} · {huntGear.ammo} zurrón
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-display text-lg font-extrabold leading-tight">
-                Caza en el Pinar
-              </h2>
-              <p className="text-[11px] font-semibold text-emerald-100">
-                {equippedShotgunDef.name} ({equippedShotgunDef.capacity} balas · {equippedShotgunUsesLabel}) · {huntGear.ammo} en zurrón
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/40 border border-white/15 text-slate-100 hover:bg-black/60 transition"
+              aria-label="Cerrar caza"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25"
-            aria-label="Cerrar caza"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
-        <div className="p-4">
+        <div className="relative p-4">
           {!nearCabin ? (
-            <div className="rounded-xl border border-[#D8CBB8] bg-white p-5 text-center">
-              <Target className="mx-auto mb-2 h-9 w-9 text-[#3F5A36]" />
-              <p className="text-sm font-extrabold text-[#241E1A]">
-                Acércate a la Cabaña de Caza
-              </p>
-              <p className="mt-1 text-xs font-medium text-[#5C5147]">
-                Camina hasta la Cabaña del Bosque y Caza en la Zona Natural para iniciar la cacería.
-              </p>
-              <button
-                type="button"
-                onClick={onClose}
-                className="mt-4 w-full rounded-xl bg-[#3F5A36] py-2.5 text-sm font-extrabold text-white"
-              >
-                Volver al mapa
-              </button>
+            <div className="relative overflow-hidden rounded-xl border border-white/15 p-5 text-center bg-[#0D1A13]">
+              <img
+                src={GAME_ASSETS.huntingForestDay}
+                alt="Bosque de Los Alcornocales"
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07110C]/70 to-[#07110C]/95" />
+              <div className="relative">
+                <Target className="mx-auto mb-2 h-8 w-8 text-emerald-300" />
+                <p className="text-sm font-bold text-white">
+                  Acércate a la Cabaña de Caza
+                </p>
+                <p className="mt-1 text-xs text-slate-300">
+                  Camina hasta la Cabaña del Bosque y Caza en la Zona Natural para iniciar la cacería.
+                </p>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="mt-4 w-full rounded-xl bg-emerald-700 hover:bg-emerald-600 py-2.5 text-sm font-bold text-white transition"
+                >
+                  Volver al mapa
+                </button>
+              </div>
             </div>
           ) : phase === 'idle' ? (
             <div className="space-y-3">
-              <div className="rounded-2xl border border-[#C5E0B4] bg-gradient-to-b from-[#ECFCCB] via-[#DCFCE7] to-[#2F4728] p-4 text-center text-[#1E3A1A]">
-                <Target className="mx-auto mb-1.5 h-9 w-9 text-[#2F4728]" />
-                <p className="text-base font-extrabold">Tiro al Blanco en el Pinar</p>
-                <p className="mt-1 text-[11px] font-semibold text-[#1E3A1A]/90">
-                  Con tu <strong>{equippedShotgunDef.name}</strong> dispones de hasta{' '}
-                  <strong>{equippedShotgunDef.capacity} disparos</strong> por encuentro. Caza fauna, insectos raros y eventos míticos.
-                </p>
-
-                <div className="mt-3 grid grid-cols-2 gap-1.5 text-left text-[10px] font-extrabold">
-                  <div className="rounded-lg bg-white/85 px-2.5 py-1.5 text-lime-800">
-                    Común · Rápido
-                  </div>
-                  <div className="rounded-lg bg-white/85 px-2.5 py-1.5 text-sky-800">
-                    Normal · Muy rápido
-                  </div>
-                  <div className="rounded-lg bg-white/85 px-2.5 py-1.5 text-violet-800">
-                    Épico · Vertiginoso
-                  </div>
-                  <div className="rounded-lg bg-amber-100 px-2.5 py-1.5 text-amber-900">
-                    Legendario · Casi imposible
-                  </div>
-                  <div className="col-span-2 flex items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-fuchsia-600 via-rose-500 to-amber-500 px-2.5 py-1.5 text-white shadow-sm">
-                    <Sparkles className="h-3 w-3 shrink-0" />
-                    Mítico · Eventos sorpresa aleatorios
-                  </div>
+              {/* Photographic cork oak forest hero */}
+              <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#08130E]">
+                <img
+                  src={GAME_ASSETS.huntingForestDay}
+                  alt="Pinar y alcornocal de Alcalá"
+                  referrerPolicy="no-referrer"
+                  className="h-36 w-full object-cover object-center"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#06100B] via-[#06100B]/48 to-transparent" />
+                <div className="absolute inset-x-0 bottom-0 p-3.5 text-left">
+                  <p className="font-display text-base font-bold text-white leading-tight drop-shadow">
+                    Sierra de los Alcornocales
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-200/90 leading-snug">
+                    Con tu <strong className="text-amber-200">{equippedShotgunDef.name}</strong> tienes hasta <strong className="font-mono-num text-white">{equippedShotgunDef.capacity} disparos</strong> por encuentro.
+                  </p>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#E6DFD5] bg-white p-2.5 space-y-2">
+              {/* Clean unboxed difficulty strip */}
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11px] text-slate-300">
+                <span><strong className="text-lime-300">Común</strong> Rápido</span>
+                <span className="text-white/20">·</span>
+                <span><strong className="text-sky-300">Normal</strong> Muy rápido</span>
+                <span className="text-white/20">·</span>
+                <span><strong className="text-violet-300">Épico</strong> Vertiginoso</span>
+                <span className="text-white/20">·</span>
+                <span><strong className="text-amber-300">Legend.</strong> Casi imposible</span>
+                <span className="w-full text-center text-[10px] text-fuchsia-200/90 pt-0.5">
+                  Mítico · Eventos sorpresa aleatorios
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-white/12 bg-black/30 p-2.5 space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-[#FAF8F5] border border-[#EFECE6] px-2.5 py-1.5">
-                    <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase text-[#8C7B6B]">
-                      <Crosshair className="h-3 w-3 text-[#3F5A36]" />
+                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold text-emerald-200/80">
+                      <Crosshair className="h-3 w-3 text-emerald-300" />
                       Escopeta
                     </div>
-                    <p className="truncate text-xs font-extrabold text-[#241E1A]">
+                    <p className="mt-0.5 truncate text-xs font-bold text-white">
                       {equippedShotgunDef.name}
                     </p>
-                    <p className="font-mono text-[10px] font-bold text-[#5C5147]">
+                    <p className="font-mono-num text-[10px] text-slate-300">
                       {equippedShotgunDef.capacity} balas · {equippedShotgunUsesLabel}
                     </p>
                   </div>
-                  <div className="rounded-lg bg-[#FAF8F5] border border-[#EFECE6] px-2.5 py-1.5">
-                    <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase text-[#8C7B6B]">
-                      <Target className="h-3 w-3 text-[#B45309]" />
+                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-200/80">
+                      <Target className="h-3 w-3 text-amber-300" />
                       Cartuchos
                     </div>
-                    <p className="font-mono text-sm font-black text-[#241E1A]">
+                    <p className="mt-0.5 font-mono-num text-sm font-bold text-white">
                       {huntGear.ammo} balas
                     </p>
-                    <p className="text-[10px] font-bold text-[#5C5147]">
+                    <p className="font-mono-num text-[10px] text-slate-300">
                       {HUNTING_AMMO_UNIT_PRICE} GZC / disparo
                     </p>
                   </div>
@@ -675,7 +696,7 @@ export function HuntingModal({
                   <button
                     type="button"
                     onClick={onOpenHuntShop}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D8CBB8] bg-[#F7FEE7] py-1.5 text-[11px] font-extrabold text-[#365314] hover:bg-[#ECFCCB]"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300/30 bg-amber-500/12 py-2 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/22 transition"
                   >
                     <ShoppingBag className="h-3.5 w-3.5" />
                     Comprar escopetas y balas en La Coracha
@@ -684,15 +705,15 @@ export function HuntingModal({
               </div>
 
               {isPracticeMode && (
-                <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/50 bg-amber-950/55 p-3 text-left text-amber-100">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                   <div className="text-[11px] leading-snug">
-                    <p className="font-extrabold">
+                    <p className="font-bold">
                       {huntCapReady
                         ? 'Cupo listo para vender · Caza bloqueada'
                         : 'Cupo diario completado · Caza bloqueada'}
                     </p>
-                    <p className="mt-0.5 font-medium text-amber-900">
+                    <p className="mt-0.5 text-amber-200/90">
                       {huntCapReady
                         ? `Ya llevas suficientes piezas para llegar a los ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha antes de seguir cazando.`
                         : `Ya has completado el máximo de ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden cazar ni guardar más piezas hasta mañana a las `}
@@ -706,7 +727,7 @@ export function HuntingModal({
                 type="button"
                 disabled={isPracticeMode || huntGear.ammo <= 0}
                 onClick={() => void handleStartHunt()}
-                className="w-full rounded-xl bg-[#3F5A36] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#32492C] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-[#DDD5C7] disabled:text-[#6B5B45]"
+                className="w-full rounded-xl bg-gradient-to-b from-[#3F6B36] to-[#2B4B24] hover:from-[#4A7D40] hover:to-[#345B2C] py-3.5 text-sm font-bold text-white shadow-lg border border-emerald-300/25 active:scale-[0.99] transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
               >
                 {huntCapReady
                   ? 'Vende en La Coracha (Cupo listo)'
@@ -722,86 +743,104 @@ export function HuntingModal({
           ) : phase === 'spotting' ? (
             <div className="space-y-3">
               <div
-                className={`flex h-64 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center text-white ${
-                  isActiveMythic
-                    ? 'border-fuchsia-400 bg-gradient-to-b from-[#2e1065] via-[#4c0519] to-[#09090b] animate-mega-glow'
-                    : 'border-[#86EFAC] bg-gradient-to-b from-[#14532D] to-[#052E16]'
+                className={`relative flex h-64 flex-col items-center justify-center overflow-hidden rounded-2xl border px-4 text-center text-white ${
+                  isActiveMythic ? 'border-fuchsia-400/80 animate-mega-glow' : 'border-white/20'
                 }`}
               >
+                <img
+                  src={forestBackdrop}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+                />
+                <div
+                  className={`pointer-events-none absolute inset-0 ${
+                    isActiveMythic
+                      ? 'bg-gradient-to-b from-[#230938]/65 via-[#3B0617]/55 to-[#060508]/88'
+                      : 'bg-gradient-to-b from-[#07140D]/45 via-[#091C12]/55 to-[#040B07]/88'
+                  }`}
+                />
                 <span className="relative flex h-16 w-16 items-center justify-center">
                   <span
                     className={`absolute h-16 w-16 animate-ping rounded-full ${
-                      isActiveMythic ? 'bg-fuchsia-400/40' : 'bg-emerald-400/30'
+                      isActiveMythic ? 'bg-fuchsia-400/40' : 'bg-amber-300/35'
                     }`}
                   />
                   {isActiveMythic ? (
-                    <Sparkles className="h-10 w-10 text-amber-300 animate-pulse" />
+                    <Sparkles className="h-9 w-9 text-amber-300 animate-pulse" />
                   ) : (
-                    <Crosshair className="h-10 w-10 text-emerald-300 animate-spin" />
+                    <Crosshair className="h-9 w-9 text-amber-200" />
                   )}
                 </span>
                 {isActiveMythic && activeSpecies?.eventTitle ? (
-                  <>
-                    <span className="mt-3 rounded-full bg-fuchsia-500/30 border border-fuchsia-300/60 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-fuchsia-200">
-                      ¡Evento Sorpresa Mítico!
+                  <div className="relative mt-3">
+                    <span className="text-[11px] font-bold tracking-wide text-fuchsia-200">
+                      Evento sorpresa mítico
                     </span>
-                    <p className="mt-1.5 text-base font-black tracking-wide text-amber-200">
+                    <p className="mt-1 font-display text-lg font-bold text-amber-200 drop-shadow">
                       {activeSpecies.eventTitle}
                     </p>
-                    <p className="mt-0.5 text-[11px] font-semibold text-fuchsia-100">
-                      Una presencia única cruza el pinar. ¡Tienes {loadedAmmoUi}{' '}
-                      {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}!
+                    <p className="mt-0.5 text-[11px] text-fuchsia-100/90">
+                      Una presencia única cruza el claro · {loadedAmmoUi}{' '}
+                      {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}
                     </p>
-                  </>
+                  </div>
                 ) : (
-                  <>
-                    <p className="mt-3 text-sm font-extrabold tracking-wide">
-                      Rastreando movimiento entre los pinos...
+                  <div className="relative mt-3">
+                    <p className="text-sm font-bold tracking-wide text-white drop-shadow">
+                      Rastreando movimiento entre los alcornoques...
                     </p>
-                    <p className="mt-0.5 text-[11px] font-semibold text-emerald-200">
-                      ¡Tendrás {loadedAmmoUi} {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}! Prepárate...
+                    <p className="mt-0.5 text-[11px] text-emerald-100/90">
+                      Tienes {loadedAmmoUi} {loadedAmmoUi === 1 ? 'disparo' : 'disparos'} listos
                     </p>
-                  </>
+                  </div>
                 )}
               </div>
             </div>
           ) : phase === 'aiming' && activeSpecies && activeParams ? (
             <div className="space-y-2.5">
-              {/* Top HUD: Species + Brass Cartridges */}
-              <div className="flex items-center justify-between rounded-xl border border-[#E6DFD5] bg-white px-3 py-2">
+              {/* Top HUD: Species + Brass Shotgun Shells */}
+              <div className="flex items-center justify-between rounded-xl border border-white/12 bg-black/35 px-3 py-2">
                 <div className="min-w-0">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C7B6B]">
+                  <span className="text-[10px] text-slate-300">
                     Objetivo en movimiento
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <p className="truncate text-sm font-extrabold text-[#241E1A]">
+                    <p className="truncate text-sm font-bold text-white">
                       {activeSpecies.name}
                     </p>
                     <span
-                      className="shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-black uppercase"
+                      className="text-[11px] font-semibold shrink-0"
                       style={{
-                        backgroundColor: activeSpecies.rarityBg,
-                        color: activeSpecies.rarityColor,
+                        color:
+                          activeSpecies.rarity === 'comun'
+                            ? '#BEF264'
+                            : activeSpecies.rarity === 'normal'
+                              ? '#7DD3FC'
+                              : activeSpecies.rarity === 'epico'
+                                ? '#C4B5FD'
+                                : activeSpecies.rarity === 'legendario'
+                                  ? '#FCD34D'
+                                  : '#F0ABFC',
                       }}
                     >
-                      {activeSpecies.rarityLabel}
+                      · {activeSpecies.rarityLabel}
                     </span>
                   </div>
                 </div>
                 <div className="shrink-0 flex flex-col items-end">
-                  <span className="text-[9px] font-extrabold uppercase text-[#8C7B6B]">
-                    Disparos
-                  </span>
+                  <span className="text-[9px] text-slate-400">Cartuchos</span>
                   <div className="flex items-center gap-1.5 mt-0.5" aria-label={`${shotsLeftUi} disparos restantes`}>
                     {Array.from({ length: loadedAmmoUi }).map((_, idx) => {
                       const active = idx < shotsLeftUi;
                       return (
                         <span
                           key={idx}
-                          className={`inline-block h-5 w-2.5 rounded-t-full border transition-all ${
+                          className={`inline-block h-5 w-2.5 rounded-t-xs border transition-all ${
                             active
-                              ? 'border-amber-900 bg-gradient-to-b from-amber-300 via-amber-500 to-red-700 shadow-sm'
-                              : 'border-slate-300 bg-slate-200 opacity-40 scale-90'
+                              ? 'border-amber-200/80 bg-gradient-to-b from-amber-300 via-red-700 to-red-900 shadow-sm'
+                              : 'border-white/15 bg-white/10 opacity-35 scale-90'
                           }`}
                         />
                       );
@@ -810,22 +849,15 @@ export function HuntingModal({
                 </div>
               </div>
 
-              {/* Forest Clearing Shooting Field */}
+              {/* Photorealistic Cork Oak Forest Shooting Field */}
               <div
-                className={`relative h-72 w-full overflow-hidden rounded-2xl border-4 shadow-inner touch-none ${
+                className={`relative h-72 w-full overflow-hidden rounded-2xl border shadow-[inset_0_0_40px_rgba(0,0,0,0.65)] touch-none ${
                   isActiveMythic
-                    ? 'border-fuchsia-400 animate-mega-glow'
+                    ? 'border-fuchsia-400/85 animate-mega-glow'
                     : activeSpecies.rarity === 'legendario'
-                      ? 'border-amber-500 animate-mega-glow'
-                      : 'border-[#1E293B]'
+                      ? 'border-amber-400/85 animate-mega-glow'
+                      : 'border-white/22'
                 } cursor-crosshair`}
-                style={{
-                  background: isActiveMythic
-                    ? mythicFieldBg
-                    : activeSpecies.rarity === 'legendario'
-                      ? 'linear-gradient(180deg, #1E1B18 0%, #3F2A1A 38%, #1A2E1A 100%)'
-                      : 'linear-gradient(180deg, #1E3A2F 0%, #2D5A3D 44%, #143622 100%)',
-                }}
                 onPointerMove={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
@@ -837,56 +869,26 @@ export function HuntingModal({
                 }}
                 onPointerDown={handleFireShot}
               >
-                {/* Layered Pine Forest Backdrop SVG */}
-                <svg
-                  viewBox="0 0 400 260"
-                  preserveAspectRatio="none"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
-                >
-                  {/* Sunbeam haze */}
-                  <ellipse cx="200" cy="70" rx="150" ry="65" fill="#D9F99D" opacity="0.16" />
-                  {/* Distant pine silhouettes */}
-                  <path
-                    d="M0 155 L28 95 L56 155 L84 85 L112 155 L146 100 L178 155 L212 90 L248 155 L280 88 L314 155 L348 100 L380 155 L400 115 L400 260 L0 260 Z"
-                    fill="#0F291A"
-                  />
-                  {/* Midground rolling forest floor */}
-                  <path
-                    d="M0 190 Q95 162 200 182 T400 176 L400 260 L0 260 Z"
-                    fill="#1B4332"
-                  />
-                  {/* Framing foreground pine trunks */}
-                  <rect x="0" y="0" width="16" height="260" fill="#2A1D12" />
-                  <rect x="384" y="0" width="16" height="260" fill="#2A1D12" />
-                  {/* Tall grass tufts */}
-                  <path
-                    d="M36 240 L42 222 L48 240 M120 246 L127 226 L133 246 M268 242 L274 220 L282 242 M338 248 L345 228 L352 248"
-                    stroke={isActiveMythic ? '#a855f7' : '#4D7C0F'}
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                  />
-                  {/* Mystic star/moon particles for mythic events */}
-                  {isActiveMythic && (
-                    <>
-                      <circle
-                        cx="320"
-                        cy="46"
-                        r="24"
-                        fill={activeSpecies.slug === 'espiritu-alcornocal' ? '#dc2626' : '#f5d0fe'}
-                        opacity="0.35"
-                      />
-                      <circle cx="64" cy="40" r="2.5" fill="#fef08a" opacity="0.9" />
-                      <circle cx="140" cy="28" r="2" fill="#f0abfc" opacity="0.85" />
-                      <circle cx="220" cy="52" r="2.2" fill="#67e8f9" opacity="0.8" />
-                      <circle cx="280" cy="26" r="2" fill="#fef08a" opacity="0.9" />
-                      <circle cx="96" cy="86" r="2" fill="#f0abfc" opacity="0.7" />
-                    </>
-                  )}
-                </svg>
+                <img
+                  src={forestBackdrop}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+                />
+                {/* Subtle optical vignette so depth & animal pop clearly */}
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background: isActiveMythic
+                      ? 'radial-gradient(circle at 50% 48%, transparent 25%, rgba(15,4,22,0.72) 100%)'
+                      : 'radial-gradient(circle at 50% 48%, transparent 32%, rgba(5,12,8,0.66) 100%)',
+                  }}
+                />
 
-                {/* Mythic Event Top Badge */}
+                {/* Mythic Event Top Caption */}
                 {isActiveMythic && activeSpecies.eventTitle && (
-                  <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-fuchsia-300/70 bg-black/60 px-2.5 py-0.5 text-[10px] font-black tracking-wide text-amber-200 backdrop-blur-sm">
+                  <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-lg bg-black/65 border border-fuchsia-300/45 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200 backdrop-blur-sm">
                     <Sparkles className="h-3 w-3 text-fuchsia-300" />
                     {activeSpecies.eventTitle}
                   </div>
@@ -896,7 +898,7 @@ export function HuntingModal({
                 {flashUi !== 'none' && (
                   <div
                     className={`pointer-events-none absolute inset-0 transition-opacity ${
-                      flashUi === 'hit' ? 'bg-amber-300/35' : 'bg-white/30'
+                      flashUi === 'hit' ? 'bg-amber-300/30' : 'bg-white/28'
                     }`}
                   />
                 )}
@@ -909,11 +911,11 @@ export function HuntingModal({
                     style={{ left: `${mark.x}%`, top: `${mark.y}%` }}
                   >
                     {mark.hit ? (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-300 bg-red-600/45 text-lg font-black text-amber-200 animate-ping">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-300 bg-red-600/40 text-lg font-black text-amber-200 animate-ping">
                         ×
                       </div>
                     ) : (
-                      <div className="h-4 w-4 rounded-full border-2 border-stone-200/80 bg-stone-900/75 shadow" />
+                      <div className="h-3.5 w-3.5 rounded-full border border-stone-200/75 bg-stone-950/80 shadow" />
                     )}
                   </div>
                 ))}
@@ -935,49 +937,50 @@ export function HuntingModal({
                     </div>
                   ))}
 
-                {/* Live Moving Animal Target (no CSS transition lag so hitbox matches pixels!) */}
+                {/* Live Moving Wildlife Target (pixel-matched hitbox, grounded directly in forest!) */}
                 <div
                   className="pointer-events-none absolute flex items-center justify-center"
                   style={{
                     left: `${preyUi.x}%`,
                     top: `${preyUi.y}%`,
                     transform: `translate(-50%, -50%) scaleX(${preyUi.facingLeft ? -1 : 1})`,
+                    filter: isActiveMythic
+                      ? 'drop-shadow(0 0 12px rgba(232,121,249,0.8)) drop-shadow(0 8px 12px rgba(0,0,0,0.75))'
+                      : activeSpecies.rarity === 'legendario'
+                        ? 'drop-shadow(0 0 10px rgba(251,191,36,0.65)) drop-shadow(0 8px 12px rgba(0,0,0,0.75))'
+                        : 'drop-shadow(0 8px 12px rgba(0,0,0,0.75))',
                   }}
                 >
-                  <div
-                    className={`rounded-full p-1 shadow-lg border ${
-                      isActiveMythic
-                        ? 'bg-fuchsia-950/65 border-fuchsia-300/90 shadow-[0_0_22px_rgba(232,121,249,0.85)]'
-                        : activeSpecies.rarity === 'legendario'
-                          ? 'bg-amber-950/60 border-amber-300/80 shadow-[0_0_16px_rgba(251,191,36,0.75)]'
-                          : 'bg-black/35 border-white/30'
-                    }`}
-                  >
-                    <AnimalIllustration species={activeSpecies} size={activeParams.spriteSize} />
-                  </div>
+                  <AnimalIllustration
+                    species={activeSpecies}
+                    size={Math.round(activeParams.spriteSize * 1.15)}
+                  />
                 </div>
 
-                {/* Live Rifle Reticle (desktop pointer follow) */}
+                {/* Optical Mildot Rifle Scope Reticle */}
                 {cursorUi.visible && (
                   <div
                     className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
                     style={{ left: `${cursorUi.x}%`, top: `${cursorUi.y}%` }}
                   >
-                    <div className="relative flex h-11 w-11 items-center justify-center rounded-full border-2 border-red-400/90 shadow-[0_0_8px_rgba(0,0,0,0.65)]">
-                      <div className="absolute h-full w-[1.5px] bg-red-400/70" />
-                      <div className="absolute h-[1.5px] w-full bg-red-400/70" />
-                      <div className="h-1.5 w-1.5 rounded-full bg-amber-300" />
-                    </div>
+                    <svg width="56" height="56" viewBox="0 0 56 56" fill="none" className="drop-shadow-[0_0_5px_rgba(0,0,0,0.85)]">
+                      <circle cx="28" cy="28" r="24" stroke="rgba(255,255,255,0.85)" strokeWidth="1.2" />
+                      <circle cx="28" cy="28" r="19" stroke="rgba(0,0,0,0.55)" strokeWidth="0.8" />
+                      <path d="M2 28 H22 M34 28 H54 M28 2 V22 M28 34 V54" stroke="rgba(255,255,255,0.9)" strokeWidth="1.1" />
+                      {/* Mildot ticks */}
+                      <path d="M16 26 V30 M40 26 V30 M26 16 H30 M26 40 H30" stroke="rgba(255,255,255,0.75)" strokeWidth="0.9" />
+                      <circle cx="28" cy="28" r="2" fill="#EF4444" stroke="#FFFFFF" strokeWidth="0.6" />
+                    </svg>
                   </div>
                 )}
 
                 {/* Status Callout Banner */}
                 {lastShotLabel && (
                   <div
-                    className={`pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-lg px-3 py-1 text-[11px] font-black tracking-wide shadow ${
+                    className={`pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-lg px-3 py-1 text-[11px] font-bold tracking-wide shadow ${
                       lastShotLabel.includes('IMPACTO')
                         ? 'bg-amber-400 text-[#1F070A]'
-                        : 'bg-black/75 text-white'
+                        : 'bg-black/75 text-white border border-white/15'
                     }`}
                   >
                     {lastShotLabel}
@@ -985,84 +988,111 @@ export function HuntingModal({
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-[11px] font-bold text-[#5C5147] px-1">
-                <span>Toca o haz clic encima del animal para disparar.</span>
-                <span className="font-mono text-[#3F5A36]">{shotsLeftUi}/{loadedAmmoUi}</span>
+              <div className="flex items-center justify-between text-[11px] text-slate-300 px-1">
+                <span>Toca o haz clic sobre la pieza para disparar.</span>
+                <span className="font-mono-num font-bold text-amber-200">{shotsLeftUi}/{loadedAmmoUi}</span>
               </div>
             </div>
           ) : phase === 'caught' && rolled ? (
             <div className="space-y-3 text-center">
               <div
-                className="rounded-2xl border-2 p-4"
-                style={{
-                  backgroundColor: rolled.species.rarityBg,
-                  borderColor: rolled.species.rarityColor,
-                }}
+                className={`relative overflow-hidden rounded-2xl border ${
+                  isCaughtMythic ? 'border-fuchsia-400/80 animate-mega-glow' : 'border-white/18'
+                }`}
               >
-                <div className="mb-1 flex items-center justify-center gap-1.5">
-                  <Trophy className="h-4 w-4" style={{ color: rolled.species.rarityColor }} />
-                  <span
-                    className="text-xs font-black uppercase tracking-wider"
-                    style={{ color: rolled.practice ? '#B45309' : rolled.species.rarityColor }}
-                  >
-                    {rolled.practice
-                      ? '¡Acierto de práctica!'
-                      : `¡Caza Exitosa (${rolled.species.rarityLabel})!`}
-                  </span>
-                </div>
-                {rolled.species.eventTitle && (
-                  <div className="mx-auto mb-2 inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-black shadow-sm" style={{ color: rolled.species.rarityColor }}>
-                    <Sparkles className="h-3 w-3" />
-                    {rolled.species.eventTitle}
-                  </div>
-                )}
-                <div className="mx-auto my-2 flex h-20 w-24 items-center justify-center rounded-2xl bg-white shadow-sm">
-                  <AnimalIllustration species={rolled.species} size={68} />
-                </div>
-                <h3 className="font-display text-xl font-extrabold text-[#241E1A]">
-                  {rolled.species.name}
-                </h3>
-                <p className="mt-1 text-xs font-medium text-[#5C5147]">
-                  {rolled.species.description}
-                </p>
+                {/* Photographic trophy showcase */}
+                <div className="relative h-52 w-full overflow-hidden bg-[#08130E]">
+                  <img
+                    src={caughtPhotoUrl ?? (isCaughtMythic ? GAME_ASSETS.huntingForestMythic : GAME_ASSETS.huntingForestDay)}
+                    alt={rolled.species.name}
+                    referrerPolicy="no-referrer"
+                    className={`h-full w-full object-cover ${
+                      caughtPhotoUrl ? 'object-center' : 'object-center opacity-58'
+                    }`}
+                  />
+                  <div
+                    className={`pointer-events-none absolute inset-0 ${
+                      caughtPhotoUrl
+                        ? 'bg-gradient-to-t from-[#091510] via-transparent to-[#091510]/55'
+                        : 'bg-gradient-to-t from-[#091510] via-[#091510]/45 to-[#091510]/65'
+                    }`}
+                  />
 
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  <div className="rounded-xl bg-white/90 px-3 py-2">
-                    <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">Peso</span>
-                    <span className="font-mono text-sm font-extrabold text-[#241E1A]">
-                      {rolled.weightGrams >= 1000
-                        ? `${(rolled.weightGrams / 1000).toFixed(2)} kg`
-                        : `${rolled.weightGrams} g`}
+                  {/* Hyper-detailed natural specimen render when no photo exists for that species */}
+                  {!caughtPhotoUrl && (
+                    <div className="absolute inset-0 flex items-center justify-center pb-5 px-4">
+                      <AnimalIllustration
+                        species={rolled.species}
+                        size={170}
+                        className="drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)]"
+                      />
+                    </div>
+                  )}
+
+                  {/* Top status caption */}
+                  <div className="absolute top-3 inset-x-3 flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-200 drop-shadow">
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>
+                      {rolled.practice
+                        ? 'Acierto de práctica'
+                        : rolled.species.eventTitle
+                          ? `${rolled.species.eventTitle}`
+                          : `Caza exitosa · ${rolled.species.rarityLabel}`}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-white/90 px-3 py-2">
-                    <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">
-                      {rolled.practice ? 'Modo' : 'Valor La Coracha'}
-                    </span>
-                    {rolled.practice ? (
-                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-amber-700">
-                        Práctica (0 GZC)
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
-                        <Coins className="h-3.5 w-3.5" />
-                        {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                      </span>
-                    )}
+
+                  {/* Specimen title over measured scrim */}
+                  <div className="absolute bottom-2.5 inset-x-4 text-left">
+                    <h3 className="font-display text-2xl font-bold text-white leading-tight drop-shadow">
+                      {rolled.species.name}
+                    </h3>
                   </div>
                 </div>
-                {rolled.practice && (
-                  <p className="mt-2.5 rounded-lg bg-amber-100/90 px-2.5 py-1.5 text-[10px] font-bold text-amber-900">
-                    No se guarda en el inventario ni gasta equipo (límite diario hasta las 10:00).
+
+                {/* Details panel */}
+                <div className="bg-[#091510] p-3.5 text-left space-y-3">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {rolled.species.description}
                   </p>
-                )}
+
+                  <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
+                    <div>
+                      <span className="block text-[10px] text-slate-400">Peso</span>
+                      <span className="font-mono-num text-base font-bold text-white">
+                        {rolled.weightGrams >= 1000
+                          ? `${(rolled.weightGrams / 1000).toFixed(2)} kg`
+                          : `${rolled.weightGrams} g`}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[10px] text-slate-400">
+                        {rolled.practice ? 'Modo' : 'Valor La Coracha'}
+                      </span>
+                      {rolled.practice ? (
+                        <span className="font-mono-num text-sm font-bold text-amber-300">
+                          Práctica (0 GZC)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center justify-end gap-1 font-mono-num text-base font-bold text-amber-300">
+                          <Coins className="h-3.5 w-3.5" />
+                          {rolled.valueGzc.toLocaleString('es-ES')} GZC
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {rolled.practice && (
+                    <p className="text-[11px] text-amber-200/90 border-t border-amber-400/20 pt-2">
+                      No se guarda en el inventario ni gasta equipo (límite diario hasta las 10:00 h).
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
                 >
                   {rolled.practice ? 'Salir' : 'Guardar en inventario'}
                 </button>
@@ -1070,8 +1100,10 @@ export function HuntingModal({
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleStartHunt()}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-extrabold text-white ${
-                    rolled.practice ? 'bg-amber-600' : 'bg-[#3F5A36]'
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-bold text-white border transition ${
+                    rolled.practice
+                      ? 'border-amber-300/40 bg-amber-600 hover:bg-amber-500'
+                      : 'border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833]'
                   }`}
                 >
                   <Sparkles className="h-4 w-4" />
@@ -1084,39 +1116,29 @@ export function HuntingModal({
               <div
                 className={`rounded-2xl border p-5 ${
                   activeSpecies?.rarity === 'mitico'
-                    ? 'border-fuchsia-300 bg-fuchsia-50'
-                    : 'border-red-200 bg-red-50'
+                    ? 'border-fuchsia-400/45 bg-fuchsia-950/45'
+                    : 'border-red-400/35 bg-red-950/45'
                 }`}
               >
-                <p
-                  className={`text-lg font-extrabold ${
-                    activeSpecies?.rarity === 'mitico' ? 'text-fuchsia-950' : 'text-red-900'
-                  }`}
-                >
+                <p className="font-display text-xl font-bold text-white">
                   {activeSpecies?.rarity === 'mitico'
-                    ? '¡Se desvaneció el evento mítico!'
-                    : '¡Se escapó la pieza!'}
+                    ? 'Se desvaneció el evento mítico'
+                    : 'Se escapó la pieza'}
                 </p>
-                <p
-                  className={`mt-1 text-xs font-semibold ${
-                    activeSpecies?.rarity === 'mitico' ? 'text-fuchsia-800' : 'text-red-700'
-                  }`}
-                >
-                  {missReason}
-                </p>
+                <p className="mt-1 text-xs text-slate-200">{missReason}</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
                 >
                   Salir
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleStartHunt()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#3F5A36] py-3 text-sm font-extrabold text-white"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833] py-3 text-sm font-bold text-white transition"
                 >
                   <RotateCcw className="h-4 w-4" />
                   Reintentar

@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import {
   BOUTIQUE_SPOT,
   CAR_MODELS_BY_SLUG,
+  CAR_ROAD_NETWORK,
   COMBAT_KILL_REWARD_GZC,
   computeEffectiveCarStats,
   getLakeContourRadius,
+  getLakeNormalizedDist,
   getOceanShoreX,
   getOceanWaterDepthFactor,
   HIGHWAY_ENTRY_RADIUS,
@@ -15,6 +17,7 @@ import {
   isPointInOceanWater,
   isPointOnLakePier,
   isPointOnOceanPier,
+  isPointOnPavedRoad,
   LAKE_CENTER,
   LANDMARKS,
   MINE_SPOT,
@@ -55,6 +58,7 @@ import {
 } from './alcalaBiomes3D.ts';
 import {
   createAlamedaFountain,
+  createAsphaltCarRoad,
   createCar3D,
   createChest3D,
   createFairgroundGroup,
@@ -75,6 +79,7 @@ import {
   WORLD_SCALE,
   type PropertyVisualHandles,
 } from './alcalaModels3D.ts';
+import { createAtmosphericMistLayer, createHyperRealMeadowGrass } from './alcalaRealism3D.ts';
 import { createPremiumCar3D } from './showroomCars3D.ts';
 import {
   createAvatarRig,
@@ -122,6 +127,7 @@ interface NpcEntity3D {
   actionProp: THREE.Object3D | null;
   quotesPool: string[];
   quoteIdx: number;
+  bubbleCache?: Map<string, THREE.Sprite>;
 }
 
 interface Bullet3D {
@@ -380,10 +386,8 @@ interface CarEntity3D {
   x: number;
   y: number;
   headingRad: number;
-  dir: 1 | -1;
-  cruiseAxis: 'x' | 'y';
-  cruiseMin: number;
-  cruiseMax: number;
+  route: [number, number][];
+  routeIdx: number;
   cruiseSpeed: number;
   topSpeed: number;
   displayKmh?: number;
@@ -394,7 +398,82 @@ interface CarEntity3D {
   personalCarId?: number;
   appearanceSig?: string;
   exhaustTimer: number;
+  blockedSec: number;
+  laneDodge: number;
   mesh: THREE.Group;
+}
+
+function buildCarLaneLoop(
+  pts: [number, number][],
+  laneOffsetPx: number,
+  loopAroundEnds: boolean,
+): [number, number][] {
+  const raw: [number, number][] = [];
+  const pushUnique = (px: number, py: number) => {
+    if (
+      raw.length === 0 ||
+      Math.hypot(px - raw[raw.length - 1][0], py - raw[raw.length - 1][1]) > 2.5
+    ) {
+      raw.push([px, py]);
+    }
+  };
+  const sampleSeg = (a: [number, number], b: [number, number], offset: number) => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    // Right-hand lane normal in map (+X east, +Y south) coords
+    const nx = (-dy / len) * offset;
+    const ny = (dx / len) * offset;
+    const steps = Math.max(2, Math.ceil(len / 34));
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      pushUnique(a[0] + dx * t + nx, a[1] + dy * t + ny);
+    }
+  };
+
+  if (loopAroundEnds && pts.length >= 2) {
+    for (let i = 0; i < pts.length - 1; i++) {
+      sampleSeg(pts[i], pts[i + 1], laneOffsetPx);
+    }
+    const pLast = pts[pts.length - 1];
+    const pPrev = pts[pts.length - 2];
+    const fAngle = Math.atan2(pLast[1] - pPrev[1], pLast[0] - pPrev[0]);
+    const r = Math.max(12.5, Math.abs(laneOffsetPx) + 3.5);
+    for (let a = 0; a <= 6; a++) {
+      const ang = fAngle + Math.PI / 2 - (a / 6) * Math.PI;
+      pushUnique(pLast[0] + Math.cos(ang) * r, pLast[1] + Math.sin(ang) * r);
+    }
+    for (let i = pts.length - 1; i > 0; i--) {
+      sampleSeg(pts[i], pts[i - 1], laneOffsetPx);
+    }
+    const pFirst = pts[0];
+    const pSecond = pts[1];
+    const rAngle = Math.atan2(pFirst[1] - pSecond[1], pFirst[0] - pSecond[0]);
+    for (let a = 0; a <= 6; a++) {
+      const ang = rAngle + Math.PI / 2 - (a / 6) * Math.PI;
+      pushUnique(pFirst[0] + Math.cos(ang) * r, pFirst[1] + Math.sin(ang) * r);
+    }
+  } else {
+    for (let i = 0; i < pts.length; i++) {
+      sampleSeg(pts[i], pts[(i + 1) % pts.length], laneOffsetPx);
+    }
+  }
+
+  if (raw.length < 4) return raw;
+  const spline = new THREE.SplineCurve(raw.map(([x, y]) => new THREE.Vector2(x, y)));
+  (spline as unknown as { closed?: boolean }).closed = true;
+  const totalLen = spline.getLength();
+  const sampleCount = Math.max(raw.length, Math.ceil(totalLen / 18));
+  const spaced = spline.getSpacedPoints(sampleCount);
+  const res: [number, number][] = [];
+  for (let i = 0; i < spaced.length - 1; i++) {
+    res.push([spaced[i].x, spaced[i].y]);
+  }
+  return res;
+}
+
+function getCarGroundY(x: number, y: number): number {
+  return getTerrainHeight(x, y) + (isPointOnPavedRoad(x, y, 2) ? 0.145 : 0.08);
 }
 
 export interface VehicleHudState {
@@ -472,8 +551,8 @@ export interface MapCallbacks {
 // Todas las casas del pueblo son propiedades comprables (cargadas vía syncProperties)
 
 const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange' | 'palm' }[] = [
-  { x: 160, y: 740, r: 28, kind: 'cork' },
-  { x: 220, y: 820, r: 32, kind: 'cork' },
+  { x: 150, y: 722, r: 26, kind: 'cork' },
+  { x: 248, y: 822, r: 30, kind: 'cork' },
   { x: 185, y: 1085, r: 28, kind: 'cork' },
   { x: 320, y: 960, r: 28, kind: 'cork' },
   { x: 410, y: 1040, r: 32, kind: 'cork' },
@@ -481,8 +560,8 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
   { x: 690, y: 960, r: 28, kind: 'olive' },
   { x: 760, y: 870, r: 25, kind: 'olive' },
   { x: 190, y: 1060, r: 30, kind: 'cork' },
-  { x: 580, y: 830, r: 22, kind: 'olive' },
-  { x: 155, y: 715, r: 24, kind: 'olive' },
+  { x: 595, y: 842, r: 22, kind: 'olive' },
+  { x: 155, y: 702, r: 24, kind: 'olive' },
   { x: 880, y: 615, r: 16, kind: 'orange' },
   { x: 960, y: 660, r: 16, kind: 'orange' },
   { x: 1040, y: 625, r: 18, kind: 'palm' },
@@ -490,11 +569,11 @@ const TREES: { x: number; y: number; r: number; kind: 'olive' | 'cork' | 'orange
   { x: 228, y: 108, r: 22, kind: 'olive' },
   { x: 235, y: 315, r: 24, kind: 'olive' },
   { x: 645, y: 245, r: 22, kind: 'olive' },
-  { x: 1175, y: 985, r: 24, kind: 'olive' },
+  { x: 1152, y: 1005, r: 24, kind: 'olive' },
   { x: 1240, y: 1110, r: 30, kind: 'cork' },
   { x: 1410, y: 1085, r: 28, kind: 'olive' },
   { x: 1560, y: 1010, r: 32, kind: 'cork' },
-  { x: 1665, y: 905, r: 26, kind: 'olive' },
+  { x: 1675, y: 950, r: 26, kind: 'olive' },
   { x: 1244, y: 178, r: 21, kind: 'palm' },
   { x: 1945, y: 215, r: 26, kind: 'olive' },
   { x: 1915, y: 335, r: 24, kind: 'cork' },
@@ -623,8 +702,19 @@ export class AlcalaMapEngine {
   private chestHandles: { chest: ChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh }[] = [];
   private clanChestHandle: { chest: ClanChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh } | null = null;
   private portalHandle: { coin: THREE.Mesh; glowRing: THREE.Mesh };
+  private portalAnimator: ((elapsed: number) => void) | null = null;
   private fairgroundAnimator: ((elapsed: number) => void) | null = null;
   private fountainRing: THREE.Mesh;
+  private fountainAnimator: ((elapsed: number) => void) | null = null;
+  private meadowGrassAnimator: ((elapsed: number) => void) | null = null;
+  private mistAnimator: ((elapsed: number) => void) | null = null;
+  private lastShadowSnapX = Number.NaN;
+  private lastShadowSnapZ = Number.NaN;
+  private frameCounter = 0;
+  private smoothFrameMs = 16.7;
+  private currentPixelRatio = 1;
+  private targetMaxPixelRatio = 1.5;
+  private lastResAdjustAt = 0;
   private landmarkSpinners: THREE.Object3D[] = [];
   private landmarkAnimators: ((elapsed: number) => void)[] = [];
   private lakeAnimator: ((elapsed: number) => void) | null = null;
@@ -708,9 +798,9 @@ export class AlcalaMapEngine {
     this.textures = createProceduralTextures(this.studio.maxAnisotropy);
 
     this.scene = new THREE.Scene();
-    const skyColor = new THREE.Color('#D8E7F2');
+    const skyColor = new THREE.Color('#C9DEEC');
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2('#D8E7F2', 0.0026);
+    this.scene.fog = new THREE.FogExp2('#C9DEEC', 0.00235);
     this.scene.environment = this.studio.envMap;
 
     this.skyDome = createSkyDome(360);
@@ -722,19 +812,24 @@ export class AlcalaMapEngine {
 
     this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420);
 
-    // Warm Andalusian Sun + Cool Azure Sky / Terracotta Bounce Hemisphere Fill + Subtle Rim
-    const hemi = new THREE.HemisphereLight(0xaed4ff, 0x8d7250, 0.72);
+    // Golden-Hour Andalusian Sun + Cool Azure Sky / Ochre Bounce Hemisphere Fill + Subtle Rim
+    const hemi = new THREE.HemisphereLight(0x9ec8f5, 0x7d6548, 0.62);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff2d6, 2.35);
+    const sun = new THREE.DirectionalLight(0xffe9c8, 2.6);
     sun.position.set(125, 92, 95);
     sun.target.position.set(82, 0, 58);
     this.sunLight = sun;
     this.scene.add(sun, sun.target);
 
+    this.targetMaxPixelRatio = this.studio.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, 1.75);
+    this.currentPixelRatio = this.targetMaxPixelRatio;
+
     if (!this.studio.isSoftwareGl) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.mapSize.set(1536, 1536);
       sun.shadow.camera.near = 10;
       sun.shadow.camera.far = 230;
       const d = 56;
@@ -742,12 +837,13 @@ export class AlcalaMapEngine {
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
       sun.shadow.camera.bottom = -d;
-      sun.shadow.bias = -0.00035;
-      sun.shadow.normalBias = 0.025;
-      sun.shadow.radius = 2.6;
+      sun.shadow.bias = -0.00028;
+      sun.shadow.normalBias = 0.03;
+      sun.shadow.radius = 1.6;
+      this.studio.renderer.shadowMap.needsUpdate = true;
     }
 
-    const rim = new THREE.DirectionalLight(0x9ec5fe, 0.48);
+    const rim = new THREE.DirectionalLight(0x8fb8f0, 0.42);
     rim.position.set(-40, 45, -50);
     this.scene.add(rim);
 
@@ -755,19 +851,30 @@ export class AlcalaMapEngine {
     this.scene.add(createTerrainMesh(this.textures));
     this.scene.add(createUrbanStoneGround(this.textures));
 
-    // Roads (urban streets get fitted stone pavers; rural country trails stay packed earth)
+    // Main Asphalt Car Road Network (rendered from CAR_ROAD_NETWORK, clear of all buildings & props)
+    for (const road of CAR_ROAD_NETWORK) {
+      this.scene.add(
+        createAsphaltCarRoad({
+          pts: road.pts,
+          widthPx: road.widthPx,
+          yBias: road.yBias,
+          maxAnisotropy: this.studio.maxAnisotropy,
+          turnaroundStart: road.turnaroundStart,
+          turnaroundEnd: road.turnaroundEnd,
+        }),
+      );
+    }
+
+    // Pedestrian historic limestone streets & country sand trails (verified clear of every building, fence, tree & collider)
     const roads: [[number, number][], number, string, boolean][] = [
-      [[[220, 760], [660, 745], [960, 735], [1340, 745], [1680, 760]], 38, '#DED6C8', true],
-      [[[920, 620], [740, 520], [560, 395], [440, 275]], 28, '#D9D0C1', true],
-      [[[980, 620], [1160, 600], [1320, 585], [1460, 580]], 26, '#D9D0C1', true],
-      [[[1210, 500], [1220, 735]], 22, '#D9D0C1', true],
-      [[[660, 745], [490, 815], [340, 875], [250, 980]], 22, '#B59B72', false],
-      [[[1120, 745], [1180, 910], [1320, 980], [1510, 1020]], 22, '#AF9770', false],
-      [[[1210, 500], [1265, 395], [1375, 305], [1465, 275], [1565, 270], [1740, 250]], 22, '#DDD4C5', true],
-      [[[980, 295], [1155, 280], [1295, 275], [1385, 275]], 20, '#E0E7EC', true],
-      [[[955, 575], [965, 430], [980, 295]], 22, '#E0E7EC', true],
-      [[[955, 735], [945, 920], [935, 1065]], 24, '#C6BEAE', true],
-      [[[1595, 755], [1705, 710], [1765, 645], [1790, 585]], 24, '#C9B38D', false],
+      [[[874, 646], [835, 650], [726, 649], [662, 616], [608, 578], [585, 618]], 16, '#D9D0C1', true],
+      [[[970, 298], [855, 298], [748, 292], [590, 276], [488, 276], [435, 272]], 18, '#D9D0C1', true],
+      [[[996, 604], [1084, 594], [1166, 612], [1234, 636], [1288, 616], [1345, 582], [1398, 576]], 18, '#D9D0C1', true],
+      [[[645, 804], [548, 822], [472, 864], [385, 898], [318, 922], [262, 928]], 18, '#C2A77D', false],
+      [[[1215, 862], [1238, 916], [1335, 902], [1402, 948], [1416, 1028], [1468, 1072], [1545, 1062]], 18, '#B89E74', false],
+      [[[1045, 292], [1165, 278], [1262, 270], [1348, 270]], 18, '#E0E7EC', true],
+      [[[1022, 488], [1002, 412], [992, 342], [984, 296]], 20, '#E0E7EC', true],
+      [[[1504, 845], [1514, 738], [1522, 642]], 18, '#C9B38D', false],
     ];
     for (const [pts, w, col, isUrbanStone] of roads) {
       this.scene.add(
@@ -775,7 +882,7 @@ export class AlcalaMapEngine {
           pts,
           w,
           col,
-          isUrbanStone ? 0.115 : 0.085,
+          isUrbanStone ? 0.112 : 0.082,
           isUrbanStone ? this.textures.townStone : undefined,
           isUrbanStone ? this.textures.townStoneBump : undefined,
         ),
@@ -790,6 +897,7 @@ export class AlcalaMapEngine {
 
     const fountain = createAlamedaFountain(this.textures);
     this.fountainRing = fountain.waterRing;
+    this.fountainAnimator = fountain.animate;
     this.scene.add(fountain.group);
 
     this.scene.add(createMurallasAndPasture());
@@ -797,6 +905,23 @@ export class AlcalaMapEngine {
     const treesBundle = createTreeCluster(TREES);
     this.palmCrowns = treesBundle.palmCrowns;
     this.scene.add(treesBundle.group);
+
+    const meadowGrass = createHyperRealMeadowGrass(
+      getTerrainHeight,
+      getOceanShoreX,
+      getLakeNormalizedDist,
+      to3DX,
+      to3DZ,
+      this.studio.maxAnisotropy,
+      { minX: WORLD_MIN_X, maxX: WORLD_MAX_X, minY: WORLD_MIN_Y, maxY: WORLD_MAX_Y },
+      this.studio.isSoftwareGl,
+    );
+    this.meadowGrassAnimator = meadowGrass.animate;
+    this.scene.add(meadowGrass.mesh);
+
+    const mist = createAtmosphericMistLayer(this.studio.isSoftwareGl);
+    this.mistAnimator = mist.animate;
+    this.scene.add(mist.group);
 
     for (const lm of LANDMARKS) {
       if (
@@ -816,6 +941,7 @@ export class AlcalaMapEngine {
 
     const portal = createPlatformerPortalGroup(this.textures);
     this.portalHandle = { coin: portal.coin, glowRing: portal.glowRing };
+    this.portalAnimator = portal.animate;
     this.scene.add(portal.group);
     this.staticClickables.push(portal.hitProxy);
 
@@ -1192,17 +1318,33 @@ export class AlcalaMapEngine {
 
     this.npcs = [...townNpcs, ...themedNpcs];
 
-    // Town cars (cruising Alcalá streets & stealable up close)
+    // Town cars (cruising verified two-lane asphalt road routes with right-hand lane discipline)
+    const mainPts = CAR_ROAD_NETWORK[0].pts;
+    const pradoPts = CAR_ROAD_NETWORK[2].pts;
+    const eastBlvdPts = CAR_ROAD_NETWORK[3].pts;
+
+    const grandHighwayLoop = buildCarLaneLoop(
+      [...mainPts, ...eastBlvdPts.slice(1)],
+      8.2,
+      true,
+    );
+    const pradoWestLoop = buildCarLaneLoop(
+      [...mainPts.slice(0, 6), ...pradoPts],
+      7.4,
+      true,
+    );
+    const eastLosLariosLoop = buildCarLaneLoop(
+      [...mainPts.slice(7), ...eastBlvdPts.slice(1)],
+      7.2,
+      true,
+    );
+
     const carDefs: Array<{
       id: number;
       name: string;
       color: string;
-      x: number;
-      y: number;
-      dir: 1 | -1;
-      cruiseAxis: 'x' | 'y';
-      cruiseMin: number;
-      cruiseMax: number;
+      route: [number, number][];
+      startRatio: number;
       cruiseSpeed: number;
       topSpeed: number;
     }> = [
@@ -1210,103 +1352,87 @@ export class AlcalaMapEngine {
         id: 1,
         name: 'Taxi de la Alameda',
         color: '#D97706',
-        x: 640,
-        y: 745,
-        dir: 1,
-        cruiseAxis: 'x',
-        cruiseMin: 220,
-        cruiseMax: 1680,
-        cruiseSpeed: 58,
+        route: grandHighwayLoop,
+        startRatio: 0.12,
+        cruiseSpeed: 64,
         topSpeed: 430,
       },
       {
         id: 2,
         name: 'Seat Ibiza Azul',
         color: '#2563EB',
-        x: 1380,
-        y: 760,
-        dir: -1,
-        cruiseAxis: 'x',
-        cruiseMin: 220,
-        cruiseMax: 1680,
-        cruiseSpeed: 52,
+        route: grandHighwayLoop,
+        startRatio: 0.45,
+        cruiseSpeed: 58,
         topSpeed: 450,
       },
       {
         id: 3,
         name: 'Golf GTI Rojo',
         color: '#DC2626',
-        x: 960,
-        y: 735,
-        dir: 1,
-        cruiseAxis: 'x',
-        cruiseMin: 220,
-        cruiseMax: 1680,
-        cruiseSpeed: 48,
+        route: grandHighwayLoop,
+        startRatio: 0.78,
+        cruiseSpeed: 68,
         topSpeed: 475,
       },
       {
         id: 4,
         name: 'Opel Corsa Comercial',
         color: '#10B981',
-        x: 1215,
-        y: 590,
-        dir: -1,
-        cruiseAxis: 'y',
-        cruiseMin: 495,
-        cruiseMax: 735,
-        cruiseSpeed: 44,
+        route: pradoWestLoop,
+        startRatio: 0.18,
+        cruiseSpeed: 52,
         topSpeed: 425,
       },
       {
         id: 5,
-        name: 'Cupra de Los Larios',
+        name: 'Cupra de El Prado',
         color: '#F59E0B',
-        x: 1465,
-        y: 270,
-        dir: 1,
-        cruiseAxis: 'x',
-        cruiseMin: 1265,
-        cruiseMax: 1735,
-        cruiseSpeed: 46,
+        route: pradoWestLoop,
+        startRatio: 0.64,
+        cruiseSpeed: 56,
         topSpeed: 465,
       },
       {
         id: 6,
-        name: 'Turismo de El Prado',
+        name: 'Turismo de Los Larios',
         color: '#7C3AED',
-        x: 945,
-        y: 940,
-        dir: -1,
-        cruiseAxis: 'y',
-        cruiseMin: 745,
-        cruiseMax: 1055,
-        cruiseSpeed: 42,
+        route: eastLosLariosLoop,
+        startRatio: 0.32,
+        cruiseSpeed: 56,
         topSpeed: 415,
       },
     ];
     this.cars = carDefs.map((cd) => {
-      const headingRad =
-        cd.cruiseAxis === 'x'
-          ? cd.dir === 1
-            ? 0
-            : Math.PI
-          : cd.dir === 1
-            ? Math.PI / 2
-            : -Math.PI / 2;
+      const len = cd.route.length;
+      const startIdx = Math.floor(cd.startRatio * len) % len;
+      const nextIdx = (startIdx + 1) % len;
+      const [sx, sy] = cd.route[startIdx];
+      const [nx, ny] = cd.route[nextIdx];
+      const headingRad = Math.atan2(ny - sy, nx - sx);
       return {
-        ...cd,
+        id: cd.id,
+        name: cd.name,
+        color: cd.color,
+        x: sx,
+        y: sy,
         headingRad,
+        route: cd.route,
+        routeIdx: nextIdx,
+        cruiseSpeed: cd.cruiseSpeed,
+        topSpeed: cd.topSpeed,
         currentSpeed: cd.cruiseSpeed,
         steerTurnRate: 9.5,
         mode: 'cruise',
         exhaustTimer: 0,
+        blockedSec: 0,
+        laneDodge: 0,
         mesh: createCar3D(cd.color),
       };
     });
     for (const car of this.cars) {
       car.mesh.rotation.y = -car.headingRad;
-      car.mesh.position.set(to3DX(car.x), getTerrainHeight(car.x, car.y) + 0.08, to3DZ(car.y));
+      car.mesh.position.set(to3DX(car.x), getCarGroundY(car.x, car.y), to3DZ(car.y));
       this.scene.add(car.mesh);
     }
 
@@ -1542,12 +1668,6 @@ export class AlcalaMapEngine {
       }
       this.rebuildPropertyColliders();
       this.rebuildClickables();
-    }
-
-    for (const h of this.propertyHandles) {
-      if (h.incomeCoin) {
-        h.incomeCoin.visible = this.hasPendingIncome;
-      }
     }
   }
 
@@ -3040,7 +3160,7 @@ export class AlcalaMapEngine {
     });
     const headingRad = this.playerYaw;
     mesh.rotation.y = -headingRad;
-    mesh.position.set(to3DX(spawnX), getTerrainHeight(spawnX, spawnY) + 0.08, to3DZ(spawnY));
+    mesh.position.set(to3DX(spawnX), getCarGroundY(spawnX, spawnY), to3DZ(spawnY));
     this.scene.add(mesh);
 
     this.cars.push({
@@ -3050,10 +3170,8 @@ export class AlcalaMapEngine {
       x: spawnX,
       y: spawnY,
       headingRad,
-      dir: 1,
-      cruiseAxis: 'x',
-      cruiseMin: 0,
-      cruiseMax: WORLD_WIDTH,
+      route: [],
+      routeIdx: 0,
       cruiseSpeed: 0,
       topSpeed: stats.topSpeed,
       displayKmh: stats.displayKmh,
@@ -3064,6 +3182,8 @@ export class AlcalaMapEngine {
       personalCarId: car.id,
       appearanceSig: this.getCarSignature(car),
       exhaustTimer: 0,
+      blockedSec: 0,
+      laneDodge: 0,
       mesh,
     });
 
@@ -3156,6 +3276,7 @@ export class AlcalaMapEngine {
     this.height = Math.max(300, rect.height || window.innerHeight);
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
+    this.studio.renderer.setPixelRatio(this.currentPixelRatio);
     this.studio.renderer.setSize(this.width, this.height, false);
   };
 
@@ -3594,9 +3715,16 @@ export class AlcalaMapEngine {
       drivenCar.mesh.rotation.y = -drivenCar.headingRad;
       drivenCar.mesh.position.set(
         to3DX(drivenCar.x),
-        getTerrainHeight(drivenCar.x, drivenCar.y) + 0.08,
+        getCarGroundY(drivenCar.x, drivenCar.y),
         to3DZ(drivenCar.y),
       );
+      const drivenWheels = drivenCar.mesh.userData.wheels as THREE.Object3D[] | undefined;
+      if (drivenWheels && drivenCar.currentSpeed > 1) {
+        const spinDelta = -(drivenCar.currentSpeed * WORLD_SCALE * dt) / 0.25;
+        for (let wi = 0; wi < drivenWheels.length; wi++) {
+          drivenWheels[wi].rotation.z += spinDelta;
+        }
+      }
       this.playerX = drivenCar.x;
       this.playerY = drivenCar.y;
       this.playerYaw = Math.atan2(Math.cos(drivenCar.headingRad), Math.sin(drivenCar.headingRad));
@@ -3823,7 +3951,7 @@ export class AlcalaMapEngine {
           Math.cos(entry.targetCarHeading - entry.carHeading),
         );
         entry.carHeading += headDiff * Math.min(1, 14 * dt);
-        entry.carMesh.position.set(to3DX(entry.curX), terrainY + 0.08, to3DZ(entry.curY));
+        entry.carMesh.position.set(to3DX(entry.curX), terrainY + (isPointOnPavedRoad(entry.curX, entry.curY, 2) ? 0.145 : 0.08), to3DZ(entry.curY));
         entry.carMesh.rotation.y = -entry.carHeading;
         entry.carMesh.rotation.z = Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
         entry.carMesh.rotation.x = isMoving ? -0.02 : 0;
@@ -3990,14 +4118,25 @@ export class AlcalaMapEngine {
     this.camera.position.set(finalCamX, finalCamY, finalCamZ);
     this.camera.lookAt(_camTarget);
 
-    // Keep procedural sky dome & texel-snapped high-res shadow frustum anchored to view
+    // Keep procedural sky dome & texel-snapped throttled shadow frustum anchored to view
     this.skyDome.position.set(tx, ty, tz);
-    const texelStep = (56 * 2) / 2048;
-    const snapX = Math.round(tx / texelStep) * texelStep;
-    const snapZ = Math.round(tz / texelStep) * texelStep;
-    this.sunLight.target.position.set(snapX, 0, snapZ);
-    this.sunLight.position.set(snapX + 54, 78, snapZ + 46);
-    this.sunLight.target.updateMatrixWorld();
+    this.frameCounter++;
+    if (!this.studio.isSoftwareGl) {
+      const texelStep = (56 * 2) / 1536;
+      const snapX = Math.round(tx / texelStep) * texelStep;
+      const snapZ = Math.round(tz / texelStep) * texelStep;
+      const moved = snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ;
+      if (moved) {
+        this.lastShadowSnapX = snapX;
+        this.lastShadowSnapZ = snapZ;
+        this.sunLight.target.position.set(snapX, 0, snapZ);
+        this.sunLight.position.set(snapX + 54, 78, snapZ + 46);
+        this.sunLight.target.updateMatrixWorld();
+        this.studio.renderer.shadowMap.needsUpdate = true;
+      } else if (this.frameCounter % 3 === 0) {
+        this.studio.renderer.shadowMap.needsUpdate = true;
+      }
+    }
 
     // Animated environment props & rippling water UVs
     this.textures.water.offset.x = (this.elapsed * 0.035) % 1;
@@ -4005,9 +4144,16 @@ export class AlcalaMapEngine {
     this.textures.waterBump.offset.x = (-this.elapsed * 0.045) % 1;
     this.textures.waterBump.offset.y = (this.elapsed * 0.03) % 1;
 
-    const rip = (this.elapsed * 0.9) % 1;
-    this.fountainRing.scale.setScalar(0.8 + rip * 1.9);
-    (this.fountainRing.material as THREE.MeshBasicMaterial).opacity = (1 - rip) * 0.7;
+    if (this.fountainAnimator) {
+      this.fountainAnimator(this.elapsed);
+    } else {
+      const rip = (this.elapsed * 0.9) % 1;
+      this.fountainRing.scale.setScalar(0.8 + rip * 1.9);
+      (this.fountainRing.material as THREE.MeshBasicMaterial).opacity = (1 - rip) * 0.7;
+    }
+
+    this.meadowGrassAnimator?.(this.elapsed);
+    this.mistAnimator?.(this.elapsed);
 
     for (const sp of this.landmarkSpinners) {
       sp.rotation.z = this.elapsed * 1.8;
@@ -4125,9 +4271,10 @@ export class AlcalaMapEngine {
       this.palmCrowns[i].rotation.z = Math.sin(this.elapsed * 1.5 + i) * 0.05;
     }
 
-    // Portal coin & glow pulse
+    // Portal medallion, swirling vortex & glow pulse
+    this.portalAnimator?.(this.elapsed);
     this.portalHandle.coin.rotation.z = this.elapsed * 3.4;
-    this.portalHandle.coin.position.y = 4.35 + Math.sin(this.elapsed * 3.2) * 0.35;
+    this.portalHandle.coin.position.y = 6.75 + Math.sin(this.elapsed * 3.2) * 0.35;
     (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
       0.35 + 0.3 * Math.sin(this.elapsed * 3.8);
 
@@ -4136,31 +4283,31 @@ export class AlcalaMapEngine {
       this.fairgroundAnimator(this.elapsed);
     }
 
-    // Properties animations (flags, income coins, Domingo horses, cabin chimney smoke)
+    // Properties animations (flags, Domingo horses, cabin chimney smoke)
     for (const h of this.propertyHandles) {
       if (h.flagMesh) {
         h.flagMesh.rotation.y = Math.sin(this.elapsed * 4.2) * 0.25;
-      }
-      if (h.incomeCoin && h.incomeCoin.visible) {
-        h.incomeCoin.rotation.z = this.elapsed * 3.2;
-        h.incomeCoin.position.y = 5.2 + Math.sin(this.elapsed * 3.5) * 0.35;
       }
       for (let i = 0; i < h.horses.length; i++) {
         h.horses[i].position.y = 0.35 + Math.abs(Math.sin(this.elapsed * 1.6 + i * 2)) * 0.08;
       }
       const smokeLen = h.smokePuffs.length;
       if (smokeLen > 0) {
-        for (let pIdx = 0; pIdx < smokeLen; pIdx++) {
-          const puff = h.smokePuffs[pIdx];
-          const prog = (this.elapsed * 0.55 + pIdx / smokeLen) % 1;
-          const sway = Math.sin(this.elapsed * 1.45 + pIdx * 1.3) * 0.16;
-          puff.mesh.position.set(
-            puff.baseX + sway + prog * 0.42,
-            puff.baseY + prog * 2.25,
-            puff.baseZ - prog * 0.24,
-          );
-          puff.mesh.scale.setScalar(0.62 + prog * 1.55);
-          (puff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - prog) * 0.42);
+        const dxS = h.group.position.x - tx;
+        const dzS = h.group.position.z - tz;
+        if (dxS * dxS + dzS * dzS < 95 * 95) {
+          for (let pIdx = 0; pIdx < smokeLen; pIdx++) {
+            const puff = h.smokePuffs[pIdx];
+            const prog = (this.elapsed * 0.55 + pIdx / smokeLen) % 1;
+            const sway = Math.sin(this.elapsed * 1.45 + pIdx * 1.3) * 0.16;
+            puff.mesh.position.set(
+              puff.baseX + sway + prog * 0.42,
+              puff.baseY + prog * 2.25,
+              puff.baseZ - prog * 0.24,
+            );
+            puff.mesh.scale.setScalar(0.62 + prog * 1.55);
+            (puff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - prog) * 0.42);
+          }
         }
       }
     }
@@ -4269,6 +4416,16 @@ export class AlcalaMapEngine {
         npc.speed = npc.baseSpeed;
       }
 
+      // Distance-cull distant peaceful NPC rigs so off-screen animation doesn't burn CPU
+      const npcDx = to3DX(npc.x) - tx;
+      const npcDz = to3DZ(npc.y) - tz;
+      const npcDistSq = npcDx * npcDx + npcDz * npcDz;
+      const isFarPeaceful = !npc.isAggro && this.talkingNpcId !== npc.id && npcDistSq > 115 * 115;
+      if (isFarPeaceful) {
+        npc.bubble.visible = false;
+        continue;
+      }
+
       // Pause neighbor and turn to face player while selling pollen
       if (!npc.isAggro && this.talkingNpcId === npc.id) {
         const faceYaw = Math.atan2(this.playerX - npc.x, this.playerY - npc.y);
@@ -4354,19 +4511,26 @@ export class AlcalaMapEngine {
           npc.quoteIdx = (npc.quoteIdx + 1) % npc.quotesPool.length;
           const nextQuote = npc.quotesPool[npc.quoteIdx];
           if (nextQuote !== npc.quote) {
+            if (!npc.bubbleCache) {
+              npc.bubbleCache = new Map();
+              npc.bubbleCache.set(npc.quote, npc.bubble);
+            }
+            npc.bubble.visible = false;
             npc.quote = nextQuote;
-            npc.rig.group.remove(npc.bubble);
-            disposeObject3D(npc.bubble);
-            const nextBubble = createLabelSprite(nextQuote, {
-              bg: 'rgba(255,255,255,0.94)',
-              border: 'rgba(36,30,26,0.22)',
-              color: '#241E1A',
-              scale: 0.02,
-            });
-            nextBubble.position.y = 3.24;
-            nextBubble.visible = false;
-            npc.rig.group.add(nextBubble);
-            npc.bubble = nextBubble;
+            let cached = npc.bubbleCache.get(nextQuote);
+            if (!cached) {
+              cached = createLabelSprite(nextQuote, {
+                bg: 'rgba(255,255,255,0.94)',
+                border: 'rgba(36,30,26,0.22)',
+                color: '#241E1A',
+                scale: 0.02,
+              });
+              cached.position.y = 3.24;
+              cached.visible = false;
+              npc.rig.group.add(cached);
+              npc.bubbleCache.set(nextQuote, cached);
+            }
+            npc.bubble = cached;
           }
         }
       }
@@ -4572,8 +4736,9 @@ export class AlcalaMapEngine {
       }
     }
 
-    // Cruising AI cars along Alcalá roads (hide if driven by another player)
-    for (const car of this.cars) {
+    // Cruising AI cars following smooth road lane loops with same-lane headway, parked bypass & wheel spin
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
       if (car.id === this.drivenCarId) {
         car.mesh.visible = true;
         continue;
@@ -4583,29 +4748,140 @@ export class AlcalaMapEngine {
         continue;
       }
       car.mesh.visible = true;
-      if (car.mode !== 'cruise') continue;
-      const distPlayer = Math.hypot(car.x - this.playerX, car.y - this.playerY);
-      const brakeFactor = distPlayer < 42 ? 0.32 : 1.0;
-      const step = car.dir * car.cruiseSpeed * brakeFactor * dt;
+      if (car.mode !== 'cruise' || car.route.length === 0) continue;
 
-      if (car.cruiseAxis === 'x') {
-        car.x += step;
-        if (car.dir === 1 && car.x > car.cruiseMax) car.x = car.cruiseMin;
-        if (car.dir === -1 && car.x < car.cruiseMin) car.x = car.cruiseMax;
-        car.headingRad = car.dir === 1 ? 0 : Math.PI;
+      let targetPt = car.route[car.routeIdx];
+      let dx = targetPt[0] - car.x;
+      let dy = targetPt[1] - car.y;
+      let distToWp = Math.hypot(dx, dy);
+      if (distToWp < 22) {
+        car.routeIdx = (car.routeIdx + 1) % car.route.length;
+        targetPt = car.route[car.routeIdx];
+        dx = targetPt[0] - car.x;
+        dy = targetPt[1] - car.y;
+        distToWp = Math.hypot(dx, dy);
       } else {
-        car.y += step;
-        if (car.dir === 1 && car.y > car.cruiseMax) car.dir = -1;
-        if (car.dir === -1 && car.y < car.cruiseMin) car.dir = 1;
-        car.headingRad = car.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
+        // Also advance if the subsequent waypoint is already closer so tight turns never loop
+        const nextIdx = (car.routeIdx + 1) % car.route.length;
+        const nPt = car.route[nextIdx];
+        if (Math.hypot(nPt[0] - car.x, nPt[1] - car.y) < distToWp) {
+          car.routeIdx = nextIdx;
+          targetPt = nPt;
+          dx = targetPt[0] - car.x;
+          dy = targetPt[1] - car.y;
+          distToWp = Math.hypot(dx, dy);
+        }
       }
 
+      const fwdX = Math.cos(car.headingRad);
+      const fwdY = Math.sin(car.headingRad);
+      const rightX = -fwdY;
+      const rightY = fwdX;
+
+      // Check same-lane headway ONLY (never deadlock against oncoming opposite-lane vehicles!)
+      let speedFactor = 1.0;
+      let dodgeTarget = 0;
+
+      if (this.drivenCarId === null) {
+        const pdx = this.playerX - car.x;
+        const pdy = this.playerY - car.y;
+        const aheadPlayer = pdx * fwdX + pdy * fwdY;
+        const latPlayer = Math.abs(pdx * rightX + pdy * rightY);
+        if (aheadPlayer > 4 && aheadPlayer < 46 && latPlayer < 10.5) {
+          speedFactor = Math.min(speedFactor, aheadPlayer < 21 ? 0.1 : 0.42);
+        }
+      }
+
+      for (let j = 0; j < this.cars.length; j++) {
+        if (j === i) continue;
+        const other = this.cars[j];
+        if (!other.mesh.visible) continue;
+        const odx = other.x - car.x;
+        const ody = other.y - car.y;
+        const ahead = odx * fwdX + ody * fwdY;
+        const signedLat = odx * rightX + ody * rightY;
+        const lat = Math.abs(signedLat);
+        if (ahead > 4 && ahead < 52 && lat < 11) {
+          const sameDir = fwdX * Math.cos(other.headingRad) + fwdY * Math.sin(other.headingRad);
+          if (other.mode === 'parked' || other.currentSpeed < 5) {
+            // Smoothly steer around a stationary/parked vehicle blocking the lane
+            dodgeTarget = signedLat >= 0 ? -10.5 : 10.5;
+            if (ahead < 28 && lat < 8.5) {
+              speedFactor = Math.min(speedFactor, 0.45);
+            }
+          } else if (sameDir > 0.25) {
+            // Polite same-lane following distance
+            speedFactor = Math.min(speedFactor, ahead < 26 ? 0.22 : 0.55);
+          }
+        }
+      }
+
+      car.laneDodge = THREE.MathUtils.lerp(car.laneDodge, dodgeTarget, Math.min(1, dt * 4));
+      const aimX = targetPt[0] + rightX * car.laneDodge;
+      const aimY = targetPt[1] + rightY * car.laneDodge;
+      const desiredHeading = Math.atan2(aimY - car.y, aimX - car.x);
+      const angleDiff = Math.atan2(
+        Math.sin(desiredHeading - car.headingRad),
+        Math.cos(desiredHeading - car.headingRad),
+      );
+      if (Math.abs(angleDiff) > 0.65) {
+        speedFactor = Math.min(speedFactor, 0.58);
+      }
+
+      const maxTurn = 6.2 * dt;
+      car.headingRad += Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
+
+      const moveFwdX = Math.cos(car.headingRad);
+      const moveFwdY = Math.sin(car.headingRad);
+      const targetSpeed = car.cruiseSpeed * speedFactor;
+      car.currentSpeed = THREE.MathUtils.lerp(car.currentSpeed, targetSpeed, Math.min(1, dt * 6));
+
+      const prevX = car.x;
+      const prevY = car.y;
+      if (car.currentSpeed > 0.5) {
+        const nextX = car.x + moveFwdX * car.currentSpeed * dt;
+        const nextY = car.y + moveFwdY * car.currentSpeed * dt;
+        const resolved = this.resolveCollisions(nextX, nextY, CAR_COLLIDER_RADIUS);
+        car.x = resolved.x;
+        car.y = resolved.y;
+        if (resolved.collided && distToWp > 1) {
+          car.headingRad += Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
+        }
+      }
+
+      const movedDist = Math.hypot(car.x - prevX, car.y - prevY);
+      if (targetSpeed > 8 && movedDist < 4 * dt) {
+        car.blockedSec += dt;
+        if (car.blockedSec > 1.2) {
+          car.blockedSec = 0;
+          car.routeIdx = (car.routeIdx + 2) % car.route.length;
+          const recoverPt = car.route[car.routeIdx];
+          const resRec = this.resolveCollisions(recoverPt[0], recoverPt[1], CAR_COLLIDER_RADIUS);
+          car.x = resRec.x;
+          car.y = resRec.y;
+          const nextPt = car.route[(car.routeIdx + 1) % car.route.length];
+          car.headingRad = Math.atan2(nextPt[1] - car.y, nextPt[0] - car.x);
+          car.currentSpeed = car.cruiseSpeed * 0.6;
+        }
+      } else {
+        car.blockedSec = Math.max(0, car.blockedSec - dt * 2);
+      }
+
+      const rollTarget = Math.max(-0.08, Math.min(0.08, angleDiff * 0.14));
+      car.mesh.rotation.z = THREE.MathUtils.lerp(car.mesh.rotation.z, rollTarget, Math.min(1, dt * 8));
       car.mesh.rotation.y = -car.headingRad;
       car.mesh.position.set(
         to3DX(car.x),
-        getTerrainHeight(car.x, car.y) + 0.08,
+        getCarGroundY(car.x, car.y),
         to3DZ(car.y),
       );
+      const aiWheels = car.mesh.userData.wheels as THREE.Object3D[] | undefined;
+      if (aiWheels && car.currentSpeed > 0.5) {
+        const spinDelta = -(car.currentSpeed * WORLD_SCALE * dt) / 0.25;
+        for (let wi = 0; wi < aiWheels.length; wi++) {
+          aiWheels[wi].rotation.z += spinDelta;
+        }
+      }
     }
   }
 
@@ -4688,9 +4964,28 @@ export class AlcalaMapEngine {
   private tick = () => {
     if (this.destroyed) return;
     const now = performance.now();
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    const rawMs = now - this.lastTime;
+    const dt = Math.min(0.05, Math.max(0.001, rawMs / 1000));
     this.lastTime = now;
     if (!this.renderPaused) {
+      if (!this.studio.isSoftwareGl && rawMs > 0 && rawMs < 200) {
+        this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawMs * 0.08;
+        if (now - this.lastResAdjustAt > 1200) {
+          const minCrispPr = Math.min(window.devicePixelRatio || 1, 1.25);
+          let nextPr = this.currentPixelRatio;
+          if (this.smoothFrameMs > 28 && nextPr > minCrispPr) {
+            nextPr = Math.max(minCrispPr, Math.round((nextPr - 0.1) * 100) / 100);
+          } else if (this.smoothFrameMs < 18 && nextPr < this.targetMaxPixelRatio) {
+            nextPr = Math.min(this.targetMaxPixelRatio, Math.round((nextPr + 0.1) * 100) / 100);
+          }
+          if (nextPr !== this.currentPixelRatio) {
+            this.currentPixelRatio = nextPr;
+            this.studio.renderer.setPixelRatio(nextPr);
+            this.studio.renderer.setSize(this.width, this.height, false);
+          }
+          this.lastResAdjustAt = now;
+        }
+      }
       this.update(dt);
       this.studio.renderer.render(this.scene, this.camera);
     }

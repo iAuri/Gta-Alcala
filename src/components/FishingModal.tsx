@@ -22,6 +22,7 @@ import type {
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
+import { GAME_ASSETS, getFishPhotoUrl } from '../lib/assets.ts';
 import { FishIllustration } from './FishIllustration.tsx';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
@@ -526,175 +527,199 @@ export function FishingModal({
   const castsSinceLegendary = gear.castsSinceLegendary ?? 0;
   const pityPct = Math.min(100, Math.round((castsSinceLegendary / MEGALODON_PITY_THRESHOLD) * 100));
 
+  const backdropSrc = isBossVisual ? GAME_ASSETS.fishingAbyssBoss : GAME_ASSETS.fishingLakeDay;
+  const caughtPhotoUrl = phase === 'caught' && rolled ? getFishPhotoUrl(rolled.species.slug) : null;
+  const isCaughtMega = phase === 'caught' && rolled?.species.slug === MEGALODON_SLUG;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020A0E]/82 backdrop-blur-sm p-3 select-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`w-full max-w-md rounded-2xl border-2 bg-[#FAF8F5] shadow-2xl overflow-hidden transition-colors ${
-          isBossVisual ? 'border-red-600 animate-mega-glow' : 'border-[#0E7490]'
+        className={`relative w-full max-w-md rounded-2xl border overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.72)] transition-colors bg-[#07181E] text-white ${
+          isBossVisual ? 'border-red-500/80 animate-mega-glow' : 'border-white/18'
         } ${megaShakeUi ? 'animate-mega-shake' : ''}`}
       >
-        <div
-          className={`flex items-center justify-between px-4 py-3 text-white transition-colors ${
-            isBossVisual
-              ? 'bg-gradient-to-r from-[#1F070A] via-[#7F1D1D] to-[#1F070A]'
-              : 'bg-[#0E4A5C]'
-          }`}
-        >
-          <div className="flex items-center gap-2.5">
-            <div
-              className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                isBossVisual ? 'bg-red-500/30 ring-1 ring-amber-300/70' : 'bg-white/15'
-              }`}
+        {/* Full-bleed atmospheric lake / storm header */}
+        <div className="relative px-4 py-3.5 overflow-hidden border-b border-white/12">
+          <img
+            src={backdropSrc}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-55"
+          />
+          <div
+            className={`pointer-events-none absolute inset-0 ${
+              isBossVisual
+                ? 'bg-gradient-to-r from-[#1A0407]/90 via-[#4B0B10]/75 to-[#120408]/90'
+                : 'bg-gradient-to-r from-[#04171E]/90 via-[#072B36]/75 to-[#04171E]/90'
+            }`}
+          />
+          <div className="relative flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                  isBossVisual
+                    ? 'bg-red-950/70 border-amber-300/60 text-amber-300'
+                    : 'bg-black/35 border-white/20 text-amber-200'
+                }`}
+              >
+                <Anchor className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-lg font-bold leading-tight text-white truncate">
+                  {isBossVisual ? 'Alerta Abismal' : 'Pesca del Lago'}
+                </h2>
+                <p
+                  className={`text-[11px] font-medium truncate ${
+                    isBossVisual ? 'text-amber-200/95' : 'text-slate-200/85'
+                  }`}
+                >
+                  {isBossVisual ? 'Megalodón Abismal en el sedal' : 'La Coracha · Sierra de Alcalá'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/40 border border-white/15 text-slate-100 hover:bg-black/60 transition"
+              aria-label="Cerrar pesca"
             >
-              <Anchor className={`h-5 w-5 ${isBossVisual ? 'text-amber-300' : 'text-cyan-200'}`} />
-            </div>
-            <div>
-              <h2 className="font-display text-lg font-extrabold leading-tight">
-                {isBossVisual ? '¡Alerta Abismal!' : 'Pesca del Lago'}
-              </h2>
-              <p className={`text-[11px] font-semibold ${isBossVisual ? 'text-amber-200' : 'text-cyan-100'}`}>
-                {isBossVisual ? 'Megalodón Abismal en el sedal' : 'Vende tus capturas en La Coracha'}
-              </p>
-            </div>
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25"
-            aria-label="Cerrar pesca"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
-        <div className="p-4">
+        <div className="relative p-4">
           {!nearPier ? (
-            <div className="rounded-xl border border-[#D8CBB8] bg-white p-5 text-center">
-              <Waves className="mx-auto mb-2 h-9 w-9 text-[#0E7490]" />
-              <p className="text-sm font-extrabold text-[#241E1A]">
-                Acércate a la orilla o al embarcadero del lago
-              </p>
-              <p className="mt-1 text-xs font-medium text-[#5C5147]">
-                Camina hasta el muelle de madera al noroeste de La Coracha para lanzar la caña.
-              </p>
-              <button
-                type="button"
-                onClick={onClose}
-                className="mt-4 w-full rounded-xl bg-[#0E7490] py-2.5 text-sm font-extrabold text-white"
-              >
-                Volver al mapa
-              </button>
+            <div className="relative overflow-hidden rounded-xl border border-white/15 p-5 text-center bg-[#092129]">
+              <img
+                src={GAME_ASSETS.fishingLakeDay}
+                alt="Lago de La Coracha"
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06181F]/70 to-[#06181F]/95" />
+              <div className="relative">
+                <Waves className="mx-auto mb-2 h-8 w-8 text-cyan-300" />
+                <p className="text-sm font-bold text-white">
+                  Acércate a la orilla o al embarcadero del lago
+                </p>
+                <p className="mt-1 text-xs text-slate-300">
+                  Camina hasta el muelle de madera al noroeste de La Coracha para lanzar la caña.
+                </p>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="mt-4 w-full rounded-xl bg-cyan-700 hover:bg-cyan-600 py-2.5 text-sm font-bold text-white transition"
+                >
+                  Volver al mapa
+                </button>
+              </div>
             </div>
           ) : phase === 'idle' ? (
             <div className="space-y-3">
-              <div className="relative overflow-hidden rounded-2xl border border-[#B6DFE8] bg-gradient-to-b from-[#E0F2FE] via-[#BAE6FD] to-[#0E7490] p-4 text-center">
-                <Waves className="mx-auto mb-1.5 h-8 w-8 text-[#0E4A5C]" />
-                <p className="text-base font-extrabold text-[#082F49]">
-                  Aguas profundas de La Coracha
-                </p>
-                <p className="mt-0.5 text-[11px] font-semibold text-[#0C4A6E]">
-                  Nivel efectivo {gear.effectiveTier}: cualquier equipo puede sacar peces raros, y mejorar tu caña o anzuelo aumenta las probabilidades y los frena.
-                </p>
-                <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-[10px] font-extrabold">
-                  <span className="rounded-lg bg-slate-100 py-1 text-slate-700">
-                    Común {activeProbs.comun}%
-                  </span>
-                  <span className="rounded-lg bg-emerald-100 py-1 text-emerald-800">
-                    Normal {activeProbs.normal}%
-                  </span>
-                  <span
-                    className={`rounded-lg py-1 ${
-                      activeProbs.epico > 0
-                        ? 'bg-violet-100 text-violet-800'
-                        : 'bg-white/40 text-slate-500'
-                    }`}
-                  >
-                    Épico {activeProbs.epico}%
-                  </span>
-                  <span
-                    className={`rounded-lg py-1 ${
-                      activeProbs.legendario > 0
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-white/40 text-slate-500'
-                    }`}
-                  >
-                    Legend. {activeProbs.legendario}%
-                  </span>
-                </div>
-
-                {/* Megalodón 100-catch pity tracker */}
-                <div
-                  className={`mt-2.5 rounded-xl px-2.5 py-1.5 text-left ${
-                    gear.megalodonReady
-                      ? 'bg-gradient-to-r from-[#450A0A] via-[#991B1B] to-[#450A0A] border border-amber-300 text-amber-100 animate-mega-glow'
-                      : 'bg-white/80 border border-[#B6DFE8] text-[#082F49]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-black">
-                    <span>
-                      {gear.megalodonReady
-                        ? '¡MEGALODÓN LISTO EN EL PRÓXIMO LANCE!'
-                        : 'Racha sin legendario (Megalodón)'}
-                    </span>
-                    <span className="font-mono">
-                      {Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-black/20">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        gear.megalodonReady
-                          ? 'bg-gradient-to-r from-amber-300 via-red-400 to-amber-300'
-                          : 'bg-gradient-to-r from-[#0E7490] to-[#DC2626]'
-                      }`}
-                      style={{ width: `${pityPct}%` }}
-                    />
-                  </div>
-                  {gear.megalodonReady && (
-                    <button
-                      type="button"
-                      disabled={surrendering}
-                      onClick={() => void handleSurrenderMegalodon(true)}
-                      className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300/60 bg-black/35 py-1.5 text-[10px] font-extrabold text-amber-100 hover:bg-black/50 disabled:opacity-50"
-                    >
-                      <Flag className="h-3 w-3" />
-                      {surrendering ? 'Soltando...' : 'Rendirse y saltar al Megalodón (reiniciar racha)'}
-                    </button>
-                  )}
+              {/* Hero lake vista */}
+              <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#061C24]">
+                <img
+                  src={GAME_ASSETS.fishingLakeDay}
+                  alt="Aguas profundas de La Coracha"
+                  referrerPolicy="no-referrer"
+                  className="h-36 w-full object-cover object-center"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#04151C] via-[#04151C]/50 to-transparent" />
+                <div className="absolute inset-x-0 bottom-0 p-3.5 text-left">
+                  <p className="font-display text-base font-bold text-white leading-tight drop-shadow">
+                    Aguas profundas de La Coracha
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-200/90 leading-snug">
+                    Nivel efectivo <span className="font-mono-num font-bold text-amber-200">{gear.effectiveTier}</span> · Mejor equipo aumenta probabilidades y frena a los ejemplares grandes.
+                  </p>
                 </div>
               </div>
 
+              {/* Quiet rarity odds strip */}
+              <div className="flex items-center justify-between px-1 text-[11px] font-mono-num text-slate-300">
+                <span>Común <strong className="text-slate-100">{activeProbs.comun}%</strong></span>
+                <span className="text-white/20">·</span>
+                <span>Normal <strong className="text-emerald-300">{activeProbs.normal}%</strong></span>
+                <span className="text-white/20">·</span>
+                <span>Épico <strong className={activeProbs.epico > 0 ? 'text-violet-300' : 'text-slate-500'}>{activeProbs.epico}%</strong></span>
+                <span className="text-white/20">·</span>
+                <span>Legend. <strong className={activeProbs.legendario > 0 ? 'text-amber-300' : 'text-slate-500'}>{activeProbs.legendario}%</strong></span>
+              </div>
+
+              {/* Megalodón 100-catch pity tracker */}
+              <div
+                className={`rounded-xl px-3 py-2.5 text-left border ${
+                  gear.megalodonReady
+                    ? 'bg-gradient-to-r from-[#3B070B] via-[#6E1216] to-[#3B070B] border-amber-300/80 text-amber-100 animate-mega-glow'
+                    : 'bg-black/30 border-white/12 text-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span>
+                    {gear.megalodonReady
+                      ? 'Megalodón listo en el próximo lance'
+                      : 'Racha sin legendario (Megalodón)'}
+                  </span>
+                  <span className="font-mono-num font-bold text-amber-200">
+                    {Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      gear.megalodonReady
+                        ? 'bg-gradient-to-r from-amber-300 via-red-400 to-amber-300'
+                        : 'bg-gradient-to-r from-cyan-400 to-red-500'
+                    }`}
+                    style={{ width: `${pityPct}%` }}
+                  />
+                </div>
+                {gear.megalodonReady && (
+                  <button
+                    type="button"
+                    disabled={surrendering}
+                    onClick={() => void handleSurrenderMegalodon(true)}
+                    className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300/50 bg-black/40 py-1.5 text-[10px] font-bold text-amber-100 hover:bg-black/60 disabled:opacity-50"
+                  >
+                    <Flag className="h-3 w-3" />
+                    {surrendering ? 'Soltando...' : 'Rendirse y saltar al Megalodón (reiniciar racha)'}
+                  </button>
+                )}
+              </div>
+
               {/* Equipped gear compact readout */}
-              <div className="rounded-xl border border-[#E6DFD5] bg-white p-2.5 space-y-2">
+              <div className="rounded-xl border border-white/12 bg-black/28 p-2.5 space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-[#FAF8F5] border border-[#EFECE6] px-2.5 py-1.5">
-                    <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase text-[#8C7B6B]">
-                      <Wrench className="h-3 w-3 text-[#0E7490]" />
+                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold text-cyan-200/80">
+                      <Wrench className="h-3 w-3 text-cyan-300" />
                       Caña · Nv.{equippedRodDef.tier}
                     </div>
-                    <p className="truncate text-xs font-extrabold text-[#241E1A]">
+                    <p className="mt-0.5 truncate text-xs font-bold text-white">
                       {equippedRodDef.name}
                     </p>
-                    <p className="font-mono text-[10px] font-bold text-[#5C5147]">
+                    <p className="font-mono-num text-[10px] text-slate-300">
                       {equippedRodDef.maxDurability === 0
                         ? 'Usos: ∞'
                         : `Usos: ${equippedRodState?.usesLeft ?? 0}`}
                     </p>
                   </div>
-                  <div className="rounded-lg bg-[#FAF8F5] border border-[#EFECE6] px-2.5 py-1.5">
-                    <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase text-[#8C7B6B]">
-                      <Anchor className="h-3 w-3 text-[#7C3AED]" />
+                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-200/80">
+                      <Anchor className="h-3 w-3 text-amber-300" />
                       Anzuelo · Nv.{equippedHookDef.tier}
                     </div>
-                    <p className="truncate text-xs font-extrabold text-[#241E1A]">
+                    <p className="mt-0.5 truncate text-xs font-bold text-white">
                       {equippedHookDef.name}
                     </p>
-                    <p className="font-mono text-[10px] font-bold text-[#5C5147]">
+                    <p className="font-mono-num text-[10px] text-slate-300">
                       {equippedHookDef.packSize === 0
                         ? 'Stock: ∞'
                         : `Stock: x${equippedHookState?.quantity ?? 0}`}
@@ -705,7 +730,7 @@ export function FishingModal({
                   <button
                     type="button"
                     onClick={onOpenGearShop}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D8CBB8] bg-[#FFFBEB] py-1.5 text-[11px] font-extrabold text-[#92400E] hover:bg-[#FEF3C7]"
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300/30 bg-amber-500/12 py-2 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/22 transition"
                   >
                     <ShoppingBag className="h-3.5 w-3.5" />
                     Comprar cañas y anzuelos en La Coracha
@@ -714,15 +739,15 @@ export function FishingModal({
               </div>
 
               {isPracticeMode && (
-                <div className="flex items-start gap-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-left text-amber-950">
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/50 bg-amber-950/55 p-3 text-left text-amber-100">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
                   <div className="text-[11px] leading-snug">
-                    <p className="font-extrabold">
+                    <p className="font-bold">
                       {fishCapReady
                         ? 'Cupo listo para vender · Pesca bloqueada'
                         : 'Cupo diario completado · Pesca bloqueada'}
                     </p>
-                    <p className="mt-0.5 font-medium text-amber-900">
+                    <p className="mt-0.5 text-amber-200/90">
                       {fishCapReady
                         ? `Ya llevas suficientes peces en la cesta para llegar a los ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelos en La Coracha antes de seguir pescando.`
                         : `Ya has completado el máximo de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden pescar ni guardar más peces hasta mañana a las `}
@@ -736,7 +761,7 @@ export function FishingModal({
                 type="button"
                 disabled={isPracticeMode}
                 onClick={() => void handleCast()}
-                className="w-full rounded-xl bg-[#0E7490] py-3.5 text-base font-extrabold text-white shadow-md hover:bg-[#0C5E75] active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-400 disabled:text-slate-100"
+                className="w-full rounded-xl bg-gradient-to-b from-[#0E8BA3] to-[#0B6478] hover:from-[#129AB5] hover:to-[#0D7289] py-3.5 text-sm font-bold text-white shadow-lg border border-cyan-300/25 active:scale-[0.99] transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
               >
                 {fishCapReady
                   ? 'Vende en La Coracha (Cupo listo)'
@@ -748,62 +773,100 @@ export function FishingModal({
           ) : phase === 'casting' ? (
             <div className="space-y-3">
               <div
-                className={`relative flex h-48 flex-col items-center justify-center overflow-hidden rounded-2xl border text-white ${
-                  isMegalodonActive
-                    ? 'border-red-500 bg-gradient-to-b from-[#1E1B4B] via-[#450A0A] to-[#09090B]'
-                    : 'border-[#99D5E4] bg-gradient-to-b from-[#7DD3FC] to-[#0369A1]'
+                className={`relative flex h-56 flex-col items-center justify-center overflow-hidden rounded-2xl border text-white ${
+                  isMegalodonActive ? 'border-red-500/70' : 'border-white/20'
                 }`}
               >
-                {isMegalodonActive && (
-                  <>
-                    <span className="absolute h-28 w-28 rounded-full border-2 border-red-400/50 animate-mega-ripple" />
-                    <span
-                      className="absolute h-28 w-28 rounded-full border-2 border-amber-300/40 animate-mega-ripple"
-                      style={{ animationDelay: '0.55s' }}
-                    />
-                    <span
-                      className="absolute bottom-6 left-12 h-2 w-2 rounded-full bg-amber-300 animate-mega-particle"
-                      style={{ animationDelay: '0.1s' }}
-                    />
-                    <span
-                      className="absolute bottom-4 right-14 h-1.5 w-1.5 rounded-full bg-red-400 animate-mega-particle"
-                      style={{ animationDelay: '0.6s' }}
-                    />
-                    <span
-                      className="absolute bottom-8 left-1/3 h-1.5 w-1.5 rounded-full bg-amber-200 animate-mega-particle"
-                      style={{ animationDelay: '1.1s' }}
-                    />
-                  </>
-                )}
-                <div className="relative flex h-16 w-16 items-center justify-center">
-                  <span
-                    className={`absolute h-16 w-16 animate-ping rounded-full ${
-                      isMegalodonActive ? 'bg-red-500/45' : 'bg-white/30'
-                    }`}
-                  />
-                  <div
-                    className={`h-6 w-6 animate-bounce rounded-full border-2 shadow ${
-                      isMegalodonActive
-                        ? 'border-amber-300 bg-gradient-to-b from-red-600 to-black'
-                        : 'border-white bg-gradient-to-b from-red-500 to-white'
-                    }`}
-                  />
-                </div>
-                <p className="relative mt-3 text-sm font-extrabold tracking-wide">
-                  {isMegalodonActive
-                    ? 'El agua se oscurece y hierve bajo tus pies...'
-                    : 'Esperando que pique...'}
-                </p>
-                <p
-                  className={`relative mt-0.5 text-[11px] font-semibold ${
-                    isMegalodonActive ? 'text-amber-200' : 'text-cyan-100'
+                <img
+                  src={backdropSrc}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+                />
+                <div
+                  className={`pointer-events-none absolute inset-0 ${
+                    isMegalodonActive
+                      ? 'bg-gradient-to-b from-[#160407]/55 via-[#2B060B]/45 to-[#06060B]/85'
+                      : 'bg-gradient-to-b from-[#04151C]/20 via-[#041E28]/30 to-[#020E14]/82'
                   }`}
+                />
+
+                {/* Fishing line descending to cork float */}
+                <svg
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                  viewBox="0 0 360 224"
+                  preserveAspectRatio="none"
                 >
-                  {isMegalodonActive
-                    ? '¡Algo colosal y veloz está subiendo!'
-                    : '¡Prepárate para pulsar rápido!'}
-                </p>
+                  <path
+                    d="M350 0 Q255 58 180 96"
+                    stroke="rgba(255,255,255,0.65)"
+                    strokeWidth="1.25"
+                    fill="none"
+                  />
+                </svg>
+
+                {/* Concentric realistic water ripples */}
+                <span
+                  className={`pointer-events-none absolute h-20 w-44 rounded-full border ${
+                    isMegalodonActive ? 'border-red-400/60' : 'border-white/45'
+                  } animate-mega-ripple`}
+                />
+                <span
+                  className={`pointer-events-none absolute h-20 w-44 rounded-full border ${
+                    isMegalodonActive ? 'border-amber-300/45' : 'border-cyan-200/35'
+                  } animate-mega-ripple`}
+                  style={{ animationDelay: '0.6s' }}
+                />
+
+                {/* Realistic painted cork bobber */}
+                <div className="relative animate-bobber-drift mb-3 drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]">
+                  <svg width="34" height="48" viewBox="0 0 34 48" fill="none">
+                    <defs>
+                      <linearGradient id="bobber-top" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stopColor={isMegalodonActive ? '#7F1D1D' : '#B91C1C'} />
+                        <stop offset="38%" stopColor={isMegalodonActive ? '#EF4444' : '#F87171'} />
+                        <stop offset="100%" stopColor={isMegalodonActive ? '#450A0A' : '#7F1D1D'} />
+                      </linearGradient>
+                      <linearGradient id="bobber-bot" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stopColor="#D6D3D1" />
+                        <stop offset="40%" stopColor="#FFFFFF" />
+                        <stop offset="100%" stopColor="#94A3B8" />
+                      </linearGradient>
+                    </defs>
+                    {/* Antenna tip */}
+                    <rect x="15.5" y="1" width="3" height="14" rx="1.5" fill={isMegalodonActive ? '#FACC15' : '#F8FAFC'} />
+                    {/* Upper red dome */}
+                    <path d="M6 25 C6 15, 28 15, 28 25 Z" fill="url(#bobber-top)" stroke="#1E1B18" strokeWidth="0.8" />
+                    {/* Brass collar */}
+                    <rect x="5.5" y="24" width="23" height="2.4" rx="1" fill="#D4A44D" />
+                    {/* Lower cream bulb */}
+                    <path d="M6 26.4 C6 36, 28 36, 28 26.4 Z" fill="url(#bobber-bot)" stroke="#1E1B18" strokeWidth="0.8" />
+                    {/* Underwater stem shadow */}
+                    <rect x="15.8" y="34" width="2.4" height="12" rx="1" fill="#334155" opacity="0.65" />
+                    {/* Wet highlight */}
+                    <ellipse cx="13" cy="20" rx="2.2" ry="3.4" fill="#FFFFFF" opacity="0.48" transform="rotate(-18 13 20)" />
+                  </svg>
+                </div>
+
+                <div className="relative text-center px-4">
+                  <p className="text-sm font-bold tracking-wide text-white drop-shadow">
+                    {isMegalodonActive
+                      ? 'El agua se oscurece y hierve bajo el muelle...'
+                      : 'Esperando que pique...'}
+                  </p>
+                  <p
+                    className={`mt-0.5 text-[11px] ${
+                      isMegalodonActive ? 'text-amber-200' : 'text-cyan-100/90'
+                    }`}
+                  >
+                    {isMegalodonActive
+                      ? 'Algo colosal está ascendiendo desde el fondo'
+                      : 'Prepárate para clavar el anzuelo'}
+                  </p>
+                </div>
               </div>
+
               <button
                 type="button"
                 onClick={() =>
@@ -813,7 +876,7 @@ export function FishingModal({
                       : 'Recogiste el sedal antes de tiempo.',
                   )
                 }
-                className="w-full rounded-xl border border-[#D8CBB8] bg-white py-2.5 text-xs font-extrabold text-[#5C5147]"
+                className="w-full rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 text-xs font-semibold text-slate-200 transition"
               >
                 Cancelar lance
               </button>
@@ -822,7 +885,7 @@ export function FishingModal({
                   type="button"
                   disabled={surrendering}
                   onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
                 >
                   <Flag className="h-3.5 w-3.5" />
                   {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
@@ -838,26 +901,36 @@ export function FishingModal({
                   handleHookBite();
                 }}
                 onClick={handleHookBite}
-                className={`relative flex h-52 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-4 text-white shadow-xl animate-pulse ${
+                className={`relative flex h-56 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 text-white shadow-2xl ${
                   isMegalodonActive
-                    ? 'border-amber-300 bg-gradient-to-b from-[#991B1B] via-[#DC2626] to-[#180507] animate-mega-glow'
-                    : 'border-amber-300 bg-gradient-to-b from-amber-500 to-orange-600'
+                    ? 'border-amber-300 animate-mega-glow'
+                    : 'border-amber-300/90'
                 }`}
               >
-                {isMegalodonActive && (
-                  <>
-                    <span className="absolute h-36 w-36 rounded-full border-2 border-amber-300/60 animate-mega-ripple" />
-                    <span
-                      className="absolute h-36 w-36 rounded-full border-2 border-red-300/50 animate-mega-ripple"
-                      style={{ animationDelay: '0.4s' }}
-                    />
-                  </>
-                )}
-                <span className="relative text-4xl font-black tracking-tight">
+                <img
+                  src={backdropSrc}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center scale-105"
+                />
+                <div
+                  className={`pointer-events-none absolute inset-0 ${
+                    isMegalodonActive
+                      ? 'bg-gradient-to-b from-red-900/55 via-red-700/45 to-[#120305]/85'
+                      : 'bg-gradient-to-b from-amber-500/35 via-orange-600/45 to-[#1A0B03]/85'
+                  }`}
+                />
+                <span className="pointer-events-none absolute h-36 w-36 rounded-full border-2 border-white/75 animate-mega-ripple" />
+                <span
+                  className="pointer-events-none absolute h-36 w-36 rounded-full border-2 border-amber-300/65 animate-mega-ripple"
+                  style={{ animationDelay: '0.35s' }}
+                />
+                <span className="relative font-display text-4xl font-bold tracking-tight drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
                   {isMegalodonActive ? '¡MEGALODÓN!' : '¡PICÓ!'}
                 </span>
-                <span className="relative mt-2 rounded-xl bg-black/35 px-4 py-1.5 text-sm font-extrabold">
-                  {isMegalodonActive ? '¡CLÁVALO YA! (O ESPACIO)' : 'TOCA AQUÍ AHORA (O ESPACIO)'}
+                <span className="relative mt-3 rounded-xl bg-black/55 border border-white/25 px-5 py-2 text-xs font-bold tracking-wide">
+                  {isMegalodonActive ? 'CLÁVALO AHORA (O ESPACIO)' : 'TOCA AQUÍ AHORA (O ESPACIO)'}
                 </span>
               </button>
               {isMegalodonActive && (
@@ -865,7 +938,7 @@ export function FishingModal({
                   type="button"
                   disabled={surrendering}
                   onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
                 >
                   <Flag className="h-3.5 w-3.5" />
                   {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
@@ -874,85 +947,97 @@ export function FishingModal({
             </div>
           ) : phase === 'reeling' && activeSpecies ? (
             <div className="space-y-3">
+              {/* Hooked fish header */}
               <div
                 className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
                   isMegalodonActive
-                    ? 'border-red-500 bg-[#1A0608] text-white'
-                    : 'border-[#E6DFD5] bg-white'
+                    ? 'border-red-500/70 bg-[#1B0508]'
+                    : 'border-white/12 bg-black/30'
                 }`}
               >
-                <div>
+                <div className="min-w-0">
                   <span
-                    className={`text-[10px] font-extrabold uppercase tracking-wider ${
-                      isMegalodonActive ? 'text-amber-300' : 'text-[#8C7B6B]'
+                    className={`text-[10px] font-semibold ${
+                      isMegalodonActive ? 'text-amber-300' : 'text-slate-300'
                     }`}
                   >
                     {isMegalodonActive ? 'Jefe Abismal · Extrema velocidad' : 'Enganchado en el sedal'}
                   </span>
-                  <p className={`text-sm font-extrabold ${isMegalodonActive ? 'text-white' : 'text-[#241E1A]'}`}>
-                    {isMegalodonActive ? 'Megalodón Abismal' : '¿Qué habrá picado?'}{' '}
-                    <span
-                      className="ml-1 rounded-md px-1.5 py-0.5 text-[10px] font-black uppercase"
-                      style={{
-                        backgroundColor: activeSpecies.rarityBg,
-                        color: activeSpecies.rarityColor,
-                      }}
-                    >
-                      {activeSpecies.rarityLabel}
+                  <p className="text-sm font-bold text-white truncate">
+                    {isMegalodonActive ? 'Megalodón Abismal' : '¿Qué habrá picado?'}
+                    <span className="ml-2 text-[11px] font-semibold" style={{ color: activeSpecies.rarity === 'comun' ? '#CBD5E1' : activeSpecies.rarity === 'normal' ? '#6EE7B7' : activeSpecies.rarity === 'epico' ? '#C4B5FD' : '#FCD34D' }}>
+                      · {activeSpecies.rarityLabel}
                     </span>
                   </p>
                 </div>
-                <div className="text-right">
-                  <span className={`text-[10px] font-bold ${isMegalodonActive ? 'text-red-200' : 'text-[#8C7B6B]'}`}>
-                    Captura
-                  </span>
-                  <p className={`font-mono text-sm font-black ${isMegalodonActive ? 'text-amber-300' : 'text-[#0E7490]'}`}>
+                <div className="text-right shrink-0 pl-2">
+                  <span className="block text-[10px] text-slate-300">Captura</span>
+                  <p className={`font-mono-num text-base font-bold ${isMegalodonActive ? 'text-amber-300' : 'text-cyan-300'}`}>
                     {Math.round(progressUi)}%
                   </p>
                 </div>
               </div>
 
+              {/* Underwater photographic reeling chamber */}
               <div
-                className={`relative flex items-stretch justify-center gap-4 overflow-hidden rounded-2xl border-2 p-4 ${
-                  isMegalodonActive
-                    ? 'border-red-500 bg-gradient-to-b from-[#2A060A] via-[#0F0A14] to-[#020617] animate-mega-glow'
-                    : 'border-[#164E63] bg-gradient-to-b from-[#0C4A6E] to-[#082F49]'
+                className={`relative flex items-stretch justify-center gap-5 overflow-hidden rounded-2xl border p-4 ${
+                  isMegalodonActive ? 'border-red-500/80 animate-mega-glow' : 'border-white/18'
                 }`}
               >
-                {isMegalodonActive && (
-                  <>
-                    <span
-                      className="pointer-events-none absolute bottom-4 left-6 h-2 w-2 rounded-full bg-amber-300/80 animate-mega-particle"
-                      style={{ animationDelay: '0s' }}
-                    />
-                    <span
-                      className="pointer-events-none absolute bottom-10 right-8 h-2 w-2 rounded-full bg-red-400/80 animate-mega-particle"
-                      style={{ animationDelay: '0.5s' }}
-                    />
-                    <span
-                      className="pointer-events-none absolute bottom-6 left-1/4 h-1.5 w-1.5 rounded-full bg-amber-200/80 animate-mega-particle"
-                      style={{ animationDelay: '1.0s' }}
-                    />
-                    <span
-                      className="pointer-events-none absolute bottom-14 right-1/4 h-1.5 w-1.5 rounded-full bg-red-300/80 animate-mega-particle"
-                      style={{ animationDelay: '1.4s' }}
-                    />
-                  </>
-                )}
+                <img
+                  src={backdropSrc}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-bottom scale-105 opacity-75"
+                />
                 <div
-                  className={`relative h-64 w-16 overflow-hidden rounded-xl border-2 shadow-inner ${
+                  className={`pointer-events-none absolute inset-0 ${
                     isMegalodonActive
-                      ? 'border-amber-300/80 bg-[#140306]'
-                      : 'border-cyan-300/60 bg-[#042336]'
+                      ? 'bg-gradient-to-b from-[#1B0609]/65 via-[#0F0A14]/72 to-[#030508]/92'
+                      : 'bg-gradient-to-b from-[#073642]/55 via-[#04232E]/72 to-[#021218]/92'
+                  }`}
+                />
+                {/* Sunlight caustic sheen */}
+                <div className="pointer-events-none absolute top-0 inset-x-0 h-16 bg-gradient-to-b from-cyan-100/20 to-transparent animate-water-caustic" />
+                {/* Rising realistic underwater bubbles */}
+                <span className="pointer-events-none absolute bottom-2 left-8 h-2 w-2 rounded-full border border-white/40 bg-white/15 animate-fish-bubble" />
+                <span
+                  className="pointer-events-none absolute bottom-4 right-10 h-1.5 w-1.5 rounded-full border border-white/35 bg-white/10 animate-fish-bubble"
+                  style={{ animationDelay: '1.1s' }}
+                />
+                <span
+                  className="pointer-events-none absolute bottom-3 left-1/3 h-2.5 w-2.5 rounded-full border border-white/30 bg-white/10 animate-fish-bubble"
+                  style={{ animationDelay: '2.2s' }}
+                />
+                <span
+                  className="pointer-events-none absolute bottom-2 right-1/3 h-1.5 w-1.5 rounded-full border border-white/40 bg-white/15 animate-fish-bubble"
+                  style={{ animationDelay: '3.1s' }}
+                />
+
+                {/* Water column track */}
+                <div
+                  className={`relative h-64 w-20 overflow-hidden rounded-xl border shadow-[inset_0_0_24px_rgba(0,0,0,0.65)] ${
+                    isMegalodonActive
+                      ? 'border-amber-300/65 bg-[#0D0305]/65'
+                      : 'border-cyan-200/45 bg-[#021821]/60'
                   }`}
                 >
+                  {/* Depth tick marks */}
+                  <div className="pointer-events-none absolute inset-y-3 left-0 flex flex-col justify-between opacity-30">
+                    {[0, 1, 2, 3, 4].map((t) => (
+                      <span key={t} className="block h-px w-2 bg-white" />
+                    ))}
+                  </div>
+
+                  {/* Catch bar */}
                   <div
-                    className={`absolute left-1 right-1 rounded-lg border-2 transition-colors ${
+                    className={`absolute left-1 right-1 rounded-lg border transition-colors ${
                       insideUi
-                        ? 'border-lime-200 bg-emerald-400/90 shadow-[0_0_16px_rgba(74,222,128,0.9)]'
+                        ? 'border-emerald-200 bg-emerald-400/75 shadow-[0_0_18px_rgba(52,211,153,0.75)]'
                         : isMegalodonActive
-                          ? 'border-amber-300/80 bg-red-500/60'
-                          : 'border-emerald-300/80 bg-emerald-500/65'
+                          ? 'border-amber-300/70 bg-red-500/45'
+                          : 'border-emerald-300/60 bg-emerald-500/40'
                     }`}
                     style={{
                       bottom: `${barPosUi}%`,
@@ -960,40 +1045,35 @@ export function FishingModal({
                     }}
                   />
 
+                  {/* Hyper-detailed swimming specimen */}
                   <div
-                    className={`pointer-events-none absolute left-1/2 -translate-x-1/2 translate-y-1/2 flex items-center justify-center rounded-lg shadow-md border ${
-                      isMegalodonActive
-                        ? 'h-9 w-14 bg-gradient-to-br from-amber-100 to-red-100 border-red-600 shadow-[0_0_12px_rgba(239,68,68,0.9)]'
-                        : 'h-7 w-11 bg-white/95 border-slate-800'
-                    }`}
+                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 translate-y-1/2 flex items-center justify-center drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
                     style={{ bottom: `${fishPosUi}%` }}
                   >
                     <FishIllustration
                       species={activeSpecies}
-                      size={isMegalodonActive ? 42 : 30}
+                      size={isMegalodonActive ? 68 : 56}
                     />
                   </div>
                 </div>
 
-                <div className="relative h-64 w-6 overflow-hidden rounded-lg border border-white/25 bg-black/45">
+                {/* Progress tension cylinder */}
+                <div className="relative h-64 w-6 overflow-hidden rounded-full border border-white/25 bg-black/55 shadow-inner">
                   <div
-                    className="absolute bottom-0 left-0 right-0 rounded-t-sm transition-colors"
+                    className="absolute bottom-0 left-0 right-0 rounded-full transition-colors"
                     style={{
                       height: `${progressUi}%`,
                       background: isMegalodonActive
                         ? progressUi > 68
-                          ? 'linear-gradient(to top, #16A34A, #FACC15)'
+                          ? 'linear-gradient(to top, #15803D, #FACC15)'
                           : progressUi > 32
-                            ? 'linear-gradient(to top, #EA580C, #FACC15)'
+                            ? 'linear-gradient(to top, #C2410C, #FACC15)'
                             : 'linear-gradient(to top, #7F1D1D, #EF4444)'
-                        : undefined,
-                      backgroundColor: isMegalodonActive
-                        ? undefined
                         : progressUi > 68
-                          ? '#22C55E'
+                          ? 'linear-gradient(to top, #047857, #34D399)'
                           : progressUi > 32
-                            ? '#FACC15'
-                            : '#EF4444',
+                            ? 'linear-gradient(to top, #B45309, #FBBF24)'
+                            : 'linear-gradient(to top, #991B1B, #F87171)',
                     }}
                   />
                 </div>
@@ -1014,22 +1094,22 @@ export function FishingModal({
                 onPointerCancel={() => {
                   holdingRef.current = false;
                 }}
-                className={`w-full rounded-xl py-4 text-base font-extrabold text-white shadow-lg touch-none ${
+                className={`w-full rounded-xl py-4 text-sm font-bold text-white shadow-lg border touch-none active:scale-[0.99] transition ${
                   isMegalodonActive
-                    ? 'bg-gradient-to-r from-[#B91C1C] via-[#16A34A] to-[#B91C1C] active:brightness-90'
-                    : 'bg-[#16A34A] active:bg-[#15803D]'
+                    ? 'border-amber-300/60 bg-gradient-to-r from-[#881316] via-[#15803D] to-[#881316]'
+                    : 'border-emerald-300/35 bg-gradient-to-b from-[#16A34A] to-[#117336]'
                 }`}
               >
                 {isMegalodonActive
-                  ? '¡MANTÉN PULSADO! DOMA AL MEGALODÓN'
-                  : 'MANTÉN PULSADO PARA SUBIR EL VERDE'}
+                  ? 'Mantén pulsado para domar al Megalodón'
+                  : 'Mantén pulsado para subir el indicador'}
               </button>
               {isMegalodonActive && (
                 <button
                   type="button"
                   disabled={surrendering}
                   onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-extrabold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
                 >
                   <Flag className="h-3.5 w-3.5" />
                   {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
@@ -1039,127 +1119,102 @@ export function FishingModal({
           ) : phase === 'caught' && rolled ? (
             <div className="space-y-3 text-center">
               <div
-                className={`relative overflow-hidden rounded-2xl border-2 p-4 ${
-                  rolled.species.slug === MEGALODON_SLUG
-                    ? 'border-amber-300 bg-gradient-to-b from-[#1F070A] via-[#450A0A] to-[#180507] text-white animate-mega-glow'
-                    : ''
+                className={`relative overflow-hidden rounded-2xl border ${
+                  isCaughtMega ? 'border-amber-300/85 animate-mega-glow' : 'border-white/18'
                 }`}
-                style={
-                  rolled.species.slug === MEGALODON_SLUG
-                    ? undefined
-                    : {
-                        backgroundColor: rolled.species.rarityBg,
-                        borderColor: rolled.species.rarityColor,
-                      }
-                }
               >
-                {rolled.species.slug === MEGALODON_SLUG && (
-                  <>
-                    <span
-                      className="pointer-events-none absolute bottom-4 left-8 h-2 w-2 rounded-full bg-amber-300 animate-mega-particle"
-                      style={{ animationDelay: '0s' }}
-                    />
-                    <span
-                      className="pointer-events-none absolute bottom-6 right-10 h-2 w-2 rounded-full bg-red-400 animate-mega-particle"
-                      style={{ animationDelay: '0.45s' }}
-                    />
-                    <span
-                      className="pointer-events-none absolute bottom-10 left-1/2 h-1.5 w-1.5 rounded-full bg-yellow-200 animate-mega-particle"
-                      style={{ animationDelay: '0.9s' }}
-                    />
-                  </>
-                )}
-                <div className="relative mb-1 flex items-center justify-center gap-1.5">
-                  <Trophy
-                    className="h-4 w-4"
-                    style={{
-                      color:
-                        rolled.species.slug === MEGALODON_SLUG
-                          ? '#FACC15'
-                          : rolled.species.rarityColor,
-                    }}
+                {/* Specimen showcase frame */}
+                <div className="relative h-52 w-full overflow-hidden bg-[#061820]">
+                  <img
+                    src={caughtPhotoUrl ?? (isCaughtMega ? GAME_ASSETS.fishingAbyssBoss : GAME_ASSETS.fishingLakeDay)}
+                    alt={rolled.species.name}
+                    referrerPolicy="no-referrer"
+                    className={`h-full w-full object-cover ${
+                      caughtPhotoUrl ? 'object-center' : 'object-bottom opacity-60'
+                    }`}
                   />
-                  <span
-                    className="text-xs font-black uppercase tracking-wider"
-                    style={{
-                      color: rolled.practice
-                        ? '#B45309'
-                        : rolled.species.slug === MEGALODON_SLUG
-                          ? '#FACC15'
-                          : rolled.species.rarityColor,
-                    }}
-                  >
-                    {rolled.practice
-                      ? '¡Captura de práctica!'
-                      : rolled.species.slug === MEGALODON_SLUG
-                        ? '¡JEFE ABISMAL DERROTADO!'
-                        : `¡Captura ${rolled.species.rarityLabel}!`}
-                  </span>
-                </div>
-                <div
-                  className={`relative mx-auto my-2 flex items-center justify-center rounded-2xl shadow-sm ${
-                    rolled.species.slug === MEGALODON_SLUG
-                      ? 'h-24 w-32 bg-gradient-to-br from-amber-100 via-white to-red-100 ring-2 ring-amber-300'
-                      : 'h-20 w-24 bg-white'
-                  }`}
-                >
-                  <FishIllustration
-                    species={rolled.species}
-                    size={rolled.species.slug === MEGALODON_SLUG ? 96 : 74}
+                  <div
+                    className={`pointer-events-none absolute inset-0 ${
+                      caughtPhotoUrl
+                        ? 'bg-gradient-to-t from-[#06161C] via-transparent to-[#06161C]/60'
+                        : 'bg-gradient-to-t from-[#06161C] via-[#041C24]/55 to-[#041820]/65'
+                    }`}
                   />
-                </div>
-                <h3
-                  className={`relative font-display text-xl font-extrabold ${
-                    rolled.species.slug === MEGALODON_SLUG ? 'text-amber-200' : 'text-[#241E1A]'
-                  }`}
-                >
-                  {rolled.species.name}
-                </h3>
-                <p
-                  className={`relative mt-1 text-xs font-medium ${
-                    rolled.species.slug === MEGALODON_SLUG ? 'text-red-100' : 'text-[#5C5147]'
-                  }`}
-                >
-                  {rolled.species.description}
-                </p>
 
-                <div className="relative mt-3 grid grid-cols-2 gap-2">
-                  <div className="rounded-xl bg-white/95 px-3 py-2">
-                    <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">
-                      Peso
-                    </span>
-                    <span className="font-mono text-sm font-extrabold text-[#241E1A]">
-                      {formatFishWeight(rolled.weightGrams)}
+                  {/* Vector hyper-realistic showcase when no photo exists for that species */}
+                  {!caughtPhotoUrl && (
+                    <div className="absolute inset-0 flex items-center justify-center pb-5 px-4">
+                      <FishIllustration
+                        species={rolled.species}
+                        size={230}
+                        className="drop-shadow-[0_14px_24px_rgba(0,0,0,0.8)]"
+                      />
+                    </div>
+                  )}
+
+                  {/* Top status caption */}
+                  <div className="absolute top-3 inset-x-3 flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-200 drop-shadow">
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>
+                      {rolled.practice
+                        ? 'Captura de práctica'
+                        : isCaughtMega
+                          ? 'Jefe Abismal capturado'
+                          : `Captura ${rolled.species.rarityLabel}`}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-white/95 px-3 py-2">
-                    <span className="block text-[10px] font-bold uppercase text-[#8C7B6B]">
-                      {rolled.practice ? 'Modo' : 'Valor La Coracha'}
-                    </span>
-                    {rolled.practice ? (
-                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-amber-700">
-                        Práctica (0 GZC)
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-[#B45309]">
-                        <Coins className="h-3.5 w-3.5" />
-                        {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                      </span>
-                    )}
+
+                  {/* Specimen title over measured scrim */}
+                  <div className="absolute bottom-2.5 inset-x-4 text-left">
+                    <h3 className="font-display text-2xl font-bold text-white leading-tight drop-shadow">
+                      {rolled.species.name}
+                    </h3>
                   </div>
                 </div>
-                {rolled.practice && (
-                  <p className="relative mt-2.5 rounded-lg bg-amber-100/90 px-2.5 py-1.5 text-[10px] font-bold text-amber-900">
-                    No se guarda en el cesto ni gasta equipo (límite diario hasta las 10:00).
+
+                {/* Details panel */}
+                <div className="bg-[#06161C] p-3.5 text-left space-y-3">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {rolled.species.description}
                   </p>
-                )}
+
+                  <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
+                    <div>
+                      <span className="block text-[10px] text-slate-400">Peso</span>
+                      <span className="font-mono-num text-base font-bold text-white">
+                        {formatFishWeight(rolled.weightGrams)}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[10px] text-slate-400">
+                        {rolled.practice ? 'Modo' : 'Valor La Coracha'}
+                      </span>
+                      {rolled.practice ? (
+                        <span className="font-mono-num text-sm font-bold text-amber-300">
+                          Práctica (0 GZC)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center justify-end gap-1 font-mono-num text-base font-bold text-amber-300">
+                          <Coins className="h-3.5 w-3.5" />
+                          {rolled.valueGzc.toLocaleString('es-ES')} GZC
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {rolled.practice && (
+                    <p className="text-[11px] text-amber-200/90 border-t border-amber-400/20 pt-2">
+                      No se guarda en el cesto ni gasta equipo (límite diario hasta las 10:00 h).
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
                 >
                   {rolled.practice ? 'Salir' : 'Guardar en cesta'}
                 </button>
@@ -1167,8 +1222,10 @@ export function FishingModal({
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleCast()}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-extrabold text-white ${
-                    rolled.practice ? 'bg-amber-600' : 'bg-[#0E7490]'
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-bold text-white border transition ${
+                    rolled.practice
+                      ? 'border-amber-300/40 bg-amber-600 hover:bg-amber-500'
+                      : 'border-cyan-300/30 bg-[#0E7490] hover:bg-[#1086A6]'
                   }`}
                 >
                   <Sparkles className="h-4 w-4" />
@@ -1178,18 +1235,18 @@ export function FishingModal({
             </div>
           ) : (
             <div className="space-y-3 text-center">
-              <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
-                <p className="text-lg font-extrabold text-red-900">
-                  {surrenderedUi ? 'Te rendiste' : '¡Se escapó!'}
+              <div className="rounded-2xl border border-red-400/35 bg-red-950/45 p-5">
+                <p className="font-display text-xl font-bold text-white">
+                  {surrenderedUi ? 'Te rendiste' : 'Se escapó'}
                 </p>
-                <p className="mt-1 text-xs font-semibold text-red-700">{missReason}</p>
+                <p className="mt-1 text-xs text-red-200">{missReason}</p>
               </div>
               {isMegalodonActive && !surrenderedUi && (
                 <button
                   type="button"
                   disabled={surrendering}
                   onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-100 py-2.5 text-sm font-extrabold text-red-800 hover:bg-red-200 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2.5 text-sm font-bold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
                 >
                   <Flag className="h-4 w-4" />
                   {surrendering ? 'Soltando...' : 'Rendirse (reiniciar racha y volver a pescar)'}
@@ -1199,14 +1256,14 @@ export function FishingModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-[#D8CBB8] bg-white py-3 text-sm font-extrabold text-[#241E1A]"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
                 >
                   Salir
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleCast()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0E7490] py-3 text-sm font-extrabold text-white"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-300/30 bg-[#0E7490] hover:bg-[#1086A6] py-3 text-sm font-bold text-white transition"
                 >
                   <RotateCcw className="h-4 w-4" />
                   {surrenderedUi ? 'Seguir pescando' : 'Reintentar'}

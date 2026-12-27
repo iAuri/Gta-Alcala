@@ -35,6 +35,7 @@ import type {
 import {
   COMBAT_KILL_REWARD_GZC,
   getDailyResetWindow,
+  isAuriAdminEmail,
   type ChestLootTier,
   type ClanCosmeticTier,
   type ZoneId,
@@ -78,7 +79,18 @@ export default function App() {
   const joinSeqRef = useRef(0);
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{ x: number; y: number; name: string } | null>(null);
+  const [onlineDropdownOpen, setOnlineDropdownOpen] = useState(false);
   const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
+  const [safehouseView, setSafehouseView] = useState<'hub' | 'grow' | 'garage' | 'vault'>('hub');
+
+  const handleEnterSafehouse = useCallback(
+    (prop: PropertyInfo, initialView: 'hub' | 'grow' | 'garage' | 'vault' = 'hub') => {
+      setSafehouseView(initialView);
+      setSafehouseProp(prop);
+    },
+    [],
+  );
   const [showUpdateTab, setShowUpdateTab] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
 
@@ -1566,7 +1578,10 @@ export default function App() {
     { id: 'misiones', label: 'Misiones', icon: <Target className="w-5 h-5" /> },
     { id: 'ranking', label: 'Ranking', icon: <Trophy className="w-5 h-5" /> },
   ];
-  if (gameState.user.isAdmin) {
+  const canAccessAdmin = Boolean(
+    gameState.user.isAdmin && isAuriAdminEmail(gameState.user.email),
+  );
+  if (canAccessAdmin) {
     navItems.push({ id: 'admin', label: 'Admin', icon: <ShieldAlert className="w-5 h-5" /> });
   }
 
@@ -1576,9 +1591,10 @@ export default function App() {
 
       {/* Top HUD bar */}
       <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="font-display text-lg font-bold text-[#241E1A] whitespace-nowrap shrink-0">
-            Alcalá
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-col leading-tight select-none shrink-0" title="GTA - Alcalá de los Gazules">
+            <span className="text-[10px] font-black uppercase tracking-[0.25em] text-[#C2522C]">GTA -</span>
+            <span className="font-display text-base sm:text-lg font-black tracking-wider text-[#241E1A] uppercase">Alcalá</span>
           </div>
           <span className="hidden md:inline text-xs text-[#6B5B45] truncate">
             {gameState.profile.nickname} · Nv.{gameState.profile.level} · {gameState.profile.title}
@@ -1608,6 +1624,130 @@ export default function App() {
 
         {/* Currency & utility controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Active online players dropdown (LEFT) */}
+          {(() => {
+            const distinctOtherPlayers = Array.from(
+              new Map(
+                onlinePlayers
+                  .filter((op) => op.uid !== activeUid && op.userId !== gameState.profile.userId)
+                  .map((op) => [op.userId || op.uid, op]),
+              ).values(),
+            );
+            const totalOnlineCount = distinctOtherPlayers.length + 1;
+
+            return (
+              <div className="relative">
+                <button
+                  onClick={() => setOnlineDropdownOpen(!onlineDropdownOpen)}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold hover:bg-emerald-100 transition shadow-xs"
+                  title="Jugadores activos en línea"
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                  </span>
+                  <span className="text-sm">👥</span>
+                  <span>{totalOnlineCount}</span>
+                </button>
+
+                {onlineDropdownOpen && (
+                  <>
+                    {/* Backdrop overlay */}
+                    <div
+                      className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
+                      onClick={() => setOnlineDropdownOpen(false)}
+                    />
+                    <div className="fixed top-16 left-1/2 -translate-x-1/2 w-[calc(100vw-24px)] max-w-sm sm:max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                      <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+                        <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider">
+                          <span className="text-emerald-400">🟢</span>
+                          <span>Jugadores en Línea ({totalOnlineCount})</span>
+                        </div>
+                        <button
+                          onClick={() => setOnlineDropdownOpen(false)}
+                          className="text-slate-400 hover:text-white text-xs font-bold w-6 h-6 flex items-center justify-center rounded-lg hover:bg-slate-800 transition"
+                          aria-label="Cerrar desglose"
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 p-2 space-y-1">
+                        {/* Self */}
+                        <div className="p-2 rounded-xl bg-amber-50/60 border border-amber-200/60 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {gameState.profile.nickname} <span className="text-[10px] text-amber-700 font-medium">(Tú)</span>
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600 truncate mt-0.5">
+                              {currentActivity || 'Explorando Alcalá'}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => {
+                              setTab('mapa');
+                              setFocusTarget({ x: gameState.profile.posX, y: gameState.profile.posY, name: gameState.profile.nickname });
+                              setOnlineDropdownOpen(false);
+                            }}
+                            className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold rounded-lg shrink-0 transition"
+                          >
+                            Ver
+                          </button>
+                        </div>
+
+                        {/* Remote players */}
+                        {distinctOtherPlayers.length === 0 ? (
+                          <div className="py-4 text-center text-xs text-slate-400 italic">
+                            No hay otros jugadores conectados en este momento. ¡Pronto se unirán más vecinos!
+                          </div>
+                        ) : (
+                          distinctOtherPlayers.map((op) => (
+                            <div key={op.uid} className="p-2 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2 transition">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                                  <span className="text-xs font-bold text-slate-900 truncate">
+                                    {op.nickname || op.username}
+                                  </span>
+                                  {op.clanSlug && (
+                                    <span
+                                      className="text-[9px] font-bold px-1.5 py-0.5 rounded text-white"
+                                      style={{ backgroundColor: op.clanColor || '#241E1A' }}
+                                    >
+                                      {op.clanSlug}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {op.activity || 'Explorando Alcalá'}
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setTab('mapa');
+                                  setFocusTarget({ x: op.posX, y: op.posY, name: op.nickname || op.username });
+                                  setOnlineDropdownOpen(false);
+                                }}
+                                className="px-2.5 py-1 bg-slate-900 hover:bg-black text-white text-[10px] font-bold rounded-lg shrink-0 transition"
+                                title="Ir hacia la ubicación de este jugador"
+                              >
+                                Ir 📍
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Money button (RIGHT) */}
           {(() => {
             const cash = Number(gameState.wallet.balance ?? 0);
             const vault = Number(gameState.wallet.vaultBalance ?? 0);
@@ -1692,6 +1832,8 @@ export default function App() {
             busyKey={busyKey}
             focusProperty={focusProp}
             onFocusHandled={() => setFocusProp(null)}
+            focusTarget={focusTarget}
+            onFocusTargetHandled={() => setFocusTarget(null)}
             isActive={tab === 'mapa'}
             activityLabel={currentActivity}
             onModalActivityChange={setModalActivity}
@@ -1711,7 +1853,7 @@ export default function App() {
             onBuyProperty={(id) => void handleBuyProperty(id)}
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
             onSetSafehouse={(id) => void handleSetSafehouse(id)}
-            onEnterSafehouse={(prop) => setSafehouseProp(prop)}
+            onEnterSafehouse={handleEnterSafehouse}
             onSellPollen={handleSellPollen}
             onBuyCar={handleBuyCar}
             onSelectCar={handleSelectCar}
@@ -1785,7 +1927,8 @@ export default function App() {
                     setTab('mapa');
                   }}
                   onSetSafehouse={(id) => void handleSetSafehouse(id)}
-                  onEnterSafehouse={(prop) => setSafehouseProp(prop)}
+                  onEnterSafehouse={handleEnterSafehouse}
+                  onNotify={(text) => showToast(text, 'info')}
                 />
               )}
 
@@ -1844,7 +1987,7 @@ export default function App() {
                 />
               )}
 
-              {tab === 'admin' && gameState.user.isAdmin && (
+              {tab === 'admin' && canAccessAdmin && (
                 <AdminPanel onRefreshGame={() => void loadBootstrap()} />
               )}
             </div>
@@ -1854,7 +1997,7 @@ export default function App() {
 
       {/* Mobile bottom tab bar */}
       <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30">
-        {navItems.slice(0, 7).map((item) => {
+        {navItems.map((item) => {
           const active = tab === item.id;
           return (
             <button
@@ -1887,12 +2030,16 @@ export default function App() {
       <SafehouseModal
         open={Boolean(safehouseProp)}
         property={safehouseProp}
+        initialView={safehouseView}
         profile={gameState.profile}
         wallet={gameState.wallet}
         growPots={gameState.growPots ?? []}
         cars={gameState.cars ?? []}
         busyKey={busyKey}
-        onClose={() => setSafehouseProp(null)}
+        onClose={() => {
+          setSafehouseProp(null);
+          setSafehouseView('hub');
+        }}
         onPlantPot={handlePlantPot}
         onWaterPot={handleWaterPot}
         onHarvestPot={handleHarvestPot}

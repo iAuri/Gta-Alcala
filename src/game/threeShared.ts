@@ -187,10 +187,11 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  renderer.toneMappingExposure = 0.96;
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
@@ -205,7 +206,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   container.appendChild(renderer.domElement);
 
   const envMap = buildAndalusianEnvMap(renderer);
-  const maxAnisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
 
   const afterDraw = (cb: () => void, setTimerId: (id: number) => void) => {
     const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -915,7 +916,9 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
@@ -1018,7 +1021,9 @@ export function createSpeechBubbleSprite(text: string): THREE.Sprite {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
@@ -1489,46 +1494,46 @@ function getHumanGeometries(): HumanGeoCache {
   hairFringe.rotateZ(Math.PI / 2);
   hairFringe.scale(1.0, 0.72, 0.85);
 
-  // Crisp Sombrero Cordobés felt silhouette
+  // Crisp Sombrero Cordobés felt silhouette (generous crown clearance so skull NEVER clips!)
   const sombreroGeo = markShared(
     new THREE.LatheGeometry(
       [
-        new THREE.Vector2(0.0, 0.18),
-        new THREE.Vector2(0.175, 0.175),
-        new THREE.Vector2(0.188, 0.155),
-        new THREE.Vector2(0.195, 0.03),
-        new THREE.Vector2(0.39, 0.025),
-        new THREE.Vector2(0.415, 0.032),
-        new THREE.Vector2(0.415, 0.012),
-        new THREE.Vector2(0.39, 0.0),
-        new THREE.Vector2(0.18, 0.0),
+        new THREE.Vector2(0.0, 0.21),
+        new THREE.Vector2(0.196, 0.205),
+        new THREE.Vector2(0.208, 0.18),
+        new THREE.Vector2(0.214, 0.032),
+        new THREE.Vector2(0.415, 0.028),
+        new THREE.Vector2(0.435, 0.035),
+        new THREE.Vector2(0.435, 0.012),
+        new THREE.Vector2(0.41, 0.0),
+        new THREE.Vector2(0.195, 0.0),
       ],
-      28,
+      32,
     ),
   );
-  const sombreroRibbon = markShared(new THREE.CylinderGeometry(0.199, 0.2, 0.038, 24));
+  const sombreroRibbon = markShared(new THREE.CylinderGeometry(0.218, 0.22, 0.042, 28));
 
-  // Low-profile athletic Gorra de Feria
+  // Athletic Gorra with full crown clearance over forehead & temples
   const gorraDome = markShared(
-    new THREE.SphereGeometry(0.176, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    new THREE.SphereGeometry(0.188, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.58),
   );
-  gorraDome.scale(0.99, 0.94, 1.12);
+  gorraDome.scale(1.03, 1.02, 1.13);
 
   const visorShape = new THREE.Shape();
-  visorShape.absarc(0, 0, 0.165, Math.PI * 0.08, Math.PI * 0.92, false);
-  visorShape.lineTo(-0.14, 0.18);
-  visorShape.quadraticCurveTo(0, 0.26, 0.14, 0.18);
+  visorShape.absarc(0, 0, 0.178, Math.PI * 0.08, Math.PI * 0.92, false);
+  visorShape.lineTo(-0.15, 0.195);
+  visorShape.quadraticCurveTo(0, 0.28, 0.15, 0.195);
   const gorraVisor = markShared(
     new THREE.ExtrudeGeometry(visorShape, {
-      depth: 0.018,
+      depth: 0.02,
       bevelEnabled: true,
       bevelThickness: 0.005,
       bevelSize: 0.005,
       bevelSegments: 2,
     }),
   );
-  gorraVisor.rotateX(Math.PI / 2 + 0.12);
-  gorraVisor.translate(0, 0.03, 0.09);
+  gorraVisor.rotateX(Math.PI / 2 + 0.1);
+  gorraVisor.translate(0, 0.014, 0.098);
 
   const shadowDisc = markShared(new THREE.PlaneGeometry(1.55, 1.55));
   shadowDisc.rotateX(-Math.PI / 2);
@@ -1584,7 +1589,7 @@ export interface AvatarRig {
   rightLeg: THREE.Object3D;
   leftArm: THREE.Object3D;
   rightArm: THREE.Object3D;
-  torsoMat: THREE.MeshPhysicalMaterial;
+  torsoMat: THREE.MeshStandardMaterial;
   hatSombrero: THREE.Group;
   hatGorra: THREE.Group;
   selfRing: THREE.Mesh | null;
@@ -1680,53 +1685,38 @@ export function createAvatarRig(options: {
   const hairBump = getHairBumpTexture();
   const leatherTex = getLeatherTexture();
 
-  // Clean silky skin finish without noisy pores or self-shadow speckles
-  const skinMat = new THREE.MeshPhysicalMaterial({
+  // Lightweight PBR matte skin/fabric/hair materials (avoids expensive Physical+Sheen shader on every NPC)
+  const skinMat = new THREE.MeshStandardMaterial({
     color: skinHex,
-    roughness: 0.62,
+    roughness: 0.68,
     metalness: 0.0,
-    specularIntensity: 0.16,
-    sheen: 0.18,
-    sheenRoughness: 0.72,
-    sheenColor: new THREE.Color(0xf7cbb6),
   });
 
-  const torsoMat = new THREE.MeshPhysicalMaterial({
+  const torsoMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(options.shirtColor || '#C2522C'),
     map: shirtTex,
     roughness: 0.86,
     metalness: 0.0,
-    specularIntensity: 0.2,
-    sheen: 0.4,
-    sheenRoughness: 0.84,
-    sheenColor: new THREE.Color(0xf5ece2),
     bumpMap: fabricBump,
     bumpScale: 0.014,
   });
 
-  const pantsMat = new THREE.MeshPhysicalMaterial({
+  const pantsMat = new THREE.MeshStandardMaterial({
     color: options.pantsColor ? new THREE.Color(options.pantsColor) : defaultPantsHex,
     map: denimTex,
     roughness: 0.9,
     metalness: 0.0,
-    specularIntensity: 0.16,
-    sheen: 0.18,
-    sheenRoughness: 0.9,
     bumpMap: fabricBump,
     bumpScale: 0.018,
   });
 
-  const hairMat = new THREE.MeshPhysicalMaterial({
+  const hairMat = new THREE.MeshStandardMaterial({
     color: hairHex,
     map: hairTex,
     bumpMap: hairBump,
     bumpScale: 0.018,
     roughness: 0.72,
     metalness: 0.0,
-    specularIntensity: 0.28,
-    sheen: 0.28,
-    sheenRoughness: 0.56,
-    sheenColor: new THREE.Color(0xefe2d0),
   });
 
   const beltMat = new THREE.MeshStandardMaterial({
@@ -2025,15 +2015,12 @@ export function createAvatarRig(options: {
     nose.visible = false;
     smileMesh.visible = false;
 
-    const knitMat = new THREE.MeshPhysicalMaterial({
+    const knitMat = new THREE.MeshStandardMaterial({
       color: 0x111827,
       map: fabricBump,
       bumpMap: fabricBump,
       bumpScale: 0.025,
       roughness: 0.92,
-      sheen: 0.25,
-      sheenRoughness: 0.85,
-      sheenColor: new THREE.Color(0x334155),
     });
     const cuffMat = new THREE.MeshStandardMaterial({
       color: 0x1f2937,
@@ -2048,37 +2035,37 @@ export function createAvatarRig(options: {
     lowerMask.position.set(0, 0.165, 0.008);
     headGroup.add(lowerMask);
 
-    const backHood = new THREE.Mesh(new THREE.SphereGeometry(0.165, 16, 12), knitMat);
-    backHood.scale.set(0.99, 1.08, 1.08);
-    backHood.position.set(0, 0.305, -0.022);
+    const backHood = new THREE.Mesh(new THREE.SphereGeometry(0.18, 22, 14), knitMat);
+    backHood.scale.set(1.02, 1.09, 1.11);
+    backHood.position.set(0, 0.305, -0.02);
     headGroup.add(backHood);
 
-    const eyeMaskBand = new THREE.Mesh(new THREE.BoxGeometry(0.285, 0.082, 0.06), knitMat);
-    eyeMaskBand.position.set(0, 0.292, 0.155);
+    const eyeMaskBand = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.088, 0.075), knitMat);
+    eyeMaskBand.position.set(0, 0.292, 0.152);
     headGroup.add(eyeMaskBand);
 
     for (const side of [-1, 1]) {
       const slitSkin = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.038, 0.018), skinMat);
-      slitSkin.position.set(side * 0.056, 0.292, 0.184);
+      slitSkin.position.set(side * 0.056, 0.292, 0.188);
       headGroup.add(slitSkin);
       const slitEye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), scleraMat);
       slitEye.scale.set(1.25, 0.78, 0.5);
-      slitEye.position.set(side * 0.056, 0.292, 0.193);
+      slitEye.position.set(side * 0.056, 0.292, 0.197);
       const slitPupil = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 8), pupilMat);
-      slitPupil.position.set(side * 0.056, 0.292, 0.198);
+      slitPupil.position.set(side * 0.056, 0.292, 0.202);
       headGroup.add(slitEye, slitPupil);
     }
 
-    const beanieCrown = new THREE.Mesh(new THREE.SphereGeometry(0.168, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), knitMat);
-    beanieCrown.scale.set(1.0, 1.15, 1.14);
-    beanieCrown.position.set(0, 0.355, -0.008);
-    beanieCrown.rotation.x = -0.08;
+    const beanieCrown = new THREE.Mesh(new THREE.SphereGeometry(0.185, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.6), knitMat);
+    beanieCrown.scale.set(1.04, 1.14, 1.13);
+    beanieCrown.position.set(0, 0.348, -0.006);
+    beanieCrown.rotation.x = -0.06;
     headGroup.add(beanieCrown);
 
-    const beanieCuff = new THREE.Mesh(new THREE.TorusGeometry(0.156, 0.034, 10, 22), cuffMat);
-    beanieCuff.rotation.x = Math.PI / 2 - 0.06;
-    beanieCuff.scale.set(1.01, 1.12, 1.0);
-    beanieCuff.position.set(0, 0.352, -0.002);
+    const beanieCuff = new THREE.Mesh(new THREE.TorusGeometry(0.178, 0.038, 10, 28), cuffMat);
+    beanieCuff.rotation.x = Math.PI / 2 - 0.05;
+    beanieCuff.scale.set(1.04, 1.12, 1.0);
+    beanieCuff.position.set(0, 0.348, -0.002);
     headGroup.add(beanieCuff);
 
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.88 });
@@ -2130,103 +2117,126 @@ export function createAvatarRig(options: {
     }
   }
 
-  // ----- Headwear / Boutique Hats -----
+  // ----- Headwear / Boutique Hats (mathematically cleared outside skull & forehead!) -----
   const hatSombrero = new THREE.Group();
-  hatSombrero.position.set(0, 0.435, -0.004);
-  hatSombrero.rotation.x = -0.04;
-  const sombMat = new THREE.MeshStandardMaterial({ color: 0x201a16, roughness: 0.78 });
+  hatSombrero.position.set(0, 0.392, -0.006);
+  hatSombrero.rotation.x = -0.03;
+  const sombMat = new THREE.MeshStandardMaterial({ color: 0x201a16, roughness: 0.82 });
   const sombMesh = new THREE.Mesh(geo.sombreroGeo, sombMat);
   sombMesh.castShadow = castShadow;
-  const sombRibbonMat = new THREE.MeshStandardMaterial({ color: 0xc2522c, roughness: 0.48 });
+  const sombRibbonMat = new THREE.MeshStandardMaterial({ color: 0xc2522c, roughness: 0.52 });
   const ribbonMesh = new THREE.Mesh(geo.sombreroRibbon, sombRibbonMat);
-  ribbonMesh.position.y = 0.044;
+  ribbonMesh.position.y = 0.048;
   hatSombrero.add(sombMesh, ribbonMesh);
   headGroup.add(hatSombrero);
 
   const hatGorra = new THREE.Group();
-  hatGorra.position.set(0, 0.398, -0.004);
-  const gorraMat = new THREE.MeshPhysicalMaterial({
+  hatGorra.position.set(0, 0.362, -0.004);
+  const gorraMat = new THREE.MeshStandardMaterial({
     color: 0xc2522c,
-    roughness: 0.65,
-    sheen: 0.28,
+    roughness: 0.74,
     bumpMap: fabricBump,
-    bumpScale: 0.006,
+    bumpScale: 0.008,
   });
   const capDome = new THREE.Mesh(geo.gorraDome, gorraMat);
   capDome.castShadow = castShadow;
+  // Inner sweatband rim prevents any skin slice from peeking under the cap edge
+  const capBand = new THREE.Mesh(
+    new THREE.TorusGeometry(0.18, 0.018, 8, 26),
+    new THREE.MeshStandardMaterial({ color: 0x1e2024, roughness: 0.9 }),
+  );
+  capBand.rotation.x = Math.PI / 2;
+  capBand.scale.set(1.03, 1.11, 1.0);
+  capBand.position.y = 0.004;
   const visor = new THREE.Mesh(geo.gorraVisor, gorraMat);
   visor.castShadow = castShadow;
-  hatGorra.add(capDome, visor);
+  hatGorra.add(capDome, capBand, visor);
   headGroup.add(hatGorra);
 
-  // Beret ("boina")
+  // Beret ("boina") with snug leather headband
   const hatBoina = new THREE.Group();
-  hatBoina.position.set(-0.02, 0.455, -0.005);
-  hatBoina.rotation.z = 0.16;
-  const boinaMat = new THREE.MeshStandardMaterial({ color: 0x881337, roughness: 0.85 });
-  const boinaBody = new THREE.Mesh(new THREE.SphereGeometry(0.195, 18, 12), boinaMat);
-  boinaBody.scale.set(1.06, 0.42, 1.06);
+  hatBoina.position.set(-0.012, 0.422, -0.006);
+  hatBoina.rotation.z = 0.14;
+  const boinaMat = new THREE.MeshStandardMaterial({ color: 0x881337, roughness: 0.88, bumpMap: fabricBump, bumpScale: 0.01 });
+  const boinaBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.184, 0.182, 0.055, 24),
+    new THREE.MeshStandardMaterial({ color: 0x241a18, roughness: 0.68 }),
+  );
+  boinaBand.scale.set(1.0, 1.0, 1.08);
+  boinaBand.position.y = -0.036;
+  const boinaBody = new THREE.Mesh(new THREE.SphereGeometry(0.214, 22, 14), boinaMat);
+  boinaBody.scale.set(1.06, 0.46, 1.08);
+  boinaBody.position.y = 0.016;
   const boinaStem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.045, 8), boinaMat);
-  boinaStem.position.y = 0.085;
-  hatBoina.add(boinaBody, boinaStem);
+  boinaStem.position.y = 0.105;
+  hatBoina.add(boinaBand, boinaBody, boinaStem);
   headGroup.add(hatBoina);
 
-  // Knit Beanie ("beanie")
+  // Knit Beanie ("beanie") — thick ribbed cuff wraps COMPLETELY outside the forehead!
   const hatBeanie = new THREE.Group();
-  hatBeanie.position.set(0, 0.4, -0.004);
-  const beanieMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 });
+  hatBeanie.position.set(0, 0.352, -0.004);
+  const beanieMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.94,
+    bumpMap: fabricBump,
+    bumpScale: 0.022,
+  });
   const bDome = new THREE.Mesh(
-    new THREE.SphereGeometry(0.175, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    new THREE.SphereGeometry(0.184, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.62),
     beanieMat,
   );
-  bDome.scale.set(1.0, 1.12, 1.08);
+  bDome.scale.set(1.04, 1.12, 1.12);
+  bDome.position.y = 0.012;
   const bCuff = new THREE.Mesh(
-    new THREE.TorusGeometry(0.165, 0.028, 8, 22),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.92 }),
+    new THREE.TorusGeometry(0.178, 0.036, 10, 28),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95, bumpMap: fabricBump, bumpScale: 0.026 }),
   );
   bCuff.rotation.x = Math.PI / 2;
-  const bPom = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), beanieMat);
-  bPom.position.y = 0.21;
+  bCuff.scale.set(1.04, 1.12, 1.0);
+  bCuff.position.y = 0.014;
+  const bPom = new THREE.Mesh(new THREE.SphereGeometry(0.044, 12, 10), beanieMat);
+  bPom.position.y = 0.228;
   hatBeanie.add(bDome, bCuff, bPom);
   headGroup.add(hatBeanie);
 
-  // Headband ("bandana")
+  // Headband ("bandana") — clean radial clearance outside forehead (zero z-fighting!)
   const hatBandana = new THREE.Group();
-  hatBandana.position.set(0, 0.37, 0);
+  hatBandana.position.set(0, 0.365, 0);
   const bandRing = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.166, 0.166, 0.05, 22, 1, true),
-    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.65, side: THREE.DoubleSide }),
+    new THREE.CylinderGeometry(0.179, 0.178, 0.056, 26, 1, false),
+    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.72, bumpMap: fabricBump, bumpScale: 0.008 }),
   );
-  bandRing.scale.set(1.0, 1.0, 1.07);
+  bandRing.scale.set(1.01, 1.0, 1.1);
   hatBandana.add(bandRing);
   headGroup.add(hatBandana);
 
   // Sport Visor ("visera")
   const hatVisera = new THREE.Group();
-  hatVisera.position.set(0, 0.39, -0.004);
+  hatVisera.position.set(0, 0.368, -0.004);
   const visBand = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.17, 0.17, 0.045, 20, 1, true),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, side: THREE.DoubleSide }),
+    new THREE.CylinderGeometry(0.183, 0.182, 0.048, 24, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, side: THREE.DoubleSide }),
   );
+  visBand.scale.set(1.02, 1.0, 1.09);
   const visBrim = new THREE.Mesh(
     geo.gorraVisor,
-    new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.35 }),
+    new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.38 }),
   );
   hatVisera.add(visBand, visBrim);
   headGroup.add(hatVisera);
 
   // Fashion Crown ("corona")
   const hatCorona = new THREE.Group();
-  hatCorona.position.set(0, 0.47, 0);
+  hatCorona.position.set(0, 0.455, 0);
   const crownBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.14, 0.125, 0.075, 16),
+    new THREE.CylinderGeometry(0.152, 0.138, 0.082, 18),
     brassMat,
   );
   hatCorona.add(crownBase);
   for (let i = 0; i < 6; i++) {
     const ang = (i / 6) * Math.PI * 2;
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.065, 6), brassMat);
-    spike.position.set(Math.cos(ang) * 0.12, 0.06, Math.sin(ang) * 0.12);
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.072, 6), brassMat);
+    spike.position.set(Math.cos(ang) * 0.132, 0.064, Math.sin(ang) * 0.132);
     hatCorona.add(spike);
   }
   headGroup.add(hatCorona);
@@ -2339,6 +2349,8 @@ export function createAvatarRig(options: {
 
     const fullCoverHat =
       hatSombrero.visible || hatGorra.visible || hatBoina.visible || hatBeanie.visible;
+    hairCap.visible = !isMasked && !fullCoverHat;
+    hairBack.visible = !isMasked && !fullCoverHat;
     hairFringe.visible = !isMasked && !fullCoverHat;
 
     // Accessory styling
