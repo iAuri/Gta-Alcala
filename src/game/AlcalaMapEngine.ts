@@ -9,12 +9,17 @@ import {
   getLakeNormalizedDist,
   getOceanShoreX,
   getOceanWaterDepthFactor,
+  getUnderseaTunnelRoadY,
+  getUnderseaTunnelSlopeAngle,
+  getWestOceanShoreX,
   HIGHWAY_ENTRY_RADIUS,
   HIGHWAY_SPOT,
   isNearFishingSpot,
   isNearHuntingSpot,
   isPointInLakeWater,
   isPointInOceanWater,
+  isPointInUnderseaTunnelCorridor,
+  isPointInUnderseaTunnelInterior,
   isPointOnLakePier,
   isPointOnOceanPier,
   isPointOnPavedRoad,
@@ -26,6 +31,7 @@ import {
   SHARK_HOME_POS,
   SOUTH_BEACH_CLUB_SPOT,
   SOUTH_PINE_SPOT,
+  UNDERSEA_TUNNEL,
   STREET_SIGNS,
   TOWN_NPC_NAMES,
   WORLD_HEIGHT,
@@ -67,11 +73,13 @@ import {
   createPlatformerPortalGroup,
   createPlazaSlab,
   createPropertyGroup,
+  createPropertyOverlayGroup,
   createRealisticForestGroup,
   createRealisticLakeGroup,
   createRoadRibbon,
   createTerrainMesh,
   createTreeCluster,
+  createUnderseaHighwayTunnel,
   createUrbanStoneGround,
   getTerrainHeight,
   to3DX,
@@ -80,6 +88,24 @@ import {
   type PropertyVisualHandles,
 } from './alcalaModels3D.ts';
 import { createAtmosphericMistLayer, createHyperRealMeadowGrass } from './alcalaRealism3D.ts';
+import {
+  createJerezCityGroup,
+  JEREZ_BUILDING_ROOF_HEIGHTS,
+  JEREZ_CAR_LOOPS,
+  JEREZ_PEDESTRIANS,
+} from './jerezCity3D.ts';
+import {
+  animateLivestockRigs,
+  buildLivestockParcelColliders,
+  createLivestockInfrastructure,
+  createLivestockPropertyGroup,
+  type AnimatedAnimalRig,
+} from './livestockZone3D.ts';
+import {
+  PASEO_GANADERO_CENTER_X,
+  type LivestockParcelSummary,
+  type LivestockSpeciesId,
+} from '../shared/livestock.ts';
 import { createPremiumCar3D } from './showroomCars3D.ts';
 import {
   createAvatarRig,
@@ -473,6 +499,16 @@ function buildCarLaneLoop(
 }
 
 function getCarGroundY(x: number, y: number): number {
+  if (isPointInUnderseaTunnelCorridor(x, y, 2)) {
+    return getUnderseaTunnelRoadY(x) + 0.04;
+  }
+  if (
+    x >= -1290 &&
+    x <= UNDERSEA_TUNNEL.westRampEndX + 2 &&
+    Math.abs(y - UNDERSEA_TUNNEL.y) <= 58
+  ) {
+    return UNDERSEA_TUNNEL.surfaceY + 0.04;
+  }
   return getTerrainHeight(x, y) + (isPointOnPavedRoad(x, y, 2) ? 0.145 : 0.08);
 }
 
@@ -506,6 +542,8 @@ const CAR_STEAL_RADIUS = 52;
 
 export interface MapCallbacks {
   onSelectProperty: (prop: PropertyInfo) => void;
+  onSelectLivestockAnimal?: (prop: PropertyInfo, speciesId: LivestockSpeciesId) => void;
+  onEnterOwnedParcel?: (prop: PropertyInfo) => void;
   onSelectLandmark: (landmark: (typeof LANDMARKS)[number]) => void;
   onSelectChest: (chest: ChestInfo) => void;
   onSelectClanChest: (chest: ClanChestInfo) => void;
@@ -720,6 +758,15 @@ export class AlcalaMapEngine {
   private lakeAnimator: ((elapsed: number) => void) | null = null;
   private lastFishingNear = false;
   private forestAnimator: ((elapsed: number) => void) | null = null;
+  private jerezAnimator: ((elapsed: number) => void) | null = null;
+  private livestockSummariesMap = new Map<string, LivestockParcelSummary>();
+  private livestockSummarySig = '';
+  private livestockAnimRigs: AnimatedAnimalRig[] = [];
+  private livestockFocusCoords: { x: number; y: number } | null = null;
+  private trackedLivestockRig: AnimatedAnimalRig | null = null;
+  private trackedSectorCycle = 0;
+  private insideOwnedParcelSlug: string | null = null;
+  private livestockParcelActive = false;
   private lastHuntingNear = false;
   private lastPineTempleNear = false;
   private lastHighwayNear = false;
@@ -741,6 +788,10 @@ export class AlcalaMapEngine {
   };
   private wasInOcean = false;
   private oceanWarnShown = false;
+  private underseaTunnelAnimator: ((elapsed: number) => void) | null = null;
+  private underseaTunnelSetInside: ((inside: boolean) => void) | null = null;
+  private wasInTunnel = false;
+  private westBeachPopupShown = false;
 
   private ridingVesselSlug: string | null = null;
   private vesselMesh: THREE.Group | null = null;
@@ -928,7 +979,9 @@ export class AlcalaMapEngine {
         lm.id === 'cabana-caza' ||
         lm.id === 'mina-sierra' ||
         lm.id === 'muelle-alta-mar' ||
-        lm.id === 'pinar-profundo'
+        lm.id === 'pinar-profundo' ||
+        lm.id === 'playa-oeste' ||
+        lm.id === 'llanura-oeste'
       ) {
         continue;
       }
@@ -938,6 +991,11 @@ export class AlcalaMapEngine {
       if (built.spinner) this.landmarkSpinners.push(built.spinner);
       if (built.animate) this.landmarkAnimators.push(built.animate);
     }
+
+    const underseaTunnel = createUnderseaHighwayTunnel(this.textures, this.studio.isSoftwareGl);
+    this.underseaTunnelAnimator = underseaTunnel.animate;
+    this.underseaTunnelSetInside = underseaTunnel.setPlayerInside;
+    this.scene.add(underseaTunnel.group);
 
     const portal = createPlatformerPortalGroup(this.textures);
     this.portalHandle = { coin: portal.coin, glowRing: portal.glowRing };
@@ -975,19 +1033,65 @@ export class AlcalaMapEngine {
     this.scene.add(southPines.group);
     this.staticClickables.push(...southPines.hitProxies);
 
+    // Mega City Expansion: JEREZ DE LA FRONTERA
+    const jerezCity = createJerezCityGroup(this.textures, this.studio.isSoftwareGl);
+    this.jerezAnimator = jerezCity.animate;
+    this.scene.add(jerezCity.group);
+    this.staticClickables.push(...jerezCity.hitProxies);
+
+    const jerezBanner = createLabelSprite('Jerez de la Frontera', {
+      bg: 'rgba(10, 44, 92, 0.72)',
+      border: 'rgba(251, 191, 36, 0.55)',
+      color: '#FFFFFF',
+      scale: 0.044,
+    });
+    jerezBanner.position.set(to3DX(-2240), 19.5, to3DZ(970));
+    this.scene.add(jerezBanner);
+
+    // Explotaciones Ganaderas & Mercadona Agro Zone directly south of Jerez
+    const livestockInfra = createLivestockInfrastructure(this.textures, this.studio.isSoftwareGl);
+    this.scene.add(livestockInfra.group);
+    this.staticClickables.push(...livestockInfra.hitProxies);
+
+    const ganaderiaBanner = createLabelSprite('Zona Ganadera · Jerez Sur', {
+      bg: 'rgba(20, 83, 45, 0.74)',
+      border: 'rgba(134, 239, 172, 0.55)',
+      color: '#FFFFFF',
+      scale: 0.04,
+    });
+    ganaderiaBanner.position.set(to3DX(-2240), 17.5, to3DZ(2520));
+    this.scene.add(ganaderiaBanner);
+
     const allBiomeCircles = [
       ...lake.colliders,
       ...forest.colliders,
       ...westOcean.colliders,
       ...northMountains.colliders,
       ...southPines.colliders,
+      ...jerezCity.circleColliders,
     ];
-    this.biomeColliders = allBiomeCircles.map((c) => ({
-      kind: 'circle' as const,
-      cx: c.cx,
-      cy: c.cy,
-      r: c.r,
-    }));
+    this.biomeColliders = [
+      ...allBiomeCircles.map((c) => ({
+        kind: 'circle' as const,
+        cx: c.cx,
+        cy: c.cy,
+        r: c.r,
+      })),
+      ...jerezCity.boxColliders.map((b) => ({
+        kind: 'box' as const,
+        minX: b.minX,
+        maxX: b.maxX,
+        minY: b.minY,
+        maxY: b.maxY,
+      })),
+      ...livestockInfra.boxColliders.map((b) => ({
+        kind: 'box' as const,
+        minX: b.minX,
+        maxX: b.maxX,
+        minY: b.minY,
+        maxY: b.maxY,
+      })),
+    ];
 
     // Street signs & subtle zone banners
     for (const s of STREET_SIGNS) {
@@ -1316,7 +1420,56 @@ export class AlcalaMapEngine {
       };
     });
 
-    this.npcs = [...townNpcs, ...themedNpcs];
+    const jerezNpcs: NpcEntity3D[] = JEREZ_PEDESTRIANS.map((cfg) => {
+      const rig = createAvatarRig({
+        shirtColor: cfg.shirt,
+        hatStyle: cfg.hat,
+        seed: cfg.seed,
+        scale: 0.9,
+        castShadow: !this.studio.isSoftwareGl,
+      });
+      const quote = cfg.quotes[0];
+      const bubble = createLabelSprite(quote, {
+        bg: 'rgba(255,255,255,0.92)',
+        border: 'rgba(36,30,26,0.2)',
+        color: '#241E1A',
+        scale: 0.02,
+      });
+      bubble.position.y = 3.25;
+      bubble.visible = false;
+      rig.group.add(bubble);
+      rig.group.position.set(to3DX(cfg.x), getTerrainHeight(cfg.x, cfg.y), to3DZ(cfg.y));
+      this.scene.add(rig.group);
+      return {
+        id: cfg.id,
+        x: cfg.x,
+        y: cfg.y,
+        tx: cfg.x,
+        ty: cfg.y,
+        speed: 18,
+        baseSpeed: 18,
+        rig,
+        quote,
+        quoteTimer: (cfg.id - 200) * 2.1,
+        bubble,
+        hp: 3,
+        maxHp: 3,
+        isAlive: true,
+        respawnTimer: 0,
+        targetX: cfg.x,
+        targetY: cfg.y,
+        shootTimer: 2,
+        isAggro: false,
+        role: 'stroll',
+        homeX: cfg.x,
+        homeY: cfg.y,
+        actionProp: null,
+        quotesPool: cfg.quotes,
+        quoteIdx: 0,
+      };
+    });
+
+    this.npcs = [...townNpcs, ...themedNpcs, ...jerezNpcs];
 
     // Town cars (cruising verified two-lane asphalt road routes with right-hand lane discipline)
     const mainPts = CAR_ROAD_NETWORK[0].pts;
@@ -1401,6 +1554,52 @@ export class AlcalaMapEngine {
         startRatio: 0.32,
         cruiseSpeed: 56,
         topSpeed: 415,
+      },
+      // Live traffic cruising Jerez de la Frontera avenues & tunnel connector
+      {
+        id: 101,
+        name: 'Taxi de Jerez',
+        color: '#F59E0B',
+        route: buildCarLaneLoop(JEREZ_CAR_LOOPS[0].pts, JEREZ_CAR_LOOPS[0].laneOffset, true),
+        startRatio: 0.08,
+        cruiseSpeed: 74,
+        topSpeed: 430,
+      },
+      {
+        id: 102,
+        name: 'Sedán Avenida Domecq',
+        color: '#1D4ED8',
+        route: buildCarLaneLoop(JEREZ_CAR_LOOPS[0].pts, JEREZ_CAR_LOOPS[0].laneOffset, true),
+        startRatio: 0.42,
+        cruiseSpeed: 78,
+        topSpeed: 460,
+      },
+      {
+        id: 103,
+        name: 'Coupé del Arenal',
+        color: '#DC2626',
+        route: buildCarLaneLoop(JEREZ_CAR_LOOPS[1].pts, JEREZ_CAR_LOOPS[1].laneOffset, true),
+        startRatio: 0.15,
+        cruiseSpeed: 56,
+        topSpeed: 440,
+      },
+      {
+        id: 104,
+        name: 'Berlina A-375 Jerez',
+        color: '#0F766E',
+        route: buildCarLaneLoop(JEREZ_CAR_LOOPS[2].pts, JEREZ_CAR_LOOPS[2].laneOffset, true),
+        startRatio: 0.25,
+        cruiseSpeed: 82,
+        topSpeed: 455,
+      },
+      {
+        id: 105,
+        name: 'SUV Área Sur',
+        color: '#334155',
+        route: buildCarLaneLoop(JEREZ_CAR_LOOPS[3].pts, JEREZ_CAR_LOOPS[3].laneOffset, true),
+        startRatio: 0.55,
+        cruiseSpeed: 70,
+        topSpeed: 425,
       },
     ];
     this.cars = carDefs.map((cd) => {
@@ -1640,11 +1839,27 @@ export class AlcalaMapEngine {
     });
   }
 
+  public setLivestockSummaries(summaries: LivestockParcelSummary[]) {
+    const nextSig = summaries
+      .map(
+        (s) =>
+          `${s.slug}:${s.level}:${s.ownerUserId ?? 'n'}:${s.ownerName ?? ''}:${s.totalAnimals}:${Math.round(s.waterPct / 10)}:${Math.round(s.cleanlinessPct / 10)}:${Object.values(s.facilities).join('.')}`,
+      )
+      .join('|');
+    if (nextSig === this.livestockSummarySig) return;
+    this.livestockSummarySig = nextSig;
+    this.livestockSummariesMap.clear();
+    for (const s of summaries) {
+      this.livestockSummariesMap.set(s.slug, s);
+    }
+    this.syncProperties();
+  }
+
   private syncProperties() {
     const myId = this.profile?.userId ?? -1;
     const pLevel = this.profile?.level ?? 1;
     const sig =
-      `${myId}|${pLevel}|` +
+      `${myId}|${pLevel}|${this.livestockSummarySig}|` +
       this.properties
         .map(
           (p) =>
@@ -1660,14 +1875,39 @@ export class AlcalaMapEngine {
         disposeObject3D(ch);
       }
       this.propertyHandles = [];
+      this.livestockAnimRigs = [];
 
       for (const p of this.properties) {
-        const handles = createPropertyGroup(p, myId, pLevel, this.textures, this.studio.isSoftwareGl);
+        if (p.slug.startsWith('ganaderia-parcela-')) {
+          const built = createLivestockPropertyGroup(
+            p,
+            myId,
+            this.livestockSummariesMap.get(p.slug),
+            this.textures,
+            this.studio.isSoftwareGl,
+          );
+          this.propertiesGroup.add(built.handles.group);
+          this.propertyHandles.push(built.handles);
+          this.livestockAnimRigs.push(...built.animRigs);
+          continue;
+        }
+        const handles = p.slug.startsWith('jerez-')
+          ? createPropertyOverlayGroup(
+              p,
+              myId,
+              pLevel,
+              JEREZ_BUILDING_ROOF_HEIGHTS[p.slug] ?? 10,
+            )
+          : createPropertyGroup(p, myId, pLevel, this.textures, this.studio.isSoftwareGl);
         this.propertiesGroup.add(handles.group);
         this.propertyHandles.push(handles);
       }
       this.rebuildPropertyColliders();
       this.rebuildClickables();
+      // Clear stale rig pointer if property group rebuilt
+      if (this.trackedLivestockRig && !this.livestockAnimRigs.includes(this.trackedLivestockRig)) {
+        this.trackedLivestockRig = null;
+      }
     }
   }
 
@@ -1711,23 +1951,29 @@ export class AlcalaMapEngine {
           maxY: lm.y + 24,
         });
       } else if (lm.id === 'autovia-a375') {
-        // Keep the central 3-lane highway start wide open for driving onto; collide only along North/South guardrails
+        // Keep the central 3-lane highway start wide open and seamlessly join into the tunnel walls
         list.push({
           kind: 'box',
-          minX: lm.x - 96,
+          minX: UNDERSEA_TUNNEL.eastRampStartX,
           maxX: lm.x + 42,
           minY: lm.y - 49,
           maxY: lm.y - 40,
         });
         list.push({
           kind: 'box',
-          minX: lm.x - 96,
+          minX: UNDERSEA_TUNNEL.eastRampStartX,
           maxX: lm.x + 42,
           minY: lm.y + 40,
           maxY: lm.y + 49,
         });
-      } else if (lm.id === 'muelle-alta-mar' || lm.id === 'playa-sur' || lm.id === 'pinar-profundo') {
-        // Sea pier deck, beach shoreline & forest trails remain fully walkable
+      } else if (
+        lm.id === 'muelle-alta-mar' ||
+        lm.id === 'playa-sur' ||
+        lm.id === 'pinar-profundo' ||
+        lm.id === 'playa-oeste' ||
+        lm.id === 'llanura-oeste'
+      ) {
+        // Sea pier deck, beaches, green expansion plain & forest trails remain fully walkable
         continue;
       } else if (lm.id === 'mina-sierra') {
         // Block only the rocky mine cliffside behind the gravel forecourt
@@ -1782,6 +2028,23 @@ export class AlcalaMapEngine {
   private rebuildPropertyColliders() {
     const list: Collider2D[] = [];
     for (const p of this.properties) {
+      if (p.slug.startsWith('jerez-')) {
+        // Colliders for Jerez de la Frontera buildings are already provided by jerezCity.boxColliders
+        continue;
+      }
+      if (p.slug.startsWith('ganaderia-parcela-')) {
+        const myId = this.profile?.userId ?? -1;
+        for (const b of buildLivestockParcelColliders(p, myId, this.livestockSummariesMap.get(p.slug))) {
+          list.push({
+            kind: 'box',
+            minX: b.minX,
+            maxX: b.maxX,
+            minY: b.minY,
+            maxY: b.maxY,
+          });
+        }
+        continue;
+      }
       if (p.slug === 'campo-futbol-el-prado') {
         // Football pitch remains open and walkable
         continue;
@@ -1907,10 +2170,28 @@ export class AlcalaMapEngine {
         ry = LAKE_CENTER.y + Math.sin(ang) * shoreR;
       }
 
-      // Cars stop safely at wet beach shoreline so you step into sea on foot to swim
-      if (radius > 9 && getOceanWaterDepthFactor(rx, ry) > 10) {
+      const inTunnel = isPointInUnderseaTunnelCorridor(rx, ry, 2);
+      if (inTunnel) {
+        // Inside the A-375 undersea tunnel: bypass ocean barrier & guide cleanly between Jersey walls
+        const minTY = UNDERSEA_TUNNEL.y - UNDERSEA_TUNNEL.clearHalfWidth + radius;
+        const maxTY = UNDERSEA_TUNNEL.y + UNDERSEA_TUNNEL.clearHalfWidth - radius;
+        if (ry < minTY) {
+          ry = minTY;
+          collided = true;
+        } else if (ry > maxTY) {
+          ry = maxTY;
+          collided = true;
+        }
+      } else if (radius > 9 && getOceanWaterDepthFactor(rx, ry) > 10) {
+        // Outside the tunnel, cars stop safely at whichever beach shoreline is closest (East or Playa Oeste)
         collided = true;
-        rx = getOceanShoreX(ry) - 10 + radius;
+        const eastLimit = getOceanShoreX(ry) - 10 + radius;
+        const westLimit = getWestOceanShoreX(ry) + 10 - radius;
+        if (Math.abs(rx - eastLimit) <= Math.abs(rx - westLimit)) {
+          rx = eastLimit;
+        } else {
+          rx = westLimit;
+        }
       }
 
       rx = Math.max(WORLD_MIN_X + 60, Math.min(WORLD_MAX_X - 60, rx));
@@ -1981,6 +2262,10 @@ export class AlcalaMapEngine {
 
   private rebuildClickables() {
     const arr: THREE.Object3D[] = [...this.staticClickables];
+    for (const rig of this.livestockAnimRigs) {
+      const animalProxy = rig.root.children.find((c) => c.userData?.kind === 'livestock_animal');
+      if (animalProxy) arr.push(animalProxy);
+    }
     for (const h of this.propertyHandles) arr.push(h.hitProxy);
     for (const ch of this.chestHandles) {
       const proxy = ch.group.children.find((c) => c.userData?.kind === 'chest');
@@ -2387,6 +2672,8 @@ export class AlcalaMapEngine {
     this.joyDy = dy;
     if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
       this.followPlayer = true;
+      this.livestockFocusCoords = null;
+      this.trackedLivestockRig = null;
     }
   }
 
@@ -2394,6 +2681,8 @@ export class AlcalaMapEngine {
     const z = ZONES.find((item) => item.id === zoneId);
     if (!z) return;
     this.followPlayer = false;
+    this.livestockFocusCoords = null;
+    this.trackedLivestockRig = null;
     this.camX = z.centerX;
     this.camY = z.centerY;
     this.targetZoom = Math.max(this.minZoom, Math.min(1.0, this.targetZoom));
@@ -2401,6 +2690,8 @@ export class AlcalaMapEngine {
 
   public focusCoordinates(x: number, y: number) {
     this.followPlayer = false;
+    this.livestockFocusCoords = null;
+    this.trackedLivestockRig = null;
     this.camX = x;
     this.camY = y;
     this.targetZoom = Math.max(this.minZoom, Math.min(1.0, this.targetZoom));
@@ -2408,9 +2699,120 @@ export class AlcalaMapEngine {
 
   public focusPlayer() {
     this.followPlayer = true;
+    this.livestockFocusCoords = null;
+    this.trackedLivestockRig = null;
     this.camX = this.playerX;
     this.camY = this.playerY;
     this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom));
+  }
+
+  public enterLivestockParcel(p: PropertyInfo, focusPlayerIfInside = true) {
+    this.livestockParcelActive = true;
+    this.maxZoom = 1.85;
+    this.trackedLivestockRig = null;
+    const isInside =
+      Math.abs(this.playerX - p.mapX) <= p.width * 0.56 &&
+      Math.abs(this.playerY - p.mapY) <= p.height * 0.56;
+    if (isInside && focusPlayerIfInside) {
+      this.followPlayer = true;
+      this.livestockFocusCoords = null;
+      this.targetZoom = Math.min(1.5, Math.max(this.targetZoom, 1.28));
+    } else {
+      this.followPlayer = false;
+      this.livestockFocusCoords = { x: p.mapX, y: p.mapY + 20 };
+      this.targetZoom = 1.08;
+    }
+  }
+
+  public focusLivestockSector(
+    p: PropertyInfo,
+    sector: 'general' | 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'cabras' | 'tractor' | 'player',
+  ) {
+    this.livestockParcelActive = true;
+    this.maxZoom = 1.85;
+    if (sector === 'player') {
+      this.followPlayer = true;
+      this.livestockFocusCoords = null;
+      this.trackedLivestockRig = null;
+      this.targetZoom = 1.36;
+      return;
+    }
+
+    const sideSign = p.mapX < PASEO_GANADERO_CENTER_X ? 1 : -1;
+    const m2p = 1 / WORLD_SCALE;
+
+    const sectorSpeciesMap: Partial<Record<typeof sector, LivestockSpeciesId[]>> = {
+      vacas: ['vaca'],
+      gallinero: ['gallina'],
+      cerdos: ['cerdo'],
+      ovino: ['oveja', 'cabra'],
+      cabras: ['cabra', 'oveja'],
+    };
+
+    const speciesCandidates = sectorSpeciesMap[sector];
+    if (speciesCandidates) {
+      let matching = this.livestockAnimRigs.filter(
+        (r) => r.parcelSlug === p.slug && r.speciesId === speciesCandidates[0],
+      );
+      if (matching.length === 0 && speciesCandidates.length > 1) {
+        matching = this.livestockAnimRigs.filter(
+          (r) => r.parcelSlug === p.slug && r.speciesId === speciesCandidates[1],
+        );
+      }
+      if (matching.length > 0) {
+        const picked = matching[this.trackedSectorCycle % matching.length];
+        this.trackedSectorCycle += 1;
+        this.followPlayer = false;
+        this.trackedLivestockRig = picked;
+        this.livestockFocusCoords = {
+          x: p.mapX + picked.curX * m2p,
+          y: p.mapY + picked.curZ * m2p,
+        };
+        this.targetZoom = 1.36;
+        return;
+      }
+    }
+
+    this.trackedLivestockRig = null;
+    let lx = 0;
+    let lz = 2.0;
+    let nextZoom = 1.06;
+    if (sector === 'vacas') {
+      lx = -sideSign * 11.2;
+      lz = 6.2;
+      nextZoom = 1.28;
+    } else if (sector === 'gallinero') {
+      lx = sideSign * 12.6;
+      lz = -7.2;
+      nextZoom = 1.32;
+    } else if (sector === 'cerdos') {
+      lx = sideSign * 0.8;
+      lz = 6.2;
+      nextZoom = 1.32;
+    } else if (sector === 'ovino' || sector === 'cabras') {
+      lx = sideSign * 12.2;
+      lz = 6.0;
+      nextZoom = 1.32;
+    } else if (sector === 'tractor') {
+      lx = sideSign * 1.4;
+      lz = -8.4;
+      nextZoom = 1.32;
+    }
+    this.followPlayer = false;
+    this.livestockFocusCoords = {
+      x: p.mapX + lx * m2p,
+      y: p.mapY + lz * m2p,
+    };
+    this.targetZoom = nextZoom;
+  }
+
+  public exitLivestockParcel() {
+    this.livestockParcelActive = false;
+    this.livestockFocusCoords = null;
+    this.trackedLivestockRig = null;
+    this.maxZoom = 1.9;
+    this.targetZoom = Math.min(this.targetZoom, 0.95);
+    this.followPlayer = true;
   }
 
   public adjustZoom(delta: number) {
@@ -3351,6 +3753,8 @@ export class AlcalaMapEngine {
       this.dragMovedDist = Math.hypot(dx, dy);
       if (this.dragMovedDist > 6) {
         this.followPlayer = false;
+        this.livestockFocusCoords = null;
+        this.trackedLivestockRig = null;
         // Project screen drag onto ground plane respecting current camYaw
         const panScale = 0.85 / this.zoom;
         const cosY = Math.cos(this.camYaw);
@@ -3391,8 +3795,9 @@ export class AlcalaMapEngine {
     const hits = _raycaster.intersectObjects(this.clickables, false);
     if (hits.length === 0) return;
 
-    // Prioritize chests, fairground, lake, cabin and portal if overlapping with buildings
+    // Prioritize chests, livestock animals, fairground, lake, cabin and portal if overlapping with buildings
     const order = [
+      'livestock_animal',
       'clanChest',
       'platformer',
       'fairground',
@@ -3411,7 +3816,18 @@ export class AlcalaMapEngine {
     });
 
     const data = hits[0].object.userData;
-    if (data.kind === 'clanChest' && data.clanChest) {
+    if (data.kind === 'livestock_animal' && data.property && data.speciesId) {
+      this.livestockParcelActive = true;
+      this.maxZoom = 1.85;
+      this.followPlayer = false;
+      this.trackedLivestockRig = (data.rig as AnimatedAnimalRig) ?? null;
+      this.targetZoom = 1.36;
+      if (this.callbacks.onSelectLivestockAnimal) {
+        this.callbacks.onSelectLivestockAnimal(data.property, data.speciesId as LivestockSpeciesId);
+      } else {
+        this.callbacks.onSelectProperty(data.property);
+      }
+    } else if (data.kind === 'clanChest' && data.clanChest) {
       this.callbacks.onSelectClanChest(data.clanChest);
     } else if (data.kind === 'platformer') {
       this.callbacks.onOpenPlatformer();
@@ -3443,6 +3859,7 @@ export class AlcalaMapEngine {
   }
 
   private detectZone(x: number, y: number): ZoneId {
+    if (x < -1400 && y >= 1860) return 'ganaderia';
     if (x >= 1180 && y < 380) return 'los-larios';
     if (x >= 720 && x < 1180 && y < 350) return 'blancaazul';
     if (x < 680 && y < 380) return 'plaza-alta';
@@ -3713,11 +4130,13 @@ export class AlcalaMapEngine {
       }
 
       drivenCar.mesh.rotation.y = -drivenCar.headingRad;
-      drivenCar.mesh.position.set(
-        to3DX(drivenCar.x),
-        getCarGroundY(drivenCar.x, drivenCar.y),
-        to3DZ(drivenCar.y),
-      );
+      const inTunnelCar = isPointInUnderseaTunnelCorridor(drivenCar.x, drivenCar.y, 2);
+      const slopeAngle = inTunnelCar
+        ? getUnderseaTunnelSlopeAngle(drivenCar.x) * Math.cos(drivenCar.headingRad)
+        : 0;
+      drivenCar.mesh.rotation.z = THREE.MathUtils.lerp(drivenCar.mesh.rotation.z, slopeAngle, Math.min(1, dt * 10));
+      const drivenCarY = getCarGroundY(drivenCar.x, drivenCar.y);
+      drivenCar.mesh.position.set(to3DX(drivenCar.x), drivenCarY, to3DZ(drivenCar.y));
       const drivenWheels = drivenCar.mesh.userData.wheels as THREE.Object3D[] | undefined;
       if (drivenWheels && drivenCar.currentSpeed > 1) {
         const spinDelta = -(drivenCar.currentSpeed * WORLD_SCALE * dt) / 0.25;
@@ -3738,7 +4157,7 @@ export class AlcalaMapEngine {
         this.selfAvatar.labelSlot.position.y = 2.15;
         this.selfAvatar.group.position.set(
           to3DX(this.playerX),
-          getTerrainHeight(this.playerX, this.playerY),
+          drivenCarY,
           to3DZ(this.playerY),
         );
       }
@@ -3782,8 +4201,9 @@ export class AlcalaMapEngine {
           WORLD_MIN_Y + 60,
           Math.min(WORLD_MAX_Y - 60, this.playerY + Math.sin(this.vesselHeading) * this.vesselSpeed * dt),
         );
+        const minOceanX = getWestOceanShoreX(nextY) + 18;
         const maxOceanX = getOceanShoreX(nextY) - 18;
-        this.playerX = Math.min(maxOceanX, nextX);
+        this.playerX = Math.max(minOceanX, Math.min(maxOceanX, nextX));
         this.playerY = nextY;
         this.playerYaw = Math.atan2(Math.cos(this.vesselHeading), Math.sin(this.vesselHeading));
         this.emitMoveIfNeeded(false);
@@ -3853,6 +4273,11 @@ export class AlcalaMapEngine {
         this.playerX = resolved.x;
         this.playerY = resolved.y;
         this.playerYaw = Math.atan2(nx, ny);
+        if (this.livestockFocusCoords || this.trackedLivestockRig) {
+          this.followPlayer = true;
+          this.livestockFocusCoords = null;
+          this.trackedLivestockRig = null;
+        }
         this.emitMoveIfNeeded(false);
 
         this.walkAccumSec += dt;
@@ -3872,7 +4297,15 @@ export class AlcalaMapEngine {
         this.selfAvatar.labelSlot.position.y = postInOcean ? 2.55 : 3.18;
 
         let groundY: number;
-        if (isPointOnLakePier(this.playerX, this.playerY, 16)) {
+        if (isPointInUnderseaTunnelCorridor(this.playerX, this.playerY, 2)) {
+          groundY = getUnderseaTunnelRoadY(this.playerX) + 0.04;
+        } else if (
+          this.playerX >= -1290 &&
+          this.playerX <= UNDERSEA_TUNNEL.westRampEndX + 2 &&
+          Math.abs(this.playerY - UNDERSEA_TUNNEL.y) <= 58
+        ) {
+          groundY = UNDERSEA_TUNNEL.surfaceY + 0.04;
+        } else if (isPointOnLakePier(this.playerX, this.playerY, 16)) {
           groundY = Math.max(0.46, getTerrainHeight(this.playerX, this.playerY));
         } else if (postOceanPier) {
           groundY = Math.max(0.68, getTerrainHeight(this.playerX, this.playerY));
@@ -3923,13 +4356,23 @@ export class AlcalaMapEngine {
         (isPointOnLakePier(entry.curX, entry.curY, 16) || isPointOnOceanPier(entry.curX, entry.curY, 16));
       const rpInOcean = !inCar && !inVessel && !rpOnPier && isPointInOceanWater(entry.curX, entry.curY);
       const oceanWaveY = getOceanWaveHeight(to3DX(entry.curX), to3DZ(entry.curY), this.elapsed);
-      const terrainY = inVessel
-        ? oceanWaveY + 0.14
-        : rpInOcean
-          ? Math.max(getTerrainHeight(entry.curX, entry.curY), oceanWaveY - 1.15)
-          : rpOnPier
-            ? Math.max(0.55, getTerrainHeight(entry.curX, entry.curY))
-            : getTerrainHeight(entry.curX, entry.curY);
+      const rpInTunnel = isPointInUnderseaTunnelCorridor(entry.curX, entry.curY, 2);
+      const rpOnWestPlaza =
+        !rpInTunnel &&
+        entry.curX >= -1290 &&
+        entry.curX <= UNDERSEA_TUNNEL.westRampEndX + 2 &&
+        Math.abs(entry.curY - UNDERSEA_TUNNEL.y) <= 58;
+      const terrainY = rpInTunnel
+        ? getUnderseaTunnelRoadY(entry.curX) + 0.04
+        : rpOnWestPlaza
+          ? UNDERSEA_TUNNEL.surfaceY + 0.04
+          : inVessel
+            ? oceanWaveY + 0.14
+            : rpInOcean
+              ? Math.max(getTerrainHeight(entry.curX, entry.curY), oceanWaveY - 1.15)
+              : rpOnPier
+                ? Math.max(0.55, getTerrainHeight(entry.curX, entry.curY))
+                : getTerrainHeight(entry.curX, entry.curY);
 
       entry.rig.group.position.set(to3DX(entry.curX), terrainY, to3DZ(entry.curY));
       entry.rig.bodyPivot.visible = !inCar && (!inVessel || vesselDef?.category === 'surf');
@@ -3951,9 +4394,15 @@ export class AlcalaMapEngine {
           Math.cos(entry.targetCarHeading - entry.carHeading),
         );
         entry.carHeading += headDiff * Math.min(1, 14 * dt);
-        entry.carMesh.position.set(to3DX(entry.curX), terrainY + (isPointOnPavedRoad(entry.curX, entry.curY, 2) ? 0.145 : 0.08), to3DZ(entry.curY));
+        const rpCarY = getCarGroundY(entry.curX, entry.curY);
+        entry.carMesh.position.set(to3DX(entry.curX), rpCarY, to3DZ(entry.curY));
         entry.carMesh.rotation.y = -entry.carHeading;
-        entry.carMesh.rotation.z = Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
+        const rpSlope = rpInTunnel
+          ? getUnderseaTunnelSlopeAngle(entry.curX) * Math.cos(entry.carHeading)
+          : 0;
+        entry.carMesh.rotation.z = rpInTunnel
+          ? rpSlope
+          : Math.max(-0.12, Math.min(0.12, headDiff * 0.25));
         entry.carMesh.rotation.x = isMoving ? -0.02 : 0;
       } else if (inVessel && entry.vesselMesh) {
         const vDiff = Math.atan2(
@@ -4020,6 +4469,30 @@ export class AlcalaMapEngine {
       this.callbacks.onBoutiqueProximityChange?.(nearBoutique);
     }
 
+    // Detect physically walking into one of the player's own livestock parcels
+    if (this.profile && this.drivenCarId === null) {
+      const ownedInside = this.properties.find(
+        (p) =>
+          p.slug.startsWith('ganaderia-parcela-') &&
+          p.ownerUserId === this.profile!.userId &&
+          Math.abs(this.playerX - p.mapX) <= p.width * 0.48 &&
+          Math.abs(this.playerY - p.mapY) <= p.height * 0.48,
+      );
+      if (ownedInside && this.insideOwnedParcelSlug !== ownedInside.slug) {
+        this.insideOwnedParcelSlug = ownedInside.slug;
+        this.callbacks.onEnterOwnedParcel?.(ownedInside);
+      } else if (!ownedInside && this.insideOwnedParcelSlug) {
+        const prev = this.properties.find((p) => p.slug === this.insideOwnedParcelSlug);
+        if (
+          !prev ||
+          Math.abs(this.playerX - prev.mapX) > prev.width * 0.53 ||
+          Math.abs(this.playerY - prev.mapY) > prev.height * 0.53
+        ) {
+          this.insideOwnedParcelSlug = null;
+        }
+      }
+    }
+
     let closestNpc: NpcEntity3D | null = null;
     if (this.drivenCarId === null) {
       let bestDist = 68;
@@ -4071,24 +4544,93 @@ export class AlcalaMapEngine {
       }
     }
 
-    // Smooth camera follow, zoom, & yaw damping
-    if (this.followPlayer) {
-      this.camX = THREE.MathUtils.damp(this.camX, this.playerX, 6, dt);
-      this.camY = THREE.MathUtils.damp(this.camY, this.playerY, 6, dt);
+    // Track whether player is driving/walking inside the A-375 undersea tunnel for glass skylight fade & popups
+    const inTunnelNow = isPointInUnderseaTunnelInterior(this.playerX, this.playerY);
+    this.underseaTunnelSetInside?.(inTunnelNow);
+    if (inTunnelNow && !this.wasInTunnel) {
+      const tunSpr = createLabelSprite('🌊 Túnel Submarino A-375 · Bajo el mar', {
+        bg: '#0C4A6E',
+        border: '#38BDF8',
+        color: '#FFFFFF',
+        scale: 0.023,
+      });
+      tunSpr.position.set(
+        to3DX(this.playerX),
+        getUnderseaTunnelRoadY(this.playerX) + 3.2,
+        to3DZ(this.playerY),
+      );
+      this.popupsGroup.add(tunSpr);
+      this.popups.push({ sprite: tunSpr, age: 0, ttl: 2.3 });
     }
-    this.zoom = THREE.MathUtils.damp(this.zoom, this.targetZoom, 9, dt);
+    this.wasInTunnel = inTunnelNow;
+    if (!this.westBeachPopupShown && this.playerX < -1050) {
+      this.westBeachPopupShown = true;
+      const westSpr = createLabelSprite('🌿 ¡Playa Oeste & Llanura Verde del Oeste!', {
+        bg: '#14532D',
+        border: '#4ADE80',
+        color: '#FFFFFF',
+        scale: 0.024,
+      });
+      westSpr.position.set(to3DX(this.playerX), 3.6, to3DZ(this.playerY));
+      this.popupsGroup.add(westSpr);
+      this.popups.push({ sprite: westSpr, age: 0, ttl: 3.0 });
+    }
+
+    // Smooth camera follow, zoom, & yaw damping — tight zero-lag tracking when driving fast cars or inside tunnel!
+    if (this.followPlayer) {
+      const inCarNow = drivenCar !== null;
+      let goalX = this.playerX;
+      let goalY = this.playerY;
+      if (inCarNow && drivenCar.currentSpeed > 25) {
+        // Subtle forward look-ahead proportional to speed so the road ahead is clearly visible
+        const lookAhead = Math.min(inTunnelNow ? 34 : 20, drivenCar.currentSpeed * 0.085);
+        goalX += Math.cos(drivenCar.headingRad) * lookAhead;
+        goalY += Math.sin(drivenCar.headingRad) * lookAhead;
+      }
+      const dampLambda = inTunnelNow ? 48 : inCarNow ? 26 : 9;
+      this.camX = THREE.MathUtils.damp(this.camX, goalX, dampLambda, dt);
+      this.camY = THREE.MathUtils.damp(this.camY, goalY, dampLambda, dt);
+
+      // Hard-clamp max lag behind car so even at 300+ km/h or frame spikes the car NEVER escapes the frame
+      if (inCarNow) {
+        const dxLag = this.camX - this.playerX;
+        const dyLag = this.camY - this.playerY;
+        const maxLag = inTunnelNow ? 36 : 26;
+        const lagDist = Math.hypot(dxLag, dyLag);
+        if (lagDist > maxLag) {
+          this.camX = this.playerX + (dxLag / lagDist) * maxLag;
+          this.camY = this.playerY + (dyLag / lagDist) * maxLag;
+        }
+      }
+    } else if (this.trackedLivestockRig) {
+      const rig = this.trackedLivestockRig;
+      const goalX = (rig.parcelWorldX + rig.curX) / WORLD_SCALE;
+      const goalY = (rig.parcelWorldZ + rig.curZ) / WORLD_SCALE;
+      this.camX = THREE.MathUtils.damp(this.camX, goalX, 5.4, dt);
+      this.camY = THREE.MathUtils.damp(this.camY, goalY, 5.4, dt);
+    } else if (this.livestockFocusCoords) {
+      this.camX = THREE.MathUtils.damp(this.camX, this.livestockFocusCoords.x, 4.6, dt);
+      this.camY = THREE.MathUtils.damp(this.camY, this.livestockFocusCoords.y, 4.6, dt);
+    }
+    this.zoom = THREE.MathUtils.damp(this.zoom, this.targetZoom, this.livestockParcelActive ? 5.2 : 9, dt);
     this.camYaw = THREE.MathUtils.damp(this.camYaw, this.targetCamYaw, 9, dt);
 
     const tx = to3DX(this.camX);
     const tz = to3DZ(this.camY);
-    const ty = getTerrainHeight(this.camX, this.camY) + 1.2;
-    const dist = 35 / this.zoom;
-    const pitchH = dist * 0.72;
-    const pitchY = dist * 0.69;
+    const camGroundY = isPointInUnderseaTunnelCorridor(this.camX, this.camY, 4)
+      ? getUnderseaTunnelRoadY(this.camX)
+      : getTerrainHeight(this.camX, this.camY);
+    const ty = camGroundY + 1.2;
+    const dist = inTunnelNow ? Math.min(30, Math.max(25, 35 / this.zoom)) : 35 / this.zoom;
+    const pitchH = dist * (inTunnelNow ? 0.80 : this.livestockParcelActive ? 0.66 : 0.72);
+    const pitchY = dist * (inTunnelNow ? 0.50 : this.livestockParcelActive ? 0.75 : 0.69);
 
     let finalCamX = tx + Math.sin(this.camYaw) * pitchH;
     let finalCamY = ty + pitchY;
     let finalCamZ = tz + Math.cos(this.camYaw) * pitchH;
+    if (this.livestockParcelActive) {
+      finalCamY = Math.max(finalCamY, ty + 7.5);
+    }
 
     let targetLookX = tx;
     let targetLookY = ty;
@@ -4164,6 +4706,17 @@ export class AlcalaMapEngine {
     this.lakeAnimator?.(this.elapsed);
     this.forestAnimator?.(this.elapsed);
     this.oceanAnimator?.(this.elapsed);
+    this.underseaTunnelAnimator?.(this.elapsed);
+    this.jerezAnimator?.(this.elapsed);
+    if (this.livestockAnimRigs.length > 0) {
+      animateLivestockRigs(
+        this.livestockAnimRigs,
+        this.elapsed,
+        dt,
+        to3DX(this.playerX),
+        to3DZ(this.playerY),
+      );
+    }
 
     if (this.sharkUpdater) {
       if (this.hasServerShark) {
@@ -4210,11 +4763,11 @@ export class AlcalaMapEngine {
             dirY /= dm;
           }
 
-          const candX = Math.max(WORLD_MIN_X + 55, this.sharkX + dirX * chaseSpeed * dt);
           const candY = Math.max(
             WORLD_MIN_Y + 60,
             Math.min(WORLD_MAX_Y - 60, this.sharkY + dirY * chaseSpeed * dt),
           );
+          const candX = Math.max(getWestOceanShoreX(candY) + 16, this.sharkX + dirX * chaseSpeed * dt);
           this.sharkX = Math.min(getOceanShoreX(candY) - 16, candX);
           this.sharkY = candY;
           this.sharkYaw = Math.atan2(dirX, dirY);
@@ -4258,8 +4811,12 @@ export class AlcalaMapEngine {
           const stepP = Math.min(distP, 68 * dt);
           const nxP = dxP / distP;
           const nyP = dyP / distP;
-          this.sharkX = Math.min(getOceanShoreX(this.sharkY) - 22, this.sharkX + nxP * stepP);
-          this.sharkY += nyP * stepP;
+          const nextSharkY = this.sharkY + nyP * stepP;
+          this.sharkX = Math.max(
+            getWestOceanShoreX(nextSharkY) + 22,
+            Math.min(getOceanShoreX(nextSharkY) - 22, this.sharkX + nxP * stepP),
+          );
+          this.sharkY = nextSharkY;
           this.sharkYaw = Math.atan2(nxP, nyP);
         }
 

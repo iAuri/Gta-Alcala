@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { isPointOnPavedRoad } from '../shared/constants.ts';
+import { getWestOceanShoreX, isPointOnPavedRoad, UNDERSEA_TUNNEL } from '../shared/constants.ts';
 
 // ---------------------------------------------------------------------------
 // Deterministic Noise Helpers (seamless tileable 2D + 3D fBm for geology)
@@ -1378,7 +1378,7 @@ export function createHyperRealMeadowGrass(
       );
   };
 
-  const maxCount = isSoftwareGl ? 460 : 780;
+  const maxCount = isSoftwareGl ? 620 : 1080;
   const inst = new THREE.InstancedMesh(tuftGeo, tuftMat, maxCount);
   inst.receiveShadow = true;
 
@@ -1394,17 +1394,22 @@ export function createHyperRealMeadowGrass(
     if (px > 770 && px < 1190 && py > 100 && py < 312) return true; // Blancaazul
     if (px > 1235 && px < 1630 && py > 150 && py < 370) return true; // Los Larios
     if (px > 690 && px < 1185 && py > 1085 && py < 1350) return true; // El Prado pitch & row
+    if (px > -3320 && px < -1340 && py > -60 && py < 1895) return true; // Jerez de la Frontera
+    if (px > -3040 && px < -1440 && py > 1860 && py < 3400) return true; // Zona Ganadera
     return false;
   };
 
   // Near-white subtle warm/cool multipliers so we preserve bright realistic card colors (NO double-darkening!)
   const tintPalette = [0xffffff, 0xeef4e2, 0xf7edd2, 0xe1edd1, 0xf4f1dc];
 
-  for (let i = 0; i < 4200 && count < maxCount; i++) {
+  for (let i = 0; i < 6400 && count < maxCount; i++) {
     const px = bounds.minX + 60 + rand() * (bounds.maxX - bounds.minX - 120);
     const py = bounds.minY + 120 + rand() * (bounds.maxY - bounds.minY - 180);
-    if (px < getOceanShoreX(py) + 220) continue;
-    if (getLakeNormalizedDist(px, py) < 1.08) continue;
+    const onEastLand = px >= getOceanShoreX(py) + 220;
+    const onWestPlain = px <= getWestOceanShoreX(py) - 210;
+    if (!onEastLand && !onWestPlain) continue;
+    if (px > -1320 && px < 170 && Math.abs(py - UNDERSEA_TUNNEL.y) < 92) continue;
+    if (onEastLand && getLakeNormalizedDist(px, py) < 1.08) continue;
     if (isUrban(px, py)) continue;
     if (isPointOnPavedRoad(px, py, 8)) continue;
     const gy = getTerrainHeight(px, py);

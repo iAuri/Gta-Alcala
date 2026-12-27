@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   getOceanShoreX,
+  getWestOceanShoreX,
   HIGHWAY_SPOT,
   HUNTING_CABIN_SPOT,
   HUNTING_FOREST_CENTER,
@@ -13,6 +14,7 @@ import {
   PURCHASABLE_CABIN_SPOTS,
   SOUTH_BEACH_CLUB_SPOT,
   SOUTH_PINE_SPOT,
+  UNDERSEA_TUNNEL,
   WORLD_MAX_X,
   WORLD_MAX_Y,
   WORLD_MIN_X,
@@ -66,7 +68,7 @@ export function getOceanWaveHeight(wx: number, wz: number, elapsed: number): num
   const w3 = Math.sin((wx + wz) * 0.29 + elapsed * 2.1) * 0.065;
   const px = wx / WORLD_SCALE;
   const py = wz / WORLD_SCALE;
-  const dSea = getOceanShoreX(py) - px;
+  const dSea = Math.min(getOceanShoreX(py) - px, px - getWestOceanShoreX(py));
   const shoreFade = Math.max(0.08, Math.min(1, (dSea - 2) / 36));
   return tide + (w1 + w2 + w3) * shoreFade;
 }
@@ -784,8 +786,8 @@ export function createWestBeachAndOceanBiome(
   const colliders: BiomeColliderCircle[] = [];
   const rand = seededRand(84721);
 
-  // 1. REALISTIC SHADER OCEAN SURFACE WITH WAVES, FOAM & CYCLIC TIDE
-  const seaMinX = WORLD_MIN_X - 520;
+  // 1. REALISTIC SHADER OCEAN SURFACE WITH WAVES, FOAM & CYCLIC TIDE (bounded neatly between East & West beaches)
+  const seaMinX = -920;
   const seaMaxX = -140;
   const seaMinY = WORLD_MIN_Y - 520;
   const seaMaxY = WORLD_MAX_Y + 520;
@@ -794,7 +796,7 @@ export function createWestBeachAndOceanBiome(
   const seaCenterX = ((seaMinX + seaMaxX) * 0.5) * WORLD_SCALE;
   const seaCenterZ = ((seaMinY + seaMaxY) * 0.5) * WORLD_SCALE;
 
-  const oceanGeo = new THREE.PlaneGeometry(seaSpanX, seaSpanZ, 140, 140);
+  const oceanGeo = new THREE.PlaneGeometry(seaSpanX, seaSpanZ, 96, 180);
   oceanGeo.rotateX(-Math.PI / 2);
 
   const seaPos = oceanGeo.attributes.position as THREE.BufferAttribute;
@@ -806,8 +808,8 @@ export function createWestBeachAndOceanBiome(
     seaPos.setZ(i, wz);
     const px = wx / WORLD_SCALE;
     const py = wz / WORLD_SCALE;
-    // > 0 means inland above dry shoreline, < 0 means deeper offshore
-    shoreDists[i] = px - getOceanShoreX(py);
+    // > 0 means inland above dry shoreline on either East or West coast, < 0 means deeper offshore
+    shoreDists[i] = Math.max(px - getOceanShoreX(py), getWestOceanShoreX(py) - px);
   }
   oceanGeo.setAttribute('aShoreDist', new THREE.BufferAttribute(shoreDists, 1));
 
@@ -948,13 +950,19 @@ export function createWestBeachAndOceanBiome(
         float crestFoam = smoothstep(0.22, 0.38, vWaveCrest + ripple * 0.09)
                         * smoothstep(18.0, 88.0, dSea) * 0.58;
 
+        // Clear aquamarine viewing corridor directly above the illuminated A-375 Undersea Tunnel (z = 77.6)
+        float tunnelDistZ = abs(vOceanWorldPos.z - 77.6);
+        float tunnelWindow = smoothstep(5.4, 2.2, tunnelDistZ) * smoothstep(-2.0, 12.0, dSea);
+        waterCol = mix(waterCol, vec3(0.14, 0.72, 0.86), tunnelWindow * 0.34);
+
         vec3 colFoam = vec3(0.95, 0.98, 1.0);
-        float totalFoam = clamp(surfBand * 0.88 + edgeWash * 0.92 + crestFoam, 0.0, 1.0);
+        float totalFoam = clamp((surfBand * 0.88 + edgeWash * 0.92 + crestFoam) * (1.0 - tunnelWindow * 0.55), 0.0, 1.0);
         diffuseColor.rgb = mix(waterCol, colFoam, totalFoam);
 
-        // Translucent crystal shallows revealing golden seabed fading smoothly onto wet sand
+        // Translucent crystal shallows revealing golden seabed & glowing submerged tunnel beneath waves
         float edgeAlpha = smoothstep(-7.5, 3.5, dSea);
-        float depthAlpha = mix(0.36, 0.94, smoothstep(0.0, 52.0, dSea));
+        float depthAlpha = mix(0.36, 0.92, smoothstep(0.0, 52.0, dSea));
+        depthAlpha = mix(depthAlpha, 0.38, tunnelWindow * 0.85);
         diffuseColor.a *= clamp(edgeAlpha * (depthAlpha + totalFoam * (1.0 - depthAlpha)), 0.0, 1.0);
         `,
       );
@@ -965,24 +973,28 @@ export function createWestBeachAndOceanBiome(
   oceanMesh.renderOrder = 3;
   group.add(oceanMesh);
 
-  // 2. COASTAL DUNE GRASS TUFTS (InstancedMesh)
+  // 2. COASTAL DUNE GRASS TUFTS (Both East Alcalá & Playa Oeste shorelines!)
   const grassBladeGeo = new THREE.ConeGeometry(0.14, 0.75, 4);
   grassBladeGeo.translate(0, 0.36, 0);
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0x8d9e4f,
     roughness: 0.9,
   });
-  const duneMaxCount = 180;
+  const duneMaxCount = 360;
   const duneInst = new THREE.InstancedMesh(grassBladeGeo, grassMat, duneMaxCount);
   duneInst.receiveShadow = true;
   const dummy = new THREE.Object3D();
   const cGrass = new THREE.Color();
   let duneCount = 0;
-  for (let i = 0; i < 480 && duneCount < duneMaxCount; i++) {
+  for (let i = 0; i < 920 && duneCount < duneMaxCount; i++) {
     const py = WORLD_MIN_Y + 90 + rand() * (WORLD_MAX_Y - WORLD_MIN_Y - 180);
-    const px = getOceanShoreX(py) + 145 + rand() * 145;
+    const onWestBeach = i % 3 === 0;
+    const px = onWestBeach
+      ? getWestOceanShoreX(py) - 130 - rand() * 135
+      : getOceanShoreX(py) + 145 + rand() * 145;
     if (Math.hypot(px - HIGHWAY_SPOT.x, py - HIGHWAY_SPOT.y) < 130) continue;
     if (Math.hypot(px - OCEAN_PIER_LAND.x, py - OCEAN_PIER_LAND.y) < 42) continue;
+    if (Math.abs(py - UNDERSEA_TUNNEL.y) < 76 && px > -1290 && px < 140) continue;
     const gy = getTerrainHeight(px, py);
     if (gy < 0.16) continue;
     dummy.position.set(to3DX(px), gy - 0.04, to3DZ(py));
@@ -1001,7 +1013,7 @@ export function createWestBeachAndOceanBiome(
   duneInst.computeBoundingSphere();
   group.add(duneInst);
 
-  // 3. COASTAL SHORELINE ROCKS (Stratified Limestone Geology InstancedMesh)
+  // 3. COASTAL SHORELINE ROCKS (Stratified Limestone Geology on East & West Shores)
   const coastalRt = getRealismTextures(textures.townStone.anisotropy || 8);
   const coastalRockGeo = getStratifiedRockGeometry(0, 'flat');
   const coastalRockMat = new THREE.MeshStandardMaterial({
@@ -1012,15 +1024,19 @@ export function createWestBeachAndOceanBiome(
     bumpScale: 0.24,
     roughness: 0.92,
   });
-  const rockInst = new THREE.InstancedMesh(coastalRockGeo, coastalRockMat, 48);
+  const rockInst = new THREE.InstancedMesh(coastalRockGeo, coastalRockMat, 96);
   rockInst.castShadow = !isSoftwareGl;
   rockInst.receiveShadow = true;
   let rCount = 0;
-  for (let i = 0; i < 120 && rCount < 48; i++) {
+  for (let i = 0; i < 240 && rCount < 96; i++) {
     const py = WORLD_MIN_Y + 110 + rand() * (WORLD_MAX_Y - WORLD_MIN_Y - 220);
-    const px = getOceanShoreX(py) + (rand() - 0.5) * 65;
+    const onWestBeach = i % 3 === 0;
+    const px = onWestBeach
+      ? getWestOceanShoreX(py) + (rand() - 0.5) * 58
+      : getOceanShoreX(py) + (rand() - 0.5) * 65;
     if (Math.hypot(px - OCEAN_PIER_LAND.x, py - OCEAN_PIER_LAND.y) < 55) continue;
     if (Math.hypot(px - HIGHWAY_SPOT.x, py - HIGHWAY_SPOT.y) < 120) continue;
+    if (Math.abs(py - UNDERSEA_TUNNEL.y) < 86 && px > -1260 && px < 140) continue;
     const gy = getTerrainHeight(px, py);
     dummy.position.set(to3DX(px), gy + 0.08, to3DZ(py));
     dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
@@ -1044,18 +1060,26 @@ export function createWestBeachAndOceanBiome(
   // 4. BEACH UMBRELLAS, LOUNGERS & TOWELS + LIFEGUARD TOWER
   const poleWoodMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.85 });
   const loungerWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
-  const beachClusters = [
+  const beachClusters: { y: number; color: number; towel: number; west?: boolean }[] = [
     { y: 390, color: 0xdc2626, towel: 0xfbbf24 },
     { y: 635, color: 0x0284c7, towel: 0xf43f5e },
     { y: 745, color: 0xd97706, towel: 0x10b981 },
     { y: 1210, color: 0x16a34a, towel: 0x38bdf8 },
+    // New Playa Oeste shoreline loungers & umbrellas
+    { y: 520, color: 0x06b6d4, towel: 0xfef08a, west: true },
+    { y: 760, color: 0xf43f5e, towel: 0x38bdf8, west: true },
+    { y: 1185, color: 0x8b5cf6, towel: 0xfde047, west: true },
+    { y: 1410, color: 0x10b981, towel: 0xfb923c, west: true },
   ];
   for (let bIdx = 0; bIdx < beachClusters.length; bIdx++) {
     const bc = beachClusters[bIdx];
-    const bx = getOceanShoreX(bc.y) + (bIdx % 2 === 0 ? 78 : 118);
+    const bx = bc.west
+      ? getWestOceanShoreX(bc.y) - (bIdx % 2 === 0 ? 78 : 114)
+      : getOceanShoreX(bc.y) + (bIdx % 2 === 0 ? 78 : 118);
     const gy = getTerrainHeight(bx, bc.y);
     const cg = new THREE.Group();
     cg.position.set(to3DX(bx), gy, to3DZ(bc.y));
+    if (bc.west) cg.rotation.y = Math.PI;
 
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.35, 8), poleWoodMat);
     pole.position.y = 1.15;
@@ -1141,7 +1165,7 @@ export function createWestBeachAndOceanBiome(
     group.add(lgG);
   }
 
-  // Maritime red/amber buoys out near western boundary (x ~ -755)
+  // Maritime red/amber buoys marking the western side of the navigable strait & tunnel line
   const buoyMeshes: { mesh: THREE.Group; baseX: number; baseZ: number; phase: number }[] = [];
   const buoyMatRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.2 });
   const buoyMatBeacon = new THREE.MeshStandardMaterial({
@@ -1151,7 +1175,7 @@ export function createWestBeachAndOceanBiome(
   });
   for (let idx = 0; idx < 6; idx++) {
     const py = -420 + idx * 450;
-    const px = WORLD_MIN_X + 62;
+    const px = getWestOceanShoreX(py) + 88;
     const bg = new THREE.Group();
     const floatHull = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.42, 0.65, 12), buoyMatRed);
     const tower = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.15, 6), buoyMatRed);
@@ -1614,8 +1638,8 @@ export function createNorthMountainsAndMineBiome(
   let cCount = 0;
 
   for (let i = 0; i < 420 && cCount < maxCrags; i++) {
-    const px = 40 + rand() * (WORLD_MAX_X - 110);
-    const py = WORLD_MIN_Y + 55 + rand() * 780; // -705 .. +75
+    const px = 40 + rand() * (2050 - 110);
+    const py = -760 + 55 + rand() * 780; // -705 .. +75 (original Sierra Norte bounds)
     if (px < getOceanShoreX(py) + 235) continue;
     // Keep mountain pass trail, cabin clearings & mine forecourt wide clear
     const passCenter = 445 + Math.max(0, 80 - py) * 0.13;
@@ -1659,8 +1683,8 @@ export function createNorthMountainsAndMineBiome(
   bushInst.receiveShadow = true;
   let bCount = 0;
   for (let i = 0; i < 200 && bCount < 75; i++) {
-    const px = 60 + rand() * (WORLD_MAX_X - 140);
-    const py = WORLD_MIN_Y + 80 + rand() * 720;
+    const px = 60 + rand() * (2050 - 140);
+    const py = -760 + 80 + rand() * 720;
     if (px < getOceanShoreX(py) + 235) continue;
     if (Math.hypot(px - MINE_SPOT.x, py - (MINE_SPOT.y + 42)) < 95) continue;
     if (isNearPurchasableCabin(px, py, 82)) continue;
@@ -2090,8 +2114,8 @@ export function createSouthDeepPineForestBiome(
   let pCount = 0;
 
   for (let i = 0; i < 520 && pCount < maxPines; i++) {
-    const px = 40 + rand() * (WORLD_MAX_X - 130);
-    const py = 1390 + rand() * (WORLD_MAX_Y - 1475); // 1390 .. 2155
+    const px = 40 + rand() * (2050 - 130);
+    const py = 1390 + rand() * (2240 - 1475); // 1390 .. 2155 (original Pinar Profundo bounds)
     if (px < getOceanShoreX(py) + 310) continue;
     // Keep Coto de Caza clearing, cabin clearings & footpath spurs completely clear
     if (Math.hypot(px - HUNTING_FOREST_CENTER.x, py - HUNTING_FOREST_CENTER.y) < 215) continue;
@@ -2155,8 +2179,8 @@ export function createSouthDeepPineForestBiome(
   fRockInst.receiveShadow = true;
   let frCount = 0;
   for (let i = 0; i < 240 && frCount < 95; i++) {
-    const px = 60 + rand() * (WORLD_MAX_X - 150);
-    const py = 1390 + rand() * (WORLD_MAX_Y - 1470);
+    const px = 60 + rand() * (2050 - 150);
+    const py = 1390 + rand() * (2240 - 1470);
     if (px < getOceanShoreX(py) + 275) continue;
     if (Math.hypot(px - HUNTING_FOREST_CENTER.x, py - HUNTING_FOREST_CENTER.y) < 180) continue;
     if (isNearPurchasableCabin(px, py, 92)) continue;
@@ -2200,8 +2224,8 @@ export function createSouthDeepPineForestBiome(
   const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, 105);
   let fnCount = 0;
   for (let i = 0; i < 240 && fnCount < 105; i++) {
-    const px = 60 + rand() * (WORLD_MAX_X - 150);
-    const py = 1390 + rand() * (WORLD_MAX_Y - 1470);
+    const px = 60 + rand() * (2050 - 150);
+    const py = 1390 + rand() * (2240 - 1470);
     if (px < getOceanShoreX(py) + 275) continue;
     if (Math.hypot(px - HUNTING_FOREST_CENTER.x, py - HUNTING_FOREST_CENTER.y) < 150) continue;
     if (isNearPurchasableCabin(px, py, 76)) continue;

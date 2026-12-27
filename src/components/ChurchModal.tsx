@@ -5,6 +5,7 @@ import type { ChurchStatusResponse } from '../shared/types.ts';
 
 interface Props {
   churchName?: string;
+  churchKey?: 'alcala' | 'jerez';
   balance: number;
   currentUserId: number;
   onClose: () => void;
@@ -24,12 +25,14 @@ const RANK_BONUS_TIERS = [
 
 export const ChurchModal: React.FC<Props> = ({
   churchName = 'Iglesia de la Victoria',
+  churchKey = 'alcala',
   balance,
   currentUserId,
   onClose,
   onRefreshState,
   onNotify,
 }) => {
+  const apiBase = churchKey === 'jerez' ? '/api/church/jerez' : '/api/church';
   const [status, setStatus] = useState<ChurchStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [amount, setAmount] = useState<number>(5);
@@ -40,10 +43,10 @@ export const ChurchModal: React.FC<Props> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/church/status');
+      const res = await authFetch(`${apiBase}/status`);
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? 'No se pudo cargar la Iglesia de la Victoria.');
+        setError(data.error ?? `No se pudo cargar ${churchName}.`);
       } else {
         setStatus((await res.json()) as ChurchStatusResponse);
       }
@@ -56,7 +59,7 @@ export const ChurchModal: React.FC<Props> = ({
 
   useEffect(() => {
     void loadStatus();
-  }, []);
+  }, [apiBase]);
 
   const step = status?.step ?? 5;
   const maxSingle = status?.maxSingleDonation ?? 500;
@@ -88,7 +91,7 @@ export const ChurchModal: React.FC<Props> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await authFetch('/api/church/donate', {
+      const res = await authFetch(`${apiBase}/donate`, {
         method: 'POST',
         body: JSON.stringify({ amount, churchName }),
       });
@@ -133,7 +136,9 @@ export const ChurchModal: React.FC<Props> = ({
                 {churchName}
               </h3>
               <p className="text-xs text-[#FDE68A]/90 truncate">
-                Ofrendas compartidas (Victoria y San Jorge) · De 5 en 5 GZC
+                {churchKey === 'jerez'
+                  ? 'Ofrendas independientes de Jerez · De 5 en 5 GZC'
+                  : 'Ofrendas compartidas (Victoria y San Jorge) · De 5 en 5 GZC'}
               </p>
             </div>
           </div>

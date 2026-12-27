@@ -124,6 +124,7 @@ export default function App() {
   const bootInFlightRef = useRef<Promise<void> | null>(null);
   const hasLoadedGameRef = useRef(false);
   const [modalActivity, setModalActivity] = useState<string | null>(null);
+  const [inLivestockMode, setInLivestockMode] = useState(false);
   const livePlayerPosRef = useRef<{ x: number; y: number } | null>(null);
   const mapFlushRef = useRef<(() => void) | null>(null);
   const wsActivityRef = useRef<string | null>(null);
@@ -906,6 +907,42 @@ export default function App() {
     }
   };
 
+  const handleRenameProperty = async (propId: number, newName: string) => {
+    const cleanName = newName.trim().slice(0, 40);
+    if (!cleanName) return;
+    setBusyKey(`rename-${propId}`);
+    try {
+      const res = await authFetch(`/api/properties/${propId}/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: cleanName }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo cambiar el nombre de la propiedad.', 'err');
+        throw new Error(data.error ?? 'No se pudo cambiar el nombre.');
+      } else {
+        if (data.state) {
+          setGameState(data.state as BootstrapResponse);
+        } else {
+          setGameState((prev) => {
+            if (!prev) return null;
+            return {
+              ...prev,
+              properties: prev.properties.map((p) =>
+                p.id === propId ? { ...p, name: cleanName } : p,
+              ),
+            };
+          });
+        }
+        setSafehouseProp((prev) => (prev && prev.id === propId ? { ...prev, name: cleanName } : prev));
+        showToast(`Nombre cambiado a "${cleanName}".`, 'ok');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handlePlantPot = async (slotIndex: number) => {
     setBusyKey(`pot-plant-${slotIndex}`);
     try {
@@ -1589,7 +1626,8 @@ export default function App() {
     <div className="h-screen flex flex-col bg-[#F7F3EB] overflow-hidden">
       <OfflineIndicator />
 
-      {/* Top HUD bar */}
+      {/* Top HUD bar (oculto dentro de una parcela ganadera para maximizar el mundo 3D) */}
+      {!(inLivestockMode && tab === 'mapa') && (
       <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex flex-col leading-tight select-none shrink-0" title="GTA - Alcalá de los Gazules">
@@ -1803,6 +1841,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main viewport (MapWorkspace stays mounted so switching tabs never resets position or vehicle) */}
       <main className="flex-1 min-h-0 overflow-hidden relative">
@@ -1906,6 +1945,7 @@ export default function App() {
             onNotify={(text) => showToast(text, 'ok')}
             showUpdateTab={showUpdateTab}
             onOpenUpdates={() => setShowPatchNotes(true)}
+            onLivestockModeChange={setInLivestockMode}
           />
         </div>
         {tab !== 'mapa' && (
@@ -1995,27 +2035,29 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile bottom tab bar */}
-      <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30">
-        {navItems.map((item) => {
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => {
-                sfx.tap();
-                setTab(item.id);
-              }}
-              className={`flex flex-col items-center justify-center min-w-[48px] h-12 rounded-xl transition ${
-                active ? 'text-[#C2522C]' : 'text-[#6B5B45]'
-              }`}
-            >
-              {item.icon}
-              <span className="text-[10px] font-semibold mt-0.5 leading-none">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile bottom tab bar (oculto dentro de una parcela ganadera) */}
+      {!(inLivestockMode && tab === 'mapa') && (
+        <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30">
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  sfx.tap();
+                  setTab(item.id);
+                }}
+                className={`flex flex-col items-center justify-center min-w-[48px] h-12 rounded-xl transition ${
+                  active ? 'text-[#C2522C]' : 'text-[#6B5B45]'
+                }`}
+              >
+                {item.icon}
+                <span className="text-[10px] font-semibold mt-0.5 leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Onboarding modal */}
       {!gameState.profile.onboardingDone && (
@@ -2048,6 +2090,7 @@ export default function App() {
         onServiceCar={handleServiceCar}
         onDepositVault={handleDepositVault}
         onWithdrawVault={handleWithdrawVault}
+        onRenameProperty={handleRenameProperty}
       />
 
       {/* Patch Notes / What's New Popup */}

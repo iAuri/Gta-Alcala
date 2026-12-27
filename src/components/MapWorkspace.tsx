@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   Backpack,
@@ -55,6 +55,12 @@ import {
   type ZoneId,
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
+import {
+  MERCADONA_AGRO_DOCK,
+  type LivestockParcelSummary,
+  type LivestockSpeciesId,
+} from '../shared/livestock.ts';
+import { authFetch } from '../lib/firebase.ts';
 import { getPropertyImage } from '../lib/assets.ts';
 import { popMusicOverride, pushMusicOverride, sfx, type MusicScene } from '../lib/audio.ts';
 import type {
@@ -95,12 +101,26 @@ import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
 import { RealtimeChatModal } from './RealtimeChatModal.tsx';
 import { SeaPortModal } from './SeaPortModal.tsx';
 import { SupermarketModal } from './SupermarketModal.tsx';
+import {
+  LivestockFarmModal,
+  type FarmHudTab,
+  type LivestockFocusSector,
+} from './LivestockFarmModal.tsx';
 import { BoutiqueModal } from './BoutiqueModal.tsx';
 import { ActivitiesMenuPanel } from './ActivitiesMenuPanel.tsx';
+
+const LIVESTOCK_SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSector> = {
+  vaca: 'vacas',
+  gallina: 'gallinero',
+  cerdo: 'cerdos',
+  oveja: 'ovino',
+  cabra: 'cabras',
+};
 
 type MapAudioBiome = 'town' | 'nature' | 'beach' | 'feria';
 
 function detectMapAudioBiome(x: number, y: number, zone?: ZoneId): MapAudioBiome {
+  if (x < -1040) return 'nature';
   if (x < 50 && y > 350) return 'beach';
   if (zone === 'feria' || (zone === undefined && x >= 1520 && y >= 420 && y < 860)) return 'feria';
   const isPineForest =
@@ -207,6 +227,7 @@ interface Props {
   onOpenUpdates?: () => void;
   focusTarget?: { x: number; y: number; name: string } | null;
   onFocusTargetHandled?: () => void;
+  onLivestockModeChange?: (active: boolean) => void;
 }
 
 const LUPA_LAST_OPENED_KEY = 'alcala_lupa_last_opened';
@@ -510,6 +531,7 @@ export const MapWorkspace: React.FC<Props> = ({
   onOpenUpdates,
   focusTarget,
   onFocusTargetHandled,
+  onLivestockModeChange,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<AlcalaMapEngine | null>(null);
@@ -547,6 +569,16 @@ export const MapWorkspace: React.FC<Props> = ({
   const [seaPortOpen, setSeaPortOpen] = useState(false);
   const [seaPortMode, setSeaPortMode] = useState<'menu' | 'surf' | 'submarine'>('menu');
   const [supermarketOpen, setSupermarketOpen] = useState(false);
+  const [livestockOpen, setLivestockOpen] = useState(false);
+  const [livestockPropId, setLivestockPropId] = useState<number | null>(null);
+  const [livestockTab, setLivestockTab] = useState<FarmHudTab>('resumen');
+  const [livestockSector, setLivestockSector] = useState<LivestockFocusSector>('general');
+  const [livestockExpanded, setLivestockExpanded] = useState(true);
+  const [livestockSummaries, setLivestockSummaries] = useState<LivestockParcelSummary[]>([]);
+  const livestockOpenRef = useRef(false);
+  livestockOpenRef.current = livestockOpen;
+  const livestockPropIdRef = useRef<number | null>(null);
+  livestockPropIdRef.current = livestockPropId;
   const [boutiqueOpen, setBoutiqueOpen] = useState(false);
   const [pineTempleOpen, setPineTempleOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
@@ -563,6 +595,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [nearNpc, setNearNpc] = useState<{ id: number; name: string } | null>(null);
   const [sellingNpc, setSellingNpc] = useState<{ id: number; name: string } | null>(null);
   const [activeChurchName, setActiveChurchName] = useState('Iglesia de la Victoria');
+  const [activeChurchKey, setActiveChurchKey] = useState<'alcala' | 'jerez'>('alcala');
   const [, setHudClockTick] = useState(0);
   const [activeQuote, setActiveQuote] = useState<string>(humorQuotes[0] ?? '');
 
@@ -721,8 +754,20 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [sellingNpc]);
 
   useEffect(() => {
+    onLivestockModeChange?.(Boolean(isActive && livestockOpen));
+  }, [isActive, livestockOpen, onLivestockModeChange]);
+
+  useEffect(() => {
+    return () => {
+      onLivestockModeChange?.(false);
+    };
+  }, [onLivestockModeChange]);
+
+  useEffect(() => {
     const modalActivity = pineTempleOpen
       ? 'En el Sendero del Ídolo'
+      : livestockOpen
+      ? 'En Explotación Ganadera'
       : supermarketOpen
       ? 'En el Mercadona'
       : boutiqueOpen
@@ -759,6 +804,7 @@ export const MapWorkspace: React.FC<Props> = ({
     onModalActivityChange?.(modalActivity);
   }, [
     pineTempleOpen,
+    livestockOpen,
     supermarketOpen,
     boutiqueOpen,
     seaPortOpen,
@@ -790,6 +836,9 @@ export const MapWorkspace: React.FC<Props> = ({
 
     if (pineTempleOpen) {
       next = 'pine-temple';
+      priority = 20;
+    } else if (livestockOpen) {
+      next = livestockTab === 'mercadona' ? 'mercadona' : 'map-nature';
       priority = 20;
     } else if (supermarketOpen) {
       next = 'mercadona';
@@ -836,6 +885,8 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [
     isActive,
     pineTempleOpen,
+    livestockOpen,
+    livestockTab,
     supermarketOpen,
     boutiqueOpen,
     seaPortOpen,
@@ -891,6 +942,7 @@ export const MapWorkspace: React.FC<Props> = ({
         mineOpen ||
         seaPortOpen ||
         supermarketOpen ||
+        livestockOpen ||
         boutiqueOpen ||
         pineTempleOpen ||
         chatOpen ||
@@ -971,6 +1023,7 @@ export const MapWorkspace: React.FC<Props> = ({
     mineOpen,
     seaPortOpen,
     supermarketOpen,
+    livestockOpen,
     boutiqueOpen,
     pineTempleOpen,
     chatOpen,
@@ -1018,7 +1071,42 @@ export const MapWorkspace: React.FC<Props> = ({
       onSelectProperty: (p) => {
         setSelectedLandmark(null);
         setSelectedChest(null);
+        if (p.slug.startsWith('ganaderia-parcela-')) {
+          setSelectedProp(null);
+          sfx.tap();
+          const switchingParcel =
+            !livestockOpenRef.current || livestockPropIdRef.current !== p.id;
+          if (switchingParcel) {
+            engineRef.current?.enterLivestockParcel(p, true);
+            setLivestockPropId(p.id);
+            setLivestockTab('resumen');
+            setLivestockSector('general');
+          }
+          setLivestockOpen(true);
+          return;
+        }
         setSelectedProp(p);
+      },
+      onSelectLivestockAnimal: (prop, speciesId) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        sfx.tap();
+        setLivestockPropId(prop.id);
+        setLivestockTab('ganado');
+        setLivestockSector(LIVESTOCK_SPECIES_TO_SECTOR[speciesId]);
+        setLivestockOpen(true);
+      },
+      onEnterOwnedParcel: (prop) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        sfx.tap();
+        engineRef.current?.enterLivestockParcel(prop, true);
+        setLivestockPropId(prop.id);
+        setLivestockTab('resumen');
+        setLivestockSector('general');
+        setLivestockOpen(true);
       },
       onSelectLandmark: (lm) => {
         setSelectedProp(null);
@@ -1026,6 +1114,14 @@ export const MapWorkspace: React.FC<Props> = ({
         if (lm.id === 'iglesia-victoria' || lm.id === 'iglesia-san-jorge') {
           setSelectedLandmark(null);
           setActiveChurchName(lm.name);
+          setActiveChurchKey('alcala');
+          setChurchOpen(true);
+          return;
+        }
+        if (lm.id === 'jerez-catedral') {
+          setSelectedLandmark(null);
+          setActiveChurchName('Catedral de Jerez');
+          setActiveChurchKey('jerez');
           setChurchOpen(true);
           return;
         }
@@ -1067,6 +1163,15 @@ export const MapWorkspace: React.FC<Props> = ({
           setSelectedLandmark(null);
           sfx.tap();
           setSupermarketOpen(true);
+          return;
+        }
+        if (lm.id === 'mercadona-agro') {
+          setSelectedLandmark(null);
+          sfx.tap();
+          engineRef.current?.focusCoordinates(MERCADONA_AGRO_DOCK.x, MERCADONA_AGRO_DOCK.y);
+          setLivestockPropId(null);
+          setLivestockTab('mercadona');
+          setLivestockOpen(true);
           return;
         }
         if (lm.id === 'boutique-cristal') {
@@ -1343,11 +1448,54 @@ export const MapWorkspace: React.FC<Props> = ({
     }
   }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid, cars, shopItems]);
 
+  const refreshLivestockSummaries = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/livestock/summaries');
+      if (!res.ok) return;
+      const json = (await res.json()) as { summaries?: LivestockParcelSummary[] };
+      if (Array.isArray(json.summaries)) {
+        setLivestockSummaries(json.summaries);
+        engineRef.current?.setLivestockSummaries(json.summaries);
+      }
+    } catch {
+      // ignore transient network errors during background livestock sync
+    }
+  }, []);
+
+  const livestockPropsSig = properties
+    .filter((p) => p.slug.startsWith('ganaderia-parcela-'))
+    .map((p) => `${p.id}:${p.ownerUserId ?? ''}:${p.ownerName ?? ''}:${p.level}`)
+    .join('|');
+
+  useEffect(() => {
+    void refreshLivestockSummaries();
+    if (!isActive) return;
+    const t = window.setInterval(() => {
+      void refreshLivestockSummaries();
+    }, 22000);
+    return () => window.clearInterval(t);
+  }, [isActive, livestockPropsSig, refreshLivestockSummaries]);
+
+  useEffect(() => {
+    if (livestockSummaries.length > 0) {
+      engineRef.current?.setLivestockSummaries(livestockSummaries);
+    }
+  }, [livestockSummaries]);
+
   useEffect(() => {
     if (isActive && focusProperty && engineRef.current) {
       engineRef.current.refreshSize();
-      engineRef.current.focusZone(focusProperty.zone as ZoneId);
-      setSelectedProp(focusProperty);
+      if (focusProperty.slug.startsWith('ganaderia-parcela-')) {
+        setSelectedProp(null);
+        engineRef.current.enterLivestockParcel(focusProperty, false);
+        setLivestockPropId(focusProperty.id);
+        setLivestockTab('resumen');
+        setLivestockSector('general');
+        setLivestockOpen(true);
+      } else {
+        engineRef.current.focusZone(focusProperty.zone as ZoneId);
+        setSelectedProp(focusProperty);
+      }
       onFocusHandled();
     }
   }, [isActive, focusProperty]);
@@ -1377,21 +1525,24 @@ export const MapWorkspace: React.FC<Props> = ({
       <EyeOpeningTransition onComplete={() => {}} />
       <div ref={canvasMountRef} className="block w-full h-full touch-none" />
 
-      {/* Top-left Investigar dropdown */}
-      <div className="absolute top-3 left-3 z-20 pointer-events-auto">
-        <div className="relative">
-          <InvestigarDropdown
-            engineRef={engineRef}
-            showUpdateTab={showUpdateTab}
-            onOpenUpdates={onOpenUpdates}
-            cars={cars}
-            platformerProgress={platformerProgress}
-          />
+      {/* Top-left Investigar dropdown (oculto dentro de parcela ganadera) */}
+      {!livestockOpen && (
+        <div className="absolute top-3 left-3 z-20 pointer-events-auto">
+          <div className="relative">
+            <InvestigarDropdown
+              engineRef={engineRef}
+              showUpdateTab={showUpdateTab}
+              onOpenUpdates={onOpenUpdates}
+              cars={cars}
+              platformerProgress={platformerProgress}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Top-right Player Health Bar & Mini Chests + Clan Chest Dropdown */}
-      <div className={`absolute top-3 right-3 pointer-events-auto ${clanMenuOpen ? 'z-30' : 'z-20'}`}>
+      {/* Top-right Player Health Bar & Mini Chests + Clan Chest Dropdown (oculto dentro de parcela) */}
+      {!livestockOpen && (
+        <div className={`absolute top-3 right-3 pointer-events-auto ${clanMenuOpen ? 'z-30' : 'z-20'}`}>
         <div
           className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/95 border shadow-md min-h-[38px] transition ${
             health.hp <= 30 ? 'border-red-500 bg-red-50/95' : 'border-[#E7E0D3]'
@@ -1567,17 +1718,18 @@ export const MapWorkspace: React.FC<Props> = ({
             </div>
           </div>
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Subtle humor banner */}
-      {activeQuote && (
+      {!livestockOpen && activeQuote && (
         <div className="hidden sm:block absolute top-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none max-w-md px-4 py-1.5 rounded-xl bg-[#241E1A]/88 text-white text-xs text-center shadow-md">
           «{activeQuote}»
         </div>
       )}
 
       {/* Pending passive income pill CTA (mobile top-14, desktop bottom stack) */}
-      {wallet.pendingIncome > 0 && (
+      {!livestockOpen && wallet.pendingIncome > 0 && (
         <button
           onClick={onCollectIncome}
           disabled={busyKey === 'collect'}
@@ -1588,7 +1740,7 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {(vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
             !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !nearBoutique && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
@@ -1843,142 +1995,181 @@ export const MapWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bottom-left Dynamic Floating Virtual Joystick (safe-area aware) */}
-      <div className="absolute bottom-[max(0.25rem,env(safe-area-inset-bottom))] left-[max(0.25rem,env(safe-area-inset-left))] z-10">
-        <VirtualJoystick onMove={(dx, dy) => engineRef.current?.setJoystick(dx, dy)} />
-      </div>
+      {/* Bottom-left Dynamic Floating Virtual Joystick (visible fuera de parcela o en Ver 3D) */}
+      {(!livestockOpen || !livestockExpanded) && (
+        <div className="absolute bottom-[max(0.25rem,env(safe-area-inset-bottom))] left-[max(0.25rem,env(safe-area-inset-left))] z-10">
+          <VirtualJoystick onMove={(dx, dy) => engineRef.current?.setJoystick(dx, dy)} />
+        </div>
+      )}
 
-      {/* Bottom-right map actions & compact combat icons */}
-      <div className="absolute bottom-5 right-4 z-20 flex flex-col items-end gap-2">
-        {/* Compact vertical combat icon stack (above zoom/rotate icons) */}
-        <div className="flex flex-col items-end gap-1.5">
-          {/* Shoot icon button */}
+      {/* Compact camera zoom/rotate inside livestock mode (no combat/chat clutter) */}
+      {livestockOpen && (
+        <div
+          className={`absolute right-2.5 z-20 flex flex-col gap-1 bg-white/95 rounded-lg p-1 border border-[#E7E0D3] shadow-md transition-all ${
+            livestockExpanded ? 'top-2' : 'bottom-4'
+          }`}
+        >
           <button
             type="button"
-            onClick={handleFire}
-            className="w-11 h-11 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 active:scale-95 text-white shadow-lg border border-red-400/50 flex items-center justify-center hover:brightness-110 transition select-none"
-            title={`Disparar (${activeWeapon}) · tecla Espacio o F`}
-            aria-label="Disparar"
+            onClick={() => engineRef.current?.adjustZoom(0.2)}
+            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Acercar"
           >
-            <Flame className="w-5 h-5" />
+            <Plus className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.adjustZoom(-0.2)}
+            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Alejar"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
+            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            aria-label="Rotar cámara 3D"
+            title="Rotar cámara 3D (Q / E)"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-          {/* Weapon selector icon button with compact ammo badge */}
-          <div className="relative">
+      {/* Bottom-right map actions & compact combat icons (oculto dentro de parcela ganadera) */}
+      {!livestockOpen && (
+        <div className="absolute bottom-5 right-4 z-20 flex flex-col items-end gap-2">
+          {/* Compact vertical combat icon stack (above zoom/rotate icons) */}
+          <div className="flex flex-col items-end gap-1.5">
+            {/* Shoot icon button */}
+            <button
+              type="button"
+              onClick={handleFire}
+              className="w-11 h-11 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 active:scale-95 text-white shadow-lg border border-red-400/50 flex items-center justify-center hover:brightness-110 transition select-none"
+              title={`Disparar (${activeWeapon}) · tecla Espacio o F`}
+              aria-label="Disparar"
+            >
+              <Flame className="w-5 h-5" />
+            </button>
+
+            {/* Weapon selector icon button with compact ammo badge */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.tap();
+                  setWeaponMenuOpen((v) => !v);
+                }}
+                className="relative w-11 h-11 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md text-[#C2522C] flex items-center justify-center hover:bg-white transition"
+                title={`Arma: ${activeWeapon} (${ammoCount} balas)`}
+                aria-label="Cambiar arma"
+              >
+                <Target className="w-5 h-5" />
+                <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#241E1A] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs">
+                  {ammoCount}
+                </span>
+              </button>
+
+              {weaponMenuOpen && (
+                <div className="absolute bottom-0 right-full mr-2 w-48 rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
+                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60 flex items-center justify-between">
+                    <span>Armas</span>
+                    <span>{ammoCount} balas</span>
+                  </div>
+                  {[
+                    { id: 'pistola' as const, name: 'Pistola chispa', dmg: '1 dmg' },
+                    { id: 'escopeta' as const, name: 'Escopeta caza', dmg: 'x3 balines' },
+                    { id: 'fusil' as const, name: 'Fusil táctico', dmg: '1.5 dmg' },
+                    { id: 'bazoca' as const, name: 'Lanzacohetes', dmg: '5 dmg área' },
+                  ].map((w) => {
+                    const isOwned =
+                      w.id === 'pistola' ||
+                      ownedWeapons.some((ow) => ow.effectValue === w.id);
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        disabled={!isOwned}
+                        onClick={() => {
+                          sfx.tap();
+                          setActiveWeapon(w.id);
+                          setWeaponMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
+                          activeWeapon === w.id
+                            ? 'bg-[#C2522C]/10 text-[#C2522C] font-bold'
+                            : isOwned
+                            ? 'text-[#241E1A] hover:bg-[#F7F3EB]'
+                            : 'text-[#9E9182] opacity-40 cursor-not-allowed'
+                        }`}
+                      >
+                        <span>{w.name}</span>
+                        <span className="text-[10px] font-mono-num font-normal">{isOwned ? w.dmg : 'Tienda'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5 bg-white/95 rounded-xl p-1 border border-[#E7E0D3] shadow-md">
+            <button
+              onClick={() => engineRef.current?.adjustZoom(0.2)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+              aria-label="Acercar"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => engineRef.current?.adjustZoom(-0.2)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+              aria-label="Alejar"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+              aria-label="Rotar cámara 3D"
+              title="Rotar cámara 3D (Q / E)"
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => {
                 sfx.tap();
-                setWeaponMenuOpen((v) => !v);
+                setChatOpen(true);
               }}
-              className="relative w-11 h-11 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md text-[#C2522C] flex items-center justify-center hover:bg-white transition"
-              title={`Arma: ${activeWeapon} (${ammoCount} balas)`}
-              aria-label="Cambiar arma"
+              className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
+              aria-label="Hablar en tiempo real"
+              title="Hablar en tiempo real con los vecinos"
             >
-              <Target className="w-5 h-5" />
-              <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#241E1A] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs">
-                {ammoCount}
-              </span>
+              <MessageSquare className="w-4 h-4" />
             </button>
-
-            {weaponMenuOpen && (
-              <div className="absolute bottom-0 right-full mr-2 w-48 rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
-                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60 flex items-center justify-between">
-                  <span>Armas</span>
-                  <span>{ammoCount} balas</span>
-                </div>
-                {[
-                  { id: 'pistola' as const, name: 'Pistola chispa', dmg: '1 dmg' },
-                  { id: 'escopeta' as const, name: 'Escopeta caza', dmg: 'x3 balines' },
-                  { id: 'fusil' as const, name: 'Fusil táctico', dmg: '1.5 dmg' },
-                  { id: 'bazoca' as const, name: 'Lanzacohetes', dmg: '5 dmg área' },
-                ].map((w) => {
-                  const isOwned =
-                    w.id === 'pistola' ||
-                    ownedWeapons.some((ow) => ow.effectValue === w.id);
-                  return (
-                    <button
-                      key={w.id}
-                      type="button"
-                      disabled={!isOwned}
-                      onClick={() => {
-                        sfx.tap();
-                        setActiveWeapon(w.id);
-                        setWeaponMenuOpen(false);
-                      }}
-                      className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
-                        activeWeapon === w.id
-                          ? 'bg-[#C2522C]/10 text-[#C2522C] font-bold'
-                          : isOwned
-                          ? 'text-[#241E1A] hover:bg-[#F7F3EB]'
-                          : 'text-[#9E9182] opacity-40 cursor-not-allowed'
-                      }`}
-                    >
-                      <span>{w.name}</span>
-                      <span className="text-[10px] font-mono-num font-normal">{isOwned ? w.dmg : 'Tienda'}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
-        </div>
 
-        <div className="flex flex-col gap-1.5 bg-white/95 rounded-xl p-1 border border-[#E7E0D3] shadow-md">
-          <button
-            onClick={() => engineRef.current?.adjustZoom(0.2)}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-            aria-label="Acercar"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => engineRef.current?.adjustZoom(-0.2)}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-            aria-label="Alejar"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-            aria-label="Rotar cámara 3D"
-            title="Rotar cámara 3D (Q / E)"
-          >
-            <RotateCw className="w-4 h-4" />
-          </button>
           <button
             type="button"
             onClick={() => {
               sfx.tap();
-              setChatOpen(true);
+              setInventoryOpen(true);
             }}
-            className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
-            aria-label="Hablar en tiempo real"
-            title="Hablar en tiempo real con los vecinos"
+            className="relative w-11 h-11 rounded-xl bg-[#241E1A] border border-amber-400/50 shadow-lg flex items-center justify-center text-amber-300 hover:bg-[#342C26] active:scale-95 transition"
+            aria-label="Abrir inventario"
+            title="Inventario (armas, balas, peces y objetos)"
           >
-            <MessageSquare className="w-4 h-4" />
+            <Backpack className="w-5 h-5" />
+            {totalInventoryBadge > 0 && (
+              <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#0E7490] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs border border-cyan-200/40">
+                {totalInventoryBadge}
+              </span>
+            )}
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            sfx.tap();
-            setInventoryOpen(true);
-          }}
-          className="relative w-11 h-11 rounded-xl bg-[#241E1A] border border-amber-400/50 shadow-lg flex items-center justify-center text-amber-300 hover:bg-[#342C26] active:scale-95 transition"
-          aria-label="Abrir inventario"
-          title="Inventario (armas, balas, peces y objetos)"
-        >
-          <Backpack className="w-5 h-5" />
-          {totalInventoryBadge > 0 && (
-            <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#0E7490] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs border border-cyan-200/40">
-              {totalInventoryBadge}
-            </span>
-          )}
-        </button>
-      </div>
+      )}
 
       {/* Property bottom sheet */}
       {selectedProp && (
@@ -2290,6 +2481,7 @@ export const MapWorkspace: React.FC<Props> = ({
       {churchOpen && (
         <ChurchModal
           churchName={activeChurchName}
+          churchKey={activeChurchKey}
           balance={totalFunds}
           currentUserId={profile.userId}
           onClose={() => setChurchOpen(false)}
@@ -2430,6 +2622,40 @@ export const MapWorkspace: React.FC<Props> = ({
         open={supermarketOpen}
         onClose={() => setSupermarketOpen(false)}
         onStateSync={(next) => onApplyState?.(next)}
+      />
+
+      {/* Explotaciones Ganaderas 3D & Muelle Agroalimentario Mercadona (Sur de Jerez) */}
+      <LivestockFarmModal
+        open={livestockOpen}
+        initialPropertyId={livestockPropId}
+        initialTab={livestockTab}
+        initialSector={livestockSector}
+        profile={profile}
+        wallet={wallet}
+        properties={properties}
+        summaries={livestockSummaries}
+        busyKey={busyKey}
+        onBuyProperty={onBuyProperty}
+        onUpgradeProperty={onUpgradeProperty}
+        onFocusSector={(prop, sector) => {
+          setLivestockSector(sector);
+          engineRef.current?.focusLivestockSector(prop, sector);
+        }}
+        onExpandedChange={setLivestockExpanded}
+        onStateSync={(next) => {
+          onApplyState?.(next);
+          void refreshLivestockSummaries();
+        }}
+        onLivestockRefresh={() => {
+          void refreshLivestockSummaries();
+        }}
+        onNotify={(text) => onNotify?.(text)}
+        onClose={() => {
+          engineRef.current?.exitLivestockParcel();
+          setLivestockOpen(false);
+          setLivestockSector('general');
+          setLivestockExpanded(true);
+        }}
       />
 
       {/* Boutique Cristal · Moda Alcalá — A la derecha del Mercadona */}

@@ -15,6 +15,7 @@ import {
   Leaf,
   Lock,
   Paintbrush,
+  Pencil,
   Scissors,
   ShieldCheck,
   Sparkles,
@@ -102,6 +103,7 @@ interface Props {
   onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onDepositVault?: (amount: number) => Promise<boolean>;
   onWithdrawVault?: (amount: number) => Promise<boolean>;
+  onRenameProperty?: (propId: number, newName: string) => Promise<void>;
 }
 
 function formatDuration(ms: number): string {
@@ -131,6 +133,7 @@ export const SafehouseModal: React.FC<Props> = ({
   onServiceCar,
   onDepositVault,
   onWithdrawVault,
+  onRenameProperty,
 }) => {
   const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>(initialView);
   const [clockNow, setClockNow] = useState(() => Date.now());
@@ -142,6 +145,10 @@ export const SafehouseModal: React.FC<Props> = ({
   const [workshopTab, setWorkshopTab] = useState<WorkshopCategory>('paint');
   const [draft, setDraft] = useState<TuningDraft | null>(null);
   const [vaultMode, setVaultMode] = useState<'deposit' | 'withdraw'>('deposit');
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameInput, setRenameInput] = useState('');
+  const [isSavingName, setIsSavingName] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [vaultInput, setVaultInput] = useState<string>('');
   const [vaultTransferKey, setVaultTransferKey] = useState(0);
   const [vaultTransferDir, setVaultTransferDir] = useState<'deposit' | 'withdraw' | null>(null);
@@ -157,9 +164,43 @@ export const SafehouseModal: React.FC<Props> = ({
     setVaultInput('');
     setVaultMode('deposit');
     setSelectedPotSlot(0);
+    setIsRenaming(false);
+    setRenameError(null);
     const timer = window.setInterval(() => setClockNow(Date.now()), 15000);
     return () => window.clearInterval(timer);
   }, [open, initialView]);
+
+  const handleSaveRename = async () => {
+    if (!property) return;
+    const clean = renameInput.trim().slice(0, 40);
+    if (!clean) {
+      setRenameError('El nombre no puede estar vacío.');
+      return;
+    }
+    try {
+      setIsSavingName(true);
+      setRenameError(null);
+      if (onRenameProperty) {
+        await onRenameProperty(property.id, clean);
+      } else {
+        const res = await authFetch(`/api/properties/${property.id}/rename`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: clean }),
+        });
+        if (!res.ok) {
+          const data = (await res.json()) as { error?: string };
+          throw new Error(data.error || 'No se pudo cambiar el nombre.');
+        }
+      }
+      sfx.win();
+      setIsRenaming(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'Error al guardar.');
+    } finally {
+      setIsSavingName(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -271,15 +312,32 @@ export const SafehouseModal: React.FC<Props> = ({
             </div>
           )}
           <div className="min-w-0">
-            <h2 className="font-display text-lg sm:text-xl font-bold leading-tight truncate text-white">
-              {view === 'grow'
-                ? 'Cuarto de cultivo'
-                : view === 'garage'
-                  ? 'Taller de coches'
-                  : view === 'vault'
-                    ? 'Caja fuerte privada'
-                    : property.name}
-            </h2>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h2 className="font-display text-lg sm:text-xl font-bold leading-tight truncate text-white">
+                {view === 'grow'
+                  ? 'Cuarto de cultivo'
+                  : view === 'garage'
+                    ? 'Taller de coches'
+                    : view === 'vault'
+                      ? 'Caja fuerte privada'
+                      : property.name}
+              </h2>
+              {view === 'hub' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.tap();
+                    setRenameInput(property.name);
+                    setRenameError(null);
+                    setIsRenaming(true);
+                  }}
+                  className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition shrink-0"
+                  title="Cambiar nombre de la casa"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#D9F99D]" />
+                </button>
+              )}
+            </div>
             <p className="text-xs text-[#B7BEB0] truncate">
               {view === 'grow'
                 ? `${property.name} · 3 macetas interiores`
@@ -332,6 +390,99 @@ export const SafehouseModal: React.FC<Props> = ({
       <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-10 py-6 pb-safe">
         {view === 'hub' ? (
           <div className="max-w-4xl mx-auto space-y-6">
+            {/* House rename card right where circled by the user */}
+            <div className="rounded-2xl bg-[#1E251B] border border-[#3D5236] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#374C30] border border-[#527248] text-[#D9F99D] flex items-center justify-center shrink-0 shadow-inner">
+                  <Home className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold text-[#A7C499] uppercase tracking-wider flex items-center gap-1.5">
+                    <span>Nombre de la casa</span>
+                    <span className="text-white/20">·</span>
+                    <span className="text-[#84947E] font-normal">{zoneMeta?.name ?? property.zone}</span>
+                  </div>
+                  <div className="text-base sm:text-lg font-bold text-white truncate font-display">
+                    {property.name}
+                  </div>
+                </div>
+              </div>
+
+              {!isRenaming && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.tap();
+                    setRenameInput(property.name);
+                    setRenameError(null);
+                    setIsRenaming(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-[#374C30] hover:bg-[#46603E] active:scale-95 text-white text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 border border-[#587B4E] shadow-sm min-h-[40px]"
+                  title="Cambiar el nombre de tu casa"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#D9F99D]" />
+                  <span>Cambiar nombre</span>
+                </button>
+              )}
+            </div>
+
+            {/* Inline Rename Form */}
+            {isRenaming && (
+              <div className="rounded-2xl bg-[#172015] border-2 border-emerald-500/70 p-4 sm:p-5 space-y-3 shadow-2xl animate-in fade-in duration-150">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Cambiar nombre de la casa</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsRenaming(false)}
+                    className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={renameInput}
+                    onChange={(e) => setRenameInput(e.target.value)}
+                    maxLength={40}
+                    placeholder="Escribe el nuevo nombre de la casa..."
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-black/40 border border-white/20 text-white text-sm focus:outline-none focus:border-emerald-400 placeholder:text-white/30"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleSaveRename();
+                      if (e.key === 'Escape') setIsRenaming(false);
+                    }}
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveRename()}
+                      disabled={isSavingName || !renameInput.trim()}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm min-h-[40px]"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>{isSavingName ? 'Guardando…' : 'Guardar nombre'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRenaming(false)}
+                      className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 text-xs font-semibold transition min-h-[40px]"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+                {renameError && (
+                  <p className="text-xs text-rose-400 font-semibold">{renameError}</p>
+                )}
+                <p className="text-[11px] text-[#8C9A86]">
+                  Este nombre se actualizará en tu mapa 3D, panel de negocios y a todos los jugadores conectados.
+                </p>
+              </div>
+            )}
             {/* Atmospheric interior hero banner */}
             <div className="rounded-2xl bg-[#20261E] border border-white/10 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="space-y-2 max-w-xl">

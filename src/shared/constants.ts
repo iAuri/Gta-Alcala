@@ -12,6 +12,7 @@ import type {
   PlayerFishingGearState,
   SeaVesselDef,
 } from './types.ts';
+import { LIVESTOCK_PARCELS, MERCADONA_AGRO_DOCK } from './livestock.ts';
 
 export type ZoneId =
   | 'plaza-alta'
@@ -23,7 +24,8 @@ export type ZoneId =
   | 'los-larios'
   | 'blancaazul'
   | 'el-prado'
-  | 'feria';
+  | 'feria'
+  | 'ganaderia';
 
 export interface ZoneDefinition {
   id: ZoneId;
@@ -38,10 +40,10 @@ export interface ZoneDefinition {
 
 export const WORLD_WIDTH = 2050;
 export const WORLD_HEIGHT = 1460;
-export const WORLD_MIN_X = -820;
-export const WORLD_MAX_X = 2050;
-export const WORLD_MIN_Y = -760;
-export const WORLD_MAX_Y = 2240;
+export const WORLD_MIN_X = -3950;
+export const WORLD_MAX_X = 3850;
+export const WORLD_MIN_Y = -2260;
+export const WORLD_MAX_Y = 3840;
 
 /**
  * Generous safety margin beyond active biome bounds for multiplayer WebSocket
@@ -238,6 +240,16 @@ export const ZONES: ZoneDefinition[] = [
     centerX: 1720,
     centerY: 630,
     color: '#DB2777',
+  },
+  {
+    id: 'ganaderia',
+    name: 'Explotaciones Ganaderas · Jerez Sur',
+    shortName: 'Ganadería',
+    description: '6 parcelas agroganaderas simétricas al sur de Jerez para cría 3D de vacas, gallinas, cerdos, ovejas y venta directa a Mercadona.',
+    unlockLevel: 1,
+    centerX: -2240,
+    centerY: 2650,
+    color: '#4D7C0F',
   },
 ];
 
@@ -1472,6 +1484,569 @@ export const SEED_PROPERTIES = [
     height: 64,
     imageKey: 'castle',
   },
+  // ---- JEREZ DE LA FRONTERA (32 edificios privados/residenciales/oficinas comprables · mín. 100.000) ----
+  {
+    slug: 'jerez-edificio-chicle',
+    name: 'Edificio del Chicle',
+    zone: 'zona-natural',
+    description: 'Mítica torre de 14 plantas en el perfil oeste de Jerez, punto de referencia inconfundible desde toda la campiña.',
+    humorTag: 'Más conocido en Jerez que el fino en rama.',
+    category: 'Oficinas',
+    basePrice: 680000,
+    baseIncomePerHour: 544,
+    prestigeReward: 1250,
+    unlockLevel: 4,
+    mapX: -3195,
+    mapY: 825,
+    width: 120,
+    height: 135,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-mopu',
+    name: 'Edificio del MOPU',
+    zone: 'zona-natural',
+    description: 'Emblemático rascacielos de oficinas de 13 plantas en la corona norte de la ciudad con amplias fachadas acristaladas.',
+    humorTag: 'Aquí caben más despachos que expedientes en el juzgado.',
+    category: 'Oficinas',
+    basePrice: 620000,
+    baseIncomePerHour: 496,
+    prestigeReward: 1120,
+    unlockLevel: 4,
+    mapX: -2800,
+    mapY: 300,
+    width: 145,
+    height: 115,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-federico-mayo',
+    name: 'Edificio Federico Mayo',
+    zone: 'zona-natural',
+    description: 'Gran bloque de oficinas de 12 plantas en el bulevar sur inspirado en una de las barriadas con más solera de Jerez.',
+    humorTag: 'Solera pura y ascensores que nunca paran.',
+    category: 'Oficinas',
+    basePrice: 480000,
+    baseIncomePerHour: 384,
+    prestigeReward: 880,
+    unlockLevel: 3,
+    mapX: -2945,
+    mapY: 1655,
+    width: 135,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-torre-el-almendral',
+    name: 'Torre El Almendral',
+    zone: 'zona-natural',
+    description: 'Imponente torre de oficinas de 10 plantas en el eje central del bulevar sur, con excelentes vistas a toda la avenida.',
+    humorTag: 'La envidia de cualquier promotora de la zona.',
+    category: 'Oficinas',
+    basePrice: 430000,
+    baseIncomePerHour: 344,
+    prestigeReward: 790,
+    unlockLevel: 3,
+    mapX: -2240,
+    mapY: 1655,
+    width: 155,
+    height: 120,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-picaduenas',
+    name: 'Edificio Picadueñas',
+    zone: 'zona-natural',
+    description: 'Residencial moderno de 12 plantas en el oeste de la ciudad, homenaje a la histórica barriada de Picadueñas.',
+    humorTag: 'Vistas despejadas desde el último piso.',
+    category: 'Vivienda',
+    basePrice: 410000,
+    baseIncomePerHour: 328,
+    prestigeReward: 740,
+    unlockLevel: 3,
+    mapX: -3195,
+    mapY: 1335,
+    width: 120,
+    height: 130,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-torre-altillo',
+    name: 'Edificio El Altillo',
+    zone: 'zona-natural',
+    description: 'Moderna torre residencial de 11 plantas en la zona alta de Jerez con amplios balcones y acabados señoriales.',
+    humorTag: 'Señorío del Altillo con aire acondicionado.',
+    category: 'Vivienda',
+    basePrice: 380000,
+    baseIncomePerHour: 304,
+    prestigeReward: 690,
+    unlockLevel: 3,
+    mapX: -3020,
+    mapY: 310,
+    width: 130,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-torre-pozoalbero',
+    name: 'Torre Pozoalbero',
+    zone: 'zona-natural',
+    description: 'Torre moderna de 10 plantas junto al acceso norte central, muy demandada por su proximidad a Área Sur.',
+    humorTag: 'Al lado de las compras y sin buscar aparcamiento.',
+    category: 'Vivienda',
+    basePrice: 350000,
+    baseIncomePerHour: 280,
+    prestigeReward: 640,
+    unlockLevel: 3,
+    mapX: -1810,
+    mapY: 305,
+    width: 135,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-icovesa',
+    name: 'Bloque de Icovesa',
+    zone: 'zona-natural',
+    description: 'Famoso bloque residencial de 11 plantas que rinde tributo a la popular barriada de Icovesa.',
+    humorTag: 'Vecinos de toda la vida y ambiente inmejorable.',
+    category: 'Vivienda',
+    basePrice: 340000,
+    baseIncomePerHour: 272,
+    prestigeReward: 620,
+    unlockLevel: 3,
+    mapX: -3195,
+    mapY: 620,
+    width: 120,
+    height: 140,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-torre-torresblancas',
+    name: 'Torre Torresblancas',
+    zone: 'zona-natural',
+    description: 'Edificio residencial de 10 plantas con bajos comerciales en la esquina suroeste de la avenida.',
+    humorTag: 'Diez plantas llenas de vida desde el amanecer.',
+    category: 'Vivienda',
+    basePrice: 320000,
+    baseIncomePerHour: 256,
+    prestigeReward: 590,
+    unlockLevel: 3,
+    mapX: -3155,
+    mapY: 1655,
+    width: 130,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-torre-la-plata',
+    name: 'Torre de La Plata',
+    zone: 'zona-natural',
+    description: 'Bloque de 10 plantas con amplias terrazas en homenaje a la conocida barriada de La Plata.',
+    humorTag: 'De plata solo tiene el nombre, ¡lo que produce es oro!',
+    category: 'Vivienda',
+    basePrice: 310000,
+    baseIncomePerHour: 248,
+    prestigeReward: 570,
+    unlockLevel: 3,
+    mapX: -3195,
+    mapY: 1135,
+    width: 120,
+    height: 140,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-residencial-las-torres',
+    name: 'Residencial Las Torres',
+    zone: 'zona-natural',
+    description: 'Residencial de 9 plantas con locales comerciales a pie de calle en el bulevar sur.',
+    humorTag: 'Buen portal, mejor ubicación y rentas constantes.',
+    category: 'Vivienda',
+    basePrice: 295000,
+    baseIncomePerHour: 236,
+    prestigeReward: 540,
+    unlockLevel: 2,
+    mapX: -2005,
+    mapY: 1655,
+    width: 145,
+    height: 120,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-santo-tomas',
+    name: 'Edificio Santo Tomás de Aquino',
+    zone: 'zona-natural',
+    description: 'Edificio moderno de 9 plantas con comercios en planta baja, dedicado a una de las barriadas clásicas de Jerez.',
+    humorTag: 'Estudiar o invertir aquí siempre sale a cuenta.',
+    category: 'Vivienda',
+    basePrice: 285000,
+    baseIncomePerHour: 228,
+    prestigeReward: 520,
+    unlockLevel: 2,
+    mapX: -2725,
+    mapY: 1655,
+    width: 135,
+    height: 105,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-residencial-las-delicias',
+    name: 'Residencial Las Delicias',
+    zone: 'zona-natural',
+    description: 'Edificio de 8 plantas con comercios orientados al sur en la avenida principal de entrada desde el túnel.',
+    humorTag: 'Una delicia cobrar alquiler aquí cada hora.',
+    category: 'Vivienda',
+    basePrice: 270000,
+    baseIncomePerHour: 216,
+    prestigeReward: 495,
+    unlockLevel: 2,
+    mapX: -1400,
+    mapY: 1320,
+    width: 110,
+    height: 130,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-vallesequillo',
+    name: 'Edificio Vallesequillo',
+    zone: 'zona-natural',
+    description: 'Bloque moderno de 8 plantas con escaparates comerciales junto al paseo sur de Jerez.',
+    humorTag: 'Siempre hay cola en los bajos de este bloque.',
+    category: 'Vivienda',
+    basePrice: 265000,
+    baseIncomePerHour: 212,
+    prestigeReward: 485,
+    unlockLevel: 2,
+    mapX: -2475,
+    mapY: 1655,
+    width: 145,
+    height: 120,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-residencial-montealto',
+    name: 'Residencial Montealto',
+    zone: 'zona-natural',
+    description: 'Elegante bloque residencial de 8 plantas en el sector noreste de la ciudad.',
+    humorTag: 'Zona alta, tranquila y con alquileres firmes.',
+    category: 'Vivienda',
+    basePrice: 260000,
+    baseIncomePerHour: 208,
+    prestigeReward: 475,
+    unlockLevel: 2,
+    mapX: -1560,
+    mapY: 305,
+    width: 130,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-oficinas-la-granja',
+    name: 'Oficinas La Granja',
+    zone: 'zona-natural',
+    description: 'Edificio de oficinas de 6 plantas ubicado justo frente al acceso este de la ciudad, junto a la gasolinera.',
+    humorTag: 'El primero que ven los visitantes al llegar de Alcalá.',
+    category: 'Oficinas',
+    basePrice: 240000,
+    baseIncomePerHour: 192,
+    prestigeReward: 440,
+    unlockLevel: 2,
+    mapX: -1400,
+    mapY: 815,
+    width: 110,
+    height: 115,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-guadalcacin',
+    name: 'Edificio Guadalcacín',
+    zone: 'zona-natural',
+    description: 'Amplio residencial de 7 plantas con comercios activos en el sector sureste.',
+    humorTag: 'Lleva el nombre de la pedanía más grande con orgullo.',
+    category: 'Vivienda',
+    basePrice: 235000,
+    baseIncomePerHour: 188,
+    prestigeReward: 430,
+    unlockLevel: 2,
+    mapX: -1750,
+    mapY: 1655,
+    width: 150,
+    height: 120,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-el-peliron',
+    name: 'Edificio El Pelirón',
+    zone: 'zona-natural',
+    description: 'Bloque de 7 plantas con locales en planta baja en el bulevar este, inspirado en el barrio de El Pelirón.',
+    humorTag: 'A dos pasos del parque y del estadio.',
+    category: 'Vivienda',
+    basePrice: 230000,
+    baseIncomePerHour: 184,
+    prestigeReward: 420,
+    unlockLevel: 2,
+    mapX: -1400,
+    mapY: 1130,
+    width: 110,
+    height: 120,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-oficinas-princijerez',
+    name: 'Edificio Princijerez',
+    zone: 'zona-natural',
+    description: 'Edificio corporativo de 6 plantas junto al área comercial del oeste, inspirado en Princijerez.',
+    humorTag: 'Aquí cierran tratos antes de tomarse una copa.',
+    category: 'Oficinas',
+    basePrice: 225000,
+    baseIncomePerHour: 180,
+    prestigeReward: 410,
+    unlockLevel: 2,
+    mapX: -2745,
+    mapY: 1345,
+    width: 120,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-chapin',
+    name: 'Edificio Chapín',
+    zone: 'zona-natural',
+    description: 'Edificio moderno de 7 plantas con comercios en el acceso noreste de Jerez, junto al supermercado.',
+    humorTag: 'Cerca de todo y con un ambiente de primera.',
+    category: 'Vivienda',
+    basePrice: 220000,
+    baseIncomePerHour: 176,
+    prestigeReward: 400,
+    unlockLevel: 2,
+    mapX: -1400,
+    mapY: 620,
+    width: 110,
+    height: 135,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-bloque-la-marquesa',
+    name: 'Edificio La Marquesa',
+    zone: 'zona-natural',
+    description: 'Residencial de 7 plantas con bajo comercial en el barrio oeste de Jerez.',
+    humorTag: 'Nombre noble y beneficios muy terrenales.',
+    category: 'Vivienda',
+    basePrice: 215000,
+    baseIncomePerHour: 172,
+    prestigeReward: 390,
+    unlockLevel: 2,
+    mapX: -2895,
+    mapY: 1345,
+    width: 130,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-el-retiro',
+    name: 'Edificio El Retiro',
+    zone: 'zona-natural',
+    description: 'Inmueble histórico de 5 plantas muy bien conservado a pocos metros de la Plaza del Arenal.',
+    humorTag: 'De retiro tiene poco, ¡trabaja 24 horas al día!',
+    category: 'Vivienda',
+    basePrice: 210000,
+    baseIncomePerHour: 168,
+    prestigeReward: 380,
+    unlockLevel: 2,
+    mapX: -2355,
+    mapY: 1325,
+    width: 125,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-barriada-espana',
+    name: 'Edificio Barriada España',
+    zone: 'zona-natural',
+    description: 'Finca andaluza de 5 plantas con balcones de forja y local comercial en planta baja.',
+    humorTag: 'Una de las direcciones con más carácter de Jerez.',
+    category: 'Vivienda',
+    basePrice: 195000,
+    baseIncomePerHour: 156,
+    prestigeReward: 355,
+    unlockLevel: 2,
+    mapX: -2120,
+    mapY: 1320,
+    width: 130,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-calle-larga',
+    name: 'Edificio Calle Larga',
+    zone: 'zona-natural',
+    description: 'Edificio clásico de 4 plantas con escaparate comercial junto a El Gallo Azul y el corazón del centro.',
+    humorTag: 'El metro cuadrado más codiciado del centro.',
+    category: 'Comercio',
+    basePrice: 180000,
+    baseIncomePerHour: 144,
+    prestigeReward: 330,
+    unlockLevel: 2,
+    mapX: -2115,
+    mapY: 600,
+    width: 125,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-edificio-santo-domingo',
+    name: 'Edificio Santo Domingo',
+    zone: 'zona-natural',
+    description: 'Edificio tradicional de 4 plantas con bajos comerciales en la zona comercial del centro histórico.',
+    humorTag: 'Sol, toldos a rayas y clientes todo el año.',
+    category: 'Comercio',
+    basePrice: 175000,
+    baseIncomePerHour: 140,
+    prestigeReward: 320,
+    unlockLevel: 2,
+    mapX: -1980,
+    mapY: 600,
+    width: 115,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-bloque-la-asuncion',
+    name: 'Edificio La Asunción',
+    zone: 'zona-natural',
+    description: 'Bloque de 6 plantas con comercio en planta baja en homenaje a la popular barriada de La Asunción.',
+    humorTag: 'Gente buena y negocio seguro.',
+    category: 'Vivienda',
+    basePrice: 175000,
+    baseIncomePerHour: 140,
+    prestigeReward: 320,
+    unlockLevel: 2,
+    mapX: -2895,
+    mapY: 1110,
+    width: 130,
+    height: 110,
+    imageKey: 'alameda',
+  },
+  {
+    slug: 'jerez-edificio-la-constancia',
+    name: 'Edificio La Constancia',
+    zone: 'zona-natural',
+    description: 'Inmueble clásico de 4 plantas con comercio a pie de calle, dedicado a la histórica barriada de La Constancia.',
+    humorTag: 'Con constancia se levanta cualquier imperio.',
+    category: 'Vivienda',
+    basePrice: 160000,
+    baseIncomePerHour: 128,
+    prestigeReward: 295,
+    unlockLevel: 1,
+    mapX: -2505,
+    mapY: 1325,
+    width: 125,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-la-vid',
+    name: 'Edificio de La Vid',
+    zone: 'zona-natural',
+    description: 'Edificio tradicional de 4 plantas con comercio en planta baja en honor a la barriada de La Vid.',
+    humorTag: 'Entre tapas y copas de vino no falla nunca.',
+    category: 'Vivienda',
+    basePrice: 150000,
+    baseIncomePerHour: 120,
+    prestigeReward: 275,
+    unlockLevel: 1,
+    mapX: -1975,
+    mapY: 1320,
+    width: 120,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-palacete-san-telmo',
+    name: 'Edificio San Telmo',
+    zone: 'zona-natural',
+    description: 'Finca andaluza de 4 plantas con balcones soleados mirando hacia el Arenal.',
+    humorTag: 'Ubicación de lujo justo al lado del corazón de Jerez.',
+    category: 'Vivienda',
+    basePrice: 145000,
+    baseIncomePerHour: 116,
+    prestigeReward: 265,
+    unlockLevel: 1,
+    mapX: -2505,
+    mapY: 1075,
+    width: 100,
+    height: 120,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-san-benito',
+    name: 'Edificio San Benito',
+    zone: 'zona-natural',
+    description: 'Edificio clásico de 5 plantas con bajo comercial en la barriada de San Benito.',
+    humorTag: 'Tranquilo de día y con mucho ambiente al atardecer.',
+    category: 'Vivienda',
+    basePrice: 140000,
+    baseIncomePerHour: 112,
+    prestigeReward: 255,
+    unlockLevel: 1,
+    mapX: -2745,
+    mapY: 1110,
+    width: 120,
+    height: 110,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-los-naranjos',
+    name: 'Casa de Los Naranjos',
+    zone: 'zona-natural',
+    description: 'Acogedor edificio histórico de 4 plantas con local comercial junto a la Plaza del Arenal.',
+    humorTag: 'Aroma a azahar y alquiler puntual cada hora.',
+    category: 'Comercio',
+    basePrice: 125000,
+    baseIncomePerHour: 100,
+    prestigeReward: 230,
+    unlockLevel: 1,
+    mapX: -1965,
+    mapY: 1075,
+    width: 95,
+    height: 115,
+    imageKey: 'coracha',
+  },
+  {
+    slug: 'jerez-casa-la-pita',
+    name: 'Edificio de La Pita',
+    zone: 'zona-natural',
+    description: 'Edificio tradicional de 6 plantas con comercio en el extremo sureste de Jerez, ideal como primera inversión en la ciudad.',
+    humorTag: 'La puerta de entrada al imperio inmobiliario jerezano.',
+    category: 'Vivienda',
+    basePrice: 100000,
+    baseIncomePerHour: 80,
+    prestigeReward: 190,
+    unlockLevel: 1,
+    mapX: -1510,
+    mapY: 1655,
+    width: 125,
+    height: 120,
+    imageKey: 'coracha',
+  },
+  ...LIVESTOCK_PARCELS.map((p) => ({
+    slug: p.slug,
+    name: p.name,
+    zone: 'ganaderia' as ZoneId,
+    description:
+      'Explotación agroganadera completa con establos, gallinero, porqueriza, aprisco, silo, maquinaria agrícola 3D y acceso directo al Paseo Ganadero para producir y vender a Mercadona.',
+    humorTag: 'Pienso fresco, agua limpia y tractor listo antes del amanecer.',
+    category: 'Explotación Ganadera',
+    basePrice: p.basePrice,
+    baseIncomePerHour: p.baseIncomePerHour,
+    prestigeReward: p.prestigeReward,
+    unlockLevel: 1,
+    mapX: p.mapX,
+    mapY: p.mapY,
+    width: p.width,
+    height: p.height,
+    imageKey: 'domingo',
+  })),
 ];
 
 // Modest passive-income items requested by the user ("que den ingresos de ese dinero falso de forma pasiva, pero que no de tanto")
@@ -2392,6 +2967,9 @@ export const LANDMARKS = [
   { id: 'pinar-profundo', name: 'Gran Pinar del Sur', zone: 'zona-natural' as ZoneId, x: 690, y: 1850, humor: 'Bosque profundo de pinos piñoneros, senderos naturales, puentes de madera y aire fresco al sur de Alcalá.' },
   { id: 'supermercado-mercadona', name: 'Supermercado Mercadona', zone: 'el-prado' as ZoneId, x: 935, y: 925, humor: 'Atiende la caja cada vez más rápido entre frutas, verduras y procesados, y atrapa a los ladrones antes de que salgan. Hasta 2.500 GZC al día.' },
   { id: 'boutique-cristal', name: 'Boutique Cristal · Moda Alcalá', zone: 'el-prado' as ZoneId, x: 1095, y: 925, humor: 'Grandes cristaleras llenas de maniquíes, conjuntos, sombreros, gafas y prendas exclusivas para personalizar tu personaje (+1 GZC/h simbólico).' },
+  { id: 'playa-oeste', name: 'Playa Oeste', zone: 'zona-natural' as ZoneId, x: -910, y: 970, humor: 'Nueva orilla dorada al otro lado del mar. Llega conduciendo por el Túnel Submarino A-375.' },
+  { id: 'llanura-oeste', name: 'Llanura Verde del Oeste', zone: 'zona-natural' as ZoneId, x: -1620, y: 970, humor: 'Gran expansión verde reservada para futuras ciudades, avenidas y barrios al otro lado de la bahía.' },
+  { id: 'mercadona-agro', name: 'Mercadona Agro · Centro Logístico', zone: 'ganaderia' as ZoneId, x: MERCADONA_AGRO_DOCK.x, y: MERCADONA_AGRO_DOCK.y, humor: 'Muelle refrigerado del Paseo Ganadero donde vender leche, huevos, carne, lana, queso y abono de tus parcelas.' },
 ];
 
 export const CONCESIONARIO_SPOT = { x: 138, y: 185 };
@@ -2420,8 +2998,92 @@ export const PURCHASABLE_CABIN_SPOTS: {
   { slug: 'refugio-cumbre-mina', kind: 'mountain', x: 1265, y: -210 },
 ];
 
+export const WEST_BEACH_SPOT = { x: -910, y: 970 } as const;
+export const WEST_PLAINS_SPOT = { x: -1620, y: 970 } as const;
+
+export const UNDERSEA_TUNNEL = {
+  y: 970,
+  halfWidth: 42,
+  clearHalfWidth: 34,
+  eastApproachX: 118,
+  eastRampStartX: 15,
+  eastPortalX: -95,
+  subseaEastX: -215,
+  subseaWestX: -875,
+  westPortalX: -1000,
+  westRampEndX: -1110,
+  westPlazaEndX: -1275,
+  surfaceY: 0.49,
+  subseaFloorY: -2.85,
+  seabedTrenchY: -3.45,
+} as const;
+
+function tunnelSmoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 export function getOceanShoreX(py: number): number {
   return -235 + Math.sin(py * 0.0045) * 26 + Math.cos(py * 0.011) * 14;
+}
+
+export function getWestOceanShoreX(py: number): number {
+  return -790 + Math.sin(py * 0.0038 + 1.2) * 32 + Math.cos(py * 0.0095 - 0.7) * 16;
+}
+
+export function isPointInUnderseaTunnelX(px: number): boolean {
+  return px <= UNDERSEA_TUNNEL.eastRampStartX && px >= UNDERSEA_TUNNEL.westRampEndX;
+}
+
+export function isPointInUnderseaTunnelCorridor(
+  px: number,
+  py: number,
+  extraHalfWidth = 0,
+): boolean {
+  return (
+    px <= UNDERSEA_TUNNEL.eastRampStartX + 4 &&
+    px >= UNDERSEA_TUNNEL.westRampEndX - 4 &&
+    Math.abs(py - UNDERSEA_TUNNEL.y) <= UNDERSEA_TUNNEL.halfWidth + extraHalfWidth
+  );
+}
+
+export function isPointInUnderseaTunnelInterior(px: number, py: number): boolean {
+  return (
+    px <= UNDERSEA_TUNNEL.eastPortalX + 10 &&
+    px >= UNDERSEA_TUNNEL.westPortalX - 10 &&
+    Math.abs(py - UNDERSEA_TUNNEL.y) <= UNDERSEA_TUNNEL.halfWidth + 4
+  );
+}
+
+export function getUnderseaTunnelRoadY(px: number): number {
+  const {
+    eastRampStartX,
+    subseaEastX,
+    subseaWestX,
+    westRampEndX,
+    surfaceY,
+    subseaFloorY,
+  } = UNDERSEA_TUNNEL;
+  if (px >= eastRampStartX || px <= westRampEndX) return surfaceY;
+  if (px > subseaEastX) {
+    // East descent: 0 at eastRampStartX -> 1 at subseaEastX
+    const t = tunnelSmoothstep(eastRampStartX, subseaEastX, px);
+    return surfaceY + (subseaFloorY - surfaceY) * t;
+  }
+  if (px >= subseaWestX) {
+    return subseaFloorY;
+  }
+  // West ascent: 0 at subseaWestX -> 1 at westRampEndX
+  const t = tunnelSmoothstep(subseaWestX, westRampEndX, px);
+  return subseaFloorY + (surfaceY - subseaFloorY) * t;
+}
+
+export function getUnderseaTunnelSlopeAngle(px: number): number {
+  const dx = 4;
+  const yEast = getUnderseaTunnelRoadY(px + dx);
+  const yWest = getUnderseaTunnelRoadY(px - dx);
+  // 1px = 0.08 world units
+  return Math.atan2(yEast - yWest, dx * 2 * 0.08);
 }
 
 export function isPointOnOceanPier(px: number, py: number, halfWidth = OCEAN_PIER_HALF_WIDTH): boolean {
@@ -2432,12 +3094,17 @@ export function isPointOnOceanPier(px: number, py: number, halfWidth = OCEAN_PIE
   );
 }
 
+/**
+ * Positive inside the ocean strait (distance to nearest shoreline: east or west).
+ * Zero right at either shore; negative inland on either East Alcalá or West Plains.
+ */
 export function getOceanWaterDepthFactor(px: number, py: number): number {
-  return getOceanShoreX(py) - px;
+  return Math.min(getOceanShoreX(py) - px, px - getWestOceanShoreX(py));
 }
 
 export function isPointInOceanWater(px: number, py: number): boolean {
   if (isPointOnOceanPier(px, py, OCEAN_PIER_HALF_WIDTH - 1)) return false;
+  if (isPointInUnderseaTunnelCorridor(px, py, 2)) return false;
   return getOceanWaterDepthFactor(px, py) > 15;
 }
 export const HIGHWAY_ENTRY_RADIUS = 98;

@@ -19,7 +19,7 @@ import {
   SEED_PROPERTIES,
   SEED_SHOP_ITEMS,
 } from '../shared/constants.ts';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 let seedPromise: Promise<void> | null = null;
 let seededOnce = false;
@@ -61,6 +61,20 @@ export async function ensureSeedData(): Promise<void> {
         'casa-de-la-sauceda',
         'cortijo-del-montero',
       ]);
+
+      // Remove public/community Jerez establishments that must remain non-purchasable (only if unowned)
+      await db
+        .delete(properties)
+        .where(
+          and(
+            inArray(properties.slug, [
+              'jerez-area-sur',
+              'jerez-supermercado',
+              'jerez-gasolinera',
+            ]),
+            isNull(properties.ownerUserId),
+          ),
+        );
 
       for (const p of SEED_PROPERTIES) {
         await db

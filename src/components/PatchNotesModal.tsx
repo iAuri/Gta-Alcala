@@ -7,6 +7,8 @@ import {
   Car,
   Shield,
   Gauge,
+  Home,
+  Leaf,
   Flag,
   TrendingUp,
   Clock,
@@ -17,6 +19,7 @@ import {
   Users,
   Anchor,
   Waves,
+  Wrench,
   Trophy,
 } from 'lucide-react';
 import { sfx } from '../lib/audio.ts';
@@ -42,9 +45,396 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.69-ganaderia-movil-compacta-techos-camara',
+    label: 'Ganadería Móvil Compacta, 1 Parcela (100.000 GZC) y Techos/Cámara 3D Corregidos',
+    tag: 'Última actualización',
+    summary:
+      'Optimización profunda de las explotaciones ganaderas para teléfonos móviles manteniendo su diseño original: consola compacta con mucho más espacio 3D, ocultación automática del HUD general dentro de la parcela, regla estricta de 1 parcela por jugador a 100.000 GZC fijos y correcciones geométricas y de cámara en el mundo 3D.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Interfaz Móvil Compacta y Mundo 3D Protagonista',
+        description:
+          'Al entrar en una parcela (tocándola o entrando a pie) desaparecen la cabecera superior, el menú inferior, la barra de vida y los botones de combate, mostrando solo la consola compacta de granja con carpetas desplegables, cámara libre y botón directo «Salir».',
+      },
+      {
+        icon: Lock,
+        title: '1 Parcela por Jugador y Precio Fijo de 100.000 GZC',
+        description:
+          'Cada jugador puede tener en propiedad como máximo una única parcela ganadera al precio fijo de 100.000 GZC sin variaciones de inflación ni descuentos, manteniendo cada finca independiente.',
+      },
+      {
+        icon: Wrench,
+        title: 'Techos a Dos Aguas, Suelo sin Parpadeos y Enfoque a Animales',
+        description:
+          'Corregidas las pendientes e hastiales de los establos, cobertizos y gallineros, eliminado el parpadeo del terreno junto al tractor y mejorada la cámara para centrarse suavemente sobre animales reales en 3D incluso al pulsar directamente sobre ellos.',
+      },
+    ],
+  },
+  {
+    version: 'v4.68-ganaderia-3d-movil-realista',
+    label: 'Ganadería 3D Móvil, Parcelas Privadas desde Cero y Animales Hiperrealistas',
+    tag: 'Actualización anterior',
+    summary:
+      'Rediseño integral del sistema agroganadero pensado para teléfonos móviles y ordenador, integrado directamente dentro del mapa 3D principal sin ventanas aisladas ni tarjetas, con economía realista, parcelas independientes «Parcela de <Nombre>» y razas 3D detalladas.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Control Directo en el Mundo 3D y Adaptación Total a Móviles',
+        description:
+          'Al entrar en tu parcela la cámara hace zoom suave dentro del propio mapa 3D para que camines entre tus animales con el HUD minimizado («Ver 3D»). Todos los botones, pestañas (Resumen, Animales, Cuidados, Mercadona) y selectores tienen tamaño táctil cómodo sin textos cortados ni solapamientos.',
+      },
+      {
+        icon: Shield,
+        title: 'Parcelas Independientes desde Cero y Cancela con Candado',
+        description:
+          'Cada parcela comprada adopta el nombre de su dueño («Parcela de <Tu Nombre>») y arranca completamente vacía (0 animales y 0 construcciones) para crecer paso a paso. Solo el propietario puede abrir su cancela 3D, entrar, construir naves o gestionar ganado.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Economía Realista y Razas 3D Hiperrealistas',
+        description:
+          'Vacas Holstein, gallinas camperas, cerdos ibéricos, ovejas merinas y cabras payoyas cuentan con anatomía detallada, texturas PBR y comportamiento autónomo (caminar, pastar, beber, descansar y mirar al jugador). Incluye balance de inversión, gastos diarios reales de agua/limpieza y rentabilidad a largo plazo en Mercadona.',
+      },
+    ],
+  },
+  {
+    version: 'v4.67-explotaciones-ganaderas-3d-mercadona',
+    label: 'Explotaciones Ganaderas 3D, Paseo Ganadero y Mercadona Agro',
+    tag: 'Actualización anterior',
+    summary:
+      'La zona inferior bajo Jerez de la Frontera se transforma en un complejo agroganadero hiperrealista en 3D con 6 parcelas simétricas comprables, animales animados con cría, tractor con remolque, gestión integral y venta directa al muelle de Mercadona Agro.',
+    items: [
+      {
+        icon: Leaf,
+        title: '6 Parcelas Ganaderas Idénticas y Paseo Ganadero',
+        description:
+          'Debajo de Jerez se alzan 6 parcelas simétricas alineadas a ambos lados de un pasillo central peatonal con farolas, bancos, árboles y carteles 3D orientados al sur. Cada parcela se compra por separado desde 120.000 GZC, sube de nivel y tiene estado independiente.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Ganado 3D Animado, Crecimiento y Reproducción',
+        description:
+          'Vacas con terneros, gallinas con pollitos, cerdos con lechones, ovejas con corderos y cabras con cabritos se mueven en modelos 3D completos. Gestiona pienso, cosecha de forraje, agua, limpieza y bienestar para acelerar la producción de leche, huevos, carne, lana, queso y abono.',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Consola 3D de Parcela y Venta en Mercadona Agro',
+        description:
+          'Administra cada granja desde un visor 3D interactivo con cámaras dedicadas por establo, gallinero, porqueriza, ovino y tractor con remolque, y vende tu producción agroalimentaria en Mercadona Agro con precios dinámicos de oferta y demanda.',
+      },
+    ],
+  },
+  {
+    version: 'v4.66-area-sur-hiperrealista-y-fronton-catedral',
+    label: 'Área Sur Hiperrealista y Frontón de la Catedral Corregido',
+    tag: 'Actualización anterior',
+    summary:
+      'El Centro Comercial Área Sur de Jerez se ha reconstruido arquitectónicamente con materiales PBR reales inspirados en su edificio real, y se ha corregido el frontón triangular de la Catedral de Jerez para que encaje con precisión.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Centro Comercial Área Sur Hiperrealista',
+        description:
+          'Nuevas fachadas de paneles prefabricados de hormigón blanco con juntas reales, grandes muros cortina acristalados reflectantes, ala de Cines Yelmo con su icónico mosaico de paneles metálicos de colores, marquesina de cristal suspendida con tirantes, pérgola de lamas bioclimáticas, tótem exterior de señalización, lucernarios, placas solares y aparcamiento con marquesinas, plazas PMR, pasos de peatones y bolardos.',
+      },
+      {
+        icon: Wrench,
+        title: 'Triángulo (Frontón) de la Catedral Ajustado',
+        description:
+          'El frontón triangular de la fachada principal de la Catedral de Jerez ahora está modelado con cornisa horizontal, tímpano en piedra ostionera, molduras laterales inclinadas, pináculos y cruz superior perfectamente encajados.',
+      },
+    ],
+  },
+  {
+    version: 'v4.65-publicos-no-comprables-catedral-jerez',
+    label: 'Establecimientos Públicos No Comprables y Catedral de Jerez Independiente',
+    tag: 'Actualización anterior',
+    summary:
+      'En Jerez de la Frontera solo se pueden comprar edificios privados, residenciales y de oficinas; los lugares públicos y comunitarios conservan su nombre sin botón de compra. Además, la Catedral de Jerez estrena su propio sistema independiente de ofrendas y devoción.',
+    items: [
+      {
+        icon: Shield,
+        title: 'Solo Edificios Privados Comprables',
+        description:
+          'El Centro Comercial Área Sur, el Supermercado de La Granja y la Estación de Servicio Jerez 24H pasan a ser establecimientos públicos no comprables con sus nombres visibles. Los 32 edificios residenciales y de oficinas siguen comprables desde 100.000 GZC y mejorables hasta nivel 10.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Catedral de Jerez con Sistema de Iglesia Independiente',
+        description:
+          'Al hacer clic en la Catedral de Jerez se abre el sistema completo de ofrendas, ranking de devotos y bonificación pasiva de forma totalmente independiente, sin compartir datos, límites ni progreso con las iglesias de Alcalá.',
+      },
+    ],
+  },
+  {
+    version: 'v4.64-propiedades-jerez-comprables',
+    label: 'Los 35 Edificios de Jerez Ya Son Comprables y Mejorables',
+    tag: 'Actualización anterior',
+    summary:
+      'Todos los edificios de Jerez de la Frontera se integran directamente en el sistema actual de propiedades y mejoras del juego: compra individual, precios escalonados desde 100.000 €, banderas de dueño/clan y subidas de nivel hasta el 10.',
+    items: [
+      {
+        icon: Home,
+        title: 'Nombres Propios Icónicos de Jerez',
+        description:
+          'Cada uno de los 35 edificios luce su propio nombre reconocible: Edificio del Chicle, Edificio del MOPU, Centro Comercial Área Sur, Supermercado de La Granja, Estación de Servicio Jerez 24H, Icovesa, La Plata, Picadueñas, La Granja, Federico Mayo, El Altillo, Chapín, La Constancia y muchos más.',
+      },
+      {
+        icon: TrendingUp,
+        title: 'Precios desde 100.000 hasta 1.200.000 GZC',
+        description:
+          'Valorados según tamaño, altura, ubicación e importancia. Todos reutilizan el sistema real de compra, ingresos por hora, mejoras hasta nivel 10, propiedad y guardado de progreso; los monumentos, calles, parques y árboles siguen sin poder comprarse.',
+      },
+    ],
+  },
+  {
+    version: 'v4.63-reubicacion-area-sur-norte',
+    label: 'Área Sur Reubicado en la Zona Norte Central de Jerez',
+    tag: 'Actualización anterior',
+    summary:
+      'El Centro Comercial Área Sur se traslada de la esquina inferior izquierda al punto más alto y central de Jerez de la Frontera, con su aparcamiento al frente conectado mediante dos accesos directos a la avenida norte.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Nueva Ubicación Norte Central con Doble Acceso',
+        description:
+          'El centro comercial y su aparcamiento con coches 3D presiden ahora el eje central superior de Jerez, flanqueando la rotonda norte con dos carriles de entrada directa desde la avenida.',
+      },
+      {
+        icon: Home,
+        title: 'Reorganización Completa del Sur',
+        description:
+          'Los tres edificios residenciales y de oficinas que ocupaban la zona norte central pasan a completar de forma ordenada el bulevar inferior izquierdo que quedó libre.',
+      },
+    ],
+  },
+  {
+    version: 'v4.62-orientacion-sur-jerez',
+    label: 'Orientación Corregida de Jerez hacia la Cámara',
+    tag: 'Actualización anterior',
+    summary:
+      'Revisada y corregida la orientación de los edificios, monumentos, comercios, farolas y carteles de Jerez de la Frontera para que todas las fachadas principales y rótulos miren hacia el sur (de frente a la cámara) y se lean correctamente sin textos invertidos.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Área Sur, Bodegas y Pórtico de Entrada de Frente',
+        description:
+          'El Centro Comercial Área Sur estrena fachada principal completa con cristaleras, marquesina y rótulo mirando al sur (manteniendo el acceso del aparcamiento norte); las Bodegas y el arco de bienvenida eliminan los carteles en espejo y añaden rótulos legibles hacia la cámara.',
+      },
+      {
+        icon: Home,
+        title: 'Comercios, Gasolinera y Estadio Bien Orientados',
+        description:
+          'Los locales comerciales incorporan escaparates, puertas y carteles legibles mirando al sur bajo sus toldos, el monolito de la gasolinera luce precios por ambos lados y el Estadio Municipal cuenta con cartel frontal sin tapar el césped.',
+      },
+      {
+        icon: Zap,
+        title: 'Farolas y Aparcamientos Alineados',
+        description:
+          'Corregido el giro de todas las farolas de Jerez para que sus brazos se orienten hacia la calzada en lugar de hacia las aceras, y alineados de forma uniforme los coches aparcados del supermercado.',
+      },
+    ],
+  },
+  {
+    version: 'v4.61-mejora-grafica-jerez',
+    label: 'Mejora Gráfica Hiperrealista de Jerez de la Frontera',
+    tag: 'Actualización anterior',
+    summary:
+      'Toda la ciudad de Jerez de la Frontera da un salto visual al nivel de hiperrealismo de Alcalá: vegetación 3D real, fuentes animadas de azulejo, campo de fútbol FIFA completo, coches 3D aparcados, fachadas y asfalto con relieve PBR y mobiliario urbano multipieza.',
+    items: [
+      {
+        icon: Leaf,
+        title: 'Vegetación 3D Real y Palmeras con Viento',
+        description:
+          'Sustituidos todos los árboles geométricos por olivos, alcornoques, naranjos y palmeras 3D detalladas de Alcalá con frondas que se mecen con el viento, además de matas de césped natural en parques y jardines.',
+      },
+      {
+        icon: Waves,
+        title: 'Fuentes de Azulejo Animadas y Estadio de Fútbol FIFA',
+        description:
+          'La Plaza del Arenal y el parque urbano estrenan fuentes de piedra y azulejo con agua animada y chorros; el complejo deportivo ahora cuenta con un estadio completo con césped rayado, líneas, porterías con red, gradas y focos.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Fachadas, Asfalto y Coches 3D de Máximo Detalle',
+        description:
+          'Asfalto con textura granular y marcas de rodadura, balcones y contraventanas con relieve, azulejos cerámicos en El Gallo Azul, emparrado real en las Bodegas, coches 3D completos en Área Sur y el supermercado, y farolas, bancos y papeleras multipieza.',
+      },
+    ],
+  },
+  {
+    version: 'v4.60-ciudad-jerez-de-la-frontera',
+    label: 'Nueva Mega Ciudad 3D: Jerez de la Frontera',
+    tag: 'Actualización anterior',
+    summary:
+      'Construida una nueva ciudad española hiperrealista en 3D conectada directamente con el Túnel Submarino A-375: avenidas, rotondas, tráfico, semáforos, skyline de torres altas y los 5 lugares emblemáticos reales de Jerez.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Los 5 Monumentos Emblemáticos en 3D',
+        description:
+          'Catedral de Jerez en piedra ostionera con gran cúpula y torre campanario, Plaza del Arenal con monumento ecuestre y fuentes gemelas, El Gallo Azul, Centro Comercial Área Sur con gran aparcamiento y Bodegas de Jerez con patio y botas.',
+      },
+      {
+        icon: Car,
+        title: 'Avenidas, Rotondas, Semáforos y Tráfico',
+        description:
+          'Red urbana conectada directamente a la rotonda del túnel con semáforos animados, pasos de peatones, farolas, coches circulando y vecinos paseando por toda la ciudad.',
+      },
+      {
+        icon: Home,
+        title: 'Barrios, Comercios y Servicios Reales',
+        description:
+          'Manzanas andaluzas con balcones y toldos, torres residenciales y oficinas en el horizonte, supermercado, gasolinera, parque urbano y complejo deportivo, dejando aún enorme espacio libre para futuras ampliaciones.',
+      },
+    ],
+  },
+  {
+    version: 'v4.59-expansion-oeste-completa',
+    label: 'Gran Expansión También hacia la Izquierda',
+    tag: 'Actualización anterior',
+    summary:
+      'La llanura verde del oeste crece también 1.600 unidades hacia la izquierda (el mismo aumento que hacia abajo), quedando un mapa enorme y totalmente despejado por los cuatro lados.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Llanura Oeste Ampliada al Máximo',
+        description:
+          'El límite oeste pasa de -2.350 a -3.950 sin árboles ni obstáculos, manteniendo la misma calidad de terreno y vegetación baja en toda la extensión.',
+      },
+    ],
+  },
+  {
+    version: 'v4.58-gran-expansion-mapa-sin-arboles',
+    label: 'Gran Expansión Norte, Este y Sur sin Árboles',
+    tag: 'Actualización anterior',
+    summary:
+      'El mapa se amplía de forma masiva hacia arriba, la derecha y abajo con enormes llanuras verdes completamente despejadas y listas para la próxima gran actualización, además de retirar todos los árboles de la zona de expansión.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Terreno Ampliado en Todas las Direcciones',
+        description:
+          'Nuevas extensiones verdes de gran tamaño al norte, este y sur (sumadas a la gran llanura oeste), manteniendo intactos la Sierra Norte, el Pinar Profundo y todo el pueblo.',
+      },
+      {
+        icon: Leaf,
+        title: 'Zonas de Expansión Totalmente Despejadas',
+        description:
+          'Eliminados los árboles perimetrales de la llanura y acotados los biomas originales para que todo el nuevo espacio quede completamente limpio y listo para construir.',
+      },
+    ],
+  },
+  {
+    version: 'v4.57-hormigon-3d-bocas-tunel',
+    label: 'Estribos 3D de Hormigón en las Bocas del Túnel',
+    tag: 'Actualización anterior',
+    summary:
+      'Eliminadas por completo las tres láminas planas laterales y superiores de ambas entradas del túnel submarino A-375, sustituidas por muros de contención y losa de cubierta en hormigón 3D macizo.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Geometría 3D Maciza en los Dos Portales',
+        description:
+          'Los dos accesos del túnel se integran ahora directamente sobre la arena real 3D del mapa con estribos, muretes laterales escalonados y cubierta superior de hormigón arquitectónico.',
+      },
+    ],
+  },
+  {
+    version: 'v4.56-acabado-hiperrealista-tunel',
+    label: 'Acabado Hiperrealista en las Bocas del Túnel',
+    tag: 'Actualización anterior',
+    summary:
+      'Eliminados los carteles amarillos llamativos y el sobre-tintado de los taludes en las dos entradas del túnel submarino A-375 para conseguir una integración natural y arquitectónica con el hormigón y la costa.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Estética Europea Limpia',
+        description:
+          'Sustituidos los paneles amarillos laterales por franjas reflectantes discretas en grafito y blanco, con balizas LED empotradas y taludes de arena natural perfectamente calibrados con el terreno.',
+      },
+    ],
+  },
+  {
+    version: 'v4.55-portales-tunel-y-camara',
+    label: 'Entradas Arquitectónicas del Túnel y Cámara Sin Retraso',
+    tag: 'Actualización anterior',
+    summary:
+      'Rediseñadas por completo las dos entradas del Túnel Submarino A-375 con arcos de hormigón visto arquitectónico, taludes de arena realistas, pérgolas de lamas y señales de carril, y corregido el retraso de la cámara al conducir rápido.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Nuevas Bocas de Túnel Hiperrealistas',
+        description:
+          'Eliminadas las dunas artificiales y sustituidas por portales abovedados de hormigón visto con cornisa y barandilla superior, flechas verdes luminosas por carril, rejillas de drenaje, balizas y taludes continuos de arena con vegetación costera.',
+      },
+      {
+        icon: Car,
+        title: 'Cámara Fija a Alta Velocidad en el Túnel',
+        description:
+          'La cámara ahora sigue al coche de forma instantánea y anticipa la trayectoria dentro del túnel para que nunca te salgas del encuadre aunque vayas a máxima velocidad.',
+      },
+    ],
+  },
+  {
+    version: 'v4.54-tunel-submarino-oeste',
+    label: 'Túnel Submarino A-375, Playa Oeste y Llanura Verde',
+    tag: 'Actualización anterior',
+    summary:
+      'La Autovía de Alcalá ahora baja bajo las dunas de la playa y cruza por debajo del mar mediante un túnel submarino hiperrealista que conecta directamente con la nueva Playa Oeste y una enorme Llanura Verde para futuras ciudades.',
+    items: [
+      {
+        icon: Car,
+        title: 'Túnel Submarino A-375 Totalmente Conducible',
+        description:
+          'Desciende con tu coche o a pie por las rampas de hormigón con pérgolas de sombra, atraviesa el tubo acristalado bajo el agua con luces LED, turbinas giratorias, señalización española, nichos SOS y cámara automática interior.',
+      },
+      {
+        icon: Waves,
+        title: 'Ventana Acuática Bajo el Mar',
+        description:
+          'Desde la superficie del estrecho ahora se distingue el resplandor turquesa del túnel iluminado bajo las olas, mientras los tiburones y las embarcaciones navegan sin invadir la nueva orilla.',
+      },
+      {
+        icon: Compass,
+        title: 'Nueva Playa Oeste y Gran Llanura Verde',
+        description:
+          'El mapa se extiende hacia el oeste con una nueva playa dorada equipada con sombrillas, rotonda de salida panorámica y una inmensa pradera verde preparada para futuras ciudades, avenidas y barrios.',
+      },
+    ],
+  },
+  {
+    version: 'v4.53-estancias-casa-renombrar',
+    label: 'Estancias de la Casa en Negocios y Renombrar Hogar',
+    tag: 'Actualización anterior',
+    summary:
+      'Nuevo botón en el panel de Negocios para acceder directamente a las estancias de tu casa (Cultivo de polen, Taller del coche, Caja fuerte) con selector ampliable automático, y nuevo botón para cambiar el nombre de tu casa.',
+    items: [
+      {
+        icon: Home,
+        title: 'Estancias de la Casa en Negocios',
+        description:
+          'Debajo del botón de la caja fuerte en Negocios ahora cuentas con el menú de Estancias de la casa y accesos directos de un toque a tu Cuarto de Cultivo de polen y Taller del coche. Si se crean más salas en el refugio, aparecerán automáticamente aquí.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Renombrar Casa y Piso Franco',
+        description:
+          'En el interior de tu casa dispones de un botón dedicado "Cambiar nombre" para personalizar el nombre de tu hogar (ej. Casa de Auri, Villa del Rey, etc.), visible en el mapa 3D y para todos los vecinos.',
+      },
+      {
+        icon: Wrench,
+        title: 'Acceso Instantáneo al Taller y Polen',
+        description:
+          'Botones rápidos integrados para consultar tus gramos de polen y acceder al tuning de tus vehículos con un solo toque sin rodeos.',
+      },
+    ],
+  },
+  {
     version: 'v4.52-equidad-precios-niveles',
     label: 'Igualdad Total por Precio y Subidas de Nivel',
-    tag: 'Última actualización',
+    tag: 'Ajuste económico',
     summary:
       'Igualado el rendimiento base de todas las propiedades al 0,08% por hora de su precio (0,8 GZC/h por cada 1.000 GZC) y reajustadas las subidas de nivel 1 a 10 para que cada reforma devuelva ingresos proporcionales al coste invertido.',
     items: [

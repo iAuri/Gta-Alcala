@@ -402,6 +402,19 @@ export const churchDonations = pgTable('church_donations', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// Completely independent donations table for Catedral de Jerez (does not share state with Alcalá churches)
+export const jerezChurchDonations = pgTable('jerez_church_donations', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  totalDonated: bigint('total_donated', { mode: 'number' }).notNull().default(0),
+  donationsCount: integer('donations_count').notNull().default(0),
+  lastDonatedAt: timestamp('last_donated_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const playerFish = pgTable(
   'player_fish',
   {
@@ -628,4 +641,19 @@ export const seaVoyageRecords = pgTable(
   },
   (table) => [uniqueIndex('sea_voyage_records_user_idx').on(table.userId)],
 );
+
+export const livestockFarms = pgTable('livestock_farms', {
+  id: serial('id').primaryKey(),
+  propertyId: integer('property_id')
+    .references(() => properties.id)
+    .notNull()
+    .unique(),
+  ownerUserId: integer('owner_user_id').references(() => users.id),
+  stateJson: text('state_json').notNull(),
+  totalRevenueGzc: integer('total_revenue_gzc').notNull().default(0),
+  totalExpensesGzc: integer('total_expenses_gzc').notNull().default(0),
+  lastTickAt: timestamp('last_tick_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 

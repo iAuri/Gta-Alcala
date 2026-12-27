@@ -5,6 +5,8 @@ import {
   getLakeContourRadius,
   getLakeNormalizedDist,
   getOceanShoreX,
+  getUnderseaTunnelRoadY,
+  getWestOceanShoreX,
   HUNTING_CABIN_SPOT,
   HUNTING_FOREST_CENTER,
   LAKE_CENTER,
@@ -14,6 +16,7 @@ import {
   LANDMARKS,
   MINE_SPOT,
   PURCHASABLE_CABIN_SPOTS,
+  UNDERSEA_TUNNEL,
   WORLD_MAX_X,
   WORLD_MAX_Y,
   WORLD_MIN_X,
@@ -97,9 +100,12 @@ function getBaseTerrainHeight(px: number, py: number): number {
   }
 
   // --- BIOME 1 (NORTH): Sierra Norte Mountain Range & Future Gem Mine ---
-  const tNorth = smoothstep(75, -195, py);
+  const tNorth =
+    smoothstep(75, -195, py) *
+    smoothstep(-1080, -720, py) *
+    smoothstep(2340, 1980, px);
   if (tNorth > 0.001) {
-    const northDeep = smoothstep(-160, -760, py);
+    const northDeep = smoothstep(-160, -720, py);
     const coastDrop = smoothstep(-135, 65, px);
     const r1 = 1 - Math.abs(Math.sin(px * 0.0048 + py * 0.0052));
     const r2 = 1 - Math.abs(Math.cos(px * 0.0115 - py * 0.0095));
@@ -135,7 +141,10 @@ function getBaseTerrainHeight(px: number, py: number): number {
   }
 
   // --- BIOME 3 (SOUTH): Deep Andalusian Pine Forest (Pinar Profundo del Sur) ---
-  const tSouth = smoothstep(1300, 1620, py);
+  const tSouth =
+    smoothstep(1300, 1620, py) *
+    smoothstep(2540, 2140, py) *
+    smoothstep(2340, 1980, px);
   if (tSouth > 0.001) {
     const knollA = Math.sin(px * 0.0055 + 0.6) * Math.cos(py * 0.0062) * 0.5 + 0.5;
     const knollB = Math.sin(px * 0.013 - py * 0.011) * 0.5 + 0.5;
@@ -151,11 +160,28 @@ function getBaseTerrainHeight(px: number, py: number): number {
     }
   }
 
-  // --- BIOME 2 (WEST): Coastal Scrub, Golden Dunes, Wide Sandy Beach & Sloped Seabed ---
-  const shoreX = getOceanShoreX(py);
-  const dCoast = px - shoreX; // > 0 inland, < 0 seaward
+  // --- BIOME 2 (STRAIT + TWIN BEACHES): East Alcalá Beach, Ocean Strait, West Beach & Green Plains ---
+  const eastShoreX = getOceanShoreX(py);
+  const westShoreX = getWestOceanShoreX(py);
+  const dEast = px - eastShoreX; // > 0 on east landmass (Alcalá)
+  const dWest = westShoreX - px; // > 0 on west landmass (Playa Oeste & Llanura Verde)
+  const dCoast = Math.max(dEast, dWest); // > 0 inland on either side, < 0 inside ocean strait
+
+  // Lush gently rolling expansion plains (West, North, East & South future-update zones)
+  const eastPlainW = smoothstep(2050, 2320, px);
+  const northPlainW = smoothstep(-760, -1040, py) * smoothstep(140, 320, dCoast);
+  const southPlainW = smoothstep(2240, 2520, py) * smoothstep(140, 320, dCoast);
+  const westPlainW = smoothstep(150, 340, dWest);
+  const expansionPlainW = Math.max(westPlainW, eastPlainW, northPlainW, southPlainW);
+  if (expansionPlainW > 0.001) {
+    const rollA = Math.sin(px * 0.0042 + py * 0.0036) * 0.5 + 0.5;
+    const rollB = Math.cos(px * 0.0095 - py * 0.0082) * 0.5 + 0.5;
+    const plainH = 0.24 + rollA * 0.22 + rollB * 0.08;
+    h = h * (1 - expansionPlainW) + plainH * expansionPlainW;
+  }
+
   if (dCoast < 305) {
-    // Wide coastal beach dunes & gentle sandy berm (dCoast: 305 -> 25)
+    // Wide coastal beach dunes & gentle sandy berm on BOTH shores
     const duneWeight = smoothstep(305, 45, dCoast) * (1 - smoothstep(28, -8, dCoast));
     const duneSwell =
       0.2 + 0.12 * Math.sin(px * 0.028 + py * 0.019) + 0.07 * Math.cos(px * 0.048 - py * 0.032);
@@ -166,22 +192,25 @@ function getBaseTerrainHeight(px: number, py: number): number {
       const seaSlope =
         dCoast >= 0
           ? 0.04 + smoothstep(0, 90, dCoast) * Math.max(0.24, Math.min(0.95, h))
-          : Math.max(-2.75, 0.04 + (dCoast / 235) * 2.75);
+          : Math.max(UNDERSEA_TUNNEL.seabedTrenchY, 0.04 + (dCoast / 210) * Math.abs(UNDERSEA_TUNNEL.seabedTrenchY));
       const tSea = smoothstep(90, -12, dCoast);
       h = h * (1 - tSea) + seaSlope * tSea;
     }
   }
 
-  // Outer surrounding terrain ridges beyond playable North/East/South edges (West remains open ocean!)
+  // Outer surrounding terrain ridges beyond playable North/East/South/Far-West edges
   const marginEast = Math.max(0, px - (WORLD_MAX_X - 25));
+  const marginWest = Math.max(0, WORLD_MIN_X + 45 - px);
   const marginNorth = Math.max(0, WORLD_MIN_Y + 35 - py);
   const marginSouth = Math.max(0, py - (WORLD_MAX_Y - 25));
-  const edge = Math.hypot(marginEast, Math.max(marginNorth, marginSouth));
+  const edge = Math.hypot(Math.max(marginEast, marginWest), Math.max(marginNorth, marginSouth));
   if (edge > 0) {
-    const cliffFadeWest = smoothstep(shoreX - 40, shoreX + 120, px);
+    // Keep the ocean strait itself open north & south (no cliffs popping up inside the water!)
+    const landFactor = smoothstep(-28, 115, dCoast);
     const wave =
       0.85 + 0.25 * Math.sin(px * 0.008 + py * 0.006) + 0.15 * Math.cos(px * 0.014 - py * 0.011);
-    h += Math.min(12.5, (edge / 260) * 6.8 * wave) * cliffFadeWest;
+    const maxEdgeH = marginWest > 0 ? 5.2 : 12.5;
+    h += Math.min(maxEdgeH, (edge / 280) * 6.4 * wave) * landFactor;
   }
 
   // Smoothly level a natural green meadow terrace under the relocated Concesionario
@@ -192,6 +221,73 @@ function getBaseTerrainHeight(px: number, py: number): number {
     const tShelf = dPad <= 0 ? 0 : dPad / 44;
     const smoothShelf = tShelf * tShelf * (3 - 2 * tShelf);
     h = 0.56 * (1 - smoothShelf) + h * smoothShelf;
+  }
+
+  // --- UNDERSEA HIGHWAY TUNNEL A-375 (East Approach, Ramp Cuts, Seabed Trench & West Exit Plaza) ---
+  const tYDist = Math.abs(py - UNDERSEA_TUNNEL.y);
+  if (tYDist < 84) {
+    // East approach highway pad (joins autovia-a375 cleanly at eastRampStartX = 15)
+    if (px >= UNDERSEA_TUNNEL.eastRampStartX - 8 && px <= 185) {
+      const dxE = px < UNDERSEA_TUNNEL.eastRampStartX ? UNDERSEA_TUNNEL.eastRampStartX - px : Math.max(0, px - 148);
+      const dyE = Math.max(0, tYDist - 42);
+      const dE = Math.hypot(dxE, dyE);
+      if (dE < 36) {
+        const w = 1 - smoothstep(0, 36, dE);
+        h = h * (1 - w) + 0.34 * w;
+      }
+    }
+
+    // West arrival highway boulevard & roundabout plaza opening onto the green plain
+    if (px >= -1310 && px <= UNDERSEA_TUNNEL.westRampEndX + 8) {
+      const dxW = px > UNDERSEA_TUNNEL.westRampEndX ? px - UNDERSEA_TUNNEL.westRampEndX : Math.max(0, -1265 - px);
+      const dyW = Math.max(0, tYDist - 54);
+      const dW = Math.hypot(dxW, dyW);
+      if (dW < 38) {
+        const w = 1 - smoothstep(0, 38, dW);
+        h = h * (1 - w) + 0.34 * w;
+      }
+    }
+
+    // Carve clean U-trench strictly below the tunnel roadway & seabed under the strait (zero clipping!)
+    if (px <= UNDERSEA_TUNNEL.eastRampStartX + 12 && px >= UNDERSEA_TUNNEL.westRampEndX - 12) {
+      const lateralW = 1 - smoothstep(32, 68, tYDist);
+      const xEdgeW =
+        Math.min(
+          smoothstep(UNDERSEA_TUNNEL.eastRampStartX + 12, UNDERSEA_TUNNEL.eastRampStartX - 6, px),
+          smoothstep(UNDERSEA_TUNNEL.westRampEndX - 12, UNDERSEA_TUNNEL.westRampEndX + 6, px),
+        );
+      const cutW = lateralW * xEdgeW;
+      if (cutW > 0.001) {
+        const inStrait = dCoast < 18;
+        const targetFloor = inStrait
+          ? UNDERSEA_TUNNEL.seabedTrenchY
+          : getUnderseaTunnelRoadY(px) - 0.52;
+        const carvedH = Math.min(h, targetFloor);
+        h = h * (1 - cutW) + carvedH * cutW;
+      }
+    }
+  }
+
+  // Smoothly flatten the Jerez de la Frontera city plateau to match tunnel west roundabout elevation (0.49)
+  {
+    const jx = Math.max(0, -3320 - px, px - -1340);
+    const jy = Math.max(0, -60 - py, py - 1895);
+    const jd = Math.hypot(jx, jy);
+    if (jd < 95) {
+      const jw = 1 - smoothstep(0, 95, jd);
+      h = h * (1 - jw) + 0.49 * jw;
+    }
+  }
+
+  // Smoothly flatten the Livestock Farming Zone directly south of Jerez to 0.49 so all 6 parcels sit flush
+  {
+    const lx = Math.max(0, -3020 - px, px - -1460);
+    const ly = Math.max(0, 1860 - py, py - 3400);
+    const ld = Math.hypot(lx, ly);
+    if (ld < 90) {
+      const lw = 1 - smoothstep(0, 90, ld);
+      h = h * (1 - lw) + 0.49 * lw;
+    }
   }
 
   return h;
@@ -228,8 +324,8 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
   const maxY = WORLD_MAX_Y + 520;
   const spanX = (maxX - minX) * WORLD_SCALE;
   const spanZ = (maxY - minY) * WORLD_SCALE;
-  const segX = 168;
-  const segZ = 168;
+  const segX = 260;
+  const segZ = 196;
 
   const geo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
   geo.rotateX(-Math.PI / 2);
@@ -257,6 +353,8 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
   const cWetSand = new THREE.Color('#8C7757');
   const cSeabedShallow = new THREE.Color('#24838E');
   const cSeabedDeep = new THREE.Color('#0B3A56');
+  const cWestPlainLush = new THREE.Color('#5E843A');
+  const cWestPlainWarm = new THREE.Color('#779647');
   const tmp = new THREE.Color();
 
   const centerX = ((minX + maxX) * 0.5) * WORLD_SCALE;
@@ -295,6 +393,21 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
     if (wAfueras > 0.04) tmp.lerp(cAfueras, Math.min(1, wAfueras * 0.88));
     if (edgeOut > 0.02) tmp.lerp(cSierra, edgeOut * 0.72);
 
+    // Rich sunlit Andalusian meadow green across all expansion plains (West, North, East & South)
+    const eastShoreForTint = getOceanShoreX(py);
+    const westShoreForTint = getWestOceanShoreX(py);
+    const dCoastTint = Math.max(px - eastShoreForTint, westShoreForTint - px);
+    const dWestTint = westShoreForTint - px;
+    const westPlainTint = smoothstep(170, 320, dWestTint);
+    const eastPlainTint = smoothstep(2050, 2280, px);
+    const northPlainTint = smoothstep(-760, -980, py) * smoothstep(160, 300, dCoastTint);
+    const southPlainTint = smoothstep(2240, 2460, py) * smoothstep(160, 300, dCoastTint);
+    const plainBlend = Math.max(westPlainTint, eastPlainTint, northPlainTint, southPlainTint);
+    if (plainBlend > 0.01) {
+      const patch = Math.sin(px * 0.0085 + py * 0.0072) * 0.5 + 0.5;
+      tmp.lerp(patch > 0.52 ? cWestPlainWarm : cWestPlainLush, plainBlend * 0.85);
+    }
+
     // Blend urban built districts smoothly toward natural limestone-stone undertone
     const wAlta = gauss(px, py, 430, 235, 225, 145);
     const wCasco = gauss(px, py, 650, 465, 240, 165);
@@ -309,6 +422,28 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
     if (stoneBlend > 0.08) tmp.lerp(cTownStone, stoneBlend);
     if (wBlanca > 0.08) tmp.lerp(cBlancaStone, Math.min(0.92, wBlanca * 1.15));
 
+    // Subtle warm Andalusian stone ground tone under Jerez de la Frontera
+    {
+      const jx = Math.max(0, -3290 - px, px - -1360);
+      const jy = Math.max(0, 210 - py, py - 1865);
+      const jd = Math.hypot(jx, jy);
+      if (jd < 85) {
+        const jBlend = 1 - smoothstep(0, 85, jd);
+        tmp.lerp(cTownStone, jBlend * 0.72);
+      }
+    }
+
+    // Warm Andalusian dehesa pasture tone under Livestock Zone south of Jerez
+    {
+      const lx = Math.max(0, -3000 - px, px - -1480);
+      const ly = Math.max(0, 1880 - py, py - 3360);
+      const ld = Math.hypot(lx, ly);
+      if (ld < 75) {
+        const lBlend = 1 - smoothstep(0, 75, ld);
+        tmp.lerp(cPrado, lBlend * 0.65);
+      }
+    }
+
     // Blend organic lake shoreline & wet pebbles
     const lakeNorm = getLakeNormalizedDist(px, py);
     if (lakeNorm < 1.18) {
@@ -316,8 +451,12 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
       tmp.lerp(lakeNorm < 0.92 ? cLakeMud : cLakeSand, Math.min(1, bankWeight * 0.9));
     }
 
-    // North Mountains rocky limestone/slate biome tinting
-    const tNorth = smoothstep(75, -180, py) * smoothstep(-145, 55, px);
+    // North Mountains rocky limestone/slate biome tinting (kept strictly within original Sierra Norte bounds)
+    const tNorth =
+      smoothstep(75, -180, py) *
+      smoothstep(-1050, -720, py) *
+      smoothstep(2320, 1980, px) *
+      smoothstep(-145, 55, px);
     if (tNorth > 0.02) {
       const scrubW = smoothstep(75, -80, py) * (1 - smoothstep(-90, -290, py));
       tmp.lerp(cMountainScrub, scrubW * 0.68);
@@ -327,9 +466,13 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
       if (minePadW > 0.05) tmp.lerp(cMineGravel, Math.min(0.9, minePadW));
     }
 
-    // South Deep Pine Forest carpet (Pinar de Caza -> Pinar Profundo del Sur)
+    // South Deep Pine Forest carpet (kept strictly within original Pinar Profundo bounds)
     const wForestOld = gauss(px, py, HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 158, 112);
-    const tSouthDeep = smoothstep(1290, 1590, py) * smoothstep(-110, 110, px);
+    const tSouthDeep =
+      smoothstep(1290, 1590, py) *
+      smoothstep(2500, 2140, py) *
+      smoothstep(2320, 1980, px) *
+      smoothstep(-110, 110, px);
     const forestMask = Math.max(wForestOld, tSouthDeep);
     if (forestMask > 0.04) {
       const soilBlend = gauss(px, py, HUNTING_CABIN_SPOT.x, HUNTING_CABIN_SPOT.y, 45, 35);
@@ -346,9 +489,10 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
       }
     }
 
-    // West Wide Sandy Beach, Coastal Dunes & Sloped Seabed
-    const shoreX = getOceanShoreX(py);
-    const dCoast = px - shoreX;
+    // Twin Wide Sandy Beaches (East Alcalá & Playa Oeste), Coastal Dunes & Sloped Seabed
+    const eastShoreX = getOceanShoreX(py);
+    const westShoreX = getWestOceanShoreX(py);
+    const dCoast = Math.max(px - eastShoreX, westShoreX - px);
     coastDists[i] = dCoast;
     if (dCoast < 340) {
       const duneGrassW = smoothstep(340, 215, dCoast) * smoothstep(130, 200, dCoast);
@@ -2154,6 +2298,74 @@ export function createPropertyGroup(
   return { group, hitProxy, flagMesh, horses, waterShimmer, smokePuffs };
 }
 
+/**
+ * Lightweight interactive overlay (floating nameplate, owner/clan waving flag & Layer-1 click hitbox)
+ * attached directly onto pre-built 3D city buildings (e.g. Jerez de la Frontera) so they reuse the
+ * exact same property purchase & upgrade system without spawning duplicate building meshes.
+ */
+export function createPropertyOverlayGroup(
+  p: PropertyInfo,
+  myUserId: number,
+  playerLevel: number,
+  roofHeight: number,
+): PropertyVisualHandles {
+  const group = new THREE.Group();
+  const gy = getTerrainHeight(p.mapX, p.mapY);
+  group.position.set(to3DX(p.mapX), gy, to3DZ(p.mapY));
+
+  const w = p.width * WORLD_SCALE;
+  const d = p.height * WORLD_SCALE;
+  const isMine = p.ownerUserId === myUserId;
+  const isOwned = p.ownerUserId !== null;
+  const locked = playerLevel < p.unlockLevel && !isOwned;
+
+  let flagMesh: THREE.Mesh | null = null;
+  if (isOwned) {
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.08, 3.0, 8),
+      new THREE.MeshStandardMaterial({ color: 0xe5e7eb, metalness: 0.85, roughness: 0.25 }),
+    );
+    pole.position.set(w * 0.34, roofHeight + 1.5, -d * 0.25);
+    flagMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.8, 0.08),
+      new THREE.MeshStandardMaterial({
+        color: p.ownerClanColor ?? (isMine ? '#3F5A36' : '#C2522C'),
+        roughness: 0.6,
+      }),
+    );
+    flagMesh.position.set(0.76, 1.05, 0);
+    pole.add(flagMesh);
+    group.add(pole);
+  }
+
+  const subText = isOwned
+    ? `Nv.${p.level} · ${p.ownerName ?? 'Vecino'}`
+    : locked
+      ? `Nv.${p.unlockLevel}+`
+      : `${p.effectivePrice.toLocaleString('es-ES')} GZC`;
+  const label = createLabelSprite(p.name, {
+    bg: isMine ? 'rgba(63, 90, 54, 0.94)' : 'rgba(255, 253, 248, 0.94)',
+    border: isMine ? '#FFFFFF' : 'rgba(36, 30, 26, 0.28)',
+    color: isMine ? '#FFFFFF' : '#241E1A',
+    subText,
+    subColor: isMine ? '#E9F2E4' : isOwned ? '#6B5B45' : '#C2522C',
+    scale: 0.026,
+  });
+  label.position.set(0, roofHeight + (isOwned ? 4.2 : 2.3), d * 0.32);
+  group.add(label);
+
+  const hitProxy = new THREE.Mesh(
+    new THREE.BoxGeometry(w + 0.6, Math.max(4.5, roofHeight), d + 0.6),
+    new THREE.MeshBasicMaterial({ visible: false }),
+  );
+  hitProxy.position.y = Math.max(4.5, roofHeight) * 0.5;
+  hitProxy.layers.set(1);
+  hitProxy.userData = { kind: 'property', property: p };
+  group.add(hitProxy);
+
+  return { group, hitProxy, flagMesh, horses: [], waterShimmer: null, smokePuffs: [] };
+}
+
 // ---- Landmark Procedural Canvas Texture Helpers ----
 function makeCustomTex(
   w: number,
@@ -2556,12 +2768,12 @@ function makeHighwayGantryTexture(): THREE.CanvasTexture {
 
     // Rule & speed line
     ctx.fillStyle = '#86EFAC';
-    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.font = 'bold 21px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('SOLO COCHE EN PROPIEDAD · +200 KM/H', w / 2, 108);
+    ctx.fillText('TÚNEL SUBMARINO A-375 · PLAYA OESTE · +200 KM/H', w / 2, 108);
     ctx.fillStyle = '#E2E8F0';
     ctx.font = 'bold 17px system-ui, sans-serif';
-    ctx.fillText('PROHIBIDOS COCHES ROBADOS · 3 CARRILES', w / 2, 136);
+    ctx.fillText('PROHIBIDOS COCHES ROBADOS · CONEXIÓN BAJO EL MAR', w / 2, 136);
   });
 }
 
@@ -3554,15 +3766,15 @@ export function createLandmarkGroup(
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.28 });
     const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 });
 
-    // Raised earth & gravel bed extending smoothly from the meadow off the western border
-    const roadBed = new THREE.Mesh(new THREE.BoxGeometry(15.4, 0.22, 7.6), embankmentMat);
-    roadBed.position.set(-4.0, 0.09, 0);
+    // Raised earth & gravel bed extending cleanly from the east apron to the tunnel ramp (x = -8.24 -> px = 15)
+    const roadBed = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.22, 7.6), embankmentMat);
+    roadBed.position.set(-2.24, 0.09, 0);
     roadBed.receiveShadow = true;
     group.add(roadBed);
 
-    // 3-lane main asphalt surface (width 6.6m -> lanes at z = -2.0, 0, +2.0)
-    const asphalt = new THREE.Mesh(new THREE.BoxGeometry(15.0, 0.08, 6.7), asphaltMat);
-    asphalt.position.set(-3.9, 0.21, 0);
+    // 3-lane main asphalt surface (width 6.7m -> lanes at z = -2.0, 0, +2.0), terminates flush at tunnel start
+    const asphalt = new THREE.Mesh(new THREE.BoxGeometry(11.9, 0.08, 6.7), asphaltMat);
+    asphalt.position.set(-2.29, 0.21, 0);
     asphalt.receiveShadow = true;
     group.add(asphalt);
 
@@ -3574,14 +3786,14 @@ export function createLandmarkGroup(
 
     // Solid white edge lines along both shoulders
     for (const sz of [-3.05, 3.05]) {
-      const edgeLine = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.02, 0.12), whiteLineMat);
-      edgeLine.position.set(-3.9, 0.255, sz);
+      const edgeLine = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.02, 0.12), whiteLineMat);
+      edgeLine.position.set(-2.34, 0.255, sz);
       group.add(edgeLine);
     }
 
     // Dashed lane dividers separating the 3 lanes (z = -1.02 & +1.02)
     for (const dz of [-1.02, 1.02]) {
-      for (let xPos = 2.4; xPos >= -10.8; xPos -= 1.65) {
+      for (let xPos = 2.4; xPos >= -7.4; xPos -= 1.65) {
         const dash = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.02, 0.11), whiteLineMat);
         dash.position.set(xPos, 0.255, dz);
         group.add(dash);
@@ -3614,13 +3826,13 @@ export function createLandmarkGroup(
     entryPad.position.set(0.4, 0.265, 0);
     group.add(entryPad);
 
-    // Metallic Armco crash guardrails along North & South shoulders
+    // Metallic Armco crash guardrails along North & South shoulders joining into the tunnel walls
     for (const gz of [-3.48, 3.48]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.24, 0.12), steelMat);
-      rail.position.set(-3.9, 0.66, gz);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.24, 0.12), steelMat);
+      rail.position.set(-2.44, 0.66, gz);
       rail.castShadow = true;
       group.add(rail);
-      for (let px = 3.2; px >= -11.0; px -= 1.8) {
+      for (let px = 3.2; px >= -7.8; px -= 1.8) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.14), darkSteelMat);
         post.position.set(px, 0.44, gz);
         group.add(post);
@@ -3677,8 +3889,8 @@ export function createLandmarkGroup(
       group.add(pod, pod2);
     }
 
-    // Highway streetlights along the western deck
-    for (const lx of [-3.5, -8.5]) {
+    // Highway streetlights along the approach deck
+    for (const lx of [-2.6, -6.4]) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.4, 8), darkSteelMat);
       pole.position.set(lx, 1.85, -3.55);
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 1.1), darkSteelMat);
@@ -6519,4 +6731,1218 @@ export function createRealisticForestGroup(
 
   return { group, cabinHitProxy, forestHitProxy, colliders: forestColliders, animate };
 }
+
+export interface UnderseaTunnelBundle {
+  group: THREE.Group;
+  animate: (elapsed: number) => void;
+  setPlayerInside: (inTunnel: boolean) => void;
+}
+
+function makeTunnelSignTexture(
+  badge: string,
+  title: string,
+  subtitle: string,
+  accentHex = '#38BDF8',
+  bgHex = '#0A2C5C',
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 768;
+  c.height = 192;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  ctx.strokeStyle = '#F8FAFC';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, c.width - 20, c.height - 20);
+
+  // Badge on left
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.roundRect(28, 30, 178, 54, 8);
+  ctx.fill();
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '900 28px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badge, 117, 58);
+
+  // Title
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 38px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(title, 224, 58);
+
+  // Divider
+  ctx.fillStyle = '#FACC15';
+  ctx.fillRect(28, 102, c.width - 56, 4);
+
+  // Subtitle
+  ctx.fillStyle = '#BAE6FD';
+  ctx.font = '700 26px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(subtitle, c.width / 2, 144);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeTunnelConcreteTexture(anisotropy: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+
+  // Precast off-white ceramic highway tunnel lining with subtle moisture near bottom
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#D4DCE3');
+  grad.addColorStop(0.55, '#C4CFD8');
+  grad.addColorStop(0.84, '#9BA8B4');
+  grad.addColorStop(1, '#5F6C77');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Horizontal tile courses & expansion joints
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.22)';
+  ctx.lineWidth = 2;
+  for (let y = 32; y < 256; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  for (let x = 0; x < 512; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+
+  // Subtle vertical seepage streaks
+  for (let i = 0; i < 18; i++) {
+    const sx = (i * 37) % 512;
+    const sg = ctx.createLinearGradient(sx, 0, sx, 256);
+    sg.addColorStop(0, 'rgba(51, 65, 85, 0.04)');
+    sg.addColorStop(0.8, 'rgba(51, 65, 85, 0.14)');
+    sg.addColorStop(1, 'rgba(15, 23, 42, 0.24)');
+    ctx.fillStyle = sg;
+    ctx.fillRect(sx, 0, 8 + (i % 6), 256);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(16, 1);
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+function makeTunnelAsphaltTexture(anisotropy: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#1E232B';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Fine aggregate grain
+  for (let i = 0; i < 2600; i++) {
+    const gx = (i * 97) % 512;
+    const gy = (i * 193) % 512;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)';
+    ctx.fillRect(gx, gy, 2, 2);
+  }
+
+  // Slight polished tire tracks across 3 lanes
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+  for (const ty of [86, 256, 426]) {
+    ctx.fillRect(0, ty - 26, 512, 18);
+    ctx.fillRect(0, ty + 8, 512, 18);
+  }
+
+  // Solid white outer edge lines (top & bottom -> North & South shoulders)
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(0, 18, 512, 10);
+  ctx.fillRect(0, 484, 512, 10);
+
+  // Dashed lane dividers separating 3 lanes
+  for (const ly of [170, 342]) {
+    for (let x = 24; x < 512; x += 128) {
+      ctx.fillRect(x, ly - 4, 68, 8);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(22, 1);
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+function makeSpeedLimitTexture(num: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.arc(64, 64, 58, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.arc(64, 64, 48, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 40px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(num, 64, 66);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeSosTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#F97316';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 112, 112);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 44px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SOS', 64, 66);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeArchitecturalConcreteTexture(anisotropy: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#C7CCD1';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle aggregate tonal variation
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 73) % 512;
+    const y = (i * 151) % 512;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(55,65,81,0.06)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Board-formed architectural panel seams & vertical pour lines
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.34)';
+  ctx.lineWidth = 2;
+  for (let y = 128; y < 512; y += 128) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  for (let x = 128; x < 512; x += 128) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 512);
+    ctx.stroke();
+  }
+
+  // Recessed formwork tie holes
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.45)';
+  for (let y = 32; y < 512; y += 64) {
+    for (let x = 32; x < 512; x += 64) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Subtle rainwater weathering streaks from top coping
+  for (let i = 0; i < 16; i++) {
+    const sx = (i * 33 + 11) % 512;
+    const g = ctx.createLinearGradient(sx, 0, sx, 240);
+    g.addColorStop(0, 'rgba(55, 65, 81, 0.16)');
+    g.addColorStop(1, 'rgba(55, 65, 81, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx, 0, 10 + (i % 7), 240);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1.5, 1.5);
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+function makeHazardChevronTexture(): THREE.CanvasTexture {
+  // Subtle modern European white/graphite tunnel delineation strip (no loud yellow!)
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1E293B';
+  ctx.fillRect(0, 0, 64, 256);
+  ctx.fillStyle = '#E2E8F0';
+  for (let y = -64; y < 320; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(64, y + 32);
+    ctx.lineTo(64, y + 52);
+    ctx.lineTo(0, y + 20);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeLaneArrowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#090D14';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 122, 122);
+  ctx.fillStyle = '#22C55E';
+  ctx.beginPath();
+  ctx.moveTo(50, 22);
+  ctx.lineTo(78, 22);
+  ctx.lineTo(78, 66);
+  ctx.lineTo(100, 66);
+  ctx.lineTo(64, 108);
+  ctx.lineTo(28, 66);
+  ctx.lineTo(50, 66);
+  ctx.closePath();
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildCurvedRibbonGeometry(
+  pxStart: number,
+  pxEnd: number,
+  steps: number,
+  zOffsetMin: number,
+  zOffsetMax: number,
+  yOffsetFn: (px: number) => number,
+  vFlip = false,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = pxStart + (pxEnd - pxStart) * t;
+    const wx = to3DX(px);
+    const wy = yOffsetFn(px);
+    positions.push(wx, wy, zOffsetMin);
+    positions.push(wx, wy, zOffsetMax);
+    uvs.push(t, vFlip ? 1 : 0);
+    uvs.push(t, vFlip ? 0 : 1);
+    if (i < steps) {
+      const a = i * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildCurvedWallGeometry(
+  pxStart: number,
+  pxEnd: number,
+  steps: number,
+  zConst: number,
+  yBottomFn: (px: number) => number,
+  yTopFn: (px: number) => number,
+  flipWinding: boolean,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = pxStart + (pxEnd - pxStart) * t;
+    const wx = to3DX(px);
+    positions.push(wx, yBottomFn(px), zConst);
+    positions.push(wx, yTopFn(px), zConst);
+    uvs.push(t, 0);
+    uvs.push(t, 1);
+    if (i < steps) {
+      const a = i * 2;
+      if (flipWinding) {
+        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      } else {
+        indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildCurvedVaultGeometry(
+  pxStart: number,
+  pxEnd: number,
+  stepsX: number,
+  arcSegs: number,
+  radiusZ: number,
+  radiusY: number,
+  angleStart: number,
+  angleEnd: number,
+  yCenterFn: (px: number) => number,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stride = arcSegs + 1;
+  for (let ix = 0; ix <= stepsX; ix++) {
+    const tx = ix / stepsX;
+    const px = pxStart + (pxEnd - pxStart) * tx;
+    const wx = to3DX(px);
+    const yc = yCenterFn(px);
+    for (let ia = 0; ia <= arcSegs; ia++) {
+      const ta = ia / arcSegs;
+      const ang = angleStart + (angleEnd - angleStart) * ta;
+      const z = Math.cos(ang) * radiusZ;
+      const y = yc + Math.sin(ang) * radiusY;
+      positions.push(wx, y, z);
+      uvs.push(tx * 12, ta);
+    }
+  }
+  for (let ix = 0; ix < stepsX; ix++) {
+    for (let ia = 0; ia < arcSegs; ia++) {
+      const a = ix * stride + ia;
+      const b = a + stride;
+      const c = a + 1;
+      const d = b + 1;
+      indices.push(a, c, b, c, d, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Hyperrealistic A-375 Undersea Highway Tunnel connecting Autovía de Alcalá
+ * underneath the coastal sand dunes and Atlantic strait to Playa Oeste & Llanura Verde.
+ */
+export function createUnderseaHighwayTunnel(
+  textures: ProceduralTextures,
+  isSoftwareGl: boolean,
+): UnderseaTunnelBundle {
+  const group = new THREE.Group();
+  const zCenter = to3DZ(UNDERSEA_TUNNEL.y);
+  group.position.set(0, 0, zCenter);
+
+  const anisotropy = textures.townStone.anisotropy || 8;
+  const tunnelConcreteTex = makeTunnelConcreteTexture(anisotropy);
+  const tunnelAsphaltTex = makeTunnelAsphaltTexture(anisotropy);
+  const archConcreteTex = makeArchitecturalConcreteTexture(anisotropy);
+  const chevronHazardTex = makeHazardChevronTexture();
+  const speedTex = makeSpeedLimitTexture('100');
+  const sosTex = makeSosTexture();
+
+  const {
+    eastRampStartX,
+    eastPortalX,
+    subseaEastX,
+    subseaWestX,
+    westPortalX,
+    westRampEndX,
+    westPlazaEndX,
+  } = UNDERSEA_TUNNEL;
+
+  // Materials
+  const asphaltMat = new THREE.MeshStandardMaterial({
+    map: tunnelAsphaltTex,
+    roughness: 0.62,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+  });
+  const wallTileMat = new THREE.MeshStandardMaterial({
+    map: tunnelConcreteTex,
+    roughness: 0.56,
+    metalness: 0.06,
+    side: THREE.DoubleSide,
+  });
+  const rawConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0xd0d4d8,
+    map: archConcreteTex,
+    bumpMap: archConcreteTex,
+    bumpScale: 0.09,
+    roughness: 0.84,
+    metalness: 0.04,
+  });
+  const copingConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0xe3e7eb,
+    map: archConcreteTex,
+    roughness: 0.72,
+    metalness: 0.05,
+  });
+  const darkConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0x374151,
+    roughness: 0.9,
+  });
+  const curbRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.68 });
+  const curbWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.68 });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    metalness: 0.78,
+    roughness: 0.3,
+  });
+  const darkSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    metalness: 0.72,
+    roughness: 0.36,
+  });
+  const ballastMat = new THREE.MeshStandardMaterial({
+    color: 0x47505a,
+    roughness: 0.96,
+  });
+  const skylightGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x7dd3fc,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    transparent: true,
+    opacity: isSoftwareGl ? 0.38 : 0.42,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const ledCeilingMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc });
+  const cyanStripMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const greenExitMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+  const amberBeaconMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 1.25,
+    roughness: 0.28,
+  });
+  const subseaBeaconMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+  });
+
+  // 1. CONTINUOUS CURVED 3-LANE ROADWAY (eastRampStartX + 4 -> westRampEndX - 2)
+  const roadGeo = buildCurvedRibbonGeometry(
+    eastRampStartX + 4,
+    westRampEndX - 2,
+    72,
+    -3.35,
+    3.35,
+    (px) => getUnderseaTunnelRoadY(px) + 0.02,
+    false,
+  );
+  const roadMesh = new THREE.Mesh(roadGeo, asphaltMat);
+  roadMesh.receiveShadow = true;
+  group.add(roadMesh);
+
+  // Solid structural concrete slab underneath roadway so nothing peeks below
+  const subSlabGeo = buildCurvedRibbonGeometry(
+    eastRampStartX + 4,
+    westRampEndX - 2,
+    44,
+    -3.95,
+    3.95,
+    (px) => getUnderseaTunnelRoadY(px) - 0.14,
+    false,
+  );
+  const subSlabMesh = new THREE.Mesh(subSlabGeo, darkConcreteMat);
+  group.add(subSlabMesh);
+
+  // 2. SIDE MAINTENANCE WALKWAYS & RETAINING / INTERIOR WALLS
+  for (const side of [-1, 1]) {
+    const zInner = side * 3.35;
+    const zOuter = side * 3.88;
+    const walkGeo = buildCurvedRibbonGeometry(
+      eastRampStartX + 2,
+      westRampEndX - 2,
+      56,
+      Math.min(zInner, zOuter),
+      Math.max(zInner, zOuter),
+      (px) => getUnderseaTunnelRoadY(px) + 0.22,
+      false,
+    );
+    const walkMesh = new THREE.Mesh(walkGeo, rawConcreteMat);
+    walkMesh.receiveShadow = true;
+    group.add(walkMesh);
+
+    // Inner curb face
+    const curbWallGeo = buildCurvedWallGeometry(
+      eastRampStartX + 2,
+      westRampEndX - 2,
+      56,
+      zInner,
+      (px) => getUnderseaTunnelRoadY(px) - 0.04,
+      (px) => getUnderseaTunnelRoadY(px) + 0.32,
+      side > 0,
+    );
+    group.add(new THREE.Mesh(curbWallGeo, darkConcreteMat));
+
+    // Curved retaining wing walls on East & West open ramps (taper smoothly down from portal to road level)
+    const eastWingGeo = buildCurvedWallGeometry(
+      eastRampStartX + 2,
+      eastPortalX,
+      18,
+      zOuter,
+      (px) => getUnderseaTunnelRoadY(px) - 0.35,
+      (px) => {
+        const t = Math.max(0, Math.min(1, (eastRampStartX - px) / (eastRampStartX - eastPortalX)));
+        return getUnderseaTunnelRoadY(px) + 0.65 + t * 2.15;
+      },
+      side > 0,
+    );
+    const eastWing = new THREE.Mesh(eastWingGeo, rawConcreteMat);
+    eastWing.castShadow = !isSoftwareGl;
+    eastWing.receiveShadow = true;
+    group.add(eastWing);
+
+    const westWingGeo = buildCurvedWallGeometry(
+      westPortalX,
+      westRampEndX - 2,
+      18,
+      zOuter,
+      (px) => getUnderseaTunnelRoadY(px) - 0.35,
+      (px) => {
+        const t = Math.max(0, Math.min(1, (px - westRampEndX) / (westPortalX - westRampEndX)));
+        return getUnderseaTunnelRoadY(px) + 0.65 + t * 2.15;
+      },
+      side > 0,
+    );
+    const westWing = new THREE.Mesh(westWingGeo, rawConcreteMat);
+    westWing.castShadow = !isSoftwareGl;
+    westWing.receiveShadow = true;
+    group.add(westWing);
+
+    // Lower interior waterproof tiled concrete side walls inside the subsea tube
+    const tubeWallGeo = buildCurvedWallGeometry(
+      eastPortalX,
+      westPortalX,
+      40,
+      zOuter,
+      (px) => getUnderseaTunnelRoadY(px) - 0.15,
+      (px) => getUnderseaTunnelRoadY(px) + 1.15,
+      side > 0,
+    );
+    group.add(new THREE.Mesh(tubeWallGeo, wallTileMat));
+
+    // Continuous cyan waterline accent LED strip along each inner barrier wall
+    const stripGeo = buildCurvedWallGeometry(
+      eastPortalX,
+      westPortalX,
+      36,
+      side * 3.31,
+      (px) => getUnderseaTunnelRoadY(px) + 0.42,
+      (px) => getUnderseaTunnelRoadY(px) + 0.5,
+      side > 0,
+    );
+    group.add(new THREE.Mesh(stripGeo, cyanStripMat));
+  }
+
+  // Red & white painted Jersey safety curb blocks along open ramps
+  const rampCurbGeo = new THREE.BoxGeometry(0.68, 0.24, 0.16);
+  for (let i = 0; i < 12; i++) {
+    const pxE = eastRampStartX - i * 8.2;
+    const yE = getUnderseaTunnelRoadY(pxE);
+    const pxW = westPortalX - 8 - i * 8.2;
+    const yW = getUnderseaTunnelRoadY(pxW);
+    for (const side of [-1, 1]) {
+      const mE = new THREE.Mesh(rampCurbGeo, i % 2 === 0 ? curbRedMat : curbWhiteMat);
+      mE.position.set(to3DX(pxE), yE + 0.34, side * 3.44);
+      const mW = new THREE.Mesh(rampCurbGeo, i % 2 === 0 ? curbRedMat : curbWhiteMat);
+      mW.position.set(to3DX(pxW), yW + 0.34, side * 3.44);
+      group.add(mE, mW);
+    }
+  }
+
+  // 3. SUBSEA IMMERSED-TUBE SKYLIGHT VAULT & STRUCTURAL RIBS
+  // Crown stays at subseaFloorY (-2.85) + 0.85 + 1.15 = -0.85, cleanly below lowest wave trough (~ -0.57)!
+  const vaultGeo = buildCurvedVaultGeometry(
+    eastPortalX,
+    westPortalX,
+    46,
+    14,
+    3.92,
+    1.15,
+    0.12,
+    Math.PI - 0.12,
+    (px) => getUnderseaTunnelRoadY(px) + 0.85,
+  );
+  const vaultMesh = new THREE.Mesh(vaultGeo, skylightGlassMat);
+  vaultMesh.renderOrder = 2;
+  group.add(vaultMesh);
+
+  // Overhead twin continuous warm-white LED ceiling light strips
+  for (const ang of [Math.PI * 0.36, Math.PI * 0.64]) {
+    const zLed = Math.cos(ang) * 3.55;
+    const yOff = 0.85 + Math.sin(ang) * 1.06;
+    const ledGeo = buildCurvedRibbonGeometry(
+      eastPortalX,
+      westPortalX,
+      44,
+      zLed - 0.08,
+      zLed + 0.08,
+      (px) => getUnderseaTunnelRoadY(px) + yOff,
+      false,
+    );
+    group.add(new THREE.Mesh(ledGeo, ledCeilingMat));
+  }
+
+  // Heavy structural concrete exterior arch ribs, expansion joints & submerged beacons
+  const ribGeo = new THREE.TorusGeometry(4.02, 0.22, 8, 22, Math.PI);
+  const beaconGeo = new THREE.SphereGeometry(0.16, 10, 8);
+  for (let px = eastPortalX - 38; px >= westPortalX + 38; px -= 58) {
+    const wx = to3DX(px);
+    const ry = getUnderseaTunnelRoadY(px) + 0.82;
+    const rib = new THREE.Mesh(ribGeo, rawConcreteMat);
+    rib.position.set(wx, ry, 0);
+    rib.rotation.y = Math.PI / 2;
+    rib.scale.set(1, 0.32, 1);
+    group.add(rib);
+
+    // Submerged cyan navigation marker perched on alternate arch crowns under the waves
+    if (px < subseaEastX && px > subseaWestX) {
+      const marker = new THREE.Mesh(beaconGeo, subseaBeaconMat);
+      marker.position.set(wx, ry + 1.42, 0);
+      group.add(marker);
+    }
+
+    // Seabed concrete/rock ballast footings anchoring the immersed tube onto the ocean floor
+    if (px < subseaEastX + 20 && px > subseaWestX - 20) {
+      for (const side of [-1, 1]) {
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.35), ballastMat);
+        foot.position.set(wx, UNDERSEA_TUNNEL.seabedTrenchY + 0.16, side * 4.05);
+        group.add(foot);
+      }
+    }
+  }
+
+  // 4. INTERIOR SPINNING JET VENTILATION FANS, SOS NICHES & 100 KM/H SIGNS
+  const fanRotors: THREE.Group[] = [];
+  const fanPositions = [eastPortalX - 55, (subseaEastX + subseaWestX) * 0.5, westPortalX + 55];
+  for (const fx of fanPositions) {
+    const fwx = to3DX(fx);
+    const fy = getUnderseaTunnelRoadY(fx) + 1.56;
+    for (const fz of [-1.45, 1.45]) {
+      const housing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.32, 0.95, 12, 1, true),
+        darkSteelMat,
+      );
+      housing.rotation.z = Math.PI / 2;
+      housing.position.set(fwx, fy, fz);
+      group.add(housing);
+
+      const rotor = new THREE.Group();
+      rotor.position.set(fwx, fy, fz);
+      for (let b = 0; b < 4; b++) {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.52, 0.11), steelMat);
+        blade.rotation.x = (b * Math.PI) / 2;
+        rotor.add(blade);
+      }
+      group.add(rotor);
+      fanRotors.push(rotor);
+    }
+  }
+
+  // SOS emergency alcove markers & glowing speed limit discs along tunnel interior
+  const sosGeo = new THREE.PlaneGeometry(0.75, 0.75);
+  const speedGeo = new THREE.CircleGeometry(0.42, 16);
+  for (const sx of [eastPortalX - 180, -545, westPortalX + 180]) {
+    const swx = to3DX(sx);
+    const sy = getUnderseaTunnelRoadY(sx) + 0.92;
+    const sosPanel = new THREE.Mesh(sosGeo, new THREE.MeshBasicMaterial({ map: sosTex }));
+    sosPanel.position.set(swx, sy, -3.78);
+    const exitDot = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.18, 0.08), greenExitMat);
+    exitDot.position.set(swx, sy + 0.55, -3.76);
+    group.add(sosPanel, exitDot);
+
+    const speedSign = new THREE.Mesh(speedGeo, new THREE.MeshBasicMaterial({ map: speedTex }));
+    speedSign.position.set(swx + 1.4, sy + 0.15, 3.74);
+    speedSign.rotation.y = Math.PI;
+    group.add(speedSign);
+  }
+
+  // 5. ARCHITECTURAL EAST & WEST TUNNEL PORTALS + SCULPTED COASTAL EMBANKMENTS + LOUVER PERGOLAS
+  const eastSignTex = makeTunnelSignTexture(
+    'A-375',
+    'TÚNEL SUBMARINO',
+    'PLAYA OESTE · LLANURA VERDE · 100 KM/H',
+    '#38BDF8',
+    '#0A2C5C',
+  );
+  const westSignTex = makeTunnelSignTexture(
+    'A-375',
+    'TÚNEL SUBMARINO',
+    'ALCALÁ DE LOS GAZULES · CENTRO · 100 KM/H',
+    '#34D399',
+    '#0A2C5C',
+  );
+  const laneArrowTex = makeLaneArrowTexture();
+
+  // Sculpted concrete portal arch ExtrudeGeometry (seamless vaulted opening — zero blocky boxes!)
+  const portalShape = new THREE.Shape();
+  const halfOuterZ = 5.4;
+  const wallTopY = 4.35;
+  portalShape.moveTo(-halfOuterZ, -0.3);
+  portalShape.lineTo(-halfOuterZ, wallTopY);
+  portalShape.lineTo(halfOuterZ, wallTopY);
+  portalShape.lineTo(halfOuterZ, -0.3);
+  portalShape.lineTo(3.85, -0.3);
+  portalShape.lineTo(3.85, 1.05);
+  // Crisp elliptical arch cutout matching exact tunnel skylight vault
+  portalShape.absellipse(0, 1.05, 3.85, 1.88, 0, Math.PI, false, 0);
+  portalShape.lineTo(-3.85, -0.3);
+  portalShape.closePath();
+
+  const portalExtrudeGeo = new THREE.ExtrudeGeometry(portalShape, {
+    depth: 1.55,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.1,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  // Center extrusion depth along local X and align arch width along local Z
+  portalExtrudeGeo.translate(0, 0, -0.775);
+  portalExtrudeGeo.rotateY(Math.PI / 2);
+
+  // Recessed darker acoustic concrete inner arch collar (voussoir ring framing the tunnel mouth)
+  const collarShape = new THREE.Shape();
+  collarShape.moveTo(-4.18, -0.2);
+  collarShape.lineTo(-4.18, 1.05);
+  collarShape.absellipse(0, 1.05, 4.18, 2.22, Math.PI, 0, true, 0);
+  collarShape.lineTo(4.18, -0.2);
+  collarShape.lineTo(3.82, -0.2);
+  collarShape.lineTo(3.82, 1.05);
+  collarShape.absellipse(0, 1.05, 3.82, 1.84, 0, Math.PI, false, 0);
+  collarShape.lineTo(-3.82, -0.2);
+  collarShape.closePath();
+  const collarGeo = new THREE.ExtrudeGeometry(collarShape, {
+    depth: 1.9,
+    bevelEnabled: false,
+    curveSegments: 24,
+  });
+  collarGeo.translate(0, 0, -0.95);
+  collarGeo.rotateY(Math.PI / 2);
+
+  const grateGeo = new THREE.BoxGeometry(0.42, 0.03, 6.72);
+  const hazardGeo = new THREE.PlaneGeometry(0.28, 1.38);
+  const hazardMat = new THREE.MeshBasicMaterial({ map: chevronHazardTex, side: THREE.DoubleSide });
+  const arrowGeo = new THREE.PlaneGeometry(0.76, 0.76);
+  const arrowMat = new THREE.MeshBasicMaterial({ map: laneArrowTex });
+
+  const buildPortalAndDune = (
+    portalPx: number,
+    facingEast: boolean,
+    signTex: THREE.CanvasTexture,
+  ) => {
+    const pwx = to3DX(portalPx);
+    const pyRoad = getUnderseaTunnelRoadY(portalPx);
+    const dir = facingEast ? 1 : -1;
+
+    const pGroup = new THREE.Group();
+    pGroup.position.set(pwx, pyRoad, 0);
+
+    // 1. Extruded vaulted reinforced-concrete portal headwall + acoustic inner arch collar
+    const headwall = new THREE.Mesh(portalExtrudeGeo, rawConcreteMat);
+    headwall.castShadow = !isSoftwareGl;
+    headwall.receiveShadow = true;
+    pGroup.add(headwall);
+
+    const archCollar = new THREE.Mesh(collarGeo, darkConcreteMat);
+    archCollar.position.x = dir * 0.08;
+    pGroup.add(archCollar);
+
+    // Architectural stepped concrete coping cornice across top parapet
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.32, 11.45), copingConcreteMat);
+    coping.position.set(0, 4.48, 0);
+    coping.castShadow = !isSoftwareGl;
+    coping.receiveShadow = true;
+    pGroup.add(coping);
+
+    // Stainless steel parapet safety guardrail across the top deck above the tunnel entrance
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 10.6), steelMat);
+    topRail.position.set(dir * 0.85, 5.12, 0);
+    const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 10.6), steelMat);
+    midRail.position.set(dir * 0.85, 4.86, 0);
+    pGroup.add(topRail, midRail);
+    for (let pz = -5.0; pz <= 5.0; pz += 1.25) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.08), steelMat);
+      post.position.set(dir * 0.85, 4.88, pz);
+      pGroup.add(post);
+    }
+
+    // Vertical architectural pilasters & flared hazard wing-wall noses flanking the archway
+    for (const side of [-1, 1]) {
+      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(1.96, 4.35, 0.72), copingConcreteMat);
+      pilaster.position.set(0, 2.08, side * 4.95);
+      pilaster.castShadow = !isSoftwareGl;
+      pilaster.receiveShadow = true;
+      pGroup.add(pilaster);
+
+      // Clean sloped buttress wall joining seamlessly with curved ramp wing wall
+      const buttress = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.65, 0.64), rawConcreteMat);
+      buttress.position.set(dir * 2.0, 1.18, side * 4.18);
+      buttress.rotation.z = dir * -0.44;
+      buttress.castShadow = !isSoftwareGl;
+      buttress.receiveShadow = true;
+      pGroup.add(buttress);
+
+      // Galvanized handrail crowning the sloped wing wall
+      const wingRail = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.07, 0.07), steelMat);
+      wingRail.position.set(dir * 2.05, 2.55, side * 4.18);
+      wingRail.rotation.z = dir * -0.44;
+      pGroup.add(wingRail);
+
+      // Slim subtle modern European white/graphite reflective edge marker strip
+      const hazard = new THREE.Mesh(hazardGeo, hazardMat);
+      hazard.position.set(dir * 0.96, 1.18, side * 4.08);
+      hazard.rotation.y = facingEast ? Math.PI / 2 : -Math.PI / 2;
+      pGroup.add(hazard);
+
+      // Sleek recessed flush LED marker pod inside dark steel housing
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), darkSteelMat);
+      pod.position.set(dir * 0.96, 3.22, side * 3.85);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.08, 12), amberBeaconMat);
+      lens.position.set(dir * 1.1, 3.22, side * 3.85);
+      lens.rotation.y = facingEast ? Math.PI / 2 : -Math.PI / 2;
+      pGroup.add(pod, lens);
+    }
+
+    // 2. Overhead Spanish blue highway sign + 3 glowing green lane-control arrows (↓)
+    const signBacking = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.22, 5.8), darkSteelMat);
+    signBacking.position.set(dir * 0.98, 3.68, 0);
+    const signFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 1.12),
+      new THREE.MeshBasicMaterial({ map: signTex }),
+    );
+    signFace.position.set(dir * 1.09, 3.68, 0);
+    signFace.rotation.y = facingEast ? Math.PI / 2 : -Math.PI / 2;
+    pGroup.add(signBacking, signFace);
+
+    // 3 individual electronic lane matrix arrows mounted directly above the 3 lanes
+    for (const lz of [-2.05, 0, 2.05]) {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.84, 0.84), darkSteelMat);
+      box.position.set(dir * 1.0, 2.52, lz);
+      const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+      arrow.position.set(dir * 1.1, 2.52, lz);
+      arrow.rotation.y = facingEast ? Math.PI / 2 : -Math.PI / 2;
+      pGroup.add(box, arrow);
+    }
+
+    // Steel transverse drainage trench grating right at portal entrance threshold
+    const grate = new THREE.Mesh(grateGeo, darkSteelMat);
+    grate.position.set(dir * 1.05, 0.025, 0);
+    pGroup.add(grate);
+    for (let gz = -3.1; gz <= 3.1; gz += 0.4) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.036, 0.05), steelMat);
+      bar.position.set(dir * 1.05, 0.026, gz);
+      pGroup.add(bar);
+    }
+
+    // 3. Solid 3D reinforced-concrete side abutments & cut-and-cover roof slab (no flat sheets!)
+    for (const side of [-1, 1]) {
+      const abutmentPier = new THREE.Mesh(
+        new THREE.BoxGeometry(3.8, 5.8, 1.35),
+        rawConcreteMat,
+      );
+      abutmentPier.position.set(dir * -1.45, 1.48, side * 4.78);
+      abutmentPier.castShadow = !isSoftwareGl;
+      abutmentPier.receiveShadow = true;
+      pGroup.add(abutmentPier);
+
+      const abutmentCap = new THREE.Mesh(
+        new THREE.BoxGeometry(4.0, 0.28, 1.55),
+        copingConcreteMat,
+      );
+      abutmentCap.position.set(dir * -1.45, 4.46, side * 4.78);
+      abutmentCap.castShadow = !isSoftwareGl;
+      abutmentCap.receiveShadow = true;
+      pGroup.add(abutmentCap);
+
+      const outerCheekWall = new THREE.Mesh(
+        new THREE.BoxGeometry(4.6, 3.6, 1.1),
+        rawConcreteMat,
+      );
+      outerCheekWall.position.set(dir * -0.4, 0.35, side * 5.88);
+      outerCheekWall.castShadow = !isSoftwareGl;
+      outerCheekWall.receiveShadow = true;
+      pGroup.add(outerCheekWall);
+
+      const cheekCap = new THREE.Mesh(
+        new THREE.BoxGeometry(4.76, 0.22, 1.24),
+        copingConcreteMat,
+      );
+      cheekCap.position.set(dir * -0.4, 2.22, side * 5.88);
+      cheekCap.receiveShadow = true;
+      pGroup.add(cheekCap);
+    }
+
+    // Thick solid 3D concrete roof deck slab strictly above arch opening (keeps roadway 100% clear)
+    const roofDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(3.6, 1.32, 10.9),
+      rawConcreteMat,
+    );
+    roofDeck.position.set(dir * -2.15, 3.72, 0);
+    roofDeck.castShadow = !isSoftwareGl;
+    roofDeck.receiveShadow = true;
+    pGroup.add(roofDeck);
+
+    const rearCoping = new THREE.Mesh(
+      new THREE.BoxGeometry(3.85, 0.28, 11.2),
+      copingConcreteMat,
+    );
+    rearCoping.position.set(dir * -2.15, 4.46, 0);
+    rearCoping.receiveShadow = true;
+    pGroup.add(rearCoping);
+
+    // 4. Architectural steel transition louver pergola spanning the open descending/ascending ramp
+    const pergolaEndPx = portalPx + dir * 88;
+    for (const side of [-1, 1]) {
+      const girderGeo = buildCurvedWallGeometry(
+        portalPx + dir * 4,
+        pergolaEndPx,
+        10,
+        side * 3.92,
+        (px) => getUnderseaTunnelRoadY(px) - pyRoad + 2.52,
+        (px) => getUnderseaTunnelRoadY(px) - pyRoad + 2.86,
+        side > 0,
+      );
+      const girder = new THREE.Mesh(girderGeo, darkSteelMat);
+      girder.position.x = -pwx;
+      pGroup.add(girder);
+
+      // Continuous transition LED strip tucked inside each pergola steel beam
+      const pLedGeo = buildCurvedWallGeometry(
+        portalPx + dir * 4,
+        pergolaEndPx,
+        10,
+        side * 3.74,
+        (px) => getUnderseaTunnelRoadY(px) - pyRoad + 2.58,
+        (px) => getUnderseaTunnelRoadY(px) - pyRoad + 2.66,
+        side > 0,
+      );
+      const pLed = new THREE.Mesh(pLedGeo, ledCeilingMat);
+      pLed.position.x = -pwx;
+      pGroup.add(pLed);
+    }
+
+    // 14 angled aluminum daylight-adaptation louver blades casting real rhythmic shadows
+    for (let li = 1; li <= 14; li++) {
+      const lpx = portalPx + dir * (li * 6.0);
+      const lwx = to3DX(lpx) - pwx;
+      const ly = getUnderseaTunnelRoadY(lpx) - pyRoad + 2.7;
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 7.92), steelMat);
+      slat.position.set(lwx, ly, 0);
+      slat.rotation.z = dir * 0.28;
+      slat.castShadow = !isSoftwareGl;
+      pGroup.add(slat);
+    }
+
+    // Tall curved galvanized highway street light poles lining the outer ramp approach
+    for (const li of [18, 46, 74, 98]) {
+      const lpx = portalPx + dir * li;
+      const lwx = to3DX(lpx) - pwx;
+      const ly = getUnderseaTunnelRoadY(lpx) - pyRoad;
+      for (const side of [-1, 1]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 3.85, 8), steelMat);
+        pole.position.set(lwx, ly + 2.0, side * 4.28);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 1.15), steelMat);
+        arm.position.set(lwx, ly + 3.88, side * 3.74);
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.07, 0.2), ledCeilingMat);
+        lamp.position.set(lwx, ly + 3.82, side * 3.24);
+        pGroup.add(pole, arm, lamp);
+      }
+    }
+
+    group.add(pGroup);
+  };
+
+  buildPortalAndDune(eastPortalX, true, eastSignTex);
+  buildPortalAndDune(westPortalX, false, westSignTex);
+
+  // 6. WEST EXIT ARRIVAL HIGHWAY & LANDSCAPED ROUNDABOUT (Opening onto Llanura Verde del Oeste!)
+  const exitAsphaltMat = new THREE.MeshStandardMaterial({
+    color: 0x1e232b,
+    roughness: 0.78,
+    metalness: 0.06,
+  });
+  const plazaBaseY = 0.49;
+
+  // Connecting 3-lane boulevard from westRampEndX (-1110) to roundabout center (-1215)
+  const westRoadLen = (westRampEndX - -1215) * WORLD_SCALE;
+  const westRoadMidX = to3DX((westRampEndX + -1215) * 0.5);
+  const westRoadBed = new THREE.Mesh(
+    new THREE.BoxGeometry(westRoadLen + 1.0, 0.28, 7.8),
+    darkConcreteMat,
+  );
+  westRoadBed.position.set(westRoadMidX, plazaBaseY - 0.16, 0);
+  const westRoadTop = new THREE.Mesh(
+    new THREE.BoxGeometry(westRoadLen + 1.0, 0.08, 6.7),
+    exitAsphaltMat,
+  );
+  westRoadTop.position.set(westRoadMidX, plazaBaseY - 0.02, 0);
+  westRoadTop.receiveShadow = true;
+  group.add(westRoadBed, westRoadTop);
+
+  // White shoulder stripes & dashed lane markers on West arrival highway
+  for (const sz of [-3.05, 3.05]) {
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(westRoadLen + 0.4, 0.02, 0.12),
+      curbWhiteMat,
+    );
+    stripe.position.set(westRoadMidX, plazaBaseY + 0.028, sz);
+    group.add(stripe);
+  }
+  for (const lz of [-1.02, 1.02]) {
+    for (let dx = -3.0; dx <= 3.0; dx += 1.6) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.02, 0.11), curbWhiteMat);
+      dash.position.set(westRoadMidX + dx, plazaBaseY + 0.028, lz);
+      group.add(dash);
+    }
+  }
+
+  // Circular paved roundabout welcoming drivers onto the vast western green plain
+  const rbCenterX = to3DX(-1215);
+  const rbOuter = new THREE.Mesh(
+    new THREE.CylinderGeometry(7.2, 7.6, 0.34, 32),
+    exitAsphaltMat,
+  );
+  rbOuter.position.set(rbCenterX, plazaBaseY - 0.14, 0);
+  rbOuter.receiveShadow = true;
+
+  const rbCurb = new THREE.Mesh(
+    new THREE.TorusGeometry(7.25, 0.22, 8, 36),
+    rawConcreteMat,
+  );
+  rbCurb.rotation.x = Math.PI / 2;
+  rbCurb.position.set(rbCenterX, plazaBaseY + 0.02, 0);
+
+  const rbIslandGrass = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.2, 3.4, 0.38, 24),
+    new THREE.MeshStandardMaterial({ color: 0x4f7d32, roughness: 0.92 }),
+  );
+  rbIslandGrass.position.set(rbCenterX, plazaBaseY + 0.04, 0);
+  rbIslandGrass.receiveShadow = true;
+
+  const rbIslandRim = new THREE.Mesh(
+    new THREE.TorusGeometry(3.28, 0.16, 8, 28),
+    curbWhiteMat,
+  );
+  rbIslandRim.rotation.x = Math.PI / 2;
+  rbIslandRim.position.set(rbCenterX, plazaBaseY + 0.16, 0);
+
+  // Ornamental palm/olive monument tree in the center of the roundabout
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f34, roughness: 0.94 });
+  const palmTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 3.4, 8), trunkMat);
+  palmTrunk.position.set(rbCenterX, plazaBaseY + 1.8, 0);
+  palmTrunk.castShadow = !isSoftwareGl;
+  const crownGroup = new THREE.Group();
+  crownGroup.position.set(rbCenterX, plazaBaseY + 3.5, 0);
+  const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b6e28, roughness: 0.8 });
+  for (let f = 0; f < 7; f++) {
+    const ang = (f * Math.PI * 2) / 7;
+    const frond = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 1.9), frondMat);
+    frond.position.set(Math.cos(ang) * 0.9, 0.08, Math.sin(ang) * 0.9);
+    frond.rotation.y = -ang + Math.PI / 2;
+    frond.rotation.x = 0.32;
+    crownGroup.add(frond);
+  }
+  group.add(rbOuter, rbCurb, rbIslandGrass, rbIslandRim, palmTrunk, crownGroup);
+
+  // West Welcome Signpost positioned cleanly on road shoulder pointing straight into Jerez de la Frontera
+  const westWelcomeTex = makeTunnelSignTexture(
+    'A-375 · OESTE',
+    'JEREZ DE LA FRONTERA',
+    'CATEDRAL · PLAZA DEL ARENAL · BODEGAS · ÁREA SUR',
+    '#FBBF24',
+    '#0A2C5C',
+  );
+  const signG = new THREE.Group();
+  signG.position.set(to3DX(westPlazaEndX - 18), plazaBaseY, -5.6);
+  for (const sz of [-1.8, 1.8]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.6, 8), darkSteelMat);
+    post.position.set(0, 1.8, sz);
+    signG.add(post);
+  }
+  const wb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 4.4), darkSteelMat);
+  wb.position.set(0, 3.5, 0);
+  const wf = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.2, 1.24),
+    new THREE.MeshBasicMaterial({ map: westWelcomeTex }),
+  );
+  wf.position.set(0.1, 3.5, 0);
+  wf.rotation.y = Math.PI / 2;
+  const wfBack = wf.clone();
+  wfBack.position.set(-0.1, 3.5, 0);
+  wfBack.rotation.y = -Math.PI / 2;
+  signG.add(wb, wf, wfBack);
+  group.add(signG);
+
+  // Smooth skylight opacity transition when driving inside
+  const baseOpacity = isSoftwareGl ? 0.38 : 0.42;
+  let targetOpacity = baseOpacity;
+  let currentOpacity = baseOpacity;
+
+  const setPlayerInside = (inTunnel: boolean) => {
+    targetOpacity = inTunnel ? 0.08 : baseOpacity;
+  };
+
+  const animate = (elapsed: number) => {
+    for (let i = 0; i < fanRotors.length; i++) {
+      fanRotors[i].rotation.x = elapsed * 10.5 + i * 1.4;
+    }
+    const pulse = 1.3 + Math.sin(elapsed * 4.2) * 0.85;
+    amberBeaconMat.emissiveIntensity = pulse;
+    subseaBeaconMat.emissiveIntensity = 1.45 + Math.cos(elapsed * 2.8) * 0.65;
+    crownGroup.rotation.z = Math.sin(elapsed * 1.3) * 0.04;
+
+    if (Math.abs(currentOpacity - targetOpacity) > 0.005) {
+      currentOpacity += (targetOpacity - currentOpacity) * 0.09;
+      skylightGlassMat.opacity = currentOpacity;
+    }
+  };
+
+  return { group, animate, setPlayerInside };
+}
+
 

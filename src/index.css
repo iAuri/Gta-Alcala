@@ -53,6 +53,14 @@
   border-radius: 9999px;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Megalodón abyssal boss animations */
 @keyframes mega-shake {
   0%, 100% { transform: translate3d(0, 0, 0); }

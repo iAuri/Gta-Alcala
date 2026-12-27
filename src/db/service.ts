@@ -9,6 +9,8 @@ import {
   gameConfig,
   gameHistory,
   inventory,
+  jerezChurchDonations,
+  livestockFarms,
   messages,
   missionProgress,
   missions,
@@ -85,6 +87,16 @@ import {
   type ClanCosmeticTier,
 } from '../shared/constants.ts';
 import { PLATFORMER_LEVELS } from '../shared/platformer.ts';
+import {
+  advanceLivestockParcelState,
+  buildLivestockParcelSummary,
+  createInitialLivestockFarmState,
+  formatLivestockParcelName,
+  normalizeLivestockFarmState,
+  type LivestockFarmState,
+  type LivestockParcelSummary,
+  type LivestockProductId,
+} from '../shared/livestock.ts';
 import type {
   BootstrapResponse,
   ChestInfo,
@@ -440,6 +452,93 @@ export async function computeAllChurchDevotion(): Promise<{
   return { byUserId, entries };
 }
 
+let jerezChurchTableReady = false;
+export async function ensureJerezChurchTable(): Promise<void> {
+  if (jerezChurchTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS jerez_church_donations (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL UNIQUE REFERENCES users(id),
+        total_donated bigint NOT NULL DEFAULT 0,
+        donations_count integer NOT NULL DEFAULT 0,
+        last_donated_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    jerezChurchTableReady = true;
+  } catch {
+    // Allow retry on transient errors
+    jerezChurchTableReady = false;
+  }
+}
+
+export async function computeJerezChurchDevotion(): Promise<{
+  byUserId: Map<number, ChurchDevotionSummary>;
+  entries: ChurchDevoteeEntry[];
+}> {
+  await ensureJerezChurchTable();
+  const rows = await db
+    .select({
+      userId: jerezChurchDonations.userId,
+      totalDonated: jerezChurchDonations.totalDonated,
+      donationsCount: jerezChurchDonations.donationsCount,
+      lastDonatedAt: jerezChurchDonations.lastDonatedAt,
+      name: profiles.nickname,
+      clanId: profiles.clanId,
+    })
+    .from(jerezChurchDonations)
+    .innerJoin(profiles, eq(jerezChurchDonations.userId, profiles.userId))
+    .where(sql`${jerezChurchDonations.totalDonated} > 0`)
+    .orderBy(desc(jerezChurchDonations.totalDonated), jerezChurchDonations.lastDonatedAt);
+
+  const allClans = await db.select().from(clans);
+  const clanMap = new Map(allClans.map((c) => [c.id, c]));
+
+  const byUserId = new Map<number, ChurchDevotionSummary>();
+  const entries: ChurchDevoteeEntry[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const rank = i + 1;
+    const totalDonated = Number(r.totalDonated);
+    const basePerHour = computeChurchBasePerHour(totalDonated);
+    const rankBonusPerHour = computeChurchRankBonusPerHour(rank, totalDonated);
+    const totalPerHour = Number((basePerHour + rankBonusPerHour).toFixed(2));
+    const title = getChurchRankTitle(rank, totalDonated);
+    const c = r.clanId ? clanMap.get(r.clanId) : undefined;
+
+    byUserId.set(r.userId, {
+      rank,
+      userId: r.userId,
+      totalDonated,
+      donationsCount: r.donationsCount,
+      basePerHour,
+      rankBonusPerHour,
+      totalPerHour,
+      title,
+      lastDonatedAt: r.lastDonatedAt,
+    });
+
+    entries.push({
+      rank,
+      userId: r.userId,
+      name: r.name,
+      clanSlug: c?.slug ?? null,
+      clanColor: c?.color ?? null,
+      totalDonated,
+      donationsCount: r.donationsCount,
+      basePerHour,
+      rankBonusPerHour,
+      totalPerHour,
+      title,
+      lastDonatedAt: r.lastDonatedAt.toISOString(),
+    });
+  }
+
+  return { byUserId, entries };
+}
+
 export async function computeWalletInfo(
   userId: number,
   userClan: ClanInfo | null,
@@ -491,9 +590,13 @@ export async function computeWalletInfo(
   }, 0);
 
   // Add passive income from La Parroquia de San Jorge devotion (not multiplied by clan/events)
-  const { byUserId: churchMap } = await computeAllChurchDevotion();
+  const [{ byUserId: churchMap }, { byUserId: jerezChurchMap }] = await Promise.all([
+    computeAllChurchDevotion(),
+    computeJerezChurchDevotion(),
+  ]);
   const myChurch = churchMap.get(userId);
-  const churchIncomePerHour = myChurch?.totalPerHour ?? 0;
+  const myJerezChurch = jerezChurchMap.get(userId);
+  const churchIncomePerHour = (myChurch?.totalPerHour ?? 0) + (myJerezChurch?.totalPerHour ?? 0);
   const churchTotalDonated = myChurch?.totalDonated ?? 0;
   const churchRank = myChurch?.rank ?? null;
 
@@ -561,8 +664,14 @@ export async function fetchEnrichedProperties(
 
   return rows.map(({ prop, ownerName, ownerClanId }) => {
     const ownerClan = ownerClanId ? clanMap.get(ownerClanId) : undefined;
-    const inflated = Math.round(prop.basePrice * cfg.inflationMultiplier);
-    const effectivePrice = Math.round(inflated * (1 - discountPct / 100));
+    const isLivestockParcel = prop.slug.startsWith('ganaderia-parcela-');
+    const resolvedBasePrice = isLivestockParcel ? 100000 : prop.basePrice;
+    const inflated = isLivestockParcel
+      ? 100000
+      : Math.round(prop.basePrice * cfg.inflationMultiplier);
+    const effectivePrice = isLivestockParcel
+      ? 100000
+      : Math.round(inflated * (1 - discountPct / 100));
     const currentIncomePerHour = propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
     const maxLevel = getPropertyMaxLevel(prop);
     const upgradeCost =
@@ -571,12 +680,12 @@ export async function fetchEnrichedProperties(
     return {
       id: prop.id,
       slug: prop.slug,
-      name: prop.name,
+      name: formatLivestockParcelName(prop.slug, prop.name, ownerName ?? null),
       zone: prop.zone,
       description: prop.description,
       humorTag: prop.humorTag,
       category: prop.category,
-      basePrice: prop.basePrice,
+      basePrice: resolvedBasePrice,
       effectivePrice,
       baseIncomePerHour: prop.baseIncomePerHour,
       currentIncomePerHour,
@@ -1588,3 +1697,167 @@ export async function sanitizeClampPosition(posX: number, posY: number) {
     y: Math.max(bounds.minY, Math.min(bounds.maxY, Math.round(safeY))),
   };
 }
+
+let livestockTableReady = false;
+export async function ensureLivestockFarmsTable(): Promise<void> {
+  if (livestockTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS livestock_farms (
+        id serial PRIMARY KEY,
+        property_id integer NOT NULL UNIQUE REFERENCES properties(id),
+        owner_user_id integer REFERENCES users(id),
+        state_json text NOT NULL,
+        total_revenue_gzc integer NOT NULL DEFAULT 0,
+        total_expenses_gzc integer NOT NULL DEFAULT 0,
+        last_tick_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    livestockTableReady = true;
+  } catch {
+    livestockTableReady = false;
+  }
+}
+
+export async function loadAndAdvanceLivestockFarm(
+  propertyId: number,
+  propertyLevel: number,
+  ownerUserId: number | null,
+  executor: Pick<typeof db, 'select' | 'insert' | 'update'> = db,
+): Promise<LivestockFarmState> {
+  await ensureLivestockFarmsTable();
+  const nowMs = Date.now();
+  const [existing] = await executor
+    .select()
+    .from(livestockFarms)
+    .where(eq(livestockFarms.propertyId, propertyId))
+    .limit(1);
+
+  if (!existing) {
+    const initial = createInitialLivestockFarmState(nowMs);
+    await executor
+      .insert(livestockFarms)
+      .values({
+        propertyId,
+        ownerUserId,
+        stateJson: JSON.stringify(initial),
+        totalRevenueGzc: 0,
+        totalExpensesGzc: 0,
+        lastTickAt: new Date(nowMs),
+        updatedAt: new Date(nowMs),
+      })
+      .onConflictDoNothing();
+    return initial;
+  }
+
+  let parsedRaw: unknown = null;
+  try {
+    parsedRaw = JSON.parse(existing.stateJson);
+  } catch {
+    parsedRaw = null;
+  }
+  const normalized = normalizeLivestockFarmState(parsedRaw, nowMs);
+  const advanced = advanceLivestockParcelState(normalized, propertyLevel, nowMs);
+  const advancedJson = JSON.stringify(advanced);
+
+  if (advancedJson !== existing.stateJson || existing.ownerUserId !== ownerUserId) {
+    await executor
+      .update(livestockFarms)
+      .set({
+        ownerUserId,
+        stateJson: advancedJson,
+        totalRevenueGzc: advanced.totalRevenueGzc,
+        totalExpensesGzc: advanced.totalExpensesGzc,
+        lastTickAt: new Date(nowMs),
+        updatedAt: new Date(nowMs),
+      })
+      .where(eq(livestockFarms.propertyId, propertyId));
+  }
+
+  return advanced;
+}
+
+export async function saveLivestockFarmState(
+  propertyId: number,
+  ownerUserId: number | null,
+  state: LivestockFarmState,
+  executor: Pick<typeof db, 'update'> = db,
+): Promise<void> {
+  const now = new Date();
+  await executor
+    .update(livestockFarms)
+    .set({
+      ownerUserId,
+      stateJson: JSON.stringify(state),
+      totalRevenueGzc: state.totalRevenueGzc,
+      totalExpensesGzc: state.totalExpensesGzc,
+      lastTickAt: now,
+      updatedAt: now,
+    })
+    .where(eq(livestockFarms.propertyId, propertyId));
+}
+
+export async function getRecentLivestockMarketLoad(
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<Partial<Record<LivestockProductId, number>>> {
+  await ensureLivestockFarmsTable();
+  const rows = await executor.select({ stateJson: livestockFarms.stateJson }).from(livestockFarms);
+  const totals: Partial<Record<LivestockProductId, number>> = {};
+  const cutoffMs = Date.now() - 30 * 60 * 1000;
+  for (const row of rows) {
+    try {
+      const st = JSON.parse(row.stateJson) as Partial<LivestockFarmState>;
+      for (const s of st.recentSales ?? []) {
+        const ts = Date.parse(s.atIso);
+        if (Number.isFinite(ts) && ts >= cutoffMs) {
+          totals[s.productId] = (totals[s.productId] ?? 0) + Math.max(0, Number(s.units ?? 0));
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return totals;
+}
+
+export async function fetchLivestockSummaries(): Promise<LivestockParcelSummary[]> {
+  await ensureLivestockFarmsTable();
+  const parcelRows = await db
+    .select({
+      id: properties.id,
+      slug: properties.slug,
+      name: properties.name,
+      ownerUserId: properties.ownerUserId,
+      level: properties.level,
+      ownerName: profiles.nickname,
+      ownerClanColor: clans.color,
+    })
+    .from(properties)
+    .leftJoin(profiles, eq(properties.ownerUserId, profiles.userId))
+    .leftJoin(clans, eq(profiles.clanId, clans.id))
+    .where(sql`${properties.slug} LIKE 'ganaderia-parcela-%'`);
+
+  const nowMs = Date.now();
+  const summaries: LivestockParcelSummary[] = [];
+  for (const row of parcelRows) {
+    const farm = await loadAndAdvanceLivestockFarm(row.id, row.level, row.ownerUserId);
+    // Keep lastTickAt consistent if newly initialized
+    void nowMs;
+    summaries.push(
+      buildLivestockParcelSummary(
+        row.id,
+        row.slug,
+        row.name,
+        row.ownerUserId,
+        row.ownerName ?? null,
+        row.ownerClanColor ?? null,
+        row.level,
+        farm,
+      ),
+    );
+  }
+  summaries.sort((a, b) => a.slug.localeCompare(b.slug));
+  return summaries;
+}
+

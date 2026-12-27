@@ -3,6 +3,7 @@ import {
   Award,
   Bike,
   Building2,
+  ChevronDown,
   CircleDot,
   Droplets,
   Flower2,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   TrendingUp,
   UtensilsCrossed,
+  Wrench,
 } from 'lucide-react';
 import { getPropertyMaxLevel, PROPERTY_LEVEL_NAMES, ZONES } from '../shared/constants.ts';
 import type {
@@ -71,6 +73,50 @@ function renderPassiveIcon(iconName: string) {
   }
 }
 
+export interface SafehouseActivityDef {
+  id: 'grow' | 'garage' | 'vault' | 'hub';
+  name: string;
+  shortLabel: string;
+  desc: string;
+  icon: typeof Leaf;
+  colorClass: string;
+}
+
+export const SAFEHOUSE_ACTIVITIES: SafehouseActivityDef[] = [
+  {
+    id: 'grow',
+    name: 'Cuarto de cultivo (Polen)',
+    shortLabel: 'Polen',
+    desc: '3 macetas interiores, riego y cosecha de polen en tiempo real',
+    icon: Leaf,
+    colorClass: 'text-emerald-400 bg-emerald-950/70 border-emerald-800/40',
+  },
+  {
+    id: 'garage',
+    name: 'Taller del coche',
+    shortLabel: 'Taller',
+    desc: 'Pintura, llantas, alerones, neón y mecánica del vehículo',
+    icon: Wrench,
+    colorClass: 'text-amber-400 bg-amber-950/70 border-amber-800/40',
+  },
+  {
+    id: 'vault',
+    name: 'Caja fuerte privada',
+    shortLabel: 'Caja fuerte',
+    desc: 'Cámara acorazada blindada ante robos y caídas en la calle',
+    icon: ShieldCheck,
+    colorClass: 'text-yellow-400 bg-yellow-950/70 border-yellow-800/40',
+  },
+  {
+    id: 'hub',
+    name: 'Salón del refugio',
+    shortLabel: 'Toda la casa',
+    desc: 'Entrar a ver la casa al completo y todas las salas disponibles',
+    icon: Home,
+    colorClass: 'text-sky-400 bg-sky-950/70 border-sky-800/40',
+  },
+];
+
 export const PropertiesPanel: React.FC<Props> = ({
   profile,
   wallet,
@@ -88,27 +134,34 @@ export const PropertiesPanel: React.FC<Props> = ({
 }) => {
   const [tab, setTab] = useState<'mias' | 'pasivos' | 'propiedades'>('mias');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
+  const [houseMenuOpen, setHouseMenuOpen] = useState(false);
   const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
 
   const myProps = properties.filter((p) => p.ownerUserId === profile.userId);
+  const myLivestockParcel = myProps.find((p) => p.slug.startsWith('ganaderia-parcela-')) ?? null;
   const filteredProps =
     zoneFilter === 'todas' ? properties : properties.filter((p) => p.zone === zoneFilter);
   const ownedPassivesCount = passiveItems.reduce((sum, item) => sum + item.ownedQty, 0);
 
-  const handleOpenVault = () => {
+  const mySafehouse =
+    (profile.safehousePropertyId ? properties.find((p) => p.id === profile.safehousePropertyId) : null) ??
+    myProps[0];
+
+  const handleOpenSafehouseActivity = (activity: 'hub' | 'grow' | 'garage' | 'vault') => {
     sfx.tap();
-    const mySafehouse =
-      (profile.safehousePropertyId ? properties.find((p) => p.id === profile.safehousePropertyId) : null) ??
-      myProps[0];
     if (mySafehouse) {
       if (!profile.safehousePropertyId) {
         onSetSafehouse(mySafehouse.id);
       }
-      onEnterSafehouse(mySafehouse, 'vault');
+      onEnterSafehouse(mySafehouse, activity);
     } else {
-      onNotify?.('Compra primero una casa o propiedad para tener acceso a tu caja fuerte privada.');
+      onNotify?.('Compra primero una casa o propiedad para tener acceso a las estancias de tu hogar.');
       setTab('propiedades');
     }
+  };
+
+  const handleOpenVault = () => {
+    handleOpenSafehouseActivity('vault');
   };
 
   return (
@@ -151,6 +204,101 @@ export const PropertiesPanel: React.FC<Props> = ({
             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
             <span>Caja fuerte privada</span>
           </button>
+
+          {/* Botón de estancias de la casa (Polen, Taller del coche y más) */}
+          <div className="relative w-full">
+            <button
+              type="button"
+              onClick={() => setHouseMenuOpen((prev) => !prev)}
+              className="w-full px-4 py-2.5 rounded-xl bg-[#1D271B] text-[#D8F8B0] hover:bg-[#283827] text-xs font-bold transition whitespace-nowrap shrink-0 min-h-[40px] flex items-center justify-between gap-2 border border-[#44623B] shadow-xs"
+              title="Estancias de la casa: Cultivo de polen, taller del coche y todas las salas"
+            >
+              <div className="flex items-center gap-2 truncate">
+                <Home className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">Estancias de la casa</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-950/80 text-emerald-300 border border-emerald-700/60 font-semibold">
+                  Polen · Taller
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-emerald-300 transition-transform duration-200 ${
+                    houseMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </div>
+            </button>
+
+            {/* Accesos directos rápidos de 1 toque: Polen y Taller del coche */}
+            <div className="grid grid-cols-2 gap-1.5 mt-1.5 w-full">
+              <button
+                type="button"
+                onClick={() => handleOpenSafehouseActivity('grow')}
+                className="py-1.5 px-2 rounded-lg bg-[#1B271A] hover:bg-[#253723] text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-emerald-800/40 transition truncate shadow-2xs"
+                title="Entrar directo al cultivo de polen"
+              >
+                <Leaf className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">Polen ({profile.pollenGrams}g)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenSafehouseActivity('garage')}
+                className="py-1.5 px-2 rounded-lg bg-[#272118] hover:bg-[#362E21] text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-amber-800/40 transition truncate shadow-2xs"
+                title="Entrar directo al taller del coche y personalización"
+              >
+                <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">Taller coche</span>
+              </button>
+            </div>
+
+            {/* Dropdown con todas las estancias del refugio (ampliable si se crean más cosas dentro de la casa) */}
+            {houseMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setHouseMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-2 w-full sm:w-72 z-50 rounded-2xl bg-[#172015] border border-[#3E5C38] shadow-2xl p-2 flex flex-col gap-1 animate-in fade-in slide-in-from-top-2 duration-150">
+                  <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-[#A7C499] uppercase tracking-wider truncate">
+                      {mySafehouse?.name ?? 'Tu casa'}
+                    </span>
+                    <span className="text-[10px] text-[#7A8A74] shrink-0">
+                      {SAFEHOUSE_ACTIVITIES.length} estancias
+                    </span>
+                  </div>
+                  {SAFEHOUSE_ACTIVITIES.map((act) => {
+                    const Icon = act.icon;
+                    return (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => {
+                          setHouseMenuOpen(false);
+                          handleOpenSafehouseActivity(act.id);
+                        }}
+                        className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 transition flex items-center gap-3 group"
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${act.colorClass}`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-white group-hover:text-[#D8F8B0] transition truncate">
+                            {act.name}
+                          </div>
+                          <div className="text-[10px] text-[#9EA899] truncate">
+                            {act.desc}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -294,6 +442,10 @@ export const PropertiesPanel: React.FC<Props> = ({
               {(tab === 'mias' ? myProps : filteredProps).map((p) => {
                 const isMine = p.ownerUserId === profile.userId;
                 const isOtherOwned = p.ownerUserId !== null && !isMine;
+                const alreadyOwnsOtherLivestock =
+                  !isMine &&
+                  p.slug.startsWith('ganaderia-parcela-') &&
+                  Boolean(myLivestockParcel && myLivestockParcel.id !== p.id);
                 const locked = profile.level < p.unlockLevel && p.ownerUserId === null;
                 const zoneMeta = ZONES.find((z) => z.id === p.zone);
 
@@ -403,6 +555,16 @@ export const PropertiesPanel: React.FC<Props> = ({
                         <div className="flex-1 text-center py-2 text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] rounded-xl min-h-[40px] flex items-center justify-center">
                           Ocupada
                         </div>
+                      ) : alreadyOwnsOtherLivestock ? (
+                        <button
+                          type="button"
+                          onClick={() => myLivestockParcel && onFocusOnMap(myLivestockParcel)}
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#EDF3EB] border border-[#0F6B36]/30 text-[#0F6B36] text-xs font-semibold hover:bg-[#E1ECE0] transition min-h-[40px] flex items-center justify-center gap-1 whitespace-nowrap"
+                          title="Solo puedes tener una parcela ganadera por jugador"
+                        >
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Ya tienes parcela</span>
+                        </button>
                       ) : (
                         <button
                           onClick={() => onBuyProperty(p.id)}

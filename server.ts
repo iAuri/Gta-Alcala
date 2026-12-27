@@ -19,6 +19,7 @@ import {
   gameHistory,
   highwayRecords,
   inventory,
+  jerezChurchDonations,
   messages,
   mineMinedBlocks,
   missionProgress,
@@ -55,23 +56,29 @@ import {
   addXpAndPrestige,
   advanceMissionProgress,
   computeAllChurchDevotion,
+  computeJerezChurchDevotion,
   computeWalletInfo,
+  ensureJerezChurchTable,
   fetchEnrichedClans,
   fetchEnrichedMissions,
   fetchEnrichedPassiveItems,
   fetchEnrichedProperties,
   fetchEnrichedShopItems,
+  fetchLivestockSummaries,
   fetchPlayerFishingGear,
   fetchPlayerHuntingGear,
   getBootstrapState,
   getGameConfig,
   getOrCreateUserAccount,
+  getRecentLivestockMarketLoad,
+  loadAndAdvanceLivestockFarm,
   pickRandomChestSpot,
   resolveSalonGame,
   rollChestLoot,
   rollClanCosmetic,
   rollRandomFishCatch,
   sanitizeClampPosition,
+  saveLivestockFarmState,
 } from './src/db/service.ts';
 import {
   CAR_ENGINE_TIERS,
@@ -148,6 +155,7 @@ import {
   getCarHighwayBonus,
   getNpcPollenUnitPrice,
   getOceanShoreX,
+  getWestOceanShoreX,
   getPropertyMaxLevel,
   getSeaVesselDef,
   isAuriAdminEmail,
@@ -200,6 +208,32 @@ import {
   getPineTempleMedal,
   type PineTempleLeaderboardEntry,
 } from './src/shared/pineTemple.ts';
+import {
+  BREED_ASSIST_COOLDOWN_MS,
+  FEED_PURCHASE_PACKAGES,
+  FORAGE_HARVEST_COOLDOWN_MS,
+  LIVESTOCK_FACILITIES,
+  LIVESTOCK_PRODUCTS,
+  LIVESTOCK_PRODUCTS_BY_ID,
+  LIVESTOCK_SPECIES_BY_ID,
+  computeLivestockEconomics,
+  computeMercadonaMarketQuotes,
+  computeWelfarePct,
+  formatLivestockParcelName,
+  getAllSpeciesCapacities,
+  getCleanMaintenanceCostGzc,
+  getFacilityUpgradeCost,
+  getFeedMaxKg,
+  getSpeciesCapacity,
+  getStorageMaxUnits,
+  getStorageUsedUnits,
+  getWaterRefillCostGzc,
+  type LivestockFacilityId,
+  type LivestockFarmState,
+  type LivestockParcelDetailResponse,
+  type LivestockProductId,
+  type LivestockSpeciesId,
+} from './src/shared/livestock.ts';
 import type {
   HighwayLeaderboardEntry,
   MinePlayerStateInfo,
@@ -1396,7 +1430,24 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
         );
       }
 
-      const price = Math.round(prop.basePrice * cfg.inflationMultiplier * (1 - discountPct / 100));
+      const isLivestockParcel = prop.slug.startsWith('ganaderia-parcela-');
+      if (isLivestockParcel) {
+        const existingOwnedParcel = await tx
+          .select({ id: properties.id })
+          .from(properties)
+          .where(and(eq(properties.ownerUserId, user.id), sql`${properties.slug} LIKE 'ganaderia-parcela-%'`))
+          .limit(1);
+        if (existingOwnedParcel.length > 0) {
+          throw Object.assign(
+            new Error('Solo puedes tener una parcela ganadera en propiedad por jugador.'),
+            { status: 400 },
+          );
+        }
+      }
+
+      const price = isLivestockParcel
+        ? 100000
+        : Math.round(prop.basePrice * cfg.inflationMultiplier * (1 - discountPct / 100));
       const updatedWallet = await debitTotalFunds(tx, user.id, price);
 
       if (!updatedWallet) {
@@ -1445,13 +1496,22 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
       .where(eq(properties.ownerUserId, user.id));
     await advanceMissionProgress(user.id, 'buy_property', 1, ownedCount[0]?.count ?? 1);
 
+    const displayBoughtName = formatLivestockParcelName(
+      purchasedProp.prop.slug,
+      purchasedProp.prop.name,
+      profile?.nickname ?? null,
+    );
+    if (purchasedProp.prop.slug.startsWith('ganaderia-parcela-')) {
+      await loadAndAdvanceLivestockFarm(purchasedProp.prop.id, purchasedProp.prop.level, user.id);
+    }
+
     broadcastGlobal({
       type: 'world:event',
-      text: `${profile?.nickname ?? 'Un vecino'} acaba de comprar ${purchasedProp.prop.name}!`,
+      text: `${profile?.nickname ?? 'Un vecino'} acaba de comprar ${displayBoughtName}!`,
     });
 
     const state = await getBootstrapState(user.uid, user.email);
-    res.json({ property: purchasedProp.prop, state });
+    res.json({ property: { ...purchasedProp.prop, name: displayBoughtName }, state });
   } catch (error) {
     handleError(res, error, 'No se pudo comprar la propiedad.');
   }
@@ -1548,6 +1608,43 @@ app.post('/api/properties/:id/set-safehouse', requireAuth, async (req: AuthReque
     res.json({ property: prop, state });
   } catch (error) {
     handleError(res, error, 'No se pudo establecer el piso franco.');
+  }
+});
+
+app.post('/api/properties/:id/rename', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.id);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'Propiedad inválida.' });
+      return;
+    }
+    const { name } = (req.body ?? {}) as { name?: string };
+    if (typeof name !== 'string' || !name.trim()) {
+      res.status(400).json({ error: 'El nombre de la casa no puede estar vacío.' });
+      return;
+    }
+    const cleanName = name.trim().slice(0, 40);
+    const user = await loadAccount(req);
+
+    const [prop] = await db.select().from(properties).where(eq(properties.id, propId)).limit(1);
+    if (!prop) {
+      res.status(404).json({ error: 'Propiedad no encontrada.' });
+      return;
+    }
+    if (prop.ownerUserId !== user.id) {
+      res.status(403).json({ error: 'Solo puedes cambiar el nombre de tus propias casas o negocios.' });
+      return;
+    }
+
+    await db
+      .update(properties)
+      .set({ name: cleanName, updatedAt: new Date() })
+      .where(eq(properties.id, prop.id));
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ success: true, name: cleanName, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cambiar el nombre de la propiedad.');
   }
 });
 
@@ -4707,6 +4804,152 @@ app.post('/api/church/donate', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Independent church endpoints for Catedral de Jerez (separate table, daily cap, rank & progress)
+async function getJerezChurchDonatedToday(userId: number): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'jerez_church_donation'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+async function buildJerezChurchStatusPayload(userId: number) {
+  await ensureJerezChurchTable();
+  const [donatedToday, devotion] = await Promise.all([
+    getJerezChurchDonatedToday(userId),
+    computeJerezChurchDevotion(),
+  ]);
+  const mine = devotion.byUserId.get(userId);
+  return {
+    donatedToday,
+    dailyCap: CHURCH_DAILY_CAP,
+    step: CHURCH_DONATION_STEP,
+    minDonation: CHURCH_DONATION_MIN,
+    maxSingleDonation: CHURCH_DONATION_MAX_SINGLE,
+    rankMinDonation: CHURCH_RANK_MIN_DONATION,
+    me: {
+      totalDonated: mine?.totalDonated ?? 0,
+      donationsCount: mine?.donationsCount ?? 0,
+      rank: mine?.rank ?? null,
+      title: mine?.title ?? 'Visitante',
+      basePerHour: mine?.basePerHour ?? 0,
+      rankBonusPerHour: mine?.rankBonusPerHour ?? 0,
+      totalPerHour: mine?.totalPerHour ?? 0,
+    },
+    devotees: devotion.entries.slice(0, 30),
+  };
+}
+
+app.get('/api/church/jerez/status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const church = await buildJerezChurchStatusPayload(user.id);
+    res.json(church);
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar la Catedral de Jerez.');
+  }
+});
+
+app.post('/api/church/jerez/donate', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    await ensureJerezChurchTable();
+    const parsed = z
+      .object({
+        amount: z.number().int().min(CHURCH_DONATION_MIN).max(CHURCH_DONATION_MAX_SINGLE),
+        churchName: z.string().optional().default('Catedral de Jerez'),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success || parsed.data.amount % CHURCH_DONATION_STEP !== 0) {
+      res.status(400).json({
+        error: `La ofrenda debe ser un múltiplo de ${CHURCH_DONATION_STEP} GZC (entre ${CHURCH_DONATION_MIN} y ${CHURCH_DONATION_MAX_SINGLE} GZC por vez).`,
+      });
+      return;
+    }
+
+    const { amount } = parsed.data;
+    const { start: startOfDay } = getDailyResetWindow();
+
+    await db.transaction(async (tx) => {
+      const [todayRow] = await tx
+        .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'jerez_church_donation'),
+            gte(transactions.createdAt, startOfDay),
+          ),
+        );
+      const donatedToday = Math.max(0, Number(todayRow?.total ?? 0));
+      if (donatedToday + amount > CHURCH_DAILY_CAP) {
+        throw new Error(
+          `Límite diario de ofrenda alcanzado en Catedral de Jerez (${donatedToday.toLocaleString('es-ES')}/${CHURCH_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+        );
+      }
+
+      const debitedWallet = await debitTotalFunds(tx, user.id, amount);
+      if (!debitedWallet) {
+        throw new Error('No tienes suficientes GazulCoins para realizar esta ofrenda.');
+      }
+
+      const nextBalance = debitedWallet.balance;
+
+      const [existing] = await tx
+        .select()
+        .from(jerezChurchDonations)
+        .where(eq(jerezChurchDonations.userId, user.id))
+        .limit(1);
+
+      if (existing) {
+        await tx
+          .update(jerezChurchDonations)
+          .set({
+            totalDonated: Number(existing.totalDonated) + amount,
+            donationsCount: existing.donationsCount + 1,
+            lastDonatedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(jerezChurchDonations.userId, user.id));
+      } else {
+        await tx.insert(jerezChurchDonations).values({
+          userId: user.id,
+          totalDonated: amount,
+          donationsCount: 1,
+          lastDonatedAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'jerez_church_donation',
+        amount: -amount,
+        balanceAfter: nextBalance,
+        description: `Ofrenda en Catedral de Jerez (${amount} GZC)`,
+      });
+    });
+
+    await addXpAndPrestige(user.id, Math.max(2, Math.floor(amount / 15)), Math.max(1, Math.floor(amount / 50)));
+
+    const [church, state] = await Promise.all([
+      buildJerezChurchStatusPayload(user.id),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ donated: amount, church, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la ofrenda en la Catedral de Jerez.');
+  }
+});
+
 async function getFairgroundEarnedToday(userId: number): Promise<number> {
   const { start: startOfDay } = getDailyResetWindow();
   const [row] = await db
@@ -7365,7 +7608,10 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
     const eventPassivePct = activePassiveEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
 
-    const { byUserId: churchDevotionMap } = await computeAllChurchDevotion();
+    const [{ byUserId: churchDevotionMap }, { byUserId: jerezChurchDevotionMap }] = await Promise.all([
+      computeAllChurchDevotion(),
+      computeJerezChurchDevotion(),
+    ]);
 
     const buildIncomeBreakdown = (row: (typeof allProfiles)[number]) => {
       const c = row.profile.clanId ? clanMap.get(row.profile.clanId) : undefined;
@@ -7386,8 +7632,9 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       const passiveItemsBasePerHour = passivesList.reduce((s, p) => s + p.incomePerHour, 0);
       const clanCosmeticsBasePerHour = cosmeticsList.reduce((s, p) => s + p.incomePerHour, 0);
       const myChurch = churchDevotionMap.get(row.profile.userId);
-      const churchBasePerHour = myChurch?.basePerHour ?? 0;
-      const churchRankBonusPerHour = myChurch?.rankBonusPerHour ?? 0;
+      const myJerezChurch = jerezChurchDevotionMap.get(row.profile.userId);
+      const churchBasePerHour = (myChurch?.basePerHour ?? 0) + (myJerezChurch?.basePerHour ?? 0);
+      const churchRankBonusPerHour = (myChurch?.rankBonusPerHour ?? 0) + (myJerezChurch?.rankBonusPerHour ?? 0);
       const churchRank = myChurch?.rank ?? null;
 
       const totalPerHour = Number(
@@ -8664,6 +8911,613 @@ app.post('/api/mine/sell', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// 17. Explotaciones Ganaderas & Mercadona Agro Market
+async function buildServerLivestockDetail(
+  prop: typeof properties.$inferSelect,
+  farm: LivestockFarmState,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<LivestockParcelDetailResponse> {
+  const nowMs = Date.now();
+  const cfg = await getGameConfig();
+  let ownerName: string | null = null;
+  if (prop.ownerUserId) {
+    const [prof] = await executor
+      .select({ nickname: profiles.nickname })
+      .from(profiles)
+      .where(eq(profiles.userId, prop.ownerUserId))
+      .limit(1);
+    ownerName = prof?.nickname ?? null;
+  }
+  const marketLoad = await getRecentLivestockMarketLoad(executor);
+  const fixedPrice = 100000;
+  const maxLvl = getPropertyMaxLevel(prop);
+  const upgradeCost = prop.level < maxLvl ? propertyUpgradeCost(fixedPrice, prop.level) : null;
+  const forageMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
+  const breedMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
+  const quotes = computeMercadonaMarketQuotes(nowMs, marketLoad);
+  const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+  const investedBase = prop.ownerUserId ? Math.max(fixedPrice, prop.totalInvested || fixedPrice) : fixedPrice;
+  return {
+    propertyId: prop.id,
+    slug: prop.slug,
+    name: formatLivestockParcelName(prop.slug, prop.name, ownerName),
+    ownerUserId: prop.ownerUserId,
+    ownerName,
+    level: prop.level,
+    effectivePrice: fixedPrice,
+    upgradeCost,
+    farm,
+    economics: computeLivestockEconomics(farm, investedBase, prop.level, quotes),
+    capacities: getAllSpeciesCapacities(farm.facilities, prop.level),
+    feedMaxKg: getFeedMaxKg(farm.facilities, prop.level),
+    storageMaxUnits: getStorageMaxUnits(farm.facilities, prop.level),
+    storageUsedUnits: getStorageUsedUnits(farm.inventory),
+    waterRefillCostGzc: getWaterRefillCostGzc(farm.waterPct, totalAnimals),
+    cleanCostGzc: getCleanMaintenanceCostGzc(farm.cleanlinessPct, totalAnimals),
+    quotes,
+    forageReadyInSec: forageMs > 0 ? Math.max(0, Math.ceil((forageMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000)) : 0,
+    breedAssistReadyInSec: breedMs > 0 ? Math.max(0, Math.ceil((breedMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000)) : 0,
+  };
+}
+
+app.get('/api/livestock/summaries', requireAuth, async (_req: AuthRequest, res) => {
+  try {
+    const [summaries, marketLoad] = await Promise.all([
+      fetchLivestockSummaries(),
+      getRecentLivestockMarketLoad(),
+    ]);
+    res.json({
+      summaries,
+      quotes: computeMercadonaMarketQuotes(Date.now(), marketLoad),
+    });
+  } catch (error) {
+    handleError(res, error, 'Error cargando las parcelas ganaderas.');
+  }
+});
+
+app.get('/api/livestock/parcels/:propertyId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'Parcela no válida.' });
+      return;
+    }
+    const [prop] = await db.select().from(properties).where(eq(properties.id, propId)).limit(1);
+    if (!prop || !prop.slug.startsWith('ganaderia-parcela-')) {
+      res.status(404).json({ error: 'Parcela ganadera no encontrada.' });
+      return;
+    }
+    const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId);
+    const detail = await buildServerLivestockDetail(prop, farm);
+    res.json(detail);
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar la explotación ganadera.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/buy-animals', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z
+      .object({
+        speciesId: z.enum(['vaca', 'gallina', 'cerdo', 'oveja', 'cabra']),
+        age: z.enum(['adult', 'young']).default('adult'),
+        quantity: z.number().int().min(1).max(20).default(1),
+      })
+      .safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Datos de compra de ganado no válidos.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const { speciesId, age, quantity } = parsed.data;
+    const sp = LIVESTOCK_SPECIES_BY_ID.get(speciesId)!;
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-')) {
+        throw Object.assign(new Error('Parcela ganadera no encontrada.'), { status: 404 });
+      }
+      if (prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Compra esta parcela antes de adquirir ganado.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const herd = farm.herds[speciesId];
+      const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
+      if (cap <= 0) {
+        throw Object.assign(
+          new Error(`Construye primero el recinto correspondiente (${sp.facilityId}) antes de comprar ganado.`),
+          { status: 400 },
+        );
+      }
+      if (herd.adults + herd.young + quantity > cap) {
+        throw Object.assign(
+          new Error(`Capacidad insuficiente (${herd.adults + herd.young}/${cap}). Amplía el recinto primero.`),
+          { status: 400 },
+        );
+      }
+      const totalCost = (age === 'young' ? sp.youngPrice : sp.adultPrice) * quantity;
+      const w = await debitTotalFunds(tx, user.id, totalCost);
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${totalCost.toLocaleString('es-ES')} GZC para comprar este ganado.`),
+          { status: 400 },
+        );
+      }
+      if (age === 'young') herd.young += quantity;
+      else herd.adults += quantity;
+      farm.animalExpensesGzc += totalCost;
+      farm.totalExpensesGzc += totalCost;
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'livestock_buy',
+        amount: -totalCost,
+        balanceAfter: w.balance,
+        description: `Ganado (${quantity}x ${age === 'young' ? sp.offspringName : sp.name}) en ${prop.name}`,
+        refId: prop.slug,
+      });
+      return { prop, farm };
+    });
+
+    await addXpAndPrestige(user.id, 14, Math.max(4, quantity * 2));
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar el ganado.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/buy-feed', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z.object({ packageId: z.string().min(3).max(40) }).safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Paquete de pienso no válido.' });
+      return;
+    }
+    const pkg = FEED_PURCHASE_PACKAGES.find((p) => p.id === parsed.data.packageId);
+    if (!pkg) {
+      res.status(400).json({ error: 'Paquete de pienso desconocido.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede comprar pienso para esta parcela.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const maxKg = getFeedMaxKg(farm.facilities, prop.level);
+      if (farm.feedKg >= maxKg) {
+        throw Object.assign(new Error('El silo de pienso ya está lleno.'), { status: 400 });
+      }
+      const w = await debitTotalFunds(tx, user.id, pkg.costGzc);
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${pkg.costGzc.toLocaleString('es-ES')} GZC para comprar pienso.`),
+          { status: 400 },
+        );
+      }
+      farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + pkg.feedKg) * 10) / 10);
+      farm.feedExpensesGzc += pkg.costGzc;
+      farm.totalExpensesGzc += pkg.costGzc;
+      const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'livestock_feed',
+        amount: -pkg.costGzc,
+        balanceAfter: w.balance,
+        description: `Pienso (${pkg.feedKg} kg) en ${prop.name}`,
+        refId: prop.slug,
+      });
+      return { prop, farm };
+    });
+
+    await addXpAndPrestige(user.id, 8, 2);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo comprar pienso.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/produce-forage', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    if (!Number.isInteger(propId) || propId <= 0) {
+      res.status(400).json({ error: 'Parcela no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede cosechar forraje en esta parcela.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const nowMs = Date.now();
+      const lastMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
+      if (lastMs > 0 && nowMs < lastMs + FORAGE_HARVEST_COOLDOWN_MS) {
+        const left = Math.ceil((lastMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000);
+        throw Object.assign(new Error(`El pasto volverá a estar listo en ${left}s.`), { status: 429 });
+      }
+      const maxKg = getFeedMaxKg(farm.facilities, prop.level);
+      const gainKg = 22 + Math.max(0, farm.facilities.almacen) * 10;
+      farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + gainKg) * 10) / 10);
+      farm.lastForageAt = new Date(nowMs).toISOString();
+      const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      return { prop, farm, gainKg };
+    });
+
+    await addXpAndPrestige(user.id, 10, 3);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, gainKg: result.gainKg, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cosechar forraje.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/care', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z.object({ action: z.enum(['feed', 'water', 'clean']) }).safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Acción de cuidado no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const { action } = parsed.data;
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede cuidar el ganado.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const totalAnimalsBefore = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+      let manureCollected = 0;
+      let actionCostGzc = 0;
+      if (action === 'water') {
+        const cost = getWaterRefillCostGzc(farm.waterPct, totalAnimalsBefore);
+        if (cost <= 0) {
+          throw Object.assign(new Error('Los bebederos ya están llenos.'), { status: 400 });
+        }
+        const w = await debitTotalFunds(tx, user.id, cost);
+        if (!w) {
+          throw Object.assign(
+            new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para rellenar el agua.`),
+            { status: 400 },
+          );
+        }
+        actionCostGzc = cost;
+        farm.waterPct = 100;
+        farm.maintenanceExpensesGzc += cost;
+        farm.totalExpensesGzc += cost;
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'livestock_care',
+          amount: -cost,
+          balanceAfter: w.balance,
+          description: `Riego y agua en ${prop.name}`,
+          refId: prop.slug,
+        });
+      } else if (action === 'clean') {
+        const cost = getCleanMaintenanceCostGzc(farm.cleanlinessPct, totalAnimalsBefore);
+        if (cost <= 0) {
+          throw Object.assign(new Error('Los corrales ya están limpios.'), { status: 400 });
+        }
+        const w = await debitTotalFunds(tx, user.id, cost);
+        if (!w) {
+          throw Object.assign(
+            new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para limpieza y desinfección.`),
+            { status: 400 },
+          );
+        }
+        actionCostGzc = cost;
+        const prevClean = farm.cleanlinessPct;
+        farm.cleanlinessPct = 100;
+        farm.maintenanceExpensesGzc += cost;
+        farm.totalExpensesGzc += cost;
+        const capLeft = Math.max(
+          0,
+          getStorageMaxUnits(farm.facilities, prop.level) - getStorageUsedUnits(farm.inventory),
+        );
+        manureCollected =
+          totalAnimalsBefore > 0 && prevClean < 97 && capLeft > 0
+            ? Math.min(capLeft, 2 + Math.max(1, farm.facilities.almacen))
+            : 0;
+        farm.inventory.abono = (farm.inventory.abono ?? 0) + manureCollected;
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'livestock_care',
+          amount: -cost,
+          balanceAfter: w.balance,
+          description: `Limpieza de corrales en ${prop.name}`,
+          refId: prop.slug,
+        });
+      } else if (action === 'feed') {
+        if (farm.feedKg < 4) {
+          throw Object.assign(
+            new Error('No queda pienso suficiente en el silo. Compra pienso o cosecha forraje.'),
+            { status: 400 },
+          );
+        }
+        farm.feedKg = Math.round((farm.feedKg - 4) * 10) / 10;
+        farm.waterPct = Math.min(100, farm.waterPct + 3);
+        for (const sp of ['vaca', 'gallina', 'cerdo', 'oveja', 'cabra'] as LivestockSpeciesId[]) {
+          if (farm.herds[sp].young > 0) {
+            farm.herds[sp].growthProgress = Math.min(99, farm.herds[sp].growthProgress + 14);
+          }
+        }
+      }
+      const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      return { prop, farm, manureCollected, actionCostGzc };
+    });
+
+    await addXpAndPrestige(user.id, 8, 2);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, manureCollected: result.manureCollected, costGzc: result.actionCostGzc, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la tarea de cuidado.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z
+      .object({ speciesId: z.enum(['vaca', 'gallina', 'cerdo', 'oveja', 'cabra']) })
+      .safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Especie no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const { speciesId } = parsed.data;
+    const sp = LIVESTOCK_SPECIES_BY_ID.get(speciesId)!;
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede gestionar la reproducción.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const nowMs = Date.now();
+      const lastMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
+      if (lastMs > 0 && nowMs < lastMs + BREED_ASSIST_COOLDOWN_MS) {
+        const left = Math.ceil((lastMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000);
+        throw Object.assign(new Error(`Siguiente cría asistida disponible en ${left}s.`), { status: 429 });
+      }
+      const herd = farm.herds[speciesId];
+      const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
+      if (herd.adults < 2) {
+        throw Object.assign(new Error(`Necesitas al menos 2 adultos de ${sp.name} para criar.`), { status: 400 });
+      }
+      if (farm.welfarePct < 55) {
+        throw Object.assign(
+          new Error('Mantén el bienestar (pienso, agua y limpieza) al 55% o más para criar.'),
+          { status: 400 },
+        );
+      }
+      if (herd.adults + herd.young >= cap) {
+        throw Object.assign(
+          new Error(`El recinto está lleno (${cap} plazas). Amplía la instalación para seguir criando.`),
+          { status: 400 },
+        );
+      }
+      const births = Math.min(
+        cap - (herd.adults + herd.young),
+        speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1,
+      );
+      herd.young += births;
+      herd.breedProgress = 0;
+      farm.lastBreedAssistAt = new Date(nowMs).toISOString();
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      return { prop, farm, births };
+    });
+
+    await addXpAndPrestige(user.id, 16, 4);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, births: result.births, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la cría.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/upgrade-facility', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z
+      .object({ facilityId: z.enum(['establo', 'gallinero', 'porqueriza', 'ovino', 'almacen']) })
+      .safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Instalación no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const facilityId = parsed.data.facilityId as LivestockFacilityId;
+    const facDef = LIVESTOCK_FACILITIES.find((f) => f.id === facilityId)!;
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede ampliar las instalaciones.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const curLvl = farm.facilities[facilityId] ?? 0;
+      const cost = getFacilityUpgradeCost(facilityId, curLvl);
+      if (cost === null) {
+        throw Object.assign(new Error('Instalación ya al nivel máximo.'), { status: 400 });
+      }
+      const w = await debitTotalFunds(tx, user.id, cost);
+      if (!w) {
+        throw Object.assign(
+          new Error(`Necesitas ${cost.toLocaleString('es-ES')} GZC para ${curLvl === 0 ? 'construir' : 'ampliar'} ${facDef.name}.`),
+          { status: 400 },
+        );
+      }
+      farm.facilities[facilityId] = curLvl + 1;
+      farm.facilityExpensesGzc += cost;
+      farm.totalExpensesGzc += cost;
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'livestock_upgrade',
+        amount: -cost,
+        balanceAfter: w.balance,
+        description: `${curLvl === 0 ? 'Construcción' : 'Ampliación'} ${facDef.name} Nv.${curLvl + 1} (${prop.name})`,
+        refId: prop.slug,
+      });
+      return { prop, farm, nextLevel: curLvl + 1 };
+    });
+
+    await addXpAndPrestige(user.id, 25, 10 + result.nextLevel * 4);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({ ok: true, detail, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo ampliar la instalación.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/sell-mercadona', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z
+      .object({
+        productId: z.enum(['all', 'leche', 'huevos', 'carne', 'lana', 'queso', 'abono']).default('all'),
+        quantity: z.number().int().min(1).max(10000).optional(),
+      })
+      .safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Solicitud de venta a Mercadona no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const { productId, quantity } = parsed.data;
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede vender producción a Mercadona.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const nowMs = Date.now();
+      const marketLoad = await getRecentLivestockMarketLoad(tx);
+      const quotes = computeMercadonaMarketQuotes(nowMs, marketLoad);
+      const quoteById = new Map(quotes.map((q) => [q.productId, q]));
+
+      let totalRevenue = 0;
+      let totalUnits = 0;
+      const soldLines: string[] = [];
+
+      const sellOne = (pid: LivestockProductId, reqQty?: number) => {
+        const avail = Math.max(0, farm.inventory[pid] ?? 0);
+        const qty = reqQty !== undefined ? Math.min(avail, reqQty) : avail;
+        if (qty <= 0) return;
+        const q = quoteById.get(pid);
+        const pDef = LIVESTOCK_PRODUCTS_BY_ID.get(pid);
+        if (!q || !pDef) return;
+        const gzc = qty * q.unitPrice;
+        farm.inventory[pid] = avail - qty;
+        totalRevenue += gzc;
+        totalUnits += qty;
+        soldLines.push(`${qty} ${pDef.unitLabel} ${pDef.name}`);
+        farm.recentSales.unshift({
+          id: `${nowMs}-${pid}`,
+          atIso: new Date(nowMs).toISOString(),
+          productId: pid,
+          productName: pDef.name,
+          units: qty,
+          unitPrice: q.unitPrice,
+          totalGzc: gzc,
+        });
+      };
+
+      if (productId === 'all') {
+        for (const p of LIVESTOCK_PRODUCTS) sellOne(p.id);
+      } else {
+        sellOne(productId, quantity);
+      }
+
+      if (totalUnits <= 0 || totalRevenue <= 0) {
+        throw Object.assign(new Error('No hay mercancía almacenada para entregar a Mercadona.'), { status: 400 });
+      }
+
+      farm.recentSales = farm.recentSales.slice(0, 12);
+      farm.totalRevenueGzc += totalRevenue;
+      farm.salesCount += 1;
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${totalRevenue}`,
+          totalEarned: sql`${wallets.totalEarned} + ${totalRevenue}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'mercadona_agro_sale',
+        amount: totalRevenue,
+        balanceAfter: updatedWallet.balance,
+        description: `Venta a Mercadona Agro (${prop.name}): ${soldLines.join(', ')}`,
+        refId: prop.slug,
+      });
+
+      return { prop, farm, totalRevenue, totalUnits, soldSummary: soldLines.join(' · ') };
+    });
+
+    await addXpAndPrestige(
+      user.id,
+      Math.min(45, 10 + Math.floor(result.totalUnits / 4)),
+      Math.max(4, Math.floor(result.totalRevenue / 450)),
+    );
+    await advanceMissionProgress(user.id, 'earn_gzc', result.totalRevenue);
+
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({
+      ok: true,
+      revenueGzc: result.totalRevenue,
+      soldUnits: result.totalUnits,
+      soldSummary: result.soldSummary,
+      detail,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la venta a Mercadona.');
+  }
+});
+
 // Create HTTP server & attach WebSocket server cleanly on /ws only
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -9624,11 +10478,11 @@ async function startServer() {
           dirY /= dm;
         }
 
-        const candX = Math.max(WORLD_MIN_X + 55, shark.x + dirX * chaseSpeed * dt);
         const candY = Math.max(
           WORLD_MIN_Y + 60,
           Math.min(WORLD_MAX_Y - 60, shark.y + dirY * chaseSpeed * dt),
         );
+        const candX = Math.max(getWestOceanShoreX(candY) + 16, shark.x + dirX * chaseSpeed * dt);
         shark.x = Math.min(getOceanShoreX(candY) - 16, candX);
         shark.y = candY;
         shark.yaw = Math.atan2(dirX, dirY);
@@ -9682,8 +10536,12 @@ async function startServer() {
         const stepP = Math.min(distP, 68 * dt);
         const nxP = dxP / distP;
         const nyP = dyP / distP;
-        shark.x = Math.min(getOceanShoreX(shark.y) - 22, shark.x + nxP * stepP);
-        shark.y += nyP * stepP;
+        const nextSharkY = shark.y + nyP * stepP;
+        shark.x = Math.max(
+          getWestOceanShoreX(nextSharkY) + 22,
+          Math.min(getOceanShoreX(nextSharkY) - 22, shark.x + nxP * stepP),
+        );
+        shark.y = nextSharkY;
         shark.yaw = Math.atan2(nxP, nyP);
         shark.chasing = false;
         shark.targetUid = null;
