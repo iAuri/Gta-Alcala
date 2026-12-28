@@ -23,12 +23,38 @@ export type MusicScene =
 
 let audioCtx: AudioContext | null = null;
 let soundEnabled = true;
+let musicEnabled = true;
+const audioSettingsListeners = new Set<() => void>();
 
 try {
   const stored = localStorage.getItem('alcala_sound');
   if (stored === 'off') soundEnabled = false;
+  const storedMusic = localStorage.getItem('alcala_music');
+  if (storedMusic === 'off') musicEnabled = false;
 } catch {
   soundEnabled = true;
+  musicEnabled = true;
+}
+
+function shouldMusicPlay(): boolean {
+  return soundEnabled && musicEnabled;
+}
+
+function notifyAudioSettings() {
+  audioSettingsListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeAudioSettings(listener: () => void): () => void {
+  audioSettingsListeners.add(listener);
+  return () => {
+    audioSettingsListeners.delete(listener);
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -65,7 +91,7 @@ function ensureMusicBus(ctx: AudioContext): GainNode {
   if (musicDryInput && musicMasterGain) return musicDryInput;
 
   const master = ctx.createGain();
-  master.gain.setValueAtTime(soundEnabled ? 0.52 : 0, ctx.currentTime);
+  master.gain.setValueAtTime(shouldMusicPlay() ? 0.52 : 0, ctx.currentTime);
   master.connect(ctx.destination);
 
   const toneLP = ctx.createBiquadFilter();
@@ -2133,7 +2159,7 @@ function stopScheduler() {
 }
 
 function tickScheduler() {
-  if (!soundEnabled || (typeof document !== 'undefined' && document.hidden)) return;
+  if (!shouldMusicPlay() || (typeof document !== 'undefined' && document.hidden)) return;
   const target = getEffectiveScene();
   const ctx = audioCtx;
   if (!target || target === 'silent') {
@@ -2149,7 +2175,7 @@ function tickScheduler() {
   }
   if (!ctx || ctx.state !== 'running') return;
   const dryIn = ensureMusicBus(ctx);
-  if (musicMasterGain && soundEnabled && musicMasterGain.gain.value < 0.51) {
+  if (musicMasterGain && shouldMusicPlay() && musicMasterGain.gain.value < 0.51) {
     const now = ctx.currentTime;
     musicMasterGain.gain.cancelScheduledValues(now);
     musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
@@ -2185,13 +2211,13 @@ function tickScheduler() {
 function ensureSchedulerRunning() {
   if (typeof window === 'undefined') return;
   const eff = getEffectiveScene();
-  if (!soundEnabled || !eff || eff === 'silent') return;
+  if (!shouldMusicPlay() || !eff || eff === 'silent') return;
 
   if (!unlockBound) {
     unlockBound = true;
     const handleUnlock = () => {
       const curr = getEffectiveScene();
-      if (!soundEnabled || !curr || curr === 'silent') return;
+      if (!shouldMusicPlay() || !curr || curr === 'silent') return;
       const ctx = ensureAudioContext();
       if (!ctx) return;
       if (ctx.state === 'suspended') {
@@ -2207,7 +2233,7 @@ function ensureSchedulerRunning() {
         retireAllChannels(audioCtx, true);
       } else {
         const curr = getEffectiveScene();
-        if (soundEnabled && curr && curr !== 'silent' && audioCtx?.state === 'running') {
+        if (shouldMusicPlay() && curr && curr !== 'silent' && audioCtx?.state === 'running') {
           nextBarTime = audioCtx.currentTime + 0.12;
           tickScheduler();
         }
@@ -2267,16 +2293,13 @@ export function isSoundEnabled() {
   return soundEnabled;
 }
 
-export function setSoundEnabled(next: boolean) {
-  soundEnabled = next;
-  try {
-    localStorage.setItem('alcala_sound', next ? 'on' : 'off');
-  } catch {
-    // ignore storage errors
-  }
+export function isMusicEnabled() {
+  return musicEnabled;
+}
 
+function syncMusicPlayback() {
   const eff = getEffectiveScene();
-  const shouldPlay = next && eff !== 'silent';
+  const shouldPlay = shouldMusicPlay() && eff !== null && eff !== 'silent';
 
   if (audioCtx && musicMasterGain) {
     const now = audioCtx.currentTime;
@@ -2300,4 +2323,26 @@ export function setSoundEnabled(next: boolean) {
     retireAllChannels(audioCtx, true);
     stopScheduler();
   }
+}
+
+export function setSoundEnabled(next: boolean) {
+  soundEnabled = next;
+  try {
+    localStorage.setItem('alcala_sound', next ? 'on' : 'off');
+  } catch {
+    // ignore storage errors
+  }
+  syncMusicPlayback();
+  notifyAudioSettings();
+}
+
+export function setMusicEnabled(next: boolean) {
+  musicEnabled = next;
+  try {
+    localStorage.setItem('alcala_music', next ? 'on' : 'off');
+  } catch {
+    // ignore storage errors
+  }
+  syncMusicPlayback();
+  notifyAudioSettings();
 }

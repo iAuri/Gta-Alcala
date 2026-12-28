@@ -952,7 +952,7 @@ export function sanitizeLostForestSavePatch(
 
   return {
     version: 1,
-    introSeen: Boolean(current.introSeen || src.introSeen),
+    introSeen: typeof src.introSeen === 'boolean' ? src.introSeen : current.introSeen,
     hp,
     maxHp,
     stamina: 100,

@@ -18,6 +18,7 @@ import {
 import { getDailyResetWindow } from '../shared/constants.ts';
 import type { BootstrapResponse } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
+import { isSoundEnabled, subscribeAudioSettings } from '../lib/audio.ts';
 
 type GamePhase = 'TITLE' | 'PLAYING' | 'FAILED' | 'RESULTS';
 type Judgement = 'PERFECT' | 'GOOD' | 'MISS';
@@ -2287,7 +2288,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({
   const [statusLoading, setStatusLoading] = useState<boolean>(true);
   const [phase, setPhase] = useState<GamePhase>('TITLE');
   const [audioStatus, setAudioStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => !isSoundEnabled());
   const [bestScore, setBestScore] = useState<number>(() =>
     readBestScore(getFallbackDailyStatus().dailyTrackId),
   );
@@ -2378,6 +2379,12 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
+
+  useEffect(() => {
+    return subscribeAudioSettings(() => {
+      if (!isSoundEnabled()) setMuted(true);
+    });
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;

@@ -1951,11 +1951,19 @@ export async function computeEconomyAudit(): Promise<EconomyAuditReport> {
           .where(
             and(
               inArray(transactions.userId, ownerIds),
-              inArray(transactions.type, ['property_buy', 'property_upgrade', 'property_downgrade']),
-              isNotNull(transactions.refId),
-            ),
-          )
-          .orderBy(asc(transactions.id))
+            inArray(transactions.type, [
+              'property_buy',
+              'property_upgrade',
+              'property_downgrade',
+              'livestock_buy',
+              'livestock_upgrade',
+              'livestock_feed',
+              'livestock_care',
+            ]),
+            isNotNull(transactions.refId),
+          ),
+        )
+        .orderBy(asc(transactions.id))
       : [];
 
   const txByUserAndSlug = new Map<string, typeof txRows>();
@@ -1995,8 +2003,18 @@ export async function computeEconomyAudit(): Promise<EconomyAuditReport> {
     for (const t of relevantTxs) {
       const absAmount = Math.abs(Number(t.amount));
       if (t.type === 'property_buy') txBuySpent += absAmount;
-      else if (t.type === 'property_upgrade') txUpgradeSpent += absAmount;
-      else if (t.type === 'property_downgrade') txUpgradeSpent -= absAmount;
+      else if (
+        t.type === 'property_upgrade' ||
+        (isLivestockParcel &&
+          (t.type === 'livestock_buy' ||
+            t.type === 'livestock_upgrade' ||
+            t.type === 'livestock_feed' ||
+            t.type === 'livestock_care'))
+      ) {
+        txUpgradeSpent += absAmount;
+      } else if (t.type === 'property_downgrade') {
+        txUpgradeSpent -= absAmount;
+      }
     }
     txUpgradeSpent = Math.max(0, txUpgradeSpent);
     const txTotalSpent = txBuySpent + txUpgradeSpent;

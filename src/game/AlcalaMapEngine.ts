@@ -47,6 +47,11 @@ import {
   type ZoneId,
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
+import {
+  AVATAR_EMOTE_MAP,
+  isValidAvatarEmoteId,
+  type AvatarEmoteId,
+} from '../shared/emotes.ts';
 import type {
   ChestInfo,
   ClanChestInfo,
@@ -681,7 +686,12 @@ interface RemoteAvatarEntry {
   vesselMesh: THREE.Group | null;
   lastDirectMoveAt: number;
   activity: string | null;
+  activeEmote: AvatarEmoteId | null;
+  emoteStartedAt: number;
+  emoteExpiresAt: number;
 }
+
+export type CameraPreset = 'cerca' | 'medio' | 'lejos';
 
 export class AlcalaMapEngine {
   private mountEl: HTMLElement;
@@ -707,6 +717,7 @@ export class AlcalaMapEngine {
   private targetZoom = 0.55;
   private minZoom = 0.55;
   private maxZoom = 1.9;
+  private cameraPreset: CameraPreset = 'lejos';
   private followPlayer = true;
   private awakeningTime = 4.5;
 
@@ -719,6 +730,9 @@ export class AlcalaMapEngine {
   private inputPaused = false;
   private renderPaused = false;
   private selfActivity: string | null = null;
+  private selfEmote: AvatarEmoteId | null = null;
+  private selfEmoteStartedAt = 0;
+  private selfEmoteExpiresAt = 0;
   private lastEmitAt = 0;
   private currentZone: ZoneId = 'alameda';
 
@@ -1828,7 +1842,7 @@ export class AlcalaMapEngine {
     }
   }
 
-  public showPlayerSpeech(userId: number, text: string, messageId?: number, ttlSec = 8.5) {
+  public showPlayerSpeech(userId: number, text: string, messageId?: number, ttlSec = 22.0) {
     const clean = text.trim();
     if (!clean) return;
     if (typeof messageId === 'number') {
@@ -1855,11 +1869,13 @@ export class AlcalaMapEngine {
     const bubble = createSpeechBubbleSprite(clean);
     bubble.position.set(0, hasActivity ? 1.56 : 0.78, 0);
     slot.add(bubble);
+    const charBonus = Math.min(12, Math.floor(clean.length * 0.15));
+    const effectiveTtl = Math.max(18, ttlSec + charBonus);
     this.speechBubbles.set(userId, {
       sprite: bubble,
       slot,
       age: 0,
-      ttl: Math.max(4, ttlSec),
+      ttl: effectiveTtl,
     });
   }
 
@@ -2420,6 +2436,9 @@ export class AlcalaMapEngine {
           vesselMesh: null,
           lastDirectMoveAt: 0,
           activity: rpActivity,
+          activeEmote: null,
+          emoteStartedAt: 0,
+          emoteExpiresAt: 0,
         };
         rig.group.position.set(
           to3DX(rp.posX),
@@ -2592,6 +2611,40 @@ export class AlcalaMapEngine {
     }
   }
 
+  public playSelfEmote(emoteId: AvatarEmoteId) {
+    const def = AVATAR_EMOTE_MAP[emoteId];
+    if (!def) return;
+    this.selfEmote = emoteId;
+    this.selfEmoteStartedAt = this.elapsed;
+    this.selfEmoteExpiresAt = this.elapsed + def.durationSec;
+    this.followPlayer = true;
+    const badge = createLabelSprite(`${def.emoji} ${def.label}`, {
+      bg: '#1E1B4B',
+      border: '#F59E0B',
+      color: '#FEF3C7',
+      scale: 0.021,
+    });
+    badge.position.set(to3DX(this.playerX), 3.35, to3DZ(this.playerY));
+    this.popupsGroup.add(badge);
+    this.popups.push({ sprite: badge, age: 0, ttl: 1.5 });
+  }
+
+  public playRemoteEmote(uid: string, emoteId: string | null) {
+    if (this.myUid && uid === this.myUid) return;
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== uid) continue;
+      if (emoteId && isValidAvatarEmoteId(emoteId)) {
+        const def = AVATAR_EMOTE_MAP[emoteId];
+        entry.activeEmote = emoteId;
+        entry.emoteStartedAt = this.elapsed;
+        entry.emoteExpiresAt = this.elapsed + def.durationSec;
+      } else {
+        entry.activeEmote = null;
+      }
+      break;
+    }
+  }
+
   public applyRemoteDamageEvent(msg: {
     targetUid: string;
     attackerUid: string;
@@ -2699,6 +2752,11 @@ export class AlcalaMapEngine {
   }
 
   public setJoystick(dx: number, dy: number) {
+    if (this.inputPaused) {
+      this.joyDx = 0;
+      this.joyDy = 0;
+      return;
+    }
     this.joyDx = dx;
     this.joyDy = dy;
     if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
@@ -2837,18 +2895,76 @@ export class AlcalaMapEngine {
     this.followPlayer = true;
   }
 
-  public placePlayerAtLostForestExit() {
+  public placePlayerAtLostForestExit(entering = false) {
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+    this.keys.clear();
+    this.joyDx = 0;
+    this.joyDy = 0;
     this.playerX = LOST_FOREST_RETURN_SPOT.x;
     this.playerY = LOST_FOREST_RETURN_SPOT.y;
+    this.playerYaw = entering ? Math.PI : 0;
     this.followPlayer = true;
     this.lastLostForestNear = true;
     this.lostForestPortalCooldownUntil = this.elapsed + 3.5;
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = true;
+      this.selfAvatar.group.position.set(
+        to3DX(this.playerX),
+        getTerrainHeight(this.playerX, this.playerY),
+        to3DZ(this.playerY),
+      );
+      this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+    }
     this.callbacks.onLostForestProximityChange?.(true);
+    this.flushCurrentPosition();
+  }
+
+  public stopPlayerInPlace() {
+    this.keys.clear();
+    this.joyDx = 0;
+    this.joyDy = 0;
+    if (this.drivenCarId !== null) {
+      const car = this.cars.find((c) => c.id === this.drivenCarId);
+      if (car) car.currentSpeed = 0;
+    }
+    if (this.ridingVesselSlug) {
+      this.vesselSpeed = 0;
+    }
+    if (this.selfAvatar && this.drivenCarId === null && !this.ridingVesselSlug) {
+      this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+    }
     this.flushCurrentPosition();
   }
 
   public adjustZoom(delta: number) {
     this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom + delta));
+  }
+
+  public getCameraPreset(): CameraPreset {
+    if (this.targetZoom >= 1.35) return 'cerca';
+    if (this.targetZoom <= 0.75) return 'lejos';
+    return 'medio';
+  }
+
+  public setCameraPreset(preset: CameraPreset) {
+    this.cameraPreset = preset;
+    if (preset === 'cerca') {
+      this.targetZoom = 1.65;
+    } else if (preset === 'lejos') {
+      this.targetZoom = 0.55;
+    } else {
+      this.targetZoom = 1.05;
+    }
+  }
+
+  public cycleCameraPreset(): CameraPreset {
+    const cur = this.getCameraPreset();
+    const next: CameraPreset = cur === 'medio' ? 'cerca' : cur === 'cerca' ? 'lejos' : 'medio';
+    this.setCameraPreset(next);
+    return next;
   }
 
   public rotateCamera(deltaRad: number) {
@@ -3176,11 +3292,15 @@ export class AlcalaMapEngine {
   }
 
   public setInputPaused(paused: boolean) {
+    const wasPaused = this.inputPaused;
     this.inputPaused = paused;
     if (paused) {
       this.keys.clear();
       this.joyDx = 0;
       this.joyDy = 0;
+      if (!wasPaused) {
+        this.stopPlayerInPlace();
+      }
     }
   }
 
@@ -3731,7 +3851,7 @@ export class AlcalaMapEngine {
       this.jumpSeaWave();
     } else if (k === 'q') {
       this.rotateCamera(-Math.PI / 8);
-    } else if (k === 'e') {
+    } else if (k === 'r') {
       this.rotateCamera(Math.PI / 8);
     }
   };
@@ -4378,11 +4498,23 @@ export class AlcalaMapEngine {
           to3DZ(this.playerY),
         );
         if (this.awakeningTime > 0) {
+          this.selfEmote = null;
           this.selfAvatar.animateAwakening(4.5 - this.awakeningTime);
         } else if (postInOcean) {
+          this.selfEmote = null;
           this.selfAvatar.animateSwim(this.elapsed, moving, this.playerYaw);
-        } else {
+        } else if (moving) {
+          this.selfEmote = null;
           this.selfAvatar.animateWalk(this.elapsed, moving, this.playerYaw);
+        } else if (this.selfEmote && this.elapsed < this.selfEmoteExpiresAt) {
+          this.selfAvatar.animateEmote(
+            this.selfEmote,
+            this.elapsed - this.selfEmoteStartedAt,
+            this.playerYaw,
+          );
+        } else {
+          this.selfEmote = null;
+          this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
         }
       }
     }
@@ -4475,9 +4607,20 @@ export class AlcalaMapEngine {
           entry.rig.animateSurf(this.elapsed, remoteCarve, entry.curYaw, false);
         }
       } else if (rpInOcean) {
+        entry.activeEmote = null;
         entry.rig.animateSwim(this.elapsed, isMoving, entry.curYaw);
+      } else if (isMoving) {
+        entry.activeEmote = null;
+        entry.rig.animateWalk(this.elapsed, true, entry.curYaw);
+      } else if (entry.activeEmote && this.elapsed < entry.emoteExpiresAt) {
+        entry.rig.animateEmote(
+          entry.activeEmote,
+          this.elapsed - entry.emoteStartedAt,
+          entry.curYaw,
+        );
       } else {
-        entry.rig.animateWalk(this.elapsed, isMoving, entry.curYaw);
+        entry.activeEmote = null;
+        entry.rig.animateWalk(this.elapsed, false, entry.curYaw);
       }
     }
 
@@ -4616,7 +4759,7 @@ export class AlcalaMapEngine {
     // Speech bubbles above talking players (stay solid, then fade smoothly)
     for (const [uid, bubble] of this.speechBubbles.entries()) {
       bubble.age += dt;
-      const fadeWindow = 1.5;
+      const fadeWindow = 2.5;
       const remaining = bubble.ttl - bubble.age;
       if (remaining <= fadeWindow) {
         bubble.sprite.material.opacity = Math.max(0, remaining / fadeWindow);
@@ -5176,7 +5319,7 @@ export class AlcalaMapEngine {
           }
         }
       }
-      npc.bubble.visible = npc.isAggro || npc.quoteTimer < 4.2;
+      npc.bubble.visible = npc.isAggro || npc.quoteTimer < 9.5;
     }
 
     // Update pooled muzzle flashes, permanent flash light & lightweight exhaust puffs

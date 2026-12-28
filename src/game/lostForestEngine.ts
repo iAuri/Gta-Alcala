@@ -335,12 +335,15 @@ export class LostForestEngine {
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareGl();
 
-    this.px = initialState.position.x;
-    this.pz = initialState.position.z;
-    this.yaw = initialState.position.yaw;
+    this.px = 0;
+    this.pz = 86;
+    this.yaw = 0;
+    this.pitch = 0;
     this.py = forestTerrainHeight(this.px, this.pz);
-    this.currentRegion = detectForestRegion(this.px, this.pz);
-    this.introActive = !initialState.introSeen;
+    this.currentRegion = 'sendero';
+    this.introActive = true;
+    this.introElapsed = 0;
+    this.introTitleVisible = false;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,

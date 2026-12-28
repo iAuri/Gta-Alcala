@@ -4,12 +4,14 @@ import {
   X,
   CheckCircle2,
   Zap,
+  Camera,
   Car,
   Shield,
   Gauge,
   Home,
   Leaf,
   Flag,
+  Target,
   TrendingUp,
   Clock,
   Wallet,
@@ -45,9 +47,96 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.73-controles-camara-combate-chat',
+    label: 'Controles PC Q/R, Botón Único de Cámara 3D, Combate Plegable y Burbujas de Chat',
+    tag: 'Última actualización',
+    summary:
+      'Giro de cámara en PC refinado con Q y R dejando la tecla E estrictamente para interactuar; zoom simplificado en un único botón con 3 vistas (Cerca, Medio y Lejos); icono de pistola plegable para mantener la pantalla limpia y chats en el mundo mucho más duraderos.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Dirección de Cámara en PC con Q y R',
+        description:
+          'Ahora giras la cámara suavemente a la izquierda con Q y a la derecha con R. La tecla E queda reservada con exclusividad total para interactuar (subir/bajar de coches y barcos, pescar, cazar, hablar, etc.).',
+      },
+      {
+        icon: Camera,
+        title: 'Botón Único de Cámara 3D (Cerca / Medio / Lejos)',
+        description:
+          'Se reemplazan los botones + y - por un único botón intuitivo que alterna entre 3 perspectivas calibradas: Cerca (detalle en tercera persona), Medio (vista estándar) y Lejos (panorámica amplia).',
+      },
+      {
+        icon: Target,
+        title: 'Modo Combate Plegable (Icono de Pistola)',
+        description:
+          'Directamente sobre el botón de cámara dispones de un pequeño icono de pistola. Al pulsarlo despliegas los controles de disparo y selección de arma; al pulsarlo de nuevo los guardas para dejar la pantalla despejada.',
+      },
+      {
+        icon: Users,
+        title: 'Burbujas de Chat y Diálogos Prolongados',
+        description:
+          'Los mensajes sobre las cabezas de los jugadores ahora permanecen más de 22 segundos (con tiempo adicional según el texto) y un desvanecimiento suave para que nunca te pierdas una conversación.',
+      },
+    ],
+  },
+  {
+    version: 'v4.72-parcelas-renta-ajustes-pwa',
+    label: 'Renta por Hora en Parcelas, Menú de Ajustes e Instalación en Dispositivo',
+    tag: 'Actualización anterior',
+    summary:
+      'Las parcelas ganaderas generan renta pasiva por hora sumando todo lo gastado (compra, reformas, naves, ganado, pienso y cuidados), se reemplaza el botón de altavoz por un engranaje de Ajustes con controles independientes de Música y Silenciar todo, y se facilita la instalación directa como aplicación en móvil y PC.',
+    items: [
+      {
+        icon: TrendingUp,
+        title: 'Renta Pasiva por Hora en Parcelas Ganaderas',
+        description:
+          'Cada parcela ahora genera GZC/h con la misma fórmula proporcional de los negocios sumando tanto la compra y mejoras de nivel como todo lo invertido en instalaciones, animales, pienso y cuidados.',
+      },
+      {
+        icon: Wrench,
+        title: 'Nuevo Menú de Ajustes (Engranaje)',
+        description:
+          'Pulsa el icono de engranaje arriba para gestionar de forma independiente Quitar música (manteniendo efectos) o Silenciar todo el juego.',
+      },
+      {
+        icon: Zap,
+        title: 'Instalación Directa en Móvil y Escritorio',
+        description:
+          'Se añade aviso automático de instalación en un toque cuando tu dispositivo es compatible y guía paso a paso en Ajustes para iPhone, iPad, Android y PC.',
+      },
+    ],
+  },
+  {
+    version: 'v4.71-bosque-banda-sonora-proximidad-actividades',
+    label: 'Banda Sonora del Bosque Perdido, Entradas Cercanas y Mejoras de Ambiente',
+    tag: 'Actualización anterior',
+    summary:
+      'El Bosque Perdido estrena su banda sonora ambiental original y reinicia siempre la cinemática desde la entrada, las actividades y parcelas requieren acercarse al lugar, la música de Jerez y las parcelas se adapta al ambiente y el menú de Actividades muestra tu progreso completo en verde.',
+    items: [
+      {
+        icon: Sparkles,
+        title: 'Banda Sonora Original e Intro en El Bosque Perdido',
+        description:
+          'Al cruzar el portal suena la pista ambiental original calibrada para móvil y escritorio (con respaldo automático si fallara la carga), iniciando siempre desde el principio con su cinemática sin perder tu equipo ni sellos.',
+      },
+      {
+        icon: Compass,
+        title: 'Acceso Cercano y Bloqueo en Actividades',
+        description:
+          'Para gestionar parcelas o entrar a Mina, Atracciones y Pasos al Ritmo es necesario acercarse al lugar. Además, al jugar a Ritmo Musical o cruzar el portal del Bosque Perdido tu personaje se queda quieto en la puerta con su estado encima.',
+      },
+      {
+        icon: CheckCircle2,
+        title: 'Progreso en Verde y Nueva Música Relajada en Parcelas',
+        description:
+          'El menú de Actividades muestra en verde el estado completado de Pasos al Ritmo y El Bosque Perdido, Jerez de la Frontera adopta la música costera y la zona de parcelas suena con una melodía campera tranquila.',
+      },
+    ],
+  },
+  {
     version: 'v4.70-el-bosque-perdido-aventura-3d',
     label: 'El Bosque Perdido: El Corazón del Bosque (Aventura 3D Independiente)',
-    tag: 'Última actualización',
+    tag: 'Actualización anterior',
     summary:
       'Una nueva aventura de fantasía 3D completamente independiente accesible desde el nuevo arco antiguo cubierto de musgo al norte de Jerez de la Frontera. Explora 6 regiones, 3 mazmorras, acertijos, fauna viva, combate con espada/escudo/arco y un jefe final multifase con banda sonora propia sin solaparse con GTA-Alcalá.',
     items: [

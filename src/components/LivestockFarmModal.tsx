@@ -37,6 +37,7 @@ import {
   type LivestockSpeciesId,
   type ProducingFacilityId,
 } from '../shared/livestock.ts';
+import { balancedPropertyIncomeForPrice } from '../shared/constants.ts';
 import type { BootstrapResponse, PlayerProfile, PropertyInfo, WalletInfo } from '../shared/types.ts';
 
 export type FarmHudTab = 'resumen' | 'ganado' | 'cuidados' | 'mercadona';
@@ -256,6 +257,11 @@ export const LivestockFarmModal: React.FC<Props> = ({
   );
   const myOwnedParcel = livestockProps.find((p) => p.ownerUserId === profile.userId) ?? null;
   const fixedPrice = LIVESTOCK_PARCEL_PRICE;
+  const initialParcelHourlyIncome = balancedPropertyIncomeForPrice(fixedPrice);
+  const parcelHourlyIncome =
+    detail?.economics.passiveIncomePerHour && detail.economics.passiveIncomePerHour > 0
+      ? detail.economics.passiveIncomePerHour
+      : activeProp.currentIncomePerHour;
 
   const totalAnimals = farm
     ? Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0)
@@ -343,6 +349,10 @@ export const LivestockFarmModal: React.FC<Props> = ({
               <span>{totalFunds.toLocaleString('es-ES')} GZC</span>
               {isMine && (
                 <>
+                  <span>·</span>
+                  <span className="text-emerald-300 font-bold">
+                    +{parcelHourlyIncome.toLocaleString('es-ES')} GZC/h
+                  </span>
                   <span>·</span>
                   <span>{totalAnimals} anim.</span>
                   <span>·</span>
@@ -494,6 +504,12 @@ export const LivestockFarmModal: React.FC<Props> = ({
                     </strong>
                   </div>
                   <div className="py-1.5 flex items-center justify-between">
+                    <span className="text-[#6B5B45] font-sans">Renta pasiva inicial (sube según gastes)</span>
+                    <strong className="text-emerald-700">
+                      +{initialParcelHourlyIncome.toLocaleString('es-ES')} GZC/h
+                    </strong>
+                  </div>
+                  <div className="py-1.5 flex items-center justify-between">
                     <span className="text-[#6B5B45] font-sans">Tu saldo disponible</span>
                     <strong className={totalFunds >= fixedPrice ? 'text-emerald-700' : 'text-rose-700'}>
                       {totalFunds.toLocaleString('es-ES')} GZC
@@ -638,6 +654,12 @@ export const LivestockFarmModal: React.FC<Props> = ({
             <div className="px-3 py-2 space-y-2">
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono-num">
                 <div className="flex items-center justify-between gap-1">
+                  <span className="text-[#6B5B45] font-sans">Renta por hora</span>
+                  <strong className="text-emerald-700">
+                    +{parcelHourlyIncome.toLocaleString('es-ES')} GZC/h
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-[#6B5B45] font-sans">Pendiente</span>
                   <strong className={pendingTotalUnits > 0 ? 'text-amber-700' : 'text-[#6B5B45]'}>
                     {pendingTotalUnits} u.
@@ -656,7 +678,7 @@ export const LivestockFarmModal: React.FC<Props> = ({
                     {economics.dailyNetProfitGzc.toLocaleString('es-ES')}
                   </strong>
                 </div>
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center justify-between gap-1 col-span-2">
                   <span className="text-[#6B5B45] font-sans">En stock</span>
                   <strong className="text-[#1F1A17]">
                     {economics.storedValueGzc.toLocaleString('es-ES')} GZC
@@ -719,8 +741,12 @@ export const LivestockFarmModal: React.FC<Props> = ({
                 </summary>
                 <div className="mt-1.5 divide-y divide-[#F0ECE2] text-[11px] sm:text-xs font-mono-num">
                   <div className="py-1 flex justify-between">
-                    <span className="text-[#5C5147] font-sans">Inversión total</span>
+                    <span className="text-[#5C5147] font-sans">Invertido real (parcela + gastos)</span>
                     <strong>{economics.totalInvestmentGzc.toLocaleString('es-ES')} GZC</strong>
+                  </div>
+                  <div className="py-1 flex justify-between">
+                    <span className="text-[#5C5147] font-sans">Renta pasiva/hora</span>
+                    <strong className="text-emerald-700">+{parcelHourlyIncome.toLocaleString('es-ES')} GZC/h</strong>
                   </div>
                   <div className="py-1 flex justify-between">
                     <span className="text-[#5C5147] font-sans">Ingresos diarios</span>

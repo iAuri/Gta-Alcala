@@ -89,6 +89,7 @@ import {
   BOUTIQUE_ITEM_INCOME_PER_HOUR,
   balancedBaseIncomeForSpent,
   balancedPropertyIncomeForPrice,
+  effectivePropertyIncome,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
   rollRandomHuntCatch,
@@ -1014,7 +1015,7 @@ export function createDevDemoRouter(): express.Router {
   router.post('/safehouse/pots/harvest', (req, res) => {
     const slotIndex = Number(req.body?.slotIndex);
     const pot = demoState.growPots[slotIndex];
-    if (!pot || pot.stage === 'empty' || pot.progressMs < GROW_TOTAL_MS) {
+    if (!pot || pot.stage === 'empty' || (!pot.readyToHarvest && pot.progressMs < GROW_TOTAL_MS - 30_000)) {
       res.status(400).json({ error: 'Todavía no está lista para cortar.' });
       return;
     }
@@ -3916,6 +3917,9 @@ export function createDevDemoRouter(): express.Router {
     const quotes = computeMercadonaMarketQuotes(nowMs, getDemoMarketLoad());
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
     const investedBase = prop.ownerUserId ? Math.max(prop.effectivePrice, prop.totalInvested || prop.effectivePrice) : prop.effectivePrice;
+    const passiveIncomePerHour = prop.ownerUserId
+      ? effectivePropertyIncome(prop)
+      : balancedPropertyIncomeForPrice(prop.effectivePrice);
     const pendingUnitsByFacility = getPendingUnitsByFacility(farm.pendingByFacility);
     const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
     return {
@@ -3928,7 +3932,7 @@ export function createDevDemoRouter(): express.Router {
       effectivePrice: prop.effectivePrice,
       upgradeCost: prop.upgradeCost,
       farm,
-      economics: computeLivestockEconomics(farm, investedBase, prop.level, quotes),
+      economics: computeLivestockEconomics(farm, investedBase, prop.level, quotes, passiveIncomePerHour),
       capacities: getAllSpeciesCapacities(farm.facilities, prop.level),
       feedMaxKg: getFeedMaxKg(farm.facilities, prop.level),
       storageMaxUnits: getStorageMaxUnits(farm.facilities, prop.level),
@@ -4017,6 +4021,9 @@ export function createDevDemoRouter(): express.Router {
     else herd.adults += qty;
     farm.animalExpensesGzc += totalCost;
     farm.totalExpensesGzc += totalCost;
+    prop.totalInvested = Math.max(prop.effectivePrice, prop.totalInvested) + totalCost;
+    prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
+    prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     recordTx('livestock_buy', -totalCost, `Ganado: ${qty}x ${age === 'young' ? sp.offspringName : sp.name} en ${prop.name}`);
     addXp(14, Math.max(4, qty * 2));
     res.json({ ok: true, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
@@ -4047,6 +4054,9 @@ export function createDevDemoRouter(): express.Router {
     farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + pkg.feedKg) * 10) / 10);
     farm.feedExpensesGzc += pkg.costGzc;
     farm.totalExpensesGzc += pkg.costGzc;
+    prop.totalInvested = Math.max(prop.effectivePrice, prop.totalInvested) + pkg.costGzc;
+    prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
+    prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
     farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
     recordTx('livestock_feed', -pkg.costGzc, `Pienso (${pkg.feedKg} kg) para ${prop.name}`);
@@ -4144,6 +4154,11 @@ export function createDevDemoRouter(): express.Router {
     } else {
       res.status(400).json({ error: 'Acción de cuidado no válida.' });
       return;
+    }
+    if (actionCostGzc > 0) {
+      prop.totalInvested = Math.max(prop.effectivePrice, prop.totalInvested) + actionCostGzc;
+      prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
+      prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     }
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
     farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
@@ -4307,6 +4322,9 @@ export function createDevDemoRouter(): express.Router {
     farm.facilities[facilityId] = curLvl + 1;
     farm.facilityExpensesGzc += cost;
     farm.totalExpensesGzc += cost;
+    prop.totalInvested = Math.max(prop.effectivePrice, prop.totalInvested) + cost;
+    prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
+    prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     recordTx('livestock_upgrade', -cost, `${curLvl === 0 ? 'Construcción' : 'Ampliación'} ${facDef.name} Nv.${curLvl + 1} (${prop.name})`);
     addXp(25, 10 + curLvl * 4);
     res.json({ ok: true, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });

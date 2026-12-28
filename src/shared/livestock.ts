@@ -496,6 +496,7 @@ export interface LivestockFarmState {
 
 export interface LivestockEconomicsSummary {
   totalInvestmentGzc: number;
+  passiveIncomePerHour: number;
   facilityExpensesGzc: number;
   animalExpensesGzc: number;
   feedExpensesGzc: number;
@@ -864,6 +865,7 @@ export function computeLivestockEconomics(
   propertyInvestedOrPrice: number,
   propertyLevel: number,
   quotes: MercadonaProductQuote[],
+  passiveIncomePerHour = 0,
 ): LivestockEconomicsSummary {
   const quoteById = new Map(quotes.map((q) => [q.productId, q]));
   const siloLvl = Math.max(0, farm.facilities.almacen ?? 0);
@@ -909,14 +911,16 @@ export function computeLivestockEconomics(
   const pendingValueGzc = getPendingValueGzc(farm.pendingByFacility, quotes);
   const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
 
-  // Total capital committed to this parcel (land/level + facilities + animals bought)
+  // Total capital committed to this parcel (land/level + facilities + animals + feed + maintenance)
+  // properties.totalInvested already tracks parcel + all livestock spending, so use Math.max to avoid double-counting.
   const totalInvestmentGzc = Math.max(
     0,
-    Math.round(propertyInvestedOrPrice + farm.facilityExpensesGzc + farm.animalExpensesGzc),
+    Math.round(Math.max(propertyInvestedOrPrice, LIVESTOCK_PARCEL_PRICE + farm.totalExpensesGzc)),
   );
 
   return {
     totalInvestmentGzc,
+    passiveIncomePerHour: Math.max(0, Math.round(passiveIncomePerHour)),
     facilityExpensesGzc: farm.facilityExpensesGzc,
     animalExpensesGzc: farm.animalExpensesGzc,
     feedExpensesGzc: farm.feedExpensesGzc,

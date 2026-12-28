@@ -5080,17 +5080,20 @@ export function computeAdvancedPotState(
   const msUntilDry = startWaterPct > 0 ? startWaterPct / waterDrainRatePerMs : 0;
   const effectiveGrowMs = Math.min(elapsedMs, msUntilDry);
 
-  const nextProgressMs = Math.min(GROW_TOTAL_MS, Math.round(row.progressMs + effectiveGrowMs));
-  const nextWaterPct =
-    nextProgressMs >= GROW_TOTAL_MS
-      ? Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs))
-      : Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs));
+  const rawProgressMs = Math.round(row.progressMs + effectiveGrowMs);
+  const isComplete = rawProgressMs >= (GROW_TOTAL_MS - 30_000);
+  const nextProgressMs = isComplete ? GROW_TOTAL_MS : Math.min(GROW_TOTAL_MS, rawProgressMs);
+  const nextWaterPct = isComplete
+    ? Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs))
+    : Math.max(0, Math.round(startWaterPct - elapsedMs * waterDrainRatePerMs));
 
-  const progressPct = Math.max(0, Math.min(100, Math.round((nextProgressMs / GROW_TOTAL_MS) * 100)));
+  const progressPct = isComplete
+    ? 100
+    : Math.max(0, Math.min(99, Math.floor((nextProgressMs / GROW_TOTAL_MS) * 100)));
   const stage = getGrowPotStageFromProgress(false, progressPct);
-  const readyToHarvest = nextProgressMs >= GROW_TOTAL_MS;
+  const readyToHarvest = isComplete;
   const needsWater = !readyToHarvest && nextWaterPct <= 20;
-  const remainingMs = Math.max(0, GROW_TOTAL_MS - nextProgressMs);
+  const remainingMs = isComplete ? 0 : Math.max(0, GROW_TOTAL_MS - nextProgressMs);
   const changed = nextProgressMs !== row.progressMs || nextWaterPct !== row.waterLevelPct;
 
   return {

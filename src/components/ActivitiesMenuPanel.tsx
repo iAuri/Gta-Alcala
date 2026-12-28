@@ -14,7 +14,7 @@ import {
   SUPERMARKET_SPOT,
 } from '../shared/constants.ts';
 import { PLATFORMER_LEVELS, PLATFORMER_PORTAL } from '../shared/platformer.ts';
-import { LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
+import { countDungeonRelics, LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import type { PlatformerLevelProgressInfo, PlayerCarInfo } from '../shared/types.ts';
@@ -43,6 +43,7 @@ interface LiveActivityCaps {
   supermarket?: CapProgress;
   pineTemple?: CapProgress;
   rhythm?: CapProgress;
+  lostForest?: CapProgress;
 }
 
 interface ActivityEntry {
@@ -53,7 +54,7 @@ interface ActivityEntry {
   y: number;
   current?: number;
   target?: number;
-  unit?: 'GZC' | 'niveles' | 'coches';
+  unit?: 'GZC' | 'niveles' | 'coches' | 'pasos';
   extraNote?: string;
   requiresCar?: boolean;
 }
@@ -89,7 +90,8 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
       fetchJson('/api/supermarket/state'),
       fetchJson('/api/pine-temple/state'),
       fetchJson('/api/rhythm/status'),
-    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market, temple, rhythm]) => {
+      fetchJson('/api/lost-forest/state'),
+    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market, temple, rhythm, forest]) => {
       if (cancelled) return;
       const next: LiveActivityCaps = {};
 
@@ -169,6 +171,21 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
           extraNote: trackTitle ? `Hoy: ${trackTitle}` : undefined,
         };
       }
+      if (forest.status === 'fulfilled' && forest.value?.forestState) {
+        const fs = forest.value.forestState as {
+          inventory?: Record<string, number>;
+          altarUnlocked?: boolean;
+          weeklyCompletedAt?: string | null;
+        };
+        const seals = countDungeonRelics(fs.inventory ?? {});
+        const completed = Boolean(fs.weeklyCompletedAt);
+        const steps = completed ? 5 : Math.min(3, seals) + (fs.altarUnlocked ? 1 : 0);
+        next.lostForest = {
+          earned: steps,
+          cap: 5,
+          extraNote: `${seals}/3 sellos · Reinicio semanal`,
+        };
+      }
 
       setCaps(next);
       setLoading(false);
@@ -203,7 +220,10 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         subtitle: 'Jerez Norte · Aventura',
         x: LOST_FOREST_ENTRANCE_SPOT.x,
         y: LOST_FOREST_ENTRANCE_SPOT.y,
-        extraNote: 'Rodea Área Sur por el oeste ↑',
+        current: caps.lostForest?.earned,
+        target: caps.lostForest?.cap,
+        unit: 'pasos',
+        extraNote: caps.lostForest?.extraNote ?? 'Rodea Área Sur por el oeste ↑',
       },
       {
         key: 'sendero-pinar',
@@ -348,7 +368,9 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
               ? 'Falta 1 nivel'
               : remaining === 1 && act.unit === 'coches'
                 ? 'Falta 1 coche'
-                : `Faltan ${remaining.toLocaleString('es-ES')} ${act.unit}`;
+                : remaining === 1 && act.unit === 'pasos'
+                  ? 'Falta 1 paso'
+                  : `Faltan ${remaining.toLocaleString('es-ES')} ${act.unit}`;
             statusText = `${pct}% · ${faltanWord}`;
           }
         }

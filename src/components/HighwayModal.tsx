@@ -35,7 +35,7 @@ import type {
   PlayerCarInfo,
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
-import { sfx } from '../lib/audio.ts';
+import { isSoundEnabled, sfx, subscribeAudioSettings } from '../lib/audio.ts';
 import { createSkyDome, createStudioRenderer } from '../game/threeShared.ts';
 
 interface Props {
@@ -270,7 +270,7 @@ export const HighwayModal: React.FC<Props> = ({
   const [starting, setStarting] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [servicing, setServicing] = useState<'repair' | 'refuel' | 'full' | null>(null);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => !isSoundEnabled());
 
   // Live HUD state during gameplay
   const [hudSpeedKmh, setHudSpeedKmh] = useState(160);
@@ -301,7 +301,7 @@ export const HighwayModal: React.FC<Props> = ({
   const steerLeftHoldRef = useRef(false);
   const steerRightHoldRef = useRef(false);
   const holdSteerCooldownRef = useRef(0);
-  const mutedRef = useRef(false);
+  const mutedRef = useRef(!isSoundEnabled());
   const swipeStartXRef = useRef<number | null>(null);
   const swipeTriggeredRef = useRef(false);
 
@@ -315,6 +315,12 @@ export const HighwayModal: React.FC<Props> = ({
   activeModelRef.current = activeModel;
   const effectiveStatsRef = useRef(effectiveStats);
   effectiveStatsRef.current = effectiveStats;
+
+  useEffect(() => {
+    return subscribeAudioSettings(() => {
+      if (!isSoundEnabled()) setMuted(true);
+    });
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;

@@ -20,7 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
-import { isSoundEnabled, setSoundEnabled } from '../lib/audio.ts';
+import {
+  isMusicEnabled,
+  isSoundEnabled,
+  setMusicEnabled,
+  setSoundEnabled,
+  subscribeAudioSettings,
+} from '../lib/audio.ts';
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const url = path.startsWith('/api/') ? path : `/api${path.startsWith('/') ? '' : '/'}${path}`;
@@ -185,6 +191,14 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
   const [drawer, setDrawer] = useState<DrawerTab>('none');
   const [toast, setToast] = useState<string | null>(null);
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
+  const [musicOn, setMusicOn] = useState(() => isMusicEnabled());
+
+  useEffect(() => {
+    return subscribeAudioSettings(() => {
+      setSoundOn(isSoundEnabled());
+      setMusicOn(isMusicEnabled());
+    });
+  }, []);
   const [dialogNpc, setDialogNpc] = useState<ForestNpcDef | null>(null);
   const [inscription, setInscription] = useState<ForestInscriptionDef | null>(null);
   const [chestReveal, setChestReveal] = useState<{ label: string; gzc: number; items: string[]; arrows: number } | null>(null);
@@ -275,6 +289,7 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
+    setHud(INITIAL_HUD);
     setDrawer('none');
     setDialogNpc(null);
     setInscription(null);
@@ -282,6 +297,10 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
     setAltarReveal(null);
     setIsDead(false);
     setEndingOpen(false);
+
+    const audio = new LostForestAudio();
+    audio.prepare();
+    audioRef.current = audio;
 
     (async () => {
       let initial = createInitialLostForestState();
@@ -291,14 +310,19 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
       } catch {
         // Fallback to starter state cleanly
       }
-      initial = ensureWeeklyLostForestState(initial);
-      if (cancelled || !mountRef.current) return;
+      initial = {
+        ...ensureWeeklyLostForestState(initial),
+        introSeen: false,
+        position: { region: 'sendero', x: 0, z: 86, yaw: 0 },
+      };
+      if (cancelled || !mountRef.current) {
+        audio.dispose();
+        if (audioRef.current === audio) audioRef.current = null;
+        return;
+      }
       forestStateRef.current = initial;
       setForestState(initial);
       setLoading(false);
-
-      const audio = new LostForestAudio();
-      audioRef.current = audio;
 
       const engine = new LostForestEngine(mountRef.current, initial, audio, {
         onHudUpdate: (snap) => setHud(snap),
@@ -347,10 +371,11 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
           setInscription(def);
         },
         onExitToJerez: () => {
-          const pos = engineRef.current?.getCurrentPosition();
-          if (pos) {
-            void persistSave({ ...forestStateRef.current, position: pos });
-          }
+          void persistSave({
+            ...forestStateRef.current,
+            introSeen: false,
+            position: { region: 'sendero', x: 0, z: 86, yaw: 0 },
+          });
           onClose();
         },
         onBossDefeated: async (def: ForestEnemySpawnDef) => {
@@ -437,8 +462,11 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
         saveTimerRef.current = null;
       }
       if (engineRef.current) {
-        const pos = engineRef.current.getCurrentPosition();
-        void persistSave({ ...forestStateRef.current, position: pos });
+        void persistSave({
+          ...forestStateRef.current,
+          introSeen: false,
+          position: { region: 'sendero', x: 0, z: 86, yaw: 0 },
+        });
         engineRef.current.dispose();
         engineRef.current = null;
       }
@@ -776,6 +804,13 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
     const next = !soundOn;
     setSoundEnabled(next);
     setSoundOn(next);
+    audioRef.current?.syncMute();
+  };
+
+  const toggleMusic = () => {
+    const next = !musicOn;
+    setMusicEnabled(next);
+    setMusicOn(next);
     audioRef.current?.syncMute();
   };
 
@@ -1402,11 +1437,19 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={toggleMusic}
+                  className="w-full py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-sm flex items-center justify-center gap-2"
+                >
+                  {musicOn && soundOn ? <Volume2 className="w-4 h-4 text-emerald-300" /> : <VolumeX className="w-4 h-4 text-amber-300" />}
+                  Música: {musicOn ? 'Activada' : 'Quitada'}
+                </button>
+                <button
+                  type="button"
                   onClick={toggleSound}
                   className="w-full py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-sm flex items-center justify-center gap-2"
                 >
                   {soundOn ? <Volume2 className="w-4 h-4 text-emerald-300" /> : <VolumeX className="w-4 h-4 text-rose-300" />}
-                  Sonido: {soundOn ? 'Activado' : 'Silenciado'}
+                  Sonido total: {soundOn ? 'Activado' : 'Silenciado'}
                 </button>
                 <button
                   type="button"

@@ -299,10 +299,11 @@ export const SafehouseModal: React.FC<Props> = ({
               onClick={() => {
                 sfx.tap();
                 setDraft(null);
-                setView('hub');
+                onClose();
               }}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-[#F4F1EA] transition"
-              aria-label="Volver al salón"
+              aria-label="Salir al mapa"
+              title="Salir directamente al mapa"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>

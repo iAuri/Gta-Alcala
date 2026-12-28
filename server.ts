@@ -6,6 +6,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { and, asc, desc, eq, gt, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { isValidAvatarEmoteId } from './src/shared/emotes.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { db } from './src/db/index.ts';
@@ -1500,6 +1501,7 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
         .set({
           ownerUserId: user.id,
           level: 1,
+          baseIncomePerHour: balancedBaseIncomeForSpent(price, 1),
           totalInvested: price,
           updatedAt: new Date(),
         })
@@ -1871,7 +1873,7 @@ app.post('/api/safehouse/pots/harvest', requireAuth, async (req: AuthRequest, re
 
       const now = new Date();
       const computed = computeAdvancedPotState(row, now.getTime());
-      if (computed.nextProgressMs < GROW_TOTAL_MS) {
+      if (!computed.info.readyToHarvest && computed.nextProgressMs < GROW_TOTAL_MS - 30_000) {
         throw Object.assign(new Error('La planta todavía no ha terminado de crecer.'), { status: 400 });
       }
 
@@ -9049,6 +9051,9 @@ async function buildServerLivestockDetail(
   const quotes = computeMercadonaMarketQuotes(nowMs, marketLoad);
   const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
   const investedBase = prop.ownerUserId ? Math.max(fixedPrice, prop.totalInvested || fixedPrice) : fixedPrice;
+  const passiveIncomePerHour = prop.ownerUserId
+    ? effectivePropertyIncome(prop)
+    : balancedPropertyIncomeForPrice(fixedPrice);
   const pendingUnitsByFacility = getPendingUnitsByFacility(farm.pendingByFacility);
   const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
   return {
@@ -9061,7 +9066,7 @@ async function buildServerLivestockDetail(
     effectivePrice: fixedPrice,
     upgradeCost,
     farm,
-    economics: computeLivestockEconomics(farm, investedBase, prop.level, quotes),
+    economics: computeLivestockEconomics(farm, investedBase, prop.level, quotes, passiveIncomePerHour),
     capacities: getAllSpeciesCapacities(farm.facilities, prop.level),
     feedMaxKg: getFeedMaxKg(farm.facilities, prop.level),
     storageMaxUnits: getStorageMaxUnits(farm.facilities, prop.level),
@@ -9092,6 +9097,20 @@ app.get('/api/livestock/summaries', requireAuth, async (_req: AuthRequest, res) 
   }
 });
 
+async function resolveLivestockParcelProp(propId: number, userId?: number, tx?: any) {
+  const q = tx || db;
+  let [prop] = await q.select().from(properties).where(eq(properties.id, propId)).limit(1);
+  if (!prop || !prop.slug.startsWith('ganaderia-parcela-')) {
+    if (userId) {
+      const [userProp] = await q.select().from(properties).where(and(eq(properties.ownerUserId, userId), sql`${properties.slug} LIKE 'ganaderia-parcela-%'`)).limit(1);
+      if (userProp) return userProp;
+    }
+    const [anyProp] = await q.select().from(properties).where(sql`${properties.slug} LIKE 'ganaderia-parcela-%'`).limit(1);
+    return anyProp ?? null;
+  }
+  return prop;
+}
+
 app.get('/api/livestock/parcels/:propertyId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const propId = Number(req.params.propertyId);
@@ -9099,7 +9118,8 @@ app.get('/api/livestock/parcels/:propertyId', requireAuth, async (req: AuthReque
       res.status(400).json({ error: 'Parcela no válida.' });
       return;
     }
-    const [prop] = await db.select().from(properties).where(eq(properties.id, propId)).limit(1);
+    const user = await loadAccount(req);
+    const prop = await resolveLivestockParcelProp(propId, user.id);
     if (!prop || !prop.slug.startsWith('ganaderia-parcela-')) {
       res.status(404).json({ error: 'Parcela ganadera no encontrada.' });
       return;
@@ -9131,7 +9151,7 @@ app.post('/api/livestock/parcels/:propertyId/buy-animals', requireAuth, async (r
     const sp = LIVESTOCK_SPECIES_BY_ID.get(speciesId)!;
 
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-')) {
         throw Object.assign(new Error('Parcela ganadera no encontrada.'), { status: 404 });
       }
@@ -9166,6 +9186,16 @@ app.post('/api/livestock/parcels/:propertyId/buy-animals', requireAuth, async (r
       farm.animalExpensesGzc += totalCost;
       farm.totalExpensesGzc += totalCost;
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + totalCost;
+      const [updatedProp] = await tx
+        .update(properties)
+        .set({
+          totalInvested: nextTotalInvested,
+          baseIncomePerHour: balancedBaseIncomeForSpent(nextTotalInvested, prop.level),
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, prop.id))
+        .returning();
       await tx.insert(transactions).values({
         userId: user.id,
         type: 'livestock_buy',
@@ -9174,7 +9204,7 @@ app.post('/api/livestock/parcels/:propertyId/buy-animals', requireAuth, async (r
         description: `Ganado (${quantity}x ${age === 'young' ? sp.offspringName : sp.name}) en ${prop.name}`,
         refId: prop.slug,
       });
-      return { prop, farm };
+      return { prop: updatedProp ?? prop, farm };
     });
 
     await addXpAndPrestige(user.id, 14, Math.max(4, quantity * 2));
@@ -9203,7 +9233,7 @@ app.post('/api/livestock/parcels/:propertyId/buy-feed', requireAuth, async (req:
     }
     const user = await loadAccount(req);
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede comprar pienso para esta parcela.'), { status: 403 });
       }
@@ -9225,6 +9255,16 @@ app.post('/api/livestock/parcels/:propertyId/buy-feed', requireAuth, async (req:
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
       farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + pkg.costGzc;
+      const [updatedProp] = await tx
+        .update(properties)
+        .set({
+          totalInvested: nextTotalInvested,
+          baseIncomePerHour: balancedBaseIncomeForSpent(nextTotalInvested, prop.level),
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, prop.id))
+        .returning();
       await tx.insert(transactions).values({
         userId: user.id,
         type: 'livestock_feed',
@@ -9233,7 +9273,7 @@ app.post('/api/livestock/parcels/:propertyId/buy-feed', requireAuth, async (req:
         description: `Pienso (${pkg.feedKg} kg) en ${prop.name}`,
         refId: prop.slug,
       });
-      return { prop, farm };
+      return { prop: updatedProp ?? prop, farm };
     });
 
     await addXpAndPrestige(user.id, 8, 2);
@@ -9256,7 +9296,7 @@ app.post('/api/livestock/parcels/:propertyId/produce-forage', requireAuth, async
     }
     const user = await loadAccount(req);
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede cosechar forraje en esta parcela.'), { status: 403 });
       }
@@ -9302,7 +9342,7 @@ app.post('/api/livestock/parcels/:propertyId/care', requireAuth, async (req: Aut
     const user = await loadAccount(req);
     const { action } = parsed.data;
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede cuidar el ganado.'), { status: 403 });
       }
@@ -9386,7 +9426,21 @@ app.post('/api/livestock/parcels/:propertyId/care', requireAuth, async (req: Aut
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
       farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
-      return { prop, farm, manureCollected, actionCostGzc };
+      let nextProp = prop;
+      if (actionCostGzc > 0) {
+        const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + actionCostGzc;
+        const [updatedProp] = await tx
+          .update(properties)
+          .set({
+            totalInvested: nextTotalInvested,
+            baseIncomePerHour: balancedBaseIncomeForSpent(nextTotalInvested, prop.level),
+            updatedAt: new Date(),
+          })
+          .where(eq(properties.id, prop.id))
+          .returning();
+        if (updatedProp) nextProp = updatedProp;
+      }
+      return { prop: nextProp, farm, manureCollected, actionCostGzc };
     });
 
     await addXpAndPrestige(user.id, 8, 2);
@@ -9415,7 +9469,7 @@ app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: Au
     const sp = LIVESTOCK_SPECIES_BY_ID.get(speciesId)!;
 
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede gestionar la reproducción.'), { status: 403 });
       }
@@ -9494,7 +9548,7 @@ app.post('/api/livestock/parcels/:propertyId/collect-production', requireAuth, a
     const { facilityId } = parsed.data;
 
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede recoger la producción de esta parcela.'), { status: 403 });
       }
@@ -9596,7 +9650,7 @@ app.post('/api/livestock/parcels/:propertyId/upgrade-facility', requireAuth, asy
     const facDef = LIVESTOCK_FACILITIES.find((f) => f.id === facilityId)!;
 
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede ampliar las instalaciones.'), { status: 403 });
       }
@@ -9617,6 +9671,16 @@ app.post('/api/livestock/parcels/:propertyId/upgrade-facility', requireAuth, asy
       farm.facilityExpensesGzc += cost;
       farm.totalExpensesGzc += cost;
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + cost;
+      const [updatedProp] = await tx
+        .update(properties)
+        .set({
+          totalInvested: nextTotalInvested,
+          baseIncomePerHour: balancedBaseIncomeForSpent(nextTotalInvested, prop.level),
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, prop.id))
+        .returning();
       await tx.insert(transactions).values({
         userId: user.id,
         type: 'livestock_upgrade',
@@ -9625,7 +9689,7 @@ app.post('/api/livestock/parcels/:propertyId/upgrade-facility', requireAuth, asy
         description: `${curLvl === 0 ? 'Construcción' : 'Ampliación'} ${facDef.name} Nv.${curLvl + 1} (${prop.name})`,
         refId: prop.slug,
       });
-      return { prop, farm, nextLevel: curLvl + 1 };
+      return { prop: updatedProp ?? prop, farm, nextLevel: curLvl + 1 };
     });
 
     await addXpAndPrestige(user.id, 25, 10 + result.nextLevel * 4);
@@ -9656,7 +9720,7 @@ app.post('/api/livestock/parcels/:propertyId/sell-mercadona', requireAuth, async
     const { productId, quantity } = parsed.data;
 
     const result = await db.transaction(async (tx) => {
-      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      const prop = await resolveLivestockParcelProp(propId, user.id, tx);
       if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
         throw Object.assign(new Error('Solo el propietario puede vender producción a Mercadona.'), { status: 403 });
       }
@@ -9908,6 +9972,14 @@ let lostForestTableReady = false;
 async function ensureLostForestTable() {
   if (lostForestTableReady) return;
   try {
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.lost_forest_saves') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    if (rows && rows[0]?.tbl) {
+      lostForestTableReady = true;
+      return;
+    }
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS lost_forest_saves (
         id serial PRIMARY KEY,
@@ -9917,7 +9989,8 @@ async function ensureLostForestTable() {
       )
     `);
     lostForestTableReady = true;
-  } catch {
+  } catch (err) {
+    console.warn('[LostForest] ensureLostForestTable error:', err);
     lostForestTableReady = false;
   }
 }
@@ -10290,7 +10363,7 @@ app.post('/api/lost-forest/buy-item', requireAuth, async (req: AuthRequest, res)
     }
 
     const user = await loadAccount(req);
-    const current = await loadUserLostForestState(user.id);
+    const current = ensureWeeklyLostForestState(await loadUserLostForestState(user.id));
     if ((item.category === 'arma' || item.category === 'escudo') && current.inventory[item.id]) {
       res.status(400).json({ error: 'Ya tienes este equipo en tu alforja.' });
       return;
@@ -10519,6 +10592,21 @@ wss.on('connection', (ws) => {
             authedUid,
           );
         }
+        return;
+      }
+
+      if (msg.type === 'player:emote') {
+        const nextEmote = msg.emote === null ? null : isValidAvatarEmoteId(msg.emote) ? msg.emote : null;
+        if (msg.emote !== null && !nextEmote) return;
+        broadcastToRoom(
+          client.player.roomCode,
+          {
+            type: 'player:emote',
+            uid: authedUid,
+            emote: nextEmote,
+          },
+          authedUid,
+        );
         return;
       }
 
@@ -11226,8 +11314,18 @@ async function startServer() {
       res.status(404).json({ error: 'Ruta de API no encontrada.' });
     });
     const distPath = path.resolve(import.meta.dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'sw.js' || base === 'registerSW.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

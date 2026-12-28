@@ -6,13 +6,12 @@ import {
   Dices,
   LogOut,
   Map as MapIcon,
+  Settings,
   Shield,
   ShieldAlert,
   ShoppingBag,
   Target,
   Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   auth,
@@ -23,7 +22,7 @@ import {
   signInWithGoogle,
 } from './lib/firebase.ts';
 import { GAME_ASSETS } from './lib/assets.ts';
-import { isSoundEnabled, popMusicOverride, pushMusicOverride, setMusicScene, setSoundEnabled, sfx } from './lib/audio.ts';
+import { popMusicOverride, pushMusicOverride, setMusicScene, sfx } from './lib/audio.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
@@ -52,7 +51,8 @@ import { AdminPanel } from './components/AdminPanel.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { SafehouseModal } from './components/SafehouseModal.tsx';
 import { LATEST_PATCH_VERSION, PatchNotesModal } from './components/PatchNotesModal.tsx';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { AutoPWAInstallBanner, OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
 
@@ -78,7 +78,7 @@ export default function App() {
   const joinNoticeTimerRef = useRef<number | null>(null);
   const recentJoinUidRef = useRef<Map<string, number>>(new Map());
   const joinSeqRef = useRef(0);
-  const [soundOn, setSoundOn] = useState(isSoundEnabled());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusProp, setFocusProp] = useState<PropertyInfo | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ x: number; y: number; name: string } | null>(null);
   const [onlineDropdownOpen, setOnlineDropdownOpen] = useState(false);
@@ -425,6 +425,10 @@ export default function App() {
               setOnlinePlayers((prev) =>
                 prev.map((x) => (x.uid === msg.uid ? { ...x, activity: nextAct } : x)),
               );
+            } else if (msg.type === 'player:emote' && typeof msg.uid === 'string') {
+              for (const cb of presenceMoveListenersRef.current) {
+                cb(msg);
+              }
             } else if (msg.type === 'player:moved' && typeof msg.uid === 'string') {
               for (const cb of presenceMoveListenersRef.current) {
                 cb(msg);
@@ -587,13 +591,6 @@ export default function App() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
-
-  const toggleSound = () => {
-    const next = !soundOn;
-    setSoundEnabled(next);
-    setSoundOn(next);
-    if (next) sfx.tap();
-  };
 
   const handleMoveEmit = useCallback(
     (
@@ -1629,7 +1626,7 @@ export default function App() {
 
       {/* Top HUD bar (oculto dentro de una parcela ganadera para maximizar el mundo 3D) */}
       {!(inLivestockMode && tab === 'mapa') && (
-      <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30">
+      <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30 touch-manipulation">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex flex-col leading-tight select-none shrink-0" title="GTA - Alcalá de los Gazules">
             <span className="text-[10px] font-black uppercase tracking-[0.25em] text-[#C2522C]">GTA -</span>
@@ -1830,11 +1827,16 @@ export default function App() {
           <PWAInstallButton compact />
 
           <button
-            onClick={toggleSound}
-            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center"
-            aria-label={soundOn ? 'Silenciar sonido' : 'Activar sonido'}
+            type="button"
+            onClick={() => {
+              sfx.tap();
+              setSettingsOpen(true);
+            }}
+            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center transition"
+            aria-label="Ajustes"
+            title="Ajustes"
           >
-            {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            <Settings className="w-4 h-4" />
           </button>
 
           <button
@@ -2042,7 +2044,7 @@ export default function App() {
 
       {/* Mobile bottom tab bar (oculto dentro de una parcela ganadera) */}
       {!(inLivestockMode && tab === 'mapa') && (
-        <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30">
+        <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30 touch-manipulation">
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -2086,6 +2088,7 @@ export default function App() {
         onClose={() => {
           setSafehouseProp(null);
           setSafehouseView('hub');
+          setTab('mapa');
         }}
         onPlantPot={handlePlantPot}
         onWaterPot={handleWaterPot}
@@ -2097,6 +2100,16 @@ export default function App() {
         onWithdrawVault={handleWithdrawVault}
         onRenameProperty={handleRenameProperty}
       />
+
+      {/* Settings modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onOpenPatchNotes={() => setShowPatchNotes(true)}
+      />
+
+      {/* Automatic non-intrusive install banner when device supports installation */}
+      <AutoPWAInstallBanner />
 
       {/* Patch Notes / What's New Popup */}
       {showPatchNotes && (

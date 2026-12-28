@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface Props {
   onMove: (dx: number, dy: number) => void;
@@ -15,15 +15,34 @@ const DEADZONE = 4;
  * - Touching anywhere inside the generous invisible capture zone re-centers the
  *   joystick right where the thumb lands (classic floating thumbstick behavior).
  * - Clamps the visual ring inside the zone bounds so it never clips off-screen.
+ * - Updates the knob via DOM ref so walking never triggers React re-renders on other HUD buttons.
  */
 export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
   const zoneRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
 
   const [active, setActive] = useState(false);
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
-  const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const setKnobTransform = (x: number, y: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pointerIdRef.current !== null) {
+        pointerIdRef.current = null;
+        anchorRef.current = null;
+        onMoveRef.current(0, 0);
+      }
+    };
+  }, []);
 
   const computeLocalPoint = (clientX: number, clientY: number) => {
     const rect = zoneRef.current?.getBoundingClientRect();
@@ -37,13 +56,18 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
   };
 
   const handleStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore secondary mouse buttons
+    // Ignore secondary mouse buttons and ignore a second finger while already steering
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (pointerIdRef.current !== null) return;
     const local = computeLocalPoint(e.clientX, e.clientY);
     if (!local) return;
 
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture fails on synthetic pointer
+    }
     pointerIdRef.current = e.pointerId;
 
     // Exact touch coordinate becomes the new dynamic center (like modern mobile games)
@@ -56,8 +80,8 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
 
     setActive(true);
     setCenter({ x: clampedX, y: clampedY });
-    setKnob({ x: 0, y: 0 });
-    onMove(0, 0);
+    setKnobTransform(0, 0);
+    onMoveRef.current(0, 0);
   };
 
   const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -69,8 +93,8 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
     const dist = Math.hypot(dx, dy);
 
     if (dist < DEADZONE) {
-      setKnob({ x: 0, y: 0 });
-      onMove(0, 0);
+      setKnobTransform(0, 0);
+      onMoveRef.current(0, 0);
       return;
     }
 
@@ -79,17 +103,27 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
     const kx = Math.cos(angle) * clamped;
     const ky = Math.sin(angle) * clamped;
 
-    setKnob({ x: kx, y: ky });
-    onMove(kx / MAX_RADIUS, ky / MAX_RADIUS);
+    setKnobTransform(kx, ky);
+    onMoveRef.current(kx / MAX_RADIUS, ky / MAX_RADIUS);
   };
 
-  const reset = () => {
+  const reset = (pointerId?: number) => {
+    const pid = pointerId ?? pointerIdRef.current;
+    if (pid !== null && zoneRef.current) {
+      try {
+        if (zoneRef.current.hasPointerCapture(pid)) {
+          zoneRef.current.releasePointerCapture(pid);
+        }
+      } catch {
+        // ignore
+      }
+    }
     pointerIdRef.current = null;
     anchorRef.current = null;
     setActive(false);
     setCenter(null);
-    setKnob({ x: 0, y: 0 });
-    onMove(0, 0);
+    setKnobTransform(0, 0);
+    onMoveRef.current(0, 0);
   };
 
   return (
@@ -100,11 +134,17 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
       onPointerUp={(e) => {
         if (pointerIdRef.current !== e.pointerId) return;
         e.stopPropagation();
-        reset();
+        reset(e.pointerId);
       }}
-      onPointerCancel={reset}
-      onLostPointerCapture={() => {
-        if (pointerIdRef.current !== null) reset();
+      onPointerCancel={(e) => {
+        if (pointerIdRef.current !== e.pointerId) return;
+        e.stopPropagation();
+        reset(e.pointerId);
+      }}
+      onLostPointerCapture={(e) => {
+        if (pointerIdRef.current !== null && pointerIdRef.current === e.pointerId) {
+          reset(e.pointerId);
+        }
       }}
       className="relative w-[154px] h-[154px] sm:w-[184px] sm:h-[184px] touch-none select-none overflow-visible"
       aria-label="Joystick de movimiento"
@@ -137,6 +177,7 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
           style={{ width: `${BASE_SIZE * 0.64}px`, height: `${BASE_SIZE * 0.64}px` }}
         />
         <div
+          ref={knobRef}
           className={`absolute rounded-full border ${
             active
               ? 'bg-white/85 border-[#C2522C]/90 shadow-md'
@@ -145,7 +186,7 @@ export const VirtualJoystick: React.FC<Props> = ({ onMove }) => {
           style={{
             width: `${KNOB_SIZE}px`,
             height: `${KNOB_SIZE}px`,
-            transform: `translate(${knob.x}px, ${knob.y}px)`,
+            transform: 'translate3d(0px, 0px, 0)',
           }}
         />
       </div>

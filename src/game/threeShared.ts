@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { AvatarEmoteId } from '../shared/emotes.ts';
 
 export function detectSoftwareGl(): boolean {
   try {
@@ -1599,6 +1600,7 @@ export interface AvatarRig {
   animateSwim: (elapsed: number, moving: boolean, yawRad?: number) => void;
   animateSurf: (elapsed: number, carving: number, yawRad?: number, airborne?: boolean) => void;
   animateAwakening: (elapsed: number) => void;
+  animateEmote: (emoteId: AvatarEmoteId, emoteElapsed: number, yawRad?: number) => void;
 }
 
 const SKIN_TONES = [0xf4d2b8, 0xe8bc9b, 0xdda784, 0xedc1a3, 0xd19771, 0xba7d55, 0x926040, 0x6d4428];
@@ -2412,6 +2414,8 @@ export function createAvatarRig(options: {
     // Legs with natural swing-phase knee bend & heel strike
     lLeg.hip.rotation.x = stride * 0.52;
     rLeg.hip.rotation.x = -stride * 0.52;
+    lLeg.hip.rotation.z = THREE.MathUtils.lerp(lLeg.hip.rotation.z, 0, 0.24);
+    rLeg.hip.rotation.z = THREE.MathUtils.lerp(rLeg.hip.rotation.z, 0, 0.24);
     lLeg.kneeGroup.rotation.x = Math.max(0, -stride) * 0.65 + 0.04;
     rLeg.kneeGroup.rotation.x = Math.max(0, stride) * 0.65 + 0.04;
     lLeg.shoeGroup.rotation.x = Math.max(-0.22, Math.min(0.25, -stride * 0.28));
@@ -2420,8 +2424,12 @@ export function createAvatarRig(options: {
     // Opposite arms with clean outward clearance (-0.115 / +0.115 rad Z) so hands NEVER touch hips
     lArm.shoulder.rotation.x = -stride * 0.46;
     rArm.shoulder.rotation.x = stride * 0.46;
+    lArm.shoulder.rotation.y = THREE.MathUtils.lerp(lArm.shoulder.rotation.y, 0, 0.24);
+    rArm.shoulder.rotation.y = THREE.MathUtils.lerp(rArm.shoulder.rotation.y, 0, 0.24);
     lArm.elbow.rotation.x = -0.22 - Math.max(0, stride) * 0.34;
     rArm.elbow.rotation.x = -0.22 - Math.max(0, -stride) * 0.34;
+    lArm.elbow.rotation.z = THREE.MathUtils.lerp(lArm.elbow.rotation.z, 0, 0.24);
+    rArm.elbow.rotation.z = THREE.MathUtils.lerp(rArm.elbow.rotation.z, 0, 0.24);
     lArm.shoulder.rotation.z = THREE.MathUtils.lerp(lArm.shoulder.rotation.z, -0.115 - walkBlend * 0.03, 0.2);
     rArm.shoulder.rotation.z = THREE.MathUtils.lerp(rArm.shoulder.rotation.z, 0.115 + walkBlend * 0.03, 0.2);
 
@@ -2430,8 +2438,10 @@ export function createAvatarRig(options: {
     bodyPivot.position.y = Math.max(-0.02, cosBounce + idleBreath * 0.012);
     upperBody.rotation.x = walkBlend * 0.055 + idleBreath * 0.014;
     upperBody.rotation.y = stride * 0.078;
+    upperBody.rotation.z = THREE.MathUtils.lerp(upperBody.rotation.z, 0, 0.24);
     headGroup.rotation.y = -stride * 0.055 + Math.sin(elapsed * 0.85) * 0.05 * (1 - walkBlend);
     headGroup.rotation.x = -walkBlend * 0.03;
+    headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, 0, 0.24);
   };
 
   const animateSwim = (elapsed: number, moving: boolean, yawRad?: number) => {
@@ -2531,6 +2541,269 @@ export function createAvatarRig(options: {
     rArm.shoulder.rotation.z = 1.1;
   };
 
+  const animateEmote = (emoteId: AvatarEmoteId, emoteElapsed: number, yawRad?: number) => {
+    if (yawRad !== undefined) {
+      bodyPivot.rotation.y = yawRad;
+    }
+    const t = Math.max(0, emoteElapsed);
+    const lerp = 0.28;
+
+    let bodyX = 0;
+    let bodyZ = 0;
+    let bodyY = 0;
+    let torsoX = 0;
+    let torsoY = 0;
+    let torsoZ = 0;
+    let headX = 0;
+    let headY = 0;
+    let headZ = 0;
+    let lShX = 0;
+    let lShY = 0;
+    let lShZ = -0.15;
+    let lElX = -0.2;
+    let lElZ = 0;
+    let rShX = 0;
+    let rShY = 0;
+    let rShZ = 0.15;
+    let rElX = -0.2;
+    let rElZ = 0;
+    let lHipX = 0;
+    let lHipZ = -0.06;
+    let lKneeX = 0.06;
+    let rHipX = 0;
+    let rHipZ = 0.06;
+    let rKneeX = 0.06;
+
+    if (emoteId === 'floss') {
+      const beat = t * 6.6;
+      const swing = Math.sin(beat);
+      const frontBack = Math.cos(beat * 2);
+      torsoZ = -swing * 0.24;
+      bodyZ = swing * 0.14;
+      bodyY = Math.abs(Math.cos(beat)) * 0.045 - 0.03;
+      lShZ = -0.22 + swing * 0.62;
+      rShZ = 0.22 + swing * 0.62;
+      lShX = frontBack * 0.44 - 0.06;
+      rShX = -frontBack * 0.44 - 0.06;
+      lElX = -0.12;
+      rElX = -0.12;
+      lHipZ = -0.14;
+      rHipZ = 0.14;
+      lKneeX = 0.12 + Math.abs(swing) * 0.16;
+      rKneeX = 0.12 + Math.abs(swing) * 0.16;
+      headY = -swing * 0.12;
+    } else if (emoteId === 'victory') {
+      const beat = t * 7.4;
+      const step = Math.sin(beat);
+      const hop = Math.abs(Math.sin(beat));
+      bodyY = hop * 0.16;
+      torsoZ = step * 0.15;
+      torsoY = step * 0.26;
+      headY = -step * 0.16;
+      headX = -0.1;
+      lHipX = -Math.max(0, step) * 0.78;
+      lKneeX = Math.max(0, step) * 0.96 + 0.1;
+      rHipX = -Math.max(0, -step) * 0.78;
+      rKneeX = Math.max(0, -step) * 0.96 + 0.1;
+      lHipZ = -0.12;
+      rHipZ = 0.12;
+      lShZ = -1.65 - Math.max(0, step) * 0.95;
+      rShZ = 1.65 + Math.max(0, -step) * 0.95;
+      lShX = -0.28;
+      rShX = -0.28;
+      lElX = -0.58;
+      rElX = -0.58;
+    } else if (emoteId === 'disco') {
+      const cycle = t * 3.8;
+      const dir = Math.sin(cycle) >= 0 ? 1 : -1;
+      const pulse = Math.abs(Math.sin(cycle * 2));
+      bodyY = -0.05 + pulse * 0.065;
+      torsoZ = -dir * 0.22;
+      torsoY = dir * 0.14;
+      headZ = dir * 0.12;
+      headX = -0.08;
+      lHipZ = -0.18;
+      rHipZ = 0.18;
+      lKneeX = 0.22 + pulse * 0.18;
+      rKneeX = 0.22 + pulse * 0.18;
+      if (dir > 0) {
+        rShZ = 2.48 + pulse * 0.22;
+        rShX = -0.35;
+        rElX = -0.12;
+        lShZ = -0.68;
+        lElX = -1.35;
+        lElZ = 0.78;
+      } else {
+        lShZ = -2.48 - pulse * 0.22;
+        lShX = -0.35;
+        lElX = -0.12;
+        rShZ = 0.68;
+        rElX = -1.35;
+        rElZ = -0.78;
+      }
+    } else if (emoteId === 'robot') {
+      const stepRaw = t * 3.2;
+      const idx = Math.floor(stepRaw) % 4;
+      const prevIdx = (idx + 3) % 4;
+      const f = stepRaw - Math.floor(stepRaw);
+      const snap = Math.min(1, f / 0.26);
+      const eased = snap * snap * (3 - 2 * snap);
+      const poses = [
+        // [lShZ, lShX, lElX, rShZ, rShX, rElX, torsoY, headY, headZ]
+        [-1.45, -0.1, -1.45, 0.25, -1.35, -1.35, 0.28, -0.32, 0.08],
+        [-0.25, -1.35, -1.35, 1.45, -0.1, -1.45, -0.28, 0.32, -0.08],
+        [-1.55, 0, -1.5, 1.55, 0, -1.5, 0, 0, 0.2],
+        [-1.35, -1.2, -0.2, 1.35, -1.2, -0.2, 0.16, -0.24, -0.16],
+      ];
+      const p0 = poses[prevIdx];
+      const p1 = poses[idx];
+      lShZ = THREE.MathUtils.lerp(p0[0], p1[0], eased);
+      lShX = THREE.MathUtils.lerp(p0[1], p1[1], eased);
+      lElX = THREE.MathUtils.lerp(p0[2], p1[2], eased);
+      rShZ = THREE.MathUtils.lerp(p0[3], p1[3], eased);
+      rShX = THREE.MathUtils.lerp(p0[4], p1[4], eased);
+      rElX = THREE.MathUtils.lerp(p0[5], p1[5], eased);
+      torsoY = THREE.MathUtils.lerp(p0[6], p1[6], eased);
+      headY = THREE.MathUtils.lerp(p0[7], p1[7], eased);
+      headZ = THREE.MathUtils.lerp(p0[8], p1[8], eased);
+      bodyY = -0.04;
+      lHipZ = -0.12;
+      rHipZ = 0.12;
+      lKneeX = 0.14;
+      rKneeX = 0.14;
+    } else if (emoteId === 'dab') {
+      const pulse = Math.sin(t * 5.8) * 0.03;
+      bodyY = -0.14 + pulse;
+      torsoX = 0.18;
+      torsoZ = -0.16;
+      headX = 0.54;
+      headY = 0.44;
+      headZ = 0.14;
+      rShZ = 2.08;
+      rShX = -0.42;
+      rElX = -0.05;
+      lShX = -1.36;
+      lShZ = 0.55;
+      lElX = -1.55;
+      lElZ = 0.65;
+      lHipZ = -0.28;
+      rHipZ = 0.28;
+      lHipX = -0.26;
+      rHipX = -0.26;
+      lKneeX = 0.52;
+      rKneeX = 0.52;
+    } else if (emoteId === 'flip') {
+      const dur = 2.0;
+      const u = Math.min(1, t / dur);
+      if (u < 0.16) {
+        const w = u / 0.16;
+        bodyY = -0.18 * w;
+        torsoX = 0.25 * w;
+        lHipX = -0.45 * w;
+        rHipX = -0.45 * w;
+        lKneeX = 0.85 * w;
+        rKneeX = 0.85 * w;
+        lShX = 0.8 * w;
+        rShX = 0.8 * w;
+      } else if (u < 0.74) {
+        const air = (u - 0.16) / 0.58;
+        bodyY = Math.sin(air * Math.PI) * 2.15;
+        bodyX = -air * Math.PI * 2;
+        lHipX = -0.95;
+        rHipX = -0.95;
+        lKneeX = 1.45;
+        rKneeX = 1.45;
+        lShX = -1.2;
+        rShX = -1.2;
+        lElX = -1.3;
+        rElX = -1.3;
+      } else {
+        const land = (u - 0.74) / 0.26;
+        const settle = Math.sin(land * Math.PI);
+        bodyY = -0.16 * settle;
+        lHipZ = -0.2;
+        rHipZ = 0.2;
+        lKneeX = 0.45 * settle + 0.08;
+        rKneeX = 0.45 * settle + 0.08;
+        lShZ = -1.95 * (1 - settle * 0.4);
+        rShZ = 1.95 * (1 - settle * 0.4);
+        lElX = -0.25;
+        rElX = -0.25;
+        headX = -0.1;
+      }
+    } else if (emoteId === 'saludo') {
+      const wave = Math.sin(t * 9.8);
+      bodyY = Math.abs(Math.sin(t * 4.5)) * 0.04;
+      torsoZ = -0.08;
+      headZ = wave * 0.1;
+      headX = -0.08;
+      rShZ = 2.38 + wave * 0.34;
+      rShX = -0.24;
+      rElX = -0.58 + Math.cos(t * 9.8) * 0.24;
+      lShZ = -0.58;
+      lElX = -1.12;
+      lElZ = 0.55;
+      lHipZ = -0.1;
+      rHipZ = 0.1;
+      lKneeX = 0.1;
+      rKneeX = 0.1;
+    } else if (emoteId === 'risa') {
+      const clap = Math.abs(Math.sin(t * 10.5));
+      bodyY = Math.abs(Math.sin(t * 5.25)) * 0.065;
+      torsoX = 0.06;
+      headX = -0.1 + Math.sin(t * 10.5) * 0.12;
+      lShX = -1.06;
+      rShX = -1.06;
+      lShZ = 0.2 - clap * 0.28;
+      rShZ = -0.2 + clap * 0.28;
+      lElX = -1.08;
+      rElX = -1.08;
+      lElZ = 0.52;
+      rElZ = -0.52;
+      lHipZ = -0.1;
+      rHipZ = 0.1;
+      lKneeX = 0.12 + clap * 0.08;
+      rKneeX = 0.12 + clap * 0.08;
+    }
+
+    if (emoteId === 'flip') {
+      bodyPivot.rotation.x = bodyX;
+      bodyPivot.position.y = bodyY;
+    } else {
+      bodyPivot.rotation.x = THREE.MathUtils.lerp(bodyPivot.rotation.x, bodyX, lerp);
+      bodyPivot.position.y = THREE.MathUtils.lerp(bodyPivot.position.y, bodyY, lerp);
+    }
+    bodyPivot.rotation.z = THREE.MathUtils.lerp(bodyPivot.rotation.z, bodyZ, lerp);
+    upperBody.rotation.x = THREE.MathUtils.lerp(upperBody.rotation.x, torsoX, lerp);
+    upperBody.rotation.y = THREE.MathUtils.lerp(upperBody.rotation.y, torsoY, lerp);
+    upperBody.rotation.z = THREE.MathUtils.lerp(upperBody.rotation.z, torsoZ, lerp);
+    headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, headX, lerp);
+    headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, headY, lerp);
+    headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, headZ, lerp);
+
+    lArm.shoulder.rotation.x = THREE.MathUtils.lerp(lArm.shoulder.rotation.x, lShX, lerp);
+    lArm.shoulder.rotation.y = THREE.MathUtils.lerp(lArm.shoulder.rotation.y, lShY, lerp);
+    lArm.shoulder.rotation.z = THREE.MathUtils.lerp(lArm.shoulder.rotation.z, lShZ, lerp);
+    lArm.elbow.rotation.x = THREE.MathUtils.lerp(lArm.elbow.rotation.x, lElX, lerp);
+    lArm.elbow.rotation.z = THREE.MathUtils.lerp(lArm.elbow.rotation.z, lElZ, lerp);
+
+    rArm.shoulder.rotation.x = THREE.MathUtils.lerp(rArm.shoulder.rotation.x, rShX, lerp);
+    rArm.shoulder.rotation.y = THREE.MathUtils.lerp(rArm.shoulder.rotation.y, rShY, lerp);
+    rArm.shoulder.rotation.z = THREE.MathUtils.lerp(rArm.shoulder.rotation.z, rShZ, lerp);
+    rArm.elbow.rotation.x = THREE.MathUtils.lerp(rArm.elbow.rotation.x, rElX, lerp);
+    rArm.elbow.rotation.z = THREE.MathUtils.lerp(rArm.elbow.rotation.z, rElZ, lerp);
+
+    lLeg.hip.rotation.x = THREE.MathUtils.lerp(lLeg.hip.rotation.x, lHipX, lerp);
+    lLeg.hip.rotation.z = THREE.MathUtils.lerp(lLeg.hip.rotation.z, lHipZ, lerp);
+    lLeg.kneeGroup.rotation.x = THREE.MathUtils.lerp(lLeg.kneeGroup.rotation.x, lKneeX, lerp);
+    lLeg.shoeGroup.rotation.x = THREE.MathUtils.lerp(lLeg.shoeGroup.rotation.x, 0, lerp);
+
+    rLeg.hip.rotation.x = THREE.MathUtils.lerp(rLeg.hip.rotation.x, rHipX, lerp);
+    rLeg.hip.rotation.z = THREE.MathUtils.lerp(rLeg.hip.rotation.z, rHipZ, lerp);
+    rLeg.kneeGroup.rotation.x = THREE.MathUtils.lerp(rLeg.kneeGroup.rotation.x, rKneeX, lerp);
+    rLeg.shoeGroup.rotation.x = THREE.MathUtils.lerp(rLeg.shoeGroup.rotation.x, 0, lerp);
+  };
+
   return {
     group,
     bodyPivot,
@@ -2548,5 +2821,6 @@ export function createAvatarRig(options: {
     animateSwim,
     animateSurf,
     animateAwakening,
+    animateEmote,
   };
 }

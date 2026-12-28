@@ -18,8 +18,11 @@
   }
 
   button,
-  a {
+  a,
+  [role="button"],
+  summary {
     cursor: pointer;
+    touch-action: manipulation;
   }
 }
 

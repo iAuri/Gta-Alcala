@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   Backpack,
+  Camera,
   Car,
   ChevronDown,
   Clock,
@@ -31,7 +32,7 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { AlcalaMapEngine, type SeaHudState, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
+import { AlcalaMapEngine, type CameraPreset, type SeaHudState, type VehicleHudState } from '../game/AlcalaMapEngine.ts';
 import { EyeOpeningTransition } from './EyeOpeningTransition.tsx';
 import {
   CONCESIONARIO_SPOT,
@@ -245,6 +246,25 @@ const LUPA_LAST_OPENED_KEY = 'alcala_lupa_last_opened';
 const LUPA_SESSION_OPENED_KEY = 'alcala_lupa_session_opened';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
+function PistolIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M2 7h15v4H2z" />
+      <path d="M17 8h4v3h-4" />
+      <path d="M5 11v7a2 2 0 0 0 2 2h3l1.5-6.5" />
+      <path d="M10 11v2.5a1.5 1.5 0 0 0 1.5 1.5H13" />
+    </svg>
+  );
+}
+
 interface InvestigarDropdownProps {
   engineRef: React.RefObject<AlcalaMapEngine | null>;
   showUpdateTab?: boolean;
@@ -339,7 +359,7 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
         <button
           type="button"
           onClick={handleToggleMenu}
-          className={`relative w-10 h-10 rounded-xl bg-white/95 shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px] shrink-0 ${
+          className={`touch-none relative w-10 h-10 rounded-xl bg-white/95 shadow-md flex items-center justify-center hover:bg-white transition min-h-[38px] min-w-[38px] shrink-0 ${
             isLupaBlinking
               ? 'border-2 border-[#C2522C] animate-lupa-border-blink ring-2 ring-[#C2522C]/40'
               : 'border border-[#E7E0D3]'
@@ -362,7 +382,7 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
               sfx.tap();
               onOpenUpdates();
             }}
-            className="h-10 px-2.5 sm:px-3 rounded-xl border-2 shadow-lg flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs tracking-tight animate-update-blink active:scale-95 transition whitespace-nowrap"
+            className="touch-none h-10 px-2.5 sm:px-3 rounded-xl border-2 shadow-lg flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs tracking-tight animate-update-blink active:scale-95 transition whitespace-nowrap"
             title="Ver lo último añadido en el juego"
           >
             <span className="relative flex h-2 w-2 shrink-0">
@@ -558,6 +578,8 @@ export const MapWorkspace: React.FC<Props> = ({
   onMoveEmitRef.current = onMoveEmit;
 
   const [health, setHealth] = useState({ hp: 100, maxHp: 100 });
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('lejos');
+  const [combatOpen, setCombatOpen] = useState(false);
   const [selectedProp, setSelectedProp] = useState<PropertyInfo | null>(null);
   const [selectedLandmark, setSelectedLandmark] = useState<(typeof LANDMARKS)[number] | null>(null);
   const [selectedChest, setSelectedChest] = useState<ChestInfo | null>(null);
@@ -740,7 +762,8 @@ export const MapWorkspace: React.FC<Props> = ({
       supermarketOpen ||
       boutiqueOpen ||
       pineTempleOpen ||
-      lostForestOpen;
+      lostForestOpen ||
+      rhythmOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -766,11 +789,24 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    rhythmOpen,
     chatOpen,
     sellingNpc,
     selectedChest,
     clanChestModalMode,
   ]);
+
+  useEffect(() => {
+    if (lostForestOpen) {
+      engineRef.current?.placePlayerAtLostForestExit(true);
+    }
+  }, [lostForestOpen]);
+
+  useEffect(() => {
+    if (rhythmOpen) {
+      engineRef.current?.stopPlayerInPlace();
+    }
+  }, [rhythmOpen]);
 
   useEffect(() => {
     engineRef.current?.setTalkingNpcId(sellingNpc?.id ?? null);
@@ -809,7 +845,7 @@ export const MapWorkspace: React.FC<Props> = ({
 
   useEffect(() => {
     const modalActivity = lostForestOpen
-      ? 'Jugando a El Bosque Perdido'
+      ? 'Explorando los bosques'
       : rhythmOpen
       ? 'Jugando a Ritmo Musical'
       : pineTempleOpen
@@ -1015,10 +1051,14 @@ export const MapWorkspace: React.FC<Props> = ({
         return;
       }
       if (e.key === ' ' || e.key.toLowerCase() === 'f') {
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
+        }
         e.preventDefault();
         if (e.key === ' ' && seaHud.ridingVesselSlug) {
           engineRef.current?.jumpSeaWave();
         } else {
+          setCombatOpen(true);
           handleFire();
         }
       } else if (e.key.toLowerCase() === 'e') {
@@ -1593,6 +1633,11 @@ export const MapWorkspace: React.FC<Props> = ({
           msg.uid,
           typeof msg.activity === 'string' ? msg.activity : null,
         );
+      } else if (msg.type === 'player:emote' && typeof msg.uid === 'string') {
+        engineRef.current?.playRemoteEmote(
+          msg.uid,
+          typeof msg.emote === 'string' ? msg.emote : null,
+        );
       }
     });
   }, [onSubscribeRemoteMove]);
@@ -1622,7 +1667,7 @@ export const MapWorkspace: React.FC<Props> = ({
   useEffect(() => {
     if (!onSubscribeChat) return;
     return onSubscribeChat((msg) => {
-      engineRef.current?.showPlayerSpeech(msg.userId, msg.body, msg.id, 8.5);
+      engineRef.current?.showPlayerSpeech(msg.userId, msg.body, msg.id, 22.0);
     });
   }, [onSubscribeChat]);
 
@@ -1846,7 +1891,7 @@ export const MapWorkspace: React.FC<Props> = ({
                     sfx.tap();
                     setClanMenuOpen((v) => !v);
                   }}
-                  className="w-4 h-4 rounded hover:bg-purple-100 text-purple-600 flex items-center justify-center transition"
+                  className="touch-none w-5 h-5 -m-0.5 rounded hover:bg-purple-100 text-purple-600 flex items-center justify-center transition"
                   title="Ver tiempos de cofres y cofre de clanes"
                   aria-label="Ver tiempos de cofres y cofre de clanes"
                 >
@@ -1979,17 +2024,17 @@ export const MapWorkspace: React.FC<Props> = ({
         <button
           onClick={onCollectIncome}
           disabled={busyKey === 'collect'}
-          className={`sm:hidden absolute top-14 left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]`}
+          className={`touch-none sm:hidden absolute top-14 left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]`}
         >
           Recoger +{wallet.pendingIncome.toLocaleString('es-ES')} GZC
         </button>
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearPineTemple || nearLostForest || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
-          className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+          className={`absolute bottom-2.5 sm:bottom-3 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearPineTemple && !nearLostForest && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
           {seaHud.ridingVesselSlug ? (
@@ -2013,7 +2058,7 @@ export const MapWorkspace: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => engineRef.current?.jumpSeaWave()}
-                className="px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 text-sky-100 border border-sky-300/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
+                className="touch-none px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-sky-500/30 hover:bg-sky-500/45 text-sky-100 border border-sky-300/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
                 title="Saltar ola (tecla Espacio)"
               >
                 <Waves className="w-3.5 h-3.5" />
@@ -2023,7 +2068,7 @@ export const MapWorkspace: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => engineRef.current?.dismountSeaVessel(true)}
-                className="px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
+                className="touch-none px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
                 title="Volver a la orilla (tecla E)"
               >
                 <LogOut className="w-3.5 h-3.5 shrink-0" />
@@ -2050,7 +2095,7 @@ export const MapWorkspace: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => engineRef.current?.honkCar()}
-                className="px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-400/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
+                className="touch-none px-2 sm:px-2.5 h-8 sm:h-9 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-400/40 text-xs font-bold flex items-center justify-center gap-1 transition shrink-0"
                 title="Tocar claxon (tecla H)"
                 aria-label="Tocar bocina"
               >
@@ -2061,7 +2106,7 @@ export const MapWorkspace: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => engineRef.current?.exitDrivenCar()}
-                className="px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
+                className="touch-none px-2.5 sm:px-3.5 h-8 sm:h-9 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:brightness-110 active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md border border-red-400/45 flex items-center justify-center gap-1 transition whitespace-nowrap shrink-0"
                 title="Bajar del coche (tecla E)"
               >
                 <LogOut className="w-3.5 h-3.5 shrink-0" />
@@ -2074,7 +2119,7 @@ export const MapWorkspace: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => engineRef.current?.stealNearbyCar()}
-              className="pointer-events-auto px-3 sm:px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-200/50 flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-3 sm:px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-200/50 flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
               title="Robar / subir al coche (tecla E)"
             >
               <Car className="w-4 h-4 shrink-0" />
@@ -2096,7 +2141,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setFishingOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0E7490] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-cyan-200/60 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0E7490] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-cyan-200/60 flex items-center gap-2 transition whitespace-nowrap"
               title="Lanzar caña de pescar (tecla E)"
             >
               <Anchor className="w-4 h-4 shrink-0 text-cyan-200" />
@@ -2112,7 +2157,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setHuntingOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#2B5329] to-[#1E3B20] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-emerald-300/50 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#2B5329] to-[#1E3B20] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-emerald-300/50 flex items-center gap-2 transition whitespace-nowrap"
               title="Cazar en el pinar (tecla E)"
             >
               <Crosshair className="w-4 h-4 shrink-0 text-emerald-300" />
@@ -2128,7 +2173,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setPineTempleOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#92400E] via-[#B45309] to-[#78350F] hover:brightness-110 active:scale-95 text-amber-50 text-xs font-bold shadow-xl border border-amber-300/60 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#92400E] via-[#B45309] to-[#78350F] hover:brightness-110 active:scale-95 text-amber-50 text-xs font-bold shadow-xl border border-amber-300/60 flex items-center gap-2 transition whitespace-nowrap"
               title="Entrar en El Sendero del Ídolo 3D (tecla E)"
             >
               <Compass className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2144,7 +2189,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setLostForestOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0F2A1D] via-[#1B4332] to-[#0A1F16] hover:brightness-110 active:scale-95 text-emerald-50 text-xs font-bold shadow-xl border border-emerald-300/60 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0F2A1D] via-[#1B4332] to-[#0A1F16] hover:brightness-110 active:scale-95 text-emerald-50 text-xs font-bold shadow-xl border border-emerald-300/60 flex items-center gap-2 transition whitespace-nowrap"
               title="Entrar en El Bosque Perdido: El Corazón del Bosque (tecla E)"
             >
               <Trees className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2161,7 +2206,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
                 setSeaPortOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-sky-200/60 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#0369A1] hover:brightness-110 active:scale-95 text-white text-xs font-bold shadow-xl border border-sky-200/60 flex items-center gap-2 transition whitespace-nowrap"
               title="Abrir Muelle de Alta Mar y Playa del Sur (tecla E)"
             >
               <Anchor className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2177,7 +2222,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setBoutiqueOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#18181B] hover:bg-[#27272A] active:scale-95 text-amber-100 text-xs font-bold shadow-xl border border-amber-400/60 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#18181B] hover:bg-[#27272A] active:scale-95 text-amber-100 text-xs font-bold shadow-xl border border-amber-400/60 flex items-center gap-2 transition whitespace-nowrap"
               title="Entrar en Boutique Cristal · Moda Alcalá (tecla E)"
             >
               <ShoppingBag className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2193,7 +2238,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setRhythmOpen(true);
               }}
-              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#0D0A1A] hover:bg-[#1A1230] active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-400/70 flex items-center gap-2 transition whitespace-nowrap"
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#0D0A1A] hover:bg-[#1A1230] active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-400/70 flex items-center gap-2 transition whitespace-nowrap"
               title="Entrar en Pasos al Ritmo (tecla E)"
             >
               <Music className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2219,7 +2264,7 @@ export const MapWorkspace: React.FC<Props> = ({
                     sfx.tap();
                     setSellingNpc({ id: nearNpc.id, name: nearNpc.name });
                   }}
-                  className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#241E1A] hover:bg-[#352C26] active:scale-95 text-amber-200 text-xs font-bold shadow-xl border border-amber-400/50 flex items-center gap-2 transition whitespace-nowrap"
+                  className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#241E1A] hover:bg-[#352C26] active:scale-95 text-amber-200 text-xs font-bold shadow-xl border border-amber-400/50 flex items-center gap-2 transition whitespace-nowrap"
                   title={`Vender polen a ${nearNpc.name} (${offerPrice} GZC/g, tecla E)`}
                 >
                   <Leaf className="w-4 h-4 shrink-0 text-amber-300" />
@@ -2238,7 +2283,7 @@ export const MapWorkspace: React.FC<Props> = ({
             <button
               type="button"
               onClick={tryEnterHighway}
-              className={`pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl text-white text-xs font-extrabold shadow-xl border flex items-center gap-2 transition active:scale-95 whitespace-nowrap ${
+              className={`touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl text-white text-xs font-extrabold shadow-xl border flex items-center gap-2 transition active:scale-95 whitespace-nowrap ${
                 vehicleHud.drivingCar?.isOwned
                   ? 'bg-gradient-to-r from-blue-600 to-emerald-600 hover:brightness-110 border-emerald-300/70'
                   : 'bg-gradient-to-r from-rose-700 to-amber-700 hover:brightness-110 border-amber-300/50'
@@ -2265,7 +2310,7 @@ export const MapWorkspace: React.FC<Props> = ({
             <button
               onClick={onCollectIncome}
               disabled={busyKey === 'collect'}
-              className="pointer-events-auto hidden sm:inline-flex items-center px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]"
+              className="touch-none pointer-events-auto hidden sm:inline-flex items-center px-4 py-2.5 rounded-xl bg-[#3F5A36] text-white text-xs font-bold shadow-lg border border-white/40 hover:bg-[#32492B] transition whitespace-nowrap min-h-[42px]"
             >
               Recoger +{wallet.pendingIncome.toLocaleString('es-ES')} GZC
             </button>
@@ -2289,26 +2334,32 @@ export const MapWorkspace: React.FC<Props> = ({
         >
           <button
             type="button"
-            onClick={() => engineRef.current?.adjustZoom(0.2)}
-            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-            aria-label="Acercar"
+            onClick={() => {
+              sfx.tap();
+              const next = engineRef.current?.cycleCameraPreset() || 'lejos';
+              setCameraPreset(next);
+            }}
+            className="touch-none w-8 h-8 rounded-md flex flex-col items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A] transition active:scale-95"
+            aria-label={`Cambiar cámara (${cameraPreset})`}
+            title={`Cámara: ${
+              cameraPreset === 'cerca'
+                ? 'Cerca'
+                : cameraPreset === 'lejos'
+                ? 'Lejos'
+                : 'Medio'
+            } (clic para alternar: Cerca / Medio / Lejos)`}
           >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => engineRef.current?.adjustZoom(-0.2)}
-            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-            aria-label="Alejar"
-          >
-            <Minus className="w-3.5 h-3.5" />
+            <Camera className="w-3.5 h-3.5" />
+            <span className="text-[7px] font-bold uppercase tracking-tighter leading-none mt-0.5 text-[#C2522C]">
+              {cameraPreset === 'cerca' ? 'Cerca' : cameraPreset === 'lejos' ? 'Lejos' : 'Medio'}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
-            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+            className="touch-none w-8 h-8 rounded-md flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
             aria-label="Rotar cámara 3D"
-            title="Rotar cámara 3D (Q / E)"
+            title="Rotar cámara 3D (Q / R)"
           >
             <RotateCw className="w-3.5 h-3.5" />
           </button>
@@ -2317,101 +2368,136 @@ export const MapWorkspace: React.FC<Props> = ({
 
       {/* Bottom-right map actions & compact combat icons (oculto dentro de parcela ganadera) */}
       {!livestockOpen && (
-        <div className="absolute bottom-5 right-4 z-20 flex flex-col items-end gap-2">
-          {/* Compact vertical combat icon stack (above zoom/rotate icons) */}
-          <div className="flex flex-col items-end gap-1.5">
-            {/* Shoot icon button */}
-            <button
-              type="button"
-              onClick={handleFire}
-              className="w-11 h-11 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 active:scale-95 text-white shadow-lg border border-red-400/50 flex items-center justify-center hover:brightness-110 transition select-none"
-              title={`Disparar (${activeWeapon}) · tecla Espacio o F`}
-              aria-label="Disparar"
-            >
-              <Flame className="w-5 h-5" />
-            </button>
-
-            {/* Weapon selector icon button with compact ammo badge */}
-            <div className="relative">
+        <div className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3.5 z-20 flex flex-col items-end gap-1.5">
+          {/* Compact vertical combat icon stack (only shown when combatOpen is true) */}
+          {combatOpen && (
+            <div className="flex flex-col items-end gap-1.5 animate-fadeIn">
+              {/* Shoot icon button */}
               <button
                 type="button"
-                onClick={() => {
-                  sfx.tap();
-                  setWeaponMenuOpen((v) => !v);
-                }}
-                className="relative w-11 h-11 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md text-[#C2522C] flex items-center justify-center hover:bg-white transition"
-                title={`Arma: ${activeWeapon} (${ammoCount} balas)`}
-                aria-label="Cambiar arma"
+                onClick={handleFire}
+                className="touch-none w-11 h-11 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 active:scale-95 text-white shadow-lg border border-red-400/50 flex items-center justify-center hover:brightness-110 transition select-none"
+                title={`Disparar (${activeWeapon}) · tecla Espacio o F`}
+                aria-label="Disparar"
               >
-                <Target className="w-5 h-5" />
-                <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#241E1A] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs">
-                  {ammoCount}
-                </span>
+                <Flame className="w-5 h-5" />
               </button>
 
-              {weaponMenuOpen && (
-                <div className="absolute bottom-0 right-full mr-2 w-48 rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
-                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60 flex items-center justify-between">
-                    <span>Armas</span>
-                    <span>{ammoCount} balas</span>
+              {/* Weapon selector icon button with compact ammo badge */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.tap();
+                    setWeaponMenuOpen((v) => !v);
+                  }}
+                  className="touch-none relative w-11 h-11 rounded-xl bg-white/95 border border-[#E7E0D3] shadow-md text-[#C2522C] flex items-center justify-center hover:bg-white transition"
+                  title={`Arma: ${activeWeapon} (${ammoCount} balas)`}
+                  aria-label="Cambiar arma"
+                >
+                  <Target className="w-5 h-5" />
+                  <span className="absolute -top-1.5 -left-1.5 px-1 min-w-[18px] h-[16px] rounded-md bg-[#241E1A] text-white text-[9px] font-mono-num font-bold leading-[16px] text-center shadow-xs">
+                    {ammoCount}
+                  </span>
+                </button>
+
+                {weaponMenuOpen && (
+                  <div className="absolute bottom-0 right-full mr-2 w-48 rounded-2xl bg-white/98 border border-[#E7E0D3] shadow-2xl p-2 space-y-1 z-30">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B5B45] border-b border-[#E7E0D3]/60 flex items-center justify-between">
+                      <span>Armas</span>
+                      <span>{ammoCount} balas</span>
+                    </div>
+                    {[
+                      { id: 'pistola' as const, name: 'Pistola chispa', dmg: '1 dmg' },
+                      { id: 'escopeta' as const, name: 'Escopeta caza', dmg: 'x3 balines' },
+                      { id: 'fusil' as const, name: 'Fusil táctico', dmg: '1.5 dmg' },
+                      { id: 'bazoca' as const, name: 'Lanzacohetes', dmg: '5 dmg área' },
+                    ].map((w) => {
+                      const isOwned =
+                        w.id === 'pistola' ||
+                        ownedWeapons.some((ow) => ow.effectValue === w.id);
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          disabled={!isOwned}
+                          onClick={() => {
+                            sfx.tap();
+                            setActiveWeapon(w.id);
+                            setWeaponMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
+                            activeWeapon === w.id
+                              ? 'bg-[#C2522C]/10 text-[#C2522C] font-bold'
+                              : isOwned
+                              ? 'text-[#241E1A] hover:bg-[#F7F3EB]'
+                              : 'text-[#9E9182] opacity-40 cursor-not-allowed'
+                          }`}
+                        >
+                          <span>{w.name}</span>
+                          <span className="text-[10px] font-mono-num font-normal">{isOwned ? w.dmg : 'Tienda'}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  {[
-                    { id: 'pistola' as const, name: 'Pistola chispa', dmg: '1 dmg' },
-                    { id: 'escopeta' as const, name: 'Escopeta caza', dmg: 'x3 balines' },
-                    { id: 'fusil' as const, name: 'Fusil táctico', dmg: '1.5 dmg' },
-                    { id: 'bazoca' as const, name: 'Lanzacohetes', dmg: '5 dmg área' },
-                  ].map((w) => {
-                    const isOwned =
-                      w.id === 'pistola' ||
-                      ownedWeapons.some((ow) => ow.effectValue === w.id);
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        disabled={!isOwned}
-                        onClick={() => {
-                          sfx.tap();
-                          setActiveWeapon(w.id);
-                          setWeaponMenuOpen(false);
-                        }}
-                        className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
-                          activeWeapon === w.id
-                            ? 'bg-[#C2522C]/10 text-[#C2522C] font-bold'
-                            : isOwned
-                            ? 'text-[#241E1A] hover:bg-[#F7F3EB]'
-                            : 'text-[#9E9182] opacity-40 cursor-not-allowed'
-                        }`}
-                      >
-                        <span>{w.name}</span>
-                        <span className="text-[10px] font-mono-num font-normal">{isOwned ? w.dmg : 'Tienda'}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex flex-col gap-1.5 bg-white/95 rounded-xl p-1 border border-[#E7E0D3] shadow-md">
+            {/* Small Pistol button placed directly above the new camera button */}
             <button
-              onClick={() => engineRef.current?.adjustZoom(0.2)}
-              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-              aria-label="Acercar"
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setCombatOpen((prev) => !prev);
+              }}
+              className={`touch-none w-9 h-9 rounded-lg flex items-center justify-center transition active:scale-95 ${
+                combatOpen
+                  ? 'bg-red-50 text-red-600 border border-red-300 shadow-xs'
+                  : 'hover:bg-[#F7F3EB] text-[#241E1A]'
+              }`}
+              aria-label={combatOpen ? 'Guardar arma' : 'Sacar arma'}
+              title={
+                combatOpen
+                  ? 'Guardar arma (ocultar controles de combate para limpiar pantalla)'
+                  : 'Sacar arma / abrir controles de combate'
+              }
             >
-              <Plus className="w-4 h-4" />
+              <PistolIcon className="w-4 h-4" />
             </button>
+
+            {/* Single camera button with 3 presets: cerca, medio, lejos */}
             <button
-              onClick={() => engineRef.current?.adjustZoom(-0.2)}
-              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
-              aria-label="Alejar"
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                const next = engineRef.current?.cycleCameraPreset() || 'lejos';
+                setCameraPreset(next);
+              }}
+              className="touch-none relative w-9 h-9 rounded-lg flex flex-col items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A] transition active:scale-95"
+              aria-label={`Cambiar vista de cámara (actual: ${cameraPreset})`}
+              title={`Cámara: ${
+                cameraPreset === 'cerca'
+                  ? 'Cerca (Zoom 1.65)'
+                  : cameraPreset === 'lejos'
+                  ? 'Lejos (Panorámica 0.55)'
+                  : 'Medio (Normal 1.05)'
+              } · Clic para alternar (Cerca / Medio / Lejos)`}
             >
-              <Minus className="w-4 h-4" />
+              <Camera className="w-4 h-4" />
+              <span className="text-[7.5px] font-bold uppercase tracking-tighter leading-none mt-0.5 text-[#C2522C]">
+                {cameraPreset === 'cerca' ? 'Cerca' : cameraPreset === 'lejos' ? 'Lejos' : 'Medio'}
+              </span>
             </button>
+
             <button
+              type="button"
               onClick={() => engineRef.current?.rotateCamera(Math.PI / 4)}
-              className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A]"
+              className="touch-none w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F7F3EB] text-[#241E1A] transition active:scale-95"
               aria-label="Rotar cámara 3D"
-              title="Rotar cámara 3D (Q / E)"
+              title="Rotar cámara 3D (Q / R)"
             >
               <RotateCw className="w-4 h-4" />
             </button>
@@ -2421,7 +2507,7 @@ export const MapWorkspace: React.FC<Props> = ({
                 sfx.tap();
                 setChatOpen(true);
               }}
-              className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
+              className="touch-none w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
               aria-label="Hablar en tiempo real"
               title="Hablar en tiempo real con los vecinos"
             >
@@ -2435,7 +2521,7 @@ export const MapWorkspace: React.FC<Props> = ({
               sfx.tap();
               setInventoryOpen(true);
             }}
-            className="relative w-11 h-11 rounded-xl bg-[#241E1A] border border-amber-400/50 shadow-lg flex items-center justify-center text-amber-300 hover:bg-[#342C26] active:scale-95 transition"
+            className="touch-none relative w-11 h-11 rounded-xl bg-[#241E1A] border border-amber-400/50 shadow-lg flex items-center justify-center text-amber-300 hover:bg-[#342C26] active:scale-95 transition"
             aria-label="Abrir inventario"
             title="Inventario (armas, balas, peces y objetos)"
           >
@@ -2998,6 +3084,10 @@ export const MapWorkspace: React.FC<Props> = ({
           onClose={() => setChatOpen(false)}
           onSendGlobalMessage={(text) => {
             void onSendChatMessage?.(text);
+          }}
+          onTriggerEmote={(emoteId) => {
+            engineRef.current?.playSelfEmote(emoteId);
+            onSendCombatMessage?.({ type: 'player:emote', emote: emoteId });
           }}
         />
       )}
