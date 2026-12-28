@@ -113,10 +113,12 @@ export async function ensureSeedData(): Promise<void> {
           })
           .where(and(eq(properties.slug, p.slug), isNull(properties.ownerUserId)));
 
+        // Keep catalog basePrice synced for future upgrades, but NEVER overwrite baseIncomePerHour
+        // on already-owned properties — owned income is reconciled retroactively from actual spend.
         await db
           .update(properties)
           .set({
-            baseIncomePerHour: p.baseIncomePerHour,
+            basePrice: p.basePrice,
           })
           .where(eq(properties.slug, p.slug));
       }

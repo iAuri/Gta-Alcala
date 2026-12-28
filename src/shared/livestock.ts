@@ -141,12 +141,22 @@ export function formatLivestockParcelName(
   return spec?.name ?? fallbackName;
 }
 
+export type ProducingFacilityId = Exclude<LivestockFacilityId, 'almacen'>;
+
+export const PRODUCING_FACILITY_IDS: ProducingFacilityId[] = [
+  'establo',
+  'gallinero',
+  'porqueriza',
+  'ovino',
+];
+
 export interface LivestockSpeciesDef {
   id: LivestockSpeciesId;
   name: string;
   pluralName: string;
   offspringName: string;
-  facilityId: Exclude<LivestockFacilityId, 'almacen'>;
+  breedActionLabel: string;
+  facilityId: ProducingFacilityId;
   adultPrice: number;
   youngPrice: number;
   breedAssistCostGzc: number;
@@ -168,18 +178,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     name: 'Vaca Lechera',
     pluralName: 'Vacas y Terneros',
     offspringName: 'Ternero',
+    breedActionLabel: 'Inseminar',
     facilityId: 'establo',
-    adultPrice: 22000,
-    youngPrice: 11500,
+    adultPrice: 37000,
+    youngPrice: 26500,
     breedAssistCostGzc: 5500,
     baseCap: 4,
     capPerTier: 3,
     feedKgPerAnimalHour: 0.65,
     growMinutes: 45,
-    breedMinutes: 60,
+    breedMinutes: 10080,
     outputs: [
-      { productId: 'leche', unitsPerAdultHour: 0.28 },
-      { productId: 'queso', unitsPerAdultHour: 0.044 },
+      { productId: 'leche', unitsPerAdultHour: 0.5 },
+      { productId: 'queso', unitsPerAdultHour: 0.065 },
     ],
     description: 'Ganado Holstein lechero de alta pureza. Inversión mayor que rinde leche de máxima calidad y queso curado.',
   },
@@ -188,15 +199,16 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     name: 'Gallina Campera',
     pluralName: 'Gallinas y Pollitos',
     offspringName: 'Pollito',
+    breedActionLabel: 'Incubar',
     facilityId: 'gallinero',
-    adultPrice: 8000,
-    youngPrice: 4000,
+    adultPrice: 23000,
+    youngPrice: 19000,
     breedAssistCostGzc: 1800,
     baseCap: 8,
     capPerTier: 6,
     feedKgPerAnimalHour: 0.08,
     growMinutes: 20,
-    breedMinutes: 25,
+    breedMinutes: 10080,
     outputs: [{ productId: 'huevos', unitsPerAdultHour: 0.125 }],
     description: 'Aves camperas seleccionadas con puesta constante de huevos camperos ecológicos para Mercadona.',
   },
@@ -205,16 +217,17 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     name: 'Cerdo Ibérico',
     pluralName: 'Cerdos y Lechones',
     offspringName: 'Lechón',
+    breedActionLabel: 'Montar',
     facilityId: 'porqueriza',
-    adultPrice: 14500,
-    youngPrice: 7500,
+    adultPrice: 29500,
+    youngPrice: 22500,
     breedAssistCostGzc: 3800,
     baseCap: 5,
     capPerTier: 4,
     feedKgPerAnimalHour: 0.4,
     growMinutes: 35,
-    breedMinutes: 45,
-    outputs: [{ productId: 'carne', unitsPerAdultHour: 0.115 }],
+    breedMinutes: 10080,
+    outputs: [{ productId: 'carne', unitsPerAdultHour: 0.18 }],
     description: 'Cerdo de cebo ibérico tradicional andaluz con excelente cotización en charcutería y carnicería.',
   },
   {
@@ -222,18 +235,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     name: 'Oveja Merina',
     pluralName: 'Ovejas y Corderos',
     offspringName: 'Cordero',
+    breedActionLabel: 'Montar',
     facilityId: 'ovino',
-    adultPrice: 10000,
-    youngPrice: 5200,
+    adultPrice: 25000,
+    youngPrice: 20200,
     breedAssistCostGzc: 2800,
     baseCap: 5,
     capPerTier: 4,
     feedKgPerAnimalHour: 0.25,
     growMinutes: 30,
-    breedMinutes: 40,
+    breedMinutes: 10080,
     outputs: [
-      { productId: 'lana', unitsPerAdultHour: 0.09 },
-      { productId: 'queso', unitsPerAdultHour: 0.03 },
+      { productId: 'lana', unitsPerAdultHour: 0.14 },
+      { productId: 'queso', unitsPerAdultHour: 0.045 },
     ],
     description: 'Oveja merina de estirpe de la sierra gaditana que suministra lana esquilada y queso puro de oveja.',
   },
@@ -242,18 +256,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     name: 'Cabra Payoya',
     pluralName: 'Cabras y Cabritos',
     offspringName: 'Cabrito',
+    breedActionLabel: 'Montar',
     facilityId: 'ovino',
-    adultPrice: 9500,
-    youngPrice: 4900,
+    adultPrice: 24500,
+    youngPrice: 19900,
     breedAssistCostGzc: 2600,
     baseCap: 5,
     capPerTier: 4,
     feedKgPerAnimalHour: 0.22,
     growMinutes: 28,
-    breedMinutes: 38,
+    breedMinutes: 10080,
     outputs: [
-      { productId: 'leche', unitsPerAdultHour: 0.11 },
-      { productId: 'queso', unitsPerAdultHour: 0.037 },
+      { productId: 'leche', unitsPerAdultHour: 0.22 },
+      { productId: 'queso', unitsPerAdultHour: 0.05 },
     ],
     description: 'Raza autóctona payoya de la Sierra de Cádiz, pilar de las mejores queserías de la comarca.',
   },
@@ -403,19 +418,40 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
 ];
 
 export const FEED_PURCHASE_PACKAGES = [
-  { id: 'saco-50', label: '50 kg Pienso compuesto', feedKg: 50, costGzc: 280 },
-  { id: 'palet-180', label: '180 kg Palet cereal', feedKg: 180, costGzc: 900 },
-  { id: 'cisterna-500', label: '500 kg Silo a granel', feedKg: 500, costGzc: 2250 },
+  { id: 'saco-50', label: '50 kg Pienso compuesto', feedKg: 50, costGzc: 320 },
+  { id: 'palet-180', label: '180 kg Palet cereal', feedKg: 180, costGzc: 1020 },
+  { id: 'cisterna-500', label: '500 kg Silo a granel', feedKg: 500, costGzc: 2550 },
 ] as const;
 
-export const FORAGE_HARVEST_COOLDOWN_MS = 5 * 60 * 1000;
-export const BREED_ASSIST_COOLDOWN_MS = 6 * 60 * 1000;
+export const AVERAGE_FEED_COST_PER_KG = 5.7;
+export const FORAGE_HARVEST_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const GESTATION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+export const BREED_ASSIST_COOLDOWN_MS = GESTATION_DURATION_MS;
+
+export function getFreeForageGainKg(facilities: Record<LivestockFacilityId, number>): number {
+  return 8 + Math.max(0, facilities.almacen ?? 0) * 2;
+}
+
+export interface ActiveBreedingProcess {
+  startedAt: string;
+  dueAt: string;
+  expectedOffspring: number;
+  adultsReserved: number;
+}
+
+export interface LivestockBirthRecord {
+  id: string;
+  atIso: string;
+  speciesId: LivestockSpeciesId;
+  count: number;
+}
 
 export interface HerdGroupState {
   adults: number;
   young: number;
   growthProgress: number; // 0..100 towards next juvenile maturing
-  breedProgress: number; // 0..100 towards next offspring birth
+  breedProgress: number; // 0..100 towards active gestation birth
+  breeding: ActiveBreedingProcess | null;
 }
 
 export interface LivestockSaleRecord {
@@ -428,6 +464,11 @@ export interface LivestockSaleRecord {
   totalGzc: number;
 }
 
+export type PendingFacilityInventory = Record<
+  ProducingFacilityId,
+  Partial<Record<LivestockProductId, number>>
+>;
+
 export interface LivestockFarmState {
   herds: Record<LivestockSpeciesId, HerdGroupState>;
   facilities: Record<LivestockFacilityId, number>;
@@ -437,8 +478,11 @@ export interface LivestockFarmState {
   welfarePct: number;
   inventory: Record<LivestockProductId, number>;
   fractionalProd: Record<LivestockProductId, number>;
+  pendingByFacility: PendingFacilityInventory;
+  pendingFracByFacility: PendingFacilityInventory;
   lastForageAt: string | null;
   lastBreedAssistAt: string | null;
+  recentBirths: LivestockBirthRecord[];
   totalRevenueGzc: number;
   totalExpensesGzc: number;
   animalExpensesGzc: number;
@@ -464,6 +508,8 @@ export interface LivestockEconomicsSummary {
   dailyNetProfitGzc: number;
   hourlyFeedKg: number;
   storedValueGzc: number;
+  pendingValueGzc: number;
+  pendingTotalUnits: number;
 }
 
 export interface MercadonaProductQuote {
@@ -494,6 +540,8 @@ export interface LivestockParcelSummary {
   counts: Record<LivestockSpeciesId, { adults: number; young: number }>;
   facilities: Record<LivestockFacilityId, number>;
   storedUnits: number;
+  pendingUnitsByFacility: Record<ProducingFacilityId, number>;
+  pendingTotalUnits: number;
 }
 
 export interface LivestockParcelDetailResponse {
@@ -511,6 +559,9 @@ export interface LivestockParcelDetailResponse {
   feedMaxKg: number;
   storageMaxUnits: number;
   storageUsedUnits: number;
+  pendingTotalUnits: number;
+  pendingUnitsByFacility: Record<ProducingFacilityId, number>;
+  freeForageGainKg: number;
   waterRefillCostGzc: number;
   cleanCostGzc: number;
   quotes: MercadonaProductQuote[];
@@ -518,15 +569,24 @@ export interface LivestockParcelDetailResponse {
   breedAssistReadyInSec: number;
 }
 
+function createEmptyPendingByFacility(): PendingFacilityInventory {
+  return {
+    establo: {},
+    gallinero: {},
+    porqueriza: {},
+    ovino: {},
+  };
+}
+
 export function createInitialLivestockFarmState(nowMs = Date.now()): LivestockFarmState {
   const iso = new Date(nowMs).toISOString();
   return {
     herds: {
-      vaca: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0 },
-      gallina: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0 },
-      cerdo: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0 },
-      oveja: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0 },
-      cabra: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0 },
+      vaca: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
+      gallina: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
+      cerdo: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
+      oveja: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
+      cabra: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
     },
     facilities: {
       establo: 0,
@@ -555,8 +615,11 @@ export function createInitialLivestockFarmState(nowMs = Date.now()): LivestockFa
       queso: 0,
       abono: 0,
     },
+    pendingByFacility: createEmptyPendingByFacility(),
+    pendingFracByFacility: createEmptyPendingByFacility(),
     lastForageAt: null,
     lastBreedAssistAt: null,
+    recentBirths: [],
     totalRevenueGzc: 0,
     totalExpensesGzc: 0,
     animalExpensesGzc: 0,
@@ -577,11 +640,35 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
   for (const sp of LIVESTOCK_SPECIES) {
     const h = obj.herds?.[sp.id];
     if (h) {
+      let breeding: ActiveBreedingProcess | null = null;
+      if (h.breeding && typeof h.breeding === 'object') {
+        const startMs = Date.parse(String(h.breeding.startedAt ?? ''));
+        const dueMs = Date.parse(String(h.breeding.dueAt ?? ''));
+        if (Number.isFinite(startMs) && Number.isFinite(dueMs) && dueMs > startMs) {
+          breeding = {
+            startedAt: new Date(startMs).toISOString(),
+            dueAt: new Date(dueMs).toISOString(),
+            expectedOffspring: Math.max(1, Math.min(4, Math.floor(Number(h.breeding.expectedOffspring ?? 1)))),
+            adultsReserved: Math.max(2, Math.floor(Number(h.breeding.adultsReserved ?? 2))),
+          };
+        }
+      }
       herds[sp.id] = {
         adults: Math.max(0, Math.floor(Number(h.adults ?? 0))),
         young: Math.max(0, Math.floor(Number(h.young ?? 0))),
         growthProgress: Math.max(0, Math.min(99.9, Number(h.growthProgress ?? 0))),
-        breedProgress: Math.max(0, Math.min(99.9, Number(h.breedProgress ?? 0))),
+        breedProgress: breeding
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                ((nowMs - Date.parse(breeding.startedAt)) /
+                  Math.max(1, Date.parse(breeding.dueAt) - Date.parse(breeding.startedAt))) *
+                  100,
+              ),
+            )
+          : 0,
+        breeding,
       };
     }
   }
@@ -597,6 +684,18 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
     inventory[p.id] = Math.max(0, Math.floor(Number(obj.inventory?.[p.id] ?? 0)));
     fractionalProd[p.id] = Math.max(0, Math.min(0.999, Number(obj.fractionalProd?.[p.id] ?? 0)));
   }
+  const pendingByFacility = createEmptyPendingByFacility();
+  const pendingFracByFacility = createEmptyPendingByFacility();
+  for (const facId of PRODUCING_FACILITY_IDS) {
+    const rawPend = obj.pendingByFacility?.[facId];
+    const rawFrac = obj.pendingFracByFacility?.[facId];
+    for (const p of LIVESTOCK_PRODUCTS) {
+      const wholeVal = Math.max(0, Math.floor(Number(rawPend?.[p.id] ?? 0)));
+      if (wholeVal > 0) pendingByFacility[facId][p.id] = wholeVal;
+      const fracVal = Math.max(0, Math.min(0.999, Number(rawFrac?.[p.id] ?? 0)));
+      if (fracVal > 0) pendingFracByFacility[facId][p.id] = fracVal;
+    }
+  }
   return {
     herds,
     facilities,
@@ -606,8 +705,11 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
     welfarePct: Math.max(0, Math.min(100, Number(obj.welfarePct ?? fallback.welfarePct))),
     inventory,
     fractionalProd,
+    pendingByFacility,
+    pendingFracByFacility,
     lastForageAt: typeof obj.lastForageAt === 'string' ? obj.lastForageAt : null,
     lastBreedAssistAt: typeof obj.lastBreedAssistAt === 'string' ? obj.lastBreedAssistAt : null,
+    recentBirths: Array.isArray(obj.recentBirths) ? obj.recentBirths.slice(0, 6) : [],
     totalRevenueGzc: Math.max(0, Math.round(Number(obj.totalRevenueGzc ?? 0))),
     totalExpensesGzc: Math.max(0, Math.round(Number(obj.totalExpensesGzc ?? 0))),
     animalExpensesGzc: Math.max(0, Math.round(Number(obj.animalExpensesGzc ?? 0))),
@@ -671,6 +773,66 @@ export function getStorageUsedUnits(inventory: Record<LivestockProductId, number
   return LIVESTOCK_PRODUCTS.reduce((sum, p) => sum + Math.max(0, inventory[p.id] ?? 0), 0);
 }
 
+export function getFacilityPendingUnits(
+  pendingByFacility: PendingFacilityInventory | undefined,
+  facilityId: ProducingFacilityId,
+): number {
+  const bucket = pendingByFacility?.[facilityId];
+  if (!bucket) return 0;
+  return LIVESTOCK_PRODUCTS.reduce((sum, p) => sum + Math.max(0, Math.floor(bucket[p.id] ?? 0)), 0);
+}
+
+export function getPendingUnitsByFacility(
+  pendingByFacility: PendingFacilityInventory | undefined,
+): Record<ProducingFacilityId, number> {
+  return {
+    establo: getFacilityPendingUnits(pendingByFacility, 'establo'),
+    gallinero: getFacilityPendingUnits(pendingByFacility, 'gallinero'),
+    porqueriza: getFacilityPendingUnits(pendingByFacility, 'porqueriza'),
+    ovino: getFacilityPendingUnits(pendingByFacility, 'ovino'),
+  };
+}
+
+export function getTotalPendingUnits(pendingByFacility: PendingFacilityInventory | undefined): number {
+  return PRODUCING_FACILITY_IDS.reduce(
+    (sum, facId) => sum + getFacilityPendingUnits(pendingByFacility, facId),
+    0,
+  );
+}
+
+export function getPendingValueGzc(
+  pendingByFacility: PendingFacilityInventory | undefined,
+  quotes: MercadonaProductQuote[],
+): number {
+  const quoteById = new Map(quotes.map((q) => [q.productId, q]));
+  let total = 0;
+  for (const facId of PRODUCING_FACILITY_IDS) {
+    const bucket = pendingByFacility?.[facId];
+    if (!bucket) continue;
+    for (const p of LIVESTOCK_PRODUCTS) {
+      const qty = Math.max(0, Math.floor(bucket[p.id] ?? 0));
+      if (qty > 0) {
+        const price = quoteById.get(p.id)?.unitPrice ?? p.basePriceGzc;
+        total += qty * price;
+      }
+    }
+  }
+  return Math.round(total);
+}
+
+export function getActiveBreedMinRemainingSec(farm: LivestockFarmState, nowMs = Date.now()): number {
+  let minSec: number | null = null;
+  for (const sp of LIVESTOCK_SPECIES) {
+    const b = farm.herds[sp.id]?.breeding;
+    if (!b) continue;
+    const dueMs = Date.parse(b.dueAt);
+    if (!Number.isFinite(dueMs)) continue;
+    const left = Math.max(0, Math.ceil((dueMs - nowMs) / 1000));
+    if (minSec === null || left < minSec) minSec = left;
+  }
+  return minSec ?? 0;
+}
+
 export function getWaterRefillCostGzc(waterPct: number, totalAnimals: number): number {
   const missing = Math.max(0, 100 - waterPct);
   if (missing < 1) return 0;
@@ -728,8 +890,8 @@ export function computeLivestockEconomics(
     }
   }
 
-  // Average feed cost ~5.0 GZC/kg; hourly water & cleaning maintenance share
-  const hourlyFeedCostGzc = hourlyFeedKg * 5.0;
+  // Average paid feed cost ~5.7 GZC/kg; hourly water & cleaning maintenance share
+  const hourlyFeedCostGzc = hourlyFeedKg * AVERAGE_FEED_COST_PER_KG;
   const hourlyMaintCostGzc =
     totalAnimals > 0
       ? ((3.0 + totalAnimals * 0.16) * 1.15 + (3.4 + totalAnimals * 0.2) * 1.25) * automationMitigation
@@ -744,6 +906,8 @@ export function computeLivestockEconomics(
     const price = quoteById.get(p.id)?.unitPrice ?? p.basePriceGzc;
     return sum + qty * price;
   }, 0);
+  const pendingValueGzc = getPendingValueGzc(farm.pendingByFacility, quotes);
+  const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
 
   // Total capital committed to this parcel (land/level + facilities + animals bought)
   const totalInvestmentGzc = Math.max(
@@ -765,7 +929,50 @@ export function computeLivestockEconomics(
     dailyNetProfitGzc,
     hourlyFeedKg: Math.round(hourlyFeedKg * 10) / 10,
     storedValueGzc: Math.round(storedValueGzc),
+    pendingValueGzc,
+    pendingTotalUnits,
   };
+}
+
+function resolveDueGestations(s: LivestockFarmState, propertyLevel: number, nowMs: number) {
+  for (const sp of LIVESTOCK_SPECIES) {
+    const h = s.herds[sp.id];
+    const b = h.breeding;
+    if (!b) {
+      h.breedProgress = 0;
+      continue;
+    }
+    const startMs = Date.parse(b.startedAt);
+    const dueMs = Date.parse(b.dueAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(dueMs) || dueMs <= startMs) {
+      h.breeding = null;
+      h.breedProgress = 0;
+      continue;
+    }
+    if (nowMs >= dueMs) {
+      // Gestation finished: atomically resolve birth ONCE and clear breeding so it can never duplicate
+      const cap = getSpeciesCapacity(sp.id, s.facilities, propertyLevel);
+      const freeSlots = Math.max(0, cap - (h.adults + h.young));
+      const births = Math.min(b.expectedOffspring, freeSlots);
+      if (births > 0) {
+        h.young += births;
+        s.recentBirths.unshift({
+          id: `${dueMs}-${sp.id}`,
+          atIso: new Date(dueMs).toISOString(),
+          speciesId: sp.id,
+          count: births,
+        });
+        s.recentBirths = s.recentBirths.slice(0, 6);
+      }
+      h.breeding = null;
+      h.breedProgress = 0;
+    } else {
+      h.breedProgress = Math.max(
+        0,
+        Math.min(99.9, ((nowMs - startMs) / Math.max(1, dueMs - startMs)) * 100),
+      );
+    }
+  }
 }
 
 export function advanceLivestockParcelState(
@@ -774,8 +981,12 @@ export function advanceLivestockParcelState(
   nowMs = Date.now(),
 ): LivestockFarmState {
   const s = normalizeLivestockFarmState(rawState, nowMs);
+
+  // Always resolve real-time 7-day gestations first using wall-clock timestamps (no multi-day clamp!)
+  resolveDueGestations(s, propertyLevel, nowMs);
+
   const lastMs = Date.parse(s.lastTickAt);
-  const elapsedMs = Number.isFinite(lastMs) ? Math.max(0, Math.min(24 * 3600 * 1000, nowMs - lastMs)) : 0;
+  const elapsedMs = Number.isFinite(lastMs) ? Math.max(0, Math.min(7 * 24 * 3600 * 1000, nowMs - lastMs)) : 0;
   if (elapsedMs < 15000) {
     const totalAnimals = LIVESTOCK_SPECIES.reduce(
       (sum, sp) => sum + s.herds[sp.id].adults + s.herds[sp.id].young,
@@ -790,7 +1001,7 @@ export function advanceLivestockParcelState(
   const storageMax = getStorageMaxUnits(s.facilities, propertyLevel);
   const propYieldMult = 1 + Math.max(0, propertyLevel - 1) * 0.12;
 
-  const stepMs = 5 * 60 * 1000;
+  const stepMs = elapsedMs > 24 * 3600 * 1000 ? 30 * 60 * 1000 : 5 * 60 * 1000;
   let remainingMs = elapsedMs;
 
   while (remainingMs > 0) {
@@ -825,11 +1036,11 @@ export function advanceLivestockParcelState(
       );
 
       const healthFactor = s.welfarePct >= 75 ? 1.0 : s.welfarePct >= 50 ? 0.68 : 0.28;
-      let usedUnits = getStorageUsedUnits(s.inventory);
+      let totalUsedPlusPending =
+        getStorageUsedUnits(s.inventory) + getTotalPendingUnits(s.pendingByFacility);
 
       for (const sp of LIVESTOCK_SPECIES) {
         const h = s.herds[sp.id];
-        const cap = getSpeciesCapacity(sp.id, s.facilities, propertyLevel);
         const facLvl = Math.max(1, s.facilities[sp.facilityId] ?? 1);
         const facProdMult = 1 + (facLvl - 1) * 0.15;
 
@@ -844,28 +1055,21 @@ export function advanceLivestockParcelState(
           if (h.young === 0) h.growthProgress = 0;
         }
 
-        // Breed adults -> young if capacity permits & welfare healthy
-        const headCount = h.adults + h.young;
-        if (h.adults >= 2 && headCount < cap && s.welfarePct >= 58) {
-          const pairFactor = Math.min(2.1, 0.7 + h.adults * 0.11);
-          h.breedProgress += (dtMinutes / sp.breedMinutes) * 100 * pairFactor * healthFactor;
-          while (h.breedProgress >= 100 && h.adults + h.young < cap) {
-            h.breedProgress -= 100;
-            h.young += 1;
-          }
-        }
-
-        // Accumulate agro products into cold storage
-        if (h.adults > 0 && usedUnits < storageMax) {
+        // Accumulate agro products into per-facility pending queue (MANUAL collection required!)
+        if (h.adults > 0 && totalUsedPlusPending < storageMax) {
+          const pendBucket = s.pendingByFacility[sp.facilityId];
+          const fracBucket = s.pendingFracByFacility[sp.facilityId];
           for (const out of sp.outputs) {
-            const produced = h.adults * out.unitsPerAdultHour * dtHours * healthFactor * facProdMult * propYieldMult;
-            const totalFrac = (s.fractionalProd[out.productId] ?? 0) + produced;
-            const whole = Math.min(Math.max(0, storageMax - usedUnits), Math.floor(totalFrac));
+            if (totalUsedPlusPending >= storageMax) break;
+            const produced =
+              h.adults * out.unitsPerAdultHour * dtHours * healthFactor * facProdMult * propYieldMult;
+            const totalFrac = (fracBucket[out.productId] ?? 0) + produced;
+            const whole = Math.min(Math.max(0, storageMax - totalUsedPlusPending), Math.floor(totalFrac));
             if (whole > 0) {
-              s.inventory[out.productId] = (s.inventory[out.productId] ?? 0) + whole;
-              usedUnits += whole;
+              pendBucket[out.productId] = (pendBucket[out.productId] ?? 0) + whole;
+              totalUsedPlusPending += whole;
             }
-            s.fractionalProd[out.productId] = totalFrac - Math.floor(totalFrac);
+            fracBucket[out.productId] = totalFrac - Math.floor(totalFrac);
           }
         }
       }
@@ -944,6 +1148,8 @@ export function buildLivestockParcelSummary(
     0,
   );
   const feedMax = getFeedMaxKg(farm.facilities, propertyLevel);
+  const pendingUnitsByFacility = getPendingUnitsByFacility(farm.pendingByFacility);
+  const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
   return {
     propertyId,
     slug,
@@ -960,5 +1166,7 @@ export function buildLivestockParcelSummary(
     counts,
     facilities: { ...farm.facilities },
     storedUnits: getStorageUsedUnits(farm.inventory),
+    pendingUnitsByFacility,
+    pendingTotalUnits,
   };
 }

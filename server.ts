@@ -53,11 +53,14 @@ import {
   wallets,
 } from './src/db/schema.ts';
 import {
+  ECONOMY_REBALANCE_AUDIT_KEY,
   addXpAndPrestige,
   advanceMissionProgress,
   computeAllChurchDevotion,
+  computeEconomyAudit,
   computeJerezChurchDevotion,
   computeWalletInfo,
+  reconcileOwnedPropertiesByActualSpend,
   ensureJerezChurchTable,
   fetchEnrichedClans,
   fetchEnrichedMissions,
@@ -161,6 +164,9 @@ import {
   isAuriAdminEmail,
   isHourlyChestSlot,
   isPointInOceanWater,
+  balancedBaseIncomeForSpent,
+  balancedPropertyIncomeForPrice,
+  effectivePropertyIncome,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
   rollRandomHuntCatch,
@@ -209,30 +215,37 @@ import {
   type PineTempleLeaderboardEntry,
 } from './src/shared/pineTemple.ts';
 import {
-  BREED_ASSIST_COOLDOWN_MS,
   FEED_PURCHASE_PACKAGES,
   FORAGE_HARVEST_COOLDOWN_MS,
+  GESTATION_DURATION_MS,
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_PRODUCTS_BY_ID,
+  LIVESTOCK_PARCEL_PRICE,
   LIVESTOCK_SPECIES_BY_ID,
+  PRODUCING_FACILITY_IDS,
   computeLivestockEconomics,
   computeMercadonaMarketQuotes,
   computeWelfarePct,
   formatLivestockParcelName,
+  getActiveBreedMinRemainingSec,
   getAllSpeciesCapacities,
   getCleanMaintenanceCostGzc,
   getFacilityUpgradeCost,
   getFeedMaxKg,
+  getFreeForageGainKg,
+  getPendingUnitsByFacility,
   getSpeciesCapacity,
   getStorageMaxUnits,
   getStorageUsedUnits,
+  getTotalPendingUnits,
   getWaterRefillCostGzc,
   type LivestockFacilityId,
   type LivestockFarmState,
   type LivestockParcelDetailResponse,
   type LivestockProductId,
   type LivestockSpeciesId,
+  type ProducingFacilityId,
 } from './src/shared/livestock.ts';
 import type {
   HighwayLeaderboardEntry,
@@ -1446,7 +1459,7 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
       }
 
       const price = isLivestockParcel
-        ? 100000
+        ? LIVESTOCK_PARCEL_PRICE
         : Math.round(prop.basePrice * cfg.inflationMultiplier * (1 - discountPct / 100));
       const updatedWallet = await debitTotalFunds(tx, user.id, price);
 
@@ -1534,7 +1547,10 @@ app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, re
         throw Object.assign(new Error(`Esta propiedad ya está al nivel máximo (${maxLevel}/${maxLevel}).`), { status: 400 });
       }
 
-      const inflated = Math.round(prop.basePrice * cfg.inflationMultiplier);
+      const isLivestockParcel = prop.slug.startsWith('ganaderia-parcela-');
+      const inflated = isLivestockParcel
+        ? LIVESTOCK_PARCEL_PRICE
+        : Math.round(prop.basePrice * cfg.inflationMultiplier);
       const cost = propertyUpgradeCost(inflated, prop.level);
 
       const w = await debitTotalFunds(tx, user.id, cost);
@@ -1547,11 +1563,15 @@ app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, re
       }
 
       const nextLevel = prop.level + 1;
+      const nextTotalInvested = prop.totalInvested + cost;
+      const nextIncome = balancedPropertyIncomeForPrice(nextTotalInvested);
+      const nextBaseIncome = balancedBaseIncomeForSpent(nextTotalInvested, nextLevel);
       const [updatedProp] = await tx
         .update(properties)
         .set({
           level: nextLevel,
-          totalInvested: prop.totalInvested + cost,
+          baseIncomePerHour: nextBaseIncome,
+          totalInvested: nextTotalInvested,
           updatedAt: new Date(),
         })
         .where(eq(properties.id, prop.id))
@@ -1566,7 +1586,7 @@ app.post('/api/properties/:id/upgrade', requireAuth, async (req: AuthRequest, re
         refId: prop.slug,
       });
 
-      return { prop: updatedProp, cost, nextIncome: propertyIncomeAtLevel(prop.baseIncomePerHour, nextLevel) };
+      return { prop: updatedProp, cost, nextIncome };
     });
 
     await addXpAndPrestige(user.id, 45, 35 * upgraded.prop.level);
@@ -7550,7 +7570,12 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
 
     for (const bp of allOwnedProps) {
       if (bp.ownerUserId === null) continue;
-      const inc = propertyIncomeAtLevel(bp.baseIncome, bp.level);
+      const inc = effectivePropertyIncome({
+        ownerUserId: bp.ownerUserId,
+        baseIncomePerHour: bp.baseIncome,
+        level: bp.level,
+        totalInvested: bp.totalInvested,
+      });
 
       const pc = pCountMap.get(bp.ownerUserId) ?? { count: 0, maxInvested: 0 };
       pc.count += 1;
@@ -7584,6 +7609,19 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       list.push({ name: row.name, qty: row.qty, incomePerHour: row.qty * row.incomePerHour });
       userPassivesMap.set(row.userId, list);
     }
+
+    const allUserBoutique = await db
+      .select({
+        userId: inventory.userId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(inventory)
+      .innerJoin(shopItems, eq(inventory.shopItemId, shopItems.id))
+      .where(eq(shopItems.category, 'boutique'))
+      .groupBy(inventory.userId);
+    const userBoutiqueMap = new Map<number, number>(
+      allUserBoutique.map((r) => [r.userId, Number(r.count ?? 0)]),
+    );
 
     const allUserCosmetics = await db
       .select({
@@ -7629,7 +7667,9 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       );
 
       const propertiesBasePerHour = propsList.reduce((s, p) => s + p.incomePerHour, 0);
-      const passiveItemsBasePerHour = passivesList.reduce((s, p) => s + p.incomePerHour, 0);
+      const boutiqueIncomePerHour = userBoutiqueMap.get(row.profile.userId) ?? 0;
+      const passiveItemsBasePerHour =
+        passivesList.reduce((s, p) => s + p.incomePerHour, 0) + boutiqueIncomePerHour;
       const clanCosmeticsBasePerHour = cosmeticsList.reduce((s, p) => s + p.incomePerHour, 0);
       const myChurch = churchDevotionMap.get(row.profile.userId);
       const myJerezChurch = jerezChurchDevotionMap.get(row.profile.userId);
@@ -7988,6 +8028,7 @@ app.get('/api/admin/player/:id/audit', requireAuth, requireAdmin, async (req, re
         name: properties.name,
         zone: properties.zone,
         basePrice: properties.basePrice,
+        baseIncomePerHour: properties.baseIncomePerHour,
         level: properties.level,
         totalInvested: properties.totalInvested,
       })
@@ -8040,7 +8081,19 @@ app.get('/api/admin/player/:id/audit', requireAuth, requireAdmin, async (req, re
             totalSpent: wallet.totalSpent,
           }
         : null,
-      ownedProperties: ownedProps,
+      ownedProperties: ownedProps.map((op) => {
+        const currentIncomePerHour = effectivePropertyIncome({
+          ownerUserId: targetId,
+          baseIncomePerHour: op.baseIncomePerHour,
+          level: op.level,
+          totalInvested: op.totalInvested,
+        });
+        const roiPer100k =
+          op.totalInvested > 0
+            ? Number(((currentIncomePerHour / op.totalInvested) * 100000).toFixed(2))
+            : 0;
+        return { ...op, currentIncomePerHour, roiPer100k };
+      }),
       ownedPassives,
       gameStats: gameStats.map((g) => ({
         gameType: g.gameType,
@@ -8053,6 +8106,40 @@ app.get('/api/admin/player/:id/audit', requireAuth, requireAdmin, async (req, re
     });
   } catch (error) {
     handleError(res, error, 'Error cargando auditoría del jugador.');
+  }
+});
+
+app.get('/api/admin/economy-audit', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const [current, savedRow] = await Promise.all([
+      computeEconomyAudit(),
+      db
+        .select({ value: gameConfig.value })
+        .from(gameConfig)
+        .where(eq(gameConfig.key, ECONOMY_REBALANCE_AUDIT_KEY))
+        .limit(1),
+    ]);
+    let initialSnapshot = null;
+    if (savedRow[0]?.value) {
+      try {
+        initialSnapshot = JSON.parse(savedRow[0].value);
+      } catch {
+        initialSnapshot = null;
+      }
+    }
+    res.json({ current, initialSnapshot });
+  } catch (error) {
+    handleError(res, error, 'Error ejecutando la auditoría económica.');
+  }
+});
+
+app.post('/api/admin/economy-rebalance', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const before = await reconcileOwnedPropertiesByActualSpend();
+    const after = await computeEconomyAudit();
+    res.json({ ok: true, before, after });
+  } catch (error) {
+    handleError(res, error, 'Error rebalanceando las propiedades.');
   }
 });
 
@@ -8929,14 +9016,15 @@ async function buildServerLivestockDetail(
     ownerName = prof?.nickname ?? null;
   }
   const marketLoad = await getRecentLivestockMarketLoad(executor);
-  const fixedPrice = 100000;
+  const fixedPrice = LIVESTOCK_PARCEL_PRICE;
   const maxLvl = getPropertyMaxLevel(prop);
   const upgradeCost = prop.level < maxLvl ? propertyUpgradeCost(fixedPrice, prop.level) : null;
   const forageMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
-  const breedMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
   const quotes = computeMercadonaMarketQuotes(nowMs, marketLoad);
   const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
   const investedBase = prop.ownerUserId ? Math.max(fixedPrice, prop.totalInvested || fixedPrice) : fixedPrice;
+  const pendingUnitsByFacility = getPendingUnitsByFacility(farm.pendingByFacility);
+  const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
   return {
     propertyId: prop.id,
     slug: prop.slug,
@@ -8952,11 +9040,14 @@ async function buildServerLivestockDetail(
     feedMaxKg: getFeedMaxKg(farm.facilities, prop.level),
     storageMaxUnits: getStorageMaxUnits(farm.facilities, prop.level),
     storageUsedUnits: getStorageUsedUnits(farm.inventory),
+    pendingTotalUnits,
+    pendingUnitsByFacility,
+    freeForageGainKg: getFreeForageGainKg(farm.facilities),
     waterRefillCostGzc: getWaterRefillCostGzc(farm.waterPct, totalAnimals),
     cleanCostGzc: getCleanMaintenanceCostGzc(farm.cleanlinessPct, totalAnimals),
     quotes,
     forageReadyInSec: forageMs > 0 ? Math.max(0, Math.ceil((forageMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000)) : 0,
-    breedAssistReadyInSec: breedMs > 0 ? Math.max(0, Math.ceil((breedMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000)) : 0,
+    breedAssistReadyInSec: getActiveBreedMinRemainingSec(farm, nowMs),
   };
 }
 
@@ -9147,11 +9238,14 @@ app.post('/api/livestock/parcels/:propertyId/produce-forage', requireAuth, async
       const nowMs = Date.now();
       const lastMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
       if (lastMs > 0 && nowMs < lastMs + FORAGE_HARVEST_COOLDOWN_MS) {
-        const left = Math.ceil((lastMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000);
-        throw Object.assign(new Error(`El pasto volverá a estar listo en ${left}s.`), { status: 429 });
+        const leftSec = Math.ceil((lastMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000);
+        const h = Math.floor(leftSec / 3600);
+        const m = Math.floor((leftSec % 3600) / 60);
+        const label = h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}m`;
+        throw Object.assign(new Error(`El forraje gratuito estará disponible en ${label}.`), { status: 429 });
       }
       const maxKg = getFeedMaxKg(farm.facilities, prop.level);
-      const gainKg = 22 + Math.max(0, farm.facilities.almacen) * 10;
+      const gainKg = getFreeForageGainKg(farm.facilities);
       farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + gainKg) * 10) / 10);
       farm.lastForageAt = new Date(nowMs).toISOString();
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
@@ -9301,47 +9395,163 @@ app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: Au
       }
       const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
       const nowMs = Date.now();
-      const lastMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
-      if (lastMs > 0 && nowMs < lastMs + BREED_ASSIST_COOLDOWN_MS) {
-        const left = Math.ceil((lastMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000);
-        throw Object.assign(new Error(`Siguiente cría asistida disponible en ${left}s.`), { status: 429 });
-      }
       const herd = farm.herds[speciesId];
+      if (herd.breeding) {
+        const dueMs = Date.parse(herd.breeding.dueAt);
+        const leftSec = Math.max(1, Math.ceil((dueMs - nowMs) / 1000));
+        const d = Math.floor(leftSec / 86400);
+        const h = Math.floor((leftSec % 86400) / 3600);
+        const label = d > 0 ? `${d}d ${h}h` : `${Math.max(1, h)}h`;
+        throw Object.assign(
+          new Error(`Los animales de esta especie ya están en gestación. Faltan ${label} para el nacimiento.`),
+          { status: 409 },
+        );
+      }
       const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
       if (herd.adults < 2) {
-        throw Object.assign(new Error(`Necesitas al menos 2 adultos de ${sp.name} para criar.`), { status: 400 });
+        throw Object.assign(new Error(`Necesitas al menos 2 adultos de ${sp.name} para iniciar la reproducción.`), { status: 400 });
       }
       if (farm.welfarePct < 55) {
         throw Object.assign(
-          new Error('Mantén el bienestar (pienso, agua y limpieza) al 55% o más para criar.'),
+          new Error('Mantén el bienestar (pienso, agua y limpieza) al 55% o más para iniciar la reproducción.'),
           { status: 400 },
         );
       }
       if (herd.adults + herd.young >= cap) {
         throw Object.assign(
-          new Error(`El recinto está lleno (${cap} plazas). Amplía la instalación para seguir criando.`),
+          new Error(`El recinto está lleno (${cap} plazas). Amplía la instalación para iniciar otra reproducción.`),
           { status: 400 },
         );
       }
-      const births = Math.min(
+      const expectedOffspring = Math.min(
         cap - (herd.adults + herd.young),
         speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1,
       );
-      herd.young += births;
+      const startedIso = new Date(nowMs).toISOString();
+      const dueIso = new Date(nowMs + GESTATION_DURATION_MS).toISOString();
+      herd.breeding = {
+        startedAt: startedIso,
+        dueAt: dueIso,
+        expectedOffspring,
+        adultsReserved: 2,
+      };
       herd.breedProgress = 0;
-      farm.lastBreedAssistAt = new Date(nowMs).toISOString();
+      farm.lastBreedAssistAt = startedIso;
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
-      return { prop, farm, births };
+      return { prop, farm, breeding: herd.breeding };
     });
 
-    await addXpAndPrestige(user.id, 16, 4);
+    await addXpAndPrestige(user.id, 12, 3);
     const [detail, state] = await Promise.all([
       buildServerLivestockDetail(result.prop, result.farm),
       getBootstrapState(user.uid, user.email),
     ]);
-    res.json({ ok: true, births: result.births, detail, state });
+    res.json({ ok: true, breeding: result.breeding, gestationDays: 7, detail, state });
   } catch (error) {
-    handleError(res, error, 'No se pudo completar la cría.');
+    handleError(res, error, 'No se pudo iniciar la reproducción.');
+  }
+});
+
+app.post('/api/livestock/parcels/:propertyId/collect-production', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const propId = Number(req.params.propertyId);
+    const parsed = z
+      .object({
+        facilityId: z.enum(['all', 'establo', 'gallinero', 'porqueriza', 'ovino']).default('all'),
+      })
+      .safeParse(req.body);
+    if (!Number.isInteger(propId) || propId <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Instalación no válida.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    const { facilityId } = parsed.data;
+
+    const result = await db.transaction(async (tx) => {
+      const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
+      if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== user.id) {
+        throw Object.assign(new Error('Solo el propietario puede recoger la producción de esta parcela.'), { status: 403 });
+      }
+      const farm = await loadAndAdvanceLivestockFarm(prop.id, prop.level, prop.ownerUserId, tx);
+      const storageMax = getStorageMaxUnits(farm.facilities, prop.level);
+      let usedUnits = getStorageUsedUnits(farm.inventory);
+      const targets: ProducingFacilityId[] =
+        facilityId === 'all' ? PRODUCING_FACILITY_IDS : [facilityId];
+
+      let collectedUnits = 0;
+      const lines: string[] = [];
+      const collectedByProduct: Partial<Record<LivestockProductId, number>> = {};
+
+      for (const fid of targets) {
+        const bucket = farm.pendingByFacility[fid];
+        if (!bucket) continue;
+        for (const pDef of LIVESTOCK_PRODUCTS) {
+          const avail = Math.max(0, Math.floor(bucket[pDef.id] ?? 0));
+          if (avail <= 0) continue;
+          const space = Math.max(0, storageMax - usedUnits);
+          if (space <= 0) break;
+          const take = Math.min(avail, space);
+          bucket[pDef.id] = avail - take;
+          if ((bucket[pDef.id] ?? 0) <= 0) delete bucket[pDef.id];
+          farm.inventory[pDef.id] = (farm.inventory[pDef.id] ?? 0) + take;
+          usedUnits += take;
+          collectedUnits += take;
+          collectedByProduct[pDef.id] = (collectedByProduct[pDef.id] ?? 0) + take;
+        }
+      }
+
+      if (collectedUnits <= 0) {
+        const totalPend = targets.reduce(
+          (sum, fid) =>
+            sum +
+            LIVESTOCK_PRODUCTS.reduce(
+              (s, p) => s + Math.max(0, Math.floor(farm.pendingByFacility[fid]?.[p.id] ?? 0)),
+              0,
+            ),
+          0,
+        );
+        if (totalPend > 0 && usedUnits >= storageMax) {
+          throw Object.assign(
+            new Error('La cámara frigorífica está llena. Vende producción en Mercadona o mejora el Silo.'),
+            { status: 400 },
+          );
+        }
+        throw Object.assign(
+          new Error('No hay producción pendiente de recoger en esta instalación todavía.'),
+          { status: 400 },
+        );
+      }
+
+      for (const pDef of LIVESTOCK_PRODUCTS) {
+        const q = collectedByProduct[pDef.id] ?? 0;
+        if (q > 0) lines.push(`${q} ${pDef.unitLabel} ${pDef.name}`);
+      }
+
+      await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
+      return {
+        prop,
+        farm,
+        collectedUnits,
+        collectedSummary: lines.join(' · '),
+        leftPending: getTotalPendingUnits(farm.pendingByFacility),
+      };
+    });
+
+    await addXpAndPrestige(user.id, Math.min(20, 4 + Math.floor(result.collectedUnits / 4)), 2);
+    const [detail, state] = await Promise.all([
+      buildServerLivestockDetail(result.prop, result.farm),
+      getBootstrapState(user.uid, user.email),
+    ]);
+    res.json({
+      ok: true,
+      collectedUnits: result.collectedUnits,
+      collectedSummary: result.collectedSummary,
+      leftPending: result.leftPending,
+      detail,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo recoger la producción.');
   }
 });
 
@@ -10418,6 +10628,7 @@ async function startServer() {
 
   if (process.env['SQL_HOST']) {
     await ensureSeedData();
+    await reconcileOwnedPropertiesByActualSpend();
     await ensureSeaTables();
   }
 

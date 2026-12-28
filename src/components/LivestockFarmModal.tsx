@@ -7,6 +7,7 @@ import {
   Droplets,
   Eye,
   Lock,
+  PackageCheck,
   RefreshCw,
   ShoppingCart,
   Sparkles,
@@ -19,20 +20,22 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
-import { getPropertyMaxLevel } from '../shared/constants.ts';
 import {
   FEED_PURCHASE_PACKAGES,
+  FORAGE_HARVEST_COOLDOWN_MS,
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PARCEL_PRICE,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_SPECIES,
   formatLivestockParcelName,
+  getFacilityPendingUnits,
   getFacilityUpgradeCost,
   type LivestockFacilityId,
   type LivestockParcelDetailResponse,
   type LivestockParcelSummary,
   type LivestockProductId,
   type LivestockSpeciesId,
+  type ProducingFacilityId,
 } from '../shared/livestock.ts';
 import type { BootstrapResponse, PlayerProfile, PropertyInfo, WalletInfo } from '../shared/types.ts';
 
@@ -94,6 +97,38 @@ const SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSector> = {
   cabra: 'cabras',
 };
 
+function formatDuration(totalSec: number): string {
+  const sec = Math.max(0, Math.floor(totalSec));
+  if (sec >= 86400) {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    return `${d}d ${h}h`;
+  }
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+  if (sec >= 60) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${s.toString().padStart(2, '0')}s`;
+  }
+  return `${sec}s`;
+}
+
+function formatPendingBreakdown(
+  bucket: Partial<Record<LivestockProductId, number>> | undefined,
+): string {
+  if (!bucket) return '';
+  const parts: string[] = [];
+  for (const p of LIVESTOCK_PRODUCTS) {
+    const qty = Math.max(0, Math.floor(bucket[p.id] ?? 0));
+    if (qty > 0) parts.push(`${qty} ${p.unitLabel} ${p.name.toLowerCase()}`);
+  }
+  return parts.join(' · ');
+}
+
 export const LivestockFarmModal: React.FC<Props> = ({
   open,
   initialPropertyId,
@@ -128,8 +163,10 @@ export const LivestockFarmModal: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [activeSector, setActiveSector] = useState<LivestockFocusSector>(initialSector);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const livestockPropsRef = useRef(livestockProps);
   livestockPropsRef.current = livestockProps;
+  const dueRefetchedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!open) return;
@@ -137,6 +174,7 @@ export const LivestockFarmModal: React.FC<Props> = ({
     setTab(initialTab);
     setExpanded(true);
     setActiveSector(initialSector);
+    setNowMs(Date.now());
     if (initialPropertyId && list.some((p) => p.id === initialPropertyId)) {
       setSelectedPropId(initialPropertyId);
     } else {
@@ -180,6 +218,29 @@ export const LivestockFarmModal: React.FC<Props> = ({
     return () => window.clearInterval(id);
   }, [open, activeProp?.id, fetchDetail]);
 
+  useEffect(() => {
+    if (!open) return;
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !activeProp || !detail?.farm) return;
+    const herds = detail.farm.herds;
+    for (const sp of LIVESTOCK_SPECIES) {
+      const b = herds[sp.id]?.breeding;
+      if (!b?.dueAt) continue;
+      const key = `${activeProp.id}:${sp.id}:${b.dueAt}`;
+      if (nowMs >= Date.parse(b.dueAt) && !dueRefetchedRef.current.has(key)) {
+        dueRefetchedRef.current.add(key);
+        void fetchDetail(activeProp.id);
+        break;
+      }
+    }
+  }, [open, activeProp, detail?.farm, nowMs, fetchDetail]);
+
   if (!open || !activeProp) return null;
 
   const isMine = activeProp.ownerUserId === profile.userId;
@@ -201,6 +262,22 @@ export const LivestockFarmModal: React.FC<Props> = ({
     : summaryFallback?.totalAnimals ?? 0;
 
   const welfarePct = Math.round(farm?.welfarePct ?? summaryFallback?.welfarePct ?? 100);
+  const pendingTotalUnits = detail?.pendingTotalUnits ?? summaryFallback?.pendingTotalUnits ?? 0;
+  const liveForageReadyInSec = farm?.lastForageAt
+    ? Math.max(0, Math.ceil((Date.parse(farm.lastForageAt) + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000))
+    : detail?.forageReadyInSec ?? 0;
+
+  const collectProduction = (facilityId: 'all' | ProducingFacilityId) => {
+    void runLivestockAction(
+      `collect-${facilityId}`,
+      '/collect-production',
+      { facilityId },
+      (j) =>
+        j.collectedSummary
+          ? `Producción recogida: ${String(j.collectedSummary)}.`
+          : `Recogidas ${String(j.collectedUnits ?? 0)} unidades al almacén.`,
+    );
+  };
 
   const focus3DSector = (sector: LivestockFocusSector, propToFocus: PropertyInfo = activeProp) => {
     sfx.tap();
@@ -280,6 +357,12 @@ export const LivestockFarmModal: React.FC<Props> = ({
                   >
                     {welfarePct}%
                   </span>
+                  {pendingTotalUnits > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-amber-300 font-bold">+{pendingTotalUnits} u.</span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -455,6 +538,7 @@ export const LivestockFarmModal: React.FC<Props> = ({
           </div>
           <div className="text-[10px] sm:text-xs font-mono-num text-emerald-200/90 truncate leading-tight">
             {totalFunds.toLocaleString('es-ES')} GZC · {totalAnimals} anim. · {welfarePct}% bienestar
+            {pendingTotalUnits > 0 ? ` · ${pendingTotalUnits} u. por recoger` : ''}
           </div>
         </div>
 
@@ -554,10 +638,9 @@ export const LivestockFarmModal: React.FC<Props> = ({
             <div className="px-3 py-2 space-y-2">
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono-num">
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[#6B5B45] font-sans">Beneficio/día</span>
-                  <strong className={economics.dailyNetProfitGzc >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                    {economics.dailyNetProfitGzc >= 0 ? '+' : ''}
-                    {economics.dailyNetProfitGzc.toLocaleString('es-ES')}
+                  <span className="text-[#6B5B45] font-sans">Pendiente</span>
+                  <strong className={pendingTotalUnits > 0 ? 'text-amber-700' : 'text-[#6B5B45]'}>
+                    {pendingTotalUnits} u.
                   </strong>
                 </div>
                 <div className="flex items-center justify-between gap-1">
@@ -567,18 +650,46 @@ export const LivestockFarmModal: React.FC<Props> = ({
                   </strong>
                 </div>
                 <div className="flex items-center justify-between gap-1">
+                  <span className="text-[#6B5B45] font-sans">Beneficio/día</span>
+                  <strong className={economics.dailyNetProfitGzc >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                    {economics.dailyNetProfitGzc >= 0 ? '+' : ''}
+                    {economics.dailyNetProfitGzc.toLocaleString('es-ES')}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-[#6B5B45] font-sans">En stock</span>
                   <strong className="text-[#1F1A17]">
                     {economics.storedValueGzc.toLocaleString('es-ES')} GZC
                   </strong>
                 </div>
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[#6B5B45] font-sans">Nivel</span>
-                  <strong className="text-emerald-800">
-                    {activeProp.level}/{getPropertyMaxLevel(activeProp)}
-                  </strong>
-                </div>
               </div>
+
+              {pendingTotalUnits > 0 && (
+                <button
+                  type="button"
+                  disabled={actionBusy !== null}
+                  onClick={() => collectProduction('all')}
+                  className="w-full h-9 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:bg-[#E5DFD2] disabled:text-[#8A7B68] text-[#1C1917] text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
+                >
+                  <PackageCheck className="w-4 h-4 shrink-0" />
+                  <span>Recoger todo ({pendingTotalUnits} u. pendientes)</span>
+                </button>
+              )}
+
+              {farm.recentBirths && farm.recentBirths.length > 0 && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950">
+                  <strong>Últimos nacimientos:</strong>{' '}
+                  {farm.recentBirths
+                    .slice(0, 3)
+                    .map((b) => {
+                      const spName =
+                        LIVESTOCK_SPECIES.find((sp) => sp.id === b.speciesId)?.offspringName ??
+                        b.speciesId;
+                      return `+${b.count} ${spName}${b.count > 1 ? 's' : ''}`;
+                    })
+                    .join(', ')}
+                </div>
+              )}
 
               {activeProp.upgradeCost ? (
                 <button
@@ -637,6 +748,15 @@ export const LivestockFarmModal: React.FC<Props> = ({
                   const lvl = farm.facilities[f.id] ?? 0;
                   const cost = getFacilityUpgradeCost(f.id as LivestockFacilityId, lvl);
                   const sector = FACILITY_TO_SECTOR[f.id];
+                  const isProducingFac = f.id !== 'almacen';
+                  const facId = isProducingFac ? (f.id as ProducingFacilityId) : null;
+                  const facPending = facId
+                    ? getFacilityPendingUnits(farm.pendingByFacility, facId)
+                    : 0;
+                  const facBreakdown = facId
+                    ? formatPendingBreakdown(farm.pendingByFacility[facId])
+                    : '';
+
                   return (
                     <div key={f.id} className="px-3 py-2 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
@@ -648,14 +768,50 @@ export const LivestockFarmModal: React.FC<Props> = ({
                             {f.effectLabel}
                           </div>
                         </div>
-                        <span
-                          className={`shrink-0 text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded ${
-                            lvl <= 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'
+                        <div className="flex items-center gap-1 shrink-0">
+                          {facPending > 0 && (
+                            <span className="text-[10px] font-mono-num font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                              +{facPending} u.
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded ${
+                              lvl <= 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {lvl <= 0 ? 'Nv.0' : `Nv.${lvl}/${f.maxLevel}`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {facId && lvl >= 1 && (
+                        <div
+                          className={`px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 ${
+                            facPending > 0
+                              ? 'bg-amber-50 border border-amber-200'
+                              : 'bg-[#FAF8F3] border border-[#ECE7DC]'
                           }`}
                         >
-                          {lvl <= 0 ? 'Nv.0' : `Nv.${lvl}/${f.maxLevel}`}
-                        </span>
-                      </div>
+                          <div className="min-w-0 text-[10px] sm:text-[11px] font-mono-num text-[#4F443A] truncate">
+                            {facPending > 0 ? (
+                              <>
+                                <strong className="text-amber-900">Pendiente:</strong> {facBreakdown}
+                              </>
+                            ) : (
+                              <span className="font-sans text-[#7A6B58]">Sin producción acumulada</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={facPending <= 0 || actionBusy !== null}
+                            onClick={() => collectProduction(facId)}
+                            className="h-7 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:bg-[#E5DFD2] disabled:text-[#8A7B68] text-[#1C1917] text-[10px] sm:text-[11px] font-extrabold transition shrink-0 flex items-center gap-1"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            <span>Recoger producción</span>
+                          </button>
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-1.5">
                         {cost !== null ? (
@@ -712,13 +868,24 @@ export const LivestockFarmModal: React.FC<Props> = ({
               const total = herd.adults + herd.young;
               const full = cap > 0 && total >= cap;
               const reqFac = LIVESTOCK_FACILITIES.find((f) => f.id === sp.facilityId);
+              const activeBreed = herd.breeding ?? null;
+              const breedStartedMs = activeBreed ? Date.parse(activeBreed.startedAt) : 0;
+              const breedDueMs = activeBreed ? Date.parse(activeBreed.dueAt) : 0;
+              const breedTotalMs = Math.max(1, breedDueMs - breedStartedMs);
+              const breedPct = activeBreed
+                ? Math.max(0, Math.min(100, ((nowMs - breedStartedMs) / breedTotalMs) * 100))
+                : 0;
+              const breedRemSec = activeBreed
+                ? Math.max(0, Math.ceil((breedDueMs - nowMs) / 1000))
+                : 0;
               const canBreed =
                 cap > 0 &&
                 herd.adults >= 2 &&
                 !full &&
                 farm.welfarePct >= 55 &&
-                detail.breedAssistReadyInSec <= 0;
+                !activeBreed;
               const sector = SPECIES_TO_SECTOR[sp.id];
+              const facPending = getFacilityPendingUnits(farm.pendingByFacility, sp.facilityId);
 
               return (
                 <div key={sp.id} className="px-3 py-2 space-y-1.5">
@@ -760,14 +927,56 @@ export const LivestockFarmModal: React.FC<Props> = ({
                     </div>
                   ) : (
                     <>
+                      {activeBreed && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono-num text-emerald-950">
+                            <span className="font-sans font-bold">
+                              Gestación en curso ({activeBreed.adultsReserved} adultos ocupados)
+                            </span>
+                            <strong>{formatDuration(breedRemSec)}</strong>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-emerald-200/80 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-600 transition-all"
+                              style={{ width: `${breedPct.toFixed(1)}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-emerald-900/85 font-mono-num">
+                            <span>{Math.round(breedPct)}% completado</span>
+                            <span>
+                              Nacimiento previsto: +{activeBreed.expectedOffspring}{' '}
+                              {sp.offspringName}
+                              {activeBreed.expectedOffspring > 1 ? 's' : ''}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {facPending > 0 && (
+                        <div className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+                          <span className="text-[10px] sm:text-[11px] text-amber-950 font-mono-num truncate">
+                            {facPending} u. listas en {reqFac?.shortName ?? 'la instalación'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={actionBusy !== null}
+                            onClick={() => collectProduction(sp.facilityId)}
+                            className="h-6 px-2 rounded-md bg-amber-500 hover:bg-amber-600 text-[#1C1917] text-[10px] font-extrabold shrink-0"
+                          >
+                            Recoger producción
+                          </button>
+                        </div>
+                      )}
+
                       <details className="text-[11px] text-[#5C5147]">
                         <summary className="cursor-pointer font-semibold text-[#4F443A]">
-                          Producción y cría ({Math.round(herd.growthProgress)}% crecer ·{' '}
-                          {Math.round(herd.breedProgress)}% parto)
+                          Producción y gestación ({Math.round(herd.growthProgress)}% crecer · 7 días gestación)
                         </summary>
                         <p className="pt-1 font-mono-num text-[#241E1A]">
                           Consumo: {sp.feedKgPerAnimalHour} kg/h ·{' '}
-                          {sp.outputs.map((o) => `${o.unitsPerAdultHour}/h ${o.productId}`).join(' + ')}
+                          {sp.outputs
+                            .map((o) => `${(o.unitsPerAdultHour * 24).toFixed(1)}/día ${o.productId}`)
+                            .join(' + ')}
                         </p>
                       </details>
 
@@ -818,16 +1027,23 @@ export const LivestockFarmModal: React.FC<Props> = ({
                               `breed-${sp.id}`,
                               '/breed',
                               { speciesId: sp.id as LivestockSpeciesId },
-                              (j) => `Cría: +${String(j.births ?? 1)} ${sp.offspringName}(s).`,
+                              (j) => {
+                                const br = j.breeding as { expectedOffspring?: number } | undefined;
+                                return `Gestación iniciada (7 días reales). Previsto: +${String(br?.expectedOffspring ?? 1)} ${sp.offspringName}(s).`;
+                              },
                             )
                           }
                           className="h-8 sm:h-9 px-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:bg-[#E5DFD2] disabled:text-[#8A7B68] text-white text-[10px] sm:text-xs font-bold transition truncate"
                         >
-                          {detail.breedAssistReadyInSec > 0
-                            ? `${detail.breedAssistReadyInSec}s`
+                          {activeBreed
+                            ? formatDuration(breedRemSec)
                             : herd.adults < 2
                               ? '2+ adultos'
-                              : 'Asistir Cría'}
+                              : full
+                                ? 'Lleno'
+                                : farm.welfarePct < 55
+                                  ? 'Bienestar <55%'
+                                  : sp.breedActionLabel}
                         </button>
                       </div>
                     </>
@@ -965,20 +1181,20 @@ export const LivestockFarmModal: React.FC<Props> = ({
 
               <button
                 type="button"
-                disabled={detail.forageReadyInSec > 0 || actionBusy !== null}
+                disabled={liveForageReadyInSec > 0 || actionBusy !== null}
                 onClick={() =>
                   void runLivestockAction(
                     'forage',
                     '/produce-forage',
                     undefined,
-                    (j) => `Forraje segado: +${String(j.gainKg ?? 45)} kg de pienso.`,
+                    (j) => `Forraje segado: +${String(j.gainKg ?? detail.freeForageGainKg)} kg de pienso (próximo en 24h).`,
                   )
                 }
                 className="h-9 sm:h-10 px-2 rounded-lg border border-emerald-700 text-emerald-800 hover:bg-emerald-50 disabled:opacity-45 text-[11px] sm:text-xs font-bold font-mono-num transition truncate"
               >
-                {detail.forageReadyInSec > 0
-                  ? `Forraje (${detail.forageReadyInSec}s)`
-                  : 'Forraje gratis +45kg'}
+                {liveForageReadyInSec > 0
+                  ? `Forraje (${formatDuration(liveForageReadyInSec)})`
+                  : `Forraje gratis +${detail.freeForageGainKg}kg`}
               </button>
             </div>
 
@@ -1031,6 +1247,22 @@ export const LivestockFarmModal: React.FC<Props> = ({
         {/* TAB 4: MERCADONA AGRO */}
         {tab === 'mercadona' && farm && detail && (
           <>
+            {pendingTotalUnits > 0 && (
+              <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-amber-950">
+                  Tienes <strong>{pendingTotalUnits} u.</strong> pendientes en las instalaciones (no se venden solas).
+                </span>
+                <button
+                  type="button"
+                  disabled={actionBusy !== null}
+                  onClick={() => collectProduction('all')}
+                  className="h-7 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-[#1C1917] text-[11px] font-extrabold shrink-0"
+                >
+                  Recoger todo
+                </button>
+              </div>
+            )}
+
             <div className="px-3 py-2 bg-[#EDF5EF] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Truck className="w-4 h-4 text-[#0F6B36] shrink-0" />

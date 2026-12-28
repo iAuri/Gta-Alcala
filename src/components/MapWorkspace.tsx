@@ -1077,7 +1077,7 @@ export const MapWorkspace: React.FC<Props> = ({
           const switchingParcel =
             !livestockOpenRef.current || livestockPropIdRef.current !== p.id;
           if (switchingParcel) {
-            engineRef.current?.enterLivestockParcel(p, true);
+            engineRef.current?.enterLivestockParcel(p, false);
             setLivestockPropId(p.id);
             setLivestockTab('resumen');
             setLivestockSector('general');
@@ -1087,15 +1087,28 @@ export const MapWorkspace: React.FC<Props> = ({
         }
         setSelectedProp(p);
       },
-      onSelectLivestockAnimal: (prop, speciesId) => {
+      onSelectLivestockFacility: (prop, sector) => {
         setSelectedProp(null);
         setSelectedLandmark(null);
         setSelectedChest(null);
         sfx.tap();
         setLivestockPropId(prop.id);
-        setLivestockTab('ganado');
-        setLivestockSector(LIVESTOCK_SPECIES_TO_SECTOR[speciesId]);
+        setLivestockTab('resumen');
+        setLivestockSector(sector);
         setLivestockOpen(true);
+        engineRef.current?.focusLivestockSector(prop, sector);
+      },
+      onSelectLivestockAnimal: (prop, speciesId) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        sfx.tap();
+        const sector = LIVESTOCK_SPECIES_TO_SECTOR[speciesId];
+        setLivestockPropId(prop.id);
+        setLivestockTab('ganado');
+        setLivestockSector(sector);
+        setLivestockOpen(true);
+        engineRef.current?.focusLivestockSector(prop, sector);
       },
       onEnterOwnedParcel: (prop) => {
         setSelectedProp(null);

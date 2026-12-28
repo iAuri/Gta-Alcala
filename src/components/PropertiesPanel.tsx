@@ -504,6 +504,11 @@ export const PropertiesPanel: React.FC<Props> = ({
                               : `${p.effectivePrice.toLocaleString('es-ES')} GZC`}
                           </span>
                         </div>
+                        {p.ownerUserId !== null && p.totalInvested > 0 && (
+                          <div className="text-[11px] text-[#6B5B45] font-mono-num">
+                            Invertido real: {p.totalInvested.toLocaleString('es-ES')} GZC
+                          </div>
+                        )}
                       </div>
                     </div>
 

@@ -86,6 +86,8 @@ import {
   getNpcPollenUnitPrice,
   getPropertyMaxLevel,
   isHourlyChestSlot,
+  balancedBaseIncomeForSpent,
+  balancedPropertyIncomeForPrice,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
   rollRandomHuntCatch,
@@ -123,13 +125,14 @@ import {
 } from './shared/pineTemple.ts';
 import { PLATFORMER_LEVELS, getPlatformerLevel } from './shared/platformer.ts';
 import {
-  BREED_ASSIST_COOLDOWN_MS,
   FEED_PURCHASE_PACKAGES,
   FORAGE_HARVEST_COOLDOWN_MS,
+  GESTATION_DURATION_MS,
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_PRODUCTS_BY_ID,
   LIVESTOCK_SPECIES_BY_ID,
+  PRODUCING_FACILITY_IDS,
   advanceLivestockParcelState,
   buildLivestockParcelSummary,
   computeLivestockEconomics,
@@ -137,18 +140,24 @@ import {
   computeWelfarePct,
   createInitialLivestockFarmState,
   formatLivestockParcelName,
+  LIVESTOCK_PARCEL_PRICE,
+  getActiveBreedMinRemainingSec,
   getAllSpeciesCapacities,
   getCleanMaintenanceCostGzc,
   getFacilityUpgradeCost,
   getFeedMaxKg,
+  getFreeForageGainKg,
+  getPendingUnitsByFacility,
   getSpeciesCapacity,
   getStorageMaxUnits,
   getStorageUsedUnits,
+  getTotalPendingUnits,
   getWaterRefillCostGzc,
   type LivestockFarmState,
   type LivestockParcelDetailResponse,
   type LivestockProductId,
   type LivestockSpeciesId,
+  type ProducingFacilityId,
 } from './shared/livestock.ts';
 import {
   pickRandomChestSpot,
@@ -717,13 +726,11 @@ function computeWallet(): WalletInfo {
     computeChurchBasePerHour(demoState.churchTotalDonated) +
     computeChurchRankBonusPerHour(churchRank, demoState.churchTotalDonated);
   const clanIncomeBonusPct = userClan?.bonusType === 'income' ? userClan.bonusPct : 0;
-  const baseTotal =
-    propertiesIncomePerHour +
-    passiveItemsIncomePerHour +
-    clanCosmeticsIncomePerHour +
-    churchIncomePerHour;
-  const effectiveTotalIncomePerHour = Math.round(
-    baseTotal * (1 + (demoState.incomeMultiplierPct + clanIncomeBonusPct) / 100),
+  const propsEffective =
+    propertiesIncomePerHour * (1 + (demoState.incomeMultiplierPct + clanIncomeBonusPct) / 100);
+  const passivesEffective = passiveItemsIncomePerHour + clanCosmeticsIncomePerHour;
+  const effectiveTotalIncomePerHour = Number(
+    (propsEffective + passivesEffective + churchIncomePerHour).toFixed(2),
   );
   const elapsedHours = Math.min(
     demoState.incomeCapHours,
@@ -1489,7 +1496,7 @@ export function createDevDemoRouter(): express.Router {
       res.status(400).json({ error: 'Solo puedes tener una parcela ganadera en propiedad por jugador.' });
       return;
     }
-    const price = isLivestockParcel ? 100000 : prop.effectivePrice;
+    const price = isLivestockParcel ? LIVESTOCK_PARCEL_PRICE : prop.effectivePrice;
     if (!debitDemoTotal(price)) {
       res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
       return;
@@ -1501,6 +1508,8 @@ export function createDevDemoRouter(): express.Router {
     prop.ownerClanSlug = clan?.slug ?? null;
     prop.ownerClanColor = clan?.color ?? null;
     prop.totalInvested = price;
+    prop.baseIncomePerHour = balancedBaseIncomeForSpent(price, prop.level);
+    prop.currentIncomePerHour = balancedPropertyIncomeForPrice(price);
     const displayName = formatLivestockParcelName(prop.slug, prop.name, prop.ownerName);
     if (isLivestockParcel) {
       demoLivestockFarms.set(prop.id, createInitialLivestockFarmState(Date.now()));
@@ -1531,7 +1540,8 @@ export function createDevDemoRouter(): express.Router {
     demoState.totalSpent += cost;
     prop.level += 1;
     prop.totalInvested += cost;
-    prop.currentIncomePerHour = propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
+    prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
+    prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     prop.upgradeCost = prop.level < maxLevel ? propertyUpgradeCost(prop.basePrice, prop.level) : null;
     recordTx('property_upgrade', -cost, `Reforma de ${prop.name} a Nivel ${prop.level}`);
     addXp(45, 35 * prop.level);
@@ -3888,10 +3898,11 @@ export function createDevDemoRouter(): express.Router {
   ): LivestockParcelDetailResponse => {
     const nowMs = Date.now();
     const forageMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
-    const breedMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
     const quotes = computeMercadonaMarketQuotes(nowMs, getDemoMarketLoad());
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
     const investedBase = prop.ownerUserId ? Math.max(prop.effectivePrice, prop.totalInvested || prop.effectivePrice) : prop.effectivePrice;
+    const pendingUnitsByFacility = getPendingUnitsByFacility(farm.pendingByFacility);
+    const pendingTotalUnits = getTotalPendingUnits(farm.pendingByFacility);
     return {
       propertyId: prop.id,
       slug: prop.slug,
@@ -3907,11 +3918,14 @@ export function createDevDemoRouter(): express.Router {
       feedMaxKg: getFeedMaxKg(farm.facilities, prop.level),
       storageMaxUnits: getStorageMaxUnits(farm.facilities, prop.level),
       storageUsedUnits: getStorageUsedUnits(farm.inventory),
+      pendingTotalUnits,
+      pendingUnitsByFacility,
+      freeForageGainKg: getFreeForageGainKg(farm.facilities),
       waterRefillCostGzc: getWaterRefillCostGzc(farm.waterPct, totalAnimals),
       cleanCostGzc: getCleanMaintenanceCostGzc(farm.cleanlinessPct, totalAnimals),
       quotes,
       forageReadyInSec: forageMs > 0 ? Math.max(0, Math.ceil((forageMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000)) : 0,
-      breedAssistReadyInSec: breedMs > 0 ? Math.max(0, Math.ceil((breedMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000)) : 0,
+      breedAssistReadyInSec: getActiveBreedMinRemainingSec(farm, nowMs),
     };
   };
 
@@ -4035,12 +4049,15 @@ export function createDevDemoRouter(): express.Router {
     const nowMs = Date.now();
     const lastMs = farm.lastForageAt ? Date.parse(farm.lastForageAt) : 0;
     if (lastMs > 0 && nowMs < lastMs + FORAGE_HARVEST_COOLDOWN_MS) {
-      const left = Math.ceil((lastMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000);
-      res.status(429).json({ error: `El pasto volverá a estar listo en ${left}s.` });
+      const leftSec = Math.ceil((lastMs + FORAGE_HARVEST_COOLDOWN_MS - nowMs) / 1000);
+      const h = Math.floor(leftSec / 3600);
+      const m = Math.floor((leftSec % 3600) / 60);
+      const label = h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}m`;
+      res.status(429).json({ error: `El forraje gratuito estará disponible en ${label}.` });
       return;
     }
     const maxKg = getFeedMaxKg(farm.facilities, prop.level);
-    const gainKg = 22 + Math.max(0, farm.facilities.almacen) * 10;
+    const gainKg = getFreeForageGainKg(farm.facilities);
     farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + gainKg) * 10) / 10);
     farm.lastForageAt = new Date(nowMs).toISOString();
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
@@ -4133,32 +4150,119 @@ export function createDevDemoRouter(): express.Router {
     }
     const farm = getOrAdvanceDemoFarm(prop.id, prop.level);
     const nowMs = Date.now();
-    const lastMs = farm.lastBreedAssistAt ? Date.parse(farm.lastBreedAssistAt) : 0;
-    if (lastMs > 0 && nowMs < lastMs + BREED_ASSIST_COOLDOWN_MS) {
-      const left = Math.ceil((lastMs + BREED_ASSIST_COOLDOWN_MS - nowMs) / 1000);
-      res.status(429).json({ error: `Siguiente cría asistida disponible en ${left}s.` });
+    const herd = farm.herds[speciesId];
+    if (herd.breeding) {
+      const dueMs = Date.parse(herd.breeding.dueAt);
+      const leftSec = Math.max(1, Math.ceil((dueMs - nowMs) / 1000));
+      const d = Math.floor(leftSec / 86400);
+      const h = Math.floor((leftSec % 86400) / 3600);
+      const label = d > 0 ? `${d}d ${h}h` : `${Math.max(1, h)}h`;
+      res.status(409).json({ error: `Los animales de esta especie ya están en gestación. Faltan ${label} para el nacimiento.` });
       return;
     }
-    const herd = farm.herds[speciesId];
     const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
     if (herd.adults < 2) {
-      res.status(400).json({ error: `Necesitas al menos 2 adultos de ${sp.name} para criar.` });
+      res.status(400).json({ error: `Necesitas al menos 2 adultos de ${sp.name} para iniciar la reproducción.` });
       return;
     }
     if (farm.welfarePct < 55) {
-      res.status(400).json({ error: 'Mejora el bienestar (agua, pienso y limpieza) por encima del 55% para criar.' });
+      res.status(400).json({ error: 'Mejora el bienestar (agua, pienso y limpieza) por encima del 55% para iniciar la reproducción.' });
       return;
     }
     if (herd.adults + herd.young >= cap) {
       res.status(400).json({ error: `El recinto está al máximo (${cap} plazas). Amplía la instalación.` });
       return;
     }
-    const births = Math.min(cap - (herd.adults + herd.young), speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1);
-    herd.young += births;
+    const expectedOffspring = Math.min(cap - (herd.adults + herd.young), speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1);
+    const startedIso = new Date(nowMs).toISOString();
+    const dueIso = new Date(nowMs + GESTATION_DURATION_MS).toISOString();
+    herd.breeding = {
+      startedAt: startedIso,
+      dueAt: dueIso,
+      expectedOffspring,
+      adultsReserved: 2,
+    };
     herd.breedProgress = 0;
-    farm.lastBreedAssistAt = new Date(nowMs).toISOString();
-    addXp(16, 4);
-    res.json({ ok: true, births, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
+    farm.lastBreedAssistAt = startedIso;
+    addXp(12, 3);
+    res.json({ ok: true, breeding: herd.breeding, gestationDays: 7, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
+  });
+
+  router.post('/livestock/parcels/:propertyId/collect-production', (req, res) => {
+    const prop = demoState.properties.find((p) => p.id === Number(req.params.propertyId));
+    if (!prop || !prop.slug.startsWith('ganaderia-parcela-') || prop.ownerUserId !== 1) {
+      res.status(403).json({ error: 'Solo el propietario puede recoger la producción.' });
+      return;
+    }
+    const facilityParam = String(req.body?.facilityId ?? 'all');
+    const targets: ProducingFacilityId[] =
+      facilityParam === 'all'
+        ? PRODUCING_FACILITY_IDS
+        : PRODUCING_FACILITY_IDS.includes(facilityParam as ProducingFacilityId)
+          ? [facilityParam as ProducingFacilityId]
+          : [];
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'Instalación no válida.' });
+      return;
+    }
+    const farm = getOrAdvanceDemoFarm(prop.id, prop.level);
+    const storageMax = getStorageMaxUnits(farm.facilities, prop.level);
+    let usedUnits = getStorageUsedUnits(farm.inventory);
+    let collectedUnits = 0;
+    const collectedByProduct: Partial<Record<LivestockProductId, number>> = {};
+
+    for (const fid of targets) {
+      const bucket = farm.pendingByFacility[fid];
+      if (!bucket) continue;
+      for (const pDef of LIVESTOCK_PRODUCTS) {
+        const avail = Math.max(0, Math.floor(bucket[pDef.id] ?? 0));
+        if (avail <= 0) continue;
+        const space = Math.max(0, storageMax - usedUnits);
+        if (space <= 0) break;
+        const take = Math.min(avail, space);
+        bucket[pDef.id] = avail - take;
+        if ((bucket[pDef.id] ?? 0) <= 0) delete bucket[pDef.id];
+        farm.inventory[pDef.id] = (farm.inventory[pDef.id] ?? 0) + take;
+        usedUnits += take;
+        collectedUnits += take;
+        collectedByProduct[pDef.id] = (collectedByProduct[pDef.id] ?? 0) + take;
+      }
+    }
+
+    if (collectedUnits <= 0) {
+      const totalPend = targets.reduce(
+        (sum, fid) =>
+          sum +
+          LIVESTOCK_PRODUCTS.reduce(
+            (s, p) => s + Math.max(0, Math.floor(farm.pendingByFacility[fid]?.[p.id] ?? 0)),
+            0,
+          ),
+        0,
+      );
+      if (totalPend > 0 && usedUnits >= storageMax) {
+        res.status(400).json({ error: 'La cámara frigorífica está llena. Vende en Mercadona o mejora el Silo.' });
+        return;
+      }
+      res.status(400).json({ error: 'No hay producción pendiente de recoger en esta instalación todavía.' });
+      return;
+    }
+
+    const lines = LIVESTOCK_PRODUCTS
+      .map((p) => {
+        const q = collectedByProduct[p.id] ?? 0;
+        return q > 0 ? `${q} ${p.unitLabel} ${p.name}` : null;
+      })
+      .filter((x): x is string => Boolean(x));
+
+    addXp(Math.min(20, 4 + Math.floor(collectedUnits / 4)), 2);
+    res.json({
+      ok: true,
+      collectedUnits,
+      collectedSummary: lines.join(' · '),
+      leftPending: getTotalPendingUnits(farm.pendingByFacility),
+      detail: buildDemoLivestockDetail(prop, farm),
+      state: buildBootstrap(),
+    });
   });
 
   router.post('/livestock/parcels/:propertyId/upgrade-facility', (req, res) => {

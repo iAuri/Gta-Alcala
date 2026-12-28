@@ -28,6 +28,9 @@ interface PlayerAudit {
     name: string;
     zone: string;
     basePrice: number;
+    baseIncomePerHour?: number;
+    currentIncomePerHour?: number;
+    roiPer100k?: number;
     level: number;
     totalInvested: number;
   }[];
@@ -43,6 +46,53 @@ interface PlayerAudit {
   }[];
 }
 
+interface EconomyAuditPropertyRow {
+  propertyId: number;
+  slug: string;
+  name: string;
+  zone: string;
+  ownerUserId: number;
+  ownerName: string;
+  level: number;
+  catalogPrice: number;
+  catalogEquivalentInvested: number;
+  storedTotalInvested: number;
+  buySpent: number;
+  upgradeSpent: number;
+  actualSpent: number;
+  spentSource: 'transactions' | 'total_invested';
+  boughtBeforePriceIncrease: boolean;
+  incomeBeforePerHour: number;
+  incomeAfterPerHour: number;
+  diffPerHour: number;
+  roiBeforePer100k: number;
+  roiAfterPer100k: number;
+}
+
+interface EconomyAuditPlayerRow {
+  userId: number;
+  nickname: string;
+  propertiesCount: number;
+  buySpent: number;
+  upgradeSpent: number;
+  totalSpent: number;
+  totalLevelSum: number;
+  incomeBeforePerHour: number;
+  incomeAfterPerHour: number;
+  diffPerHour: number;
+  roiBeforePer100k: number;
+  roiAfterPer100k: number;
+}
+
+interface EconomyAuditReport {
+  generatedAt: string;
+  totalOwnedProperties: number;
+  adjustedPropertiesCount: number;
+  boughtBeforeIncreaseCount: number;
+  players: EconomyAuditPlayerRow[];
+  properties: EconomyAuditPropertyRow[];
+}
+
 export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshGame }) => {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +100,12 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
   const [auditUserId, setAuditUserId] = useState<number | null>(null);
   const [auditData, setAuditData] = useState<PlayerAudit | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [economyAudit, setEconomyAudit] = useState<{
+    current: EconomyAuditReport;
+    initialSnapshot: EconomyAuditReport | null;
+  } | null>(null);
+  const [economyLoading, setEconomyLoading] = useState(false);
+  const [economyViewMode, setEconomyViewMode] = useState<'initial' | 'current'>('current');
   const [setBalanceInput, setSetBalanceInput] = useState<string>('15000');
   const [cfg, setCfg] = useState<GameConfig>({
     maxBet: 5000,
@@ -82,8 +138,43 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
     }
   };
 
+  const loadEconomyAudit = async () => {
+    setEconomyLoading(true);
+    try {
+      const res = await authFetch('/api/admin/economy-audit');
+      if (res.ok) {
+        const json = (await res.json()) as {
+          current: EconomyAuditReport;
+          initialSnapshot: EconomyAuditReport | null;
+        };
+        setEconomyAudit(json);
+        if (json.initialSnapshot && json.current.adjustedPropertiesCount === 0) {
+          setEconomyViewMode('initial');
+        }
+      }
+    } finally {
+      setEconomyLoading(false);
+    }
+  };
+
+  const runEconomyRebalance = async () => {
+    setEconomyLoading(true);
+    try {
+      const res = await authFetch('/api/admin/economy-rebalance', { method: 'POST' });
+      if (res.ok) {
+        setMsg('Balance retroactivo ejecutado según el gasto real de cada negocio.');
+        await loadEconomyAudit();
+        await load();
+        onRefreshGame();
+      }
+    } finally {
+      setEconomyLoading(false);
+    }
+  };
+
   useEffect(() => {
     void load();
+    void loadEconomyAudit();
   }, []);
 
   const loadAudit = async (userId: number) => {
@@ -222,6 +313,194 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
           {msg}
         </div>
       )}
+
+      {/* Retroactive property economy audit & rebalance */}
+      <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#241E1A]">
+              Auditoría y balance retroactivo de negocios
+            </h3>
+            <p className="text-xs text-[#6B5B45]">
+              Recalcula la renta de cada propiedad según lo realmente gastado en compras y mejoras (80 GZC/h por cada 100.000 GZC).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {economyAudit?.initialSnapshot && (
+              <div className="flex rounded-lg border border-[#DDD5C7] overflow-hidden text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setEconomyViewMode('initial')}
+                  className={`px-3 py-1.5 ${
+                    economyViewMode === 'initial'
+                      ? 'bg-[#241E1A] text-white'
+                      : 'bg-white text-[#5C4F42] hover:bg-[#F7F3EB]'
+                  }`}
+                >
+                  Antes / Después
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEconomyViewMode('current')}
+                  className={`px-3 py-1.5 ${
+                    economyViewMode === 'current'
+                      ? 'bg-[#241E1A] text-white'
+                      : 'bg-white text-[#5C4F42] hover:bg-[#F7F3EB]'
+                  }`}
+                >
+                  Actual
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadEconomyAudit()}
+              disabled={economyLoading}
+              className="px-3 py-1.5 rounded-lg border border-[#DDD5C7] text-xs font-semibold text-[#4F443A] hover:bg-[#F7F3EB] disabled:opacity-50"
+            >
+              Actualizar
+            </button>
+            <button
+              type="button"
+              onClick={() => void runEconomyRebalance()}
+              disabled={economyLoading}
+              className="px-3 py-1.5 rounded-lg bg-[#3F5A36] text-white text-xs font-semibold hover:bg-[#32492B] disabled:opacity-50"
+            >
+              {economyLoading ? 'Calculando…' : 'Aplicar balance'}
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const activeReport =
+            economyViewMode === 'initial' && economyAudit?.initialSnapshot
+              ? economyAudit.initialSnapshot
+              : economyAudit?.current;
+          if (!activeReport) {
+            return (
+              <div className="text-xs text-[#6B5B45] py-3">
+                {economyLoading ? 'Analizando propiedades y transacciones…' : 'Sin datos de auditoría.'}
+              </div>
+            );
+          }
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-3 text-xs text-[#5C4F42]">
+                <span>
+                  Propiedades auditadas: <strong className="font-mono-num text-[#241E1A]">{activeReport.totalOwnedProperties}</strong>
+                </span>
+                <span>
+                  Compradas antes de subidas: <strong className="font-mono-num text-[#C2522C]">{activeReport.boughtBeforeIncreaseCount}</strong>
+                </span>
+                <span>
+                  Con ajuste aplicado: <strong className="font-mono-num text-[#3F5A36]">{activeReport.adjustedPropertiesCount}</strong>
+                </span>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[#E7E0D3]">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FAF7F2] text-[#6B5B45]">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">Jugador</th>
+                      <th className="px-3 py-2 font-semibold text-right">Prop.</th>
+                      <th className="px-3 py-2 font-semibold text-right">Compras</th>
+                      <th className="px-3 py-2 font-semibold text-right">Mejoras</th>
+                      <th className="px-3 py-2 font-semibold text-right">Gastado real</th>
+                      <th className="px-3 py-2 font-semibold text-right">Antes</th>
+                      <th className="px-3 py-2 font-semibold text-right">Balanceado</th>
+                      <th className="px-3 py-2 font-semibold text-right">Ajuste</th>
+                      <th className="px-3 py-2 font-semibold text-right">ROI/100k</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFEAE0]">
+                    {activeReport.players.map((pl) => (
+                      <tr key={pl.userId} className="bg-white">
+                        <td className="px-3 py-2 font-bold text-[#241E1A]">{pl.nickname}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{pl.propertiesCount}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{pl.buySpent.toLocaleString('es-ES')}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{pl.upgradeSpent.toLocaleString('es-ES')}</td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-[#241E1A]">
+                          {pl.totalSpent.toLocaleString('es-ES')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num text-[#6B5B45]">
+                          {pl.incomeBeforePerHour.toLocaleString('es-ES')}/h
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-[#3F5A36]">
+                          {pl.incomeAfterPerHour.toLocaleString('es-ES')}/h
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-mono-num font-bold ${
+                            pl.diffPerHour < 0 ? 'text-[#C2522C]' : pl.diffPerHour > 0 ? 'text-[#3F5A36]' : 'text-[#6B5B45]'
+                          }`}
+                        >
+                          {pl.diffPerHour > 0 ? '+' : ''}
+                          {pl.diffPerHour.toLocaleString('es-ES')}/h
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num">
+                          {pl.roiBeforePer100k} → <strong>{pl.roiAfterPer100k}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {activeReport.properties.length > 0 && (
+                <div className="max-h-64 overflow-auto rounded-xl border border-[#E7E0D3]">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-[#FAF7F2] text-[#6B5B45] sticky top-0">
+                      <tr>
+                        <th className="px-3 py-1.5 font-semibold">Propiedad</th>
+                        <th className="px-3 py-1.5 font-semibold">Dueño</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">Nv.</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">Gastado real</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">Eq. catálogo</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">Antes</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">Después</th>
+                        <th className="px-3 py-1.5 font-semibold text-right">ROI/100k</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFEAE0]">
+                      {activeReport.properties.map((pr) => (
+                        <tr
+                          key={pr.propertyId}
+                          className={pr.boughtBeforePriceIncrease ? 'bg-[#FDF4F0]' : 'bg-white'}
+                        >
+                          <td className="px-3 py-1.5 font-semibold text-[#241E1A]">
+                            {pr.name}
+                            {pr.boughtBeforePriceIncrease && (
+                              <span className="ml-1.5 text-[10px] font-bold text-[#C2522C]">
+                                (Antes de subida)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5 text-[#5C4F42]">{pr.ownerName}</td>
+                          <td className="px-3 py-1.5 text-right font-mono-num">{pr.level}</td>
+                          <td className="px-3 py-1.5 text-right font-mono-num font-semibold">
+                            {pr.actualSpent.toLocaleString('es-ES')}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num text-[#6B5B45]">
+                            {pr.catalogEquivalentInvested.toLocaleString('es-ES')}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num text-[#6B5B45]">
+                            {pr.incomeBeforePerHour}/h
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num font-bold text-[#3F5A36]">
+                            {pr.incomeAfterPerHour}/h
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num">
+                            {pr.roiBeforePer100k} → {pr.roiAfterPer100k}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </div>
 
       {/* Economy config */}
       <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">
@@ -447,7 +726,14 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
                                   <div>
                                     <span className="font-bold text-[#241E1A]">{prop.name}</span>{' '}
                                     <span className="text-[#6B5B45] font-mono-num">
-                                      (Nv.{prop.level} · {prop.totalInvested.toLocaleString('es-ES')} GZC)
+                                      (Nv.{prop.level} · {prop.totalInvested.toLocaleString('es-ES')} GZC
+                                      {prop.currentIncomePerHour !== undefined
+                                        ? ` · ${prop.currentIncomePerHour} GZC/h`
+                                        : ''}
+                                      {prop.roiPer100k !== undefined && prop.totalInvested > 0
+                                        ? ` · ${prop.roiPer100k}/100k`
+                                        : ''}
+                                      )
                                     </span>
                                   </div>
                                   <button

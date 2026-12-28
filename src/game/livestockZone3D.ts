@@ -7,6 +7,7 @@ import {
   type LivestockParcelSpec,
   type LivestockParcelSummary,
   type LivestockSpeciesId,
+  type ProducingFacilityId,
 } from '../shared/livestock.ts';
 import { LANDMARKS } from '../shared/constants.ts';
 import type { PropertyInfo } from '../shared/types.ts';
@@ -659,6 +660,50 @@ function getSignTexture(
   tex.wrapT = THREE.ClampToEdgeWrapping;
   cachedSignTextures.set(cacheKey, tex);
   return tex;
+}
+
+function createPendingProductionBadge(count: number): THREE.Sprite {
+  const label = `Recoger · ${count}`;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 76;
+  const ctx = canvas.getContext('2d')!;
+  const r = 20;
+  ctx.beginPath();
+  ctx.moveTo(r + 6, 8);
+  ctx.lineTo(250 - r, 8);
+  ctx.quadraticCurveTo(250, 8, 250, 8 + r);
+  ctx.lineTo(250, 68 - r);
+  ctx.quadraticCurveTo(250, 68, 250 - r, 68);
+  ctx.lineTo(r + 6, 68);
+  ctx.quadraticCurveTo(6, 68, 6, 68 - r);
+  ctx.lineTo(6, 8 + r);
+  ctx.quadraticCurveTo(6, 8, r + 6, 8);
+  ctx.closePath();
+  ctx.fillStyle = '#F59E0B';
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#78350F';
+  ctx.stroke();
+
+  ctx.fillStyle = '#1C1917';
+  ctx.font = '800 30px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 128, 39);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+  });
+  const spr = new THREE.Sprite(mat);
+  spr.scale.set(4.8, 1.42, 1);
+  spr.renderOrder = 25;
+  return spr;
 }
 
 function addBox(
@@ -1324,6 +1369,8 @@ export function buildLivestockParcelDiorama(
 
   const counts = summary?.counts ?? emptyCounts;
   const facilities = summary?.facilities ?? emptyFacilities;
+  const pendingByFac: Partial<Record<ProducingFacilityId, number>> =
+    summary?.pendingUnitsByFacility ?? {};
   const waterPct = summary?.waterPct ?? 60;
   const cleanlinessPct = summary?.cleanlinessPct ?? 100;
   const propLevel = property?.level ?? summary?.level ?? 1;
@@ -1331,6 +1378,44 @@ export function buildLivestockParcelDiorama(
   const ownerName = property?.ownerName ?? summary?.ownerName ?? null;
   const ownerClanColor = property?.ownerClanColor ?? summary?.ownerClanColor ?? null;
   const isOwnedByMe = ownerId !== null && ownerId === myUserId;
+
+  const addFacilityProxy = (
+    sector: 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'tractor',
+    facilityId: 'establo' | 'gallinero' | 'porqueriza' | 'ovino' | 'almacen',
+    cx: number,
+    cz: number,
+    w: number,
+    h: number,
+    d: number,
+  ) => {
+    if (!property || !isOwnedByMe) return;
+    const proxy = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    proxy.position.set(cx, h * 0.5, cz);
+    proxy.layers.set(1);
+    proxy.userData = {
+      kind: 'livestock_facility',
+      property,
+      sector,
+      facilityId,
+    };
+    group.add(proxy);
+  };
+
+  const addPendingBadgeIfAny = (
+    facilityId: ProducingFacilityId,
+    bx: number,
+    by: number,
+    bz: number,
+  ) => {
+    const qty = Math.floor(pendingByFac[facilityId] ?? 0);
+    if (qty <= 0) return;
+    const badge = createPendingProductionBadge(qty);
+    badge.position.set(bx, by, bz);
+    group.add(badge);
+  };
 
   const parcelWorldX = to3DX(property?.mapX ?? spec.mapX);
   const parcelWorldZ = to3DZ(property?.mapY ?? spec.mapY);
@@ -1461,6 +1546,7 @@ export function buildLivestockParcelDiorama(
     tractorRig.position.set(shedX + 1.2, 0.16, shedZ + 0.2);
     if (spec.column === 'east') tractorRig.rotation.y = Math.PI;
     group.add(tractorRig);
+    addFacilityProxy('tractor', 'almacen', shedX, shedZ, 9.6, 4.4, 5.8);
   }
 
   // 4. ESTABLO Y CORRAL BOVINO (Cattle Barn & Pen: only built when facilities.establo >= 1)
@@ -1527,6 +1613,9 @@ export function buildLivestockParcelDiorama(
       false,
     );
     addBox(group, 1.6, 0.85, 1.25, cowX - 3.6, 0.095, cowZ - 2.4, mats.strawMat, castShadow);
+    addFacilityProxy('vacas', 'establo', barnX, barnZ, 11.2, 6.2, 7.6);
+    addFacilityProxy('vacas', 'establo', cowX, cowZ, 13.8, 3.0, 9.0);
+    addPendingBadgeIfAny('establo', barnX, 7.3, barnZ);
   }
 
   // 5. GALLINERO CAMPERO (Only built when facilities.gallinero >= 1)
@@ -1556,6 +1645,8 @@ export function buildLivestockParcelDiorama(
     if (facilities.gallinero >= 2) {
       addBox(group, 2.4, 1.4, 2.1, coopX - sideSign * 2.1, 0.3, coopZ - 1.3, mats.woodPostMat, castShadow);
     }
+    addFacilityProxy('gallinero', 'gallinero', coopX, coopZ, 9.0, 4.0, 6.4);
+    addPendingBadgeIfAny('gallinero', coopX + sideSign * 1.4, 4.9, coopZ - 1.0);
   }
 
   // 6. PORQUERIZA IBÉRICA (Only built when facilities.porqueriza >= 1)
@@ -1583,6 +1674,8 @@ export function buildLivestockParcelDiorama(
       mats.creamPlasterMat,
     );
     addBox(group, 2.0, 0.35, 0.68, pigX - 1.8, 0.095, pigZ - 2.8, mats.concreteMat, false);
+    addFacilityProxy('cerdos', 'porqueriza', pigX, pigZ, 8.8, 3.6, 8.4);
+    addPendingBadgeIfAny('porqueriza', pigX + 1.0, 4.1, pigZ - 1.8);
   }
 
   // 7. APRISCO OVINO & CAPRINO (Only built when facilities.ovino >= 1)
@@ -1609,6 +1702,8 @@ export function buildLivestockParcelDiorama(
       mats.stoneBaseMat,
     );
     addBox(group, 1.35, 0.68, 1.1, sheepX - sideSign * 2.2, 0.095, sheepZ - 2.5, mats.strawMat, castShadow);
+    addFacilityProxy('ovino', 'ovino', sheepX, sheepZ, 10.8, 3.8, 8.6);
+    addPendingBadgeIfAny('ovino', sheepX + sideSign * 1.5, 4.3, sheepZ - 1.8);
   }
 
   // Corner olive tree for natural shade

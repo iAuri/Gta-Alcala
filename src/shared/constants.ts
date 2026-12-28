@@ -123,7 +123,7 @@ export const PROPERTY_LEVEL_NAMES = [
   'Patrimonio supremo',
 ];
 
-export const PROPERTY_LEVEL_MULTIPLIERS = [1, 1.55, 2.45, 3.85, 5.9, 8.8, 12.8, 18.25, 25.5, 35.0];
+export const PROPERTY_LEVEL_MULTIPLIERS = [1, 1.6, 2.6, 4.2, 6.6, 10.1, 15.1, 22.1, 31.6, 44.6];
 
 export function propertyUpgradeCost(basePrice: number, currentLevel: number): number {
   const factor = [0.6, 1.0, 1.6, 2.4, 3.5, 5.0, 7.0, 9.5, 13.0][currentLevel - 1] ?? 99;
@@ -138,6 +138,24 @@ export function propertyIncomeAtLevel(baseIncome: number, level: number): number
 
 export function balancedPropertyIncomeForPrice(basePrice: number): number {
   return Math.max(1, Math.round(Math.max(1, basePrice) * 0.0008));
+}
+
+export function balancedBaseIncomeForSpent(totalSpent: number, level: number): number {
+  const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
+  const mult = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, level - 1))] ?? 1;
+  return Math.max(1, Math.round(balancedPropertyIncomeForPrice(totalSpent) / mult));
+}
+
+export function effectivePropertyIncome(prop: {
+  ownerUserId: number | null;
+  baseIncomePerHour: number;
+  level: number;
+  totalInvested: number;
+}): number {
+  if (prop.ownerUserId !== null && prop.totalInvested > 0) {
+    return balancedPropertyIncomeForPrice(prop.totalInvested);
+  }
+  return propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
 }
 
 export const ZONES: ZoneDefinition[] = [

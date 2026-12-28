@@ -543,6 +543,11 @@ const CAR_STEAL_RADIUS = 52;
 export interface MapCallbacks {
   onSelectProperty: (prop: PropertyInfo) => void;
   onSelectLivestockAnimal?: (prop: PropertyInfo, speciesId: LivestockSpeciesId) => void;
+  onSelectLivestockFacility?: (
+    prop: PropertyInfo,
+    sector: 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'tractor',
+    facilityId: 'establo' | 'gallinero' | 'porqueriza' | 'ovino' | 'almacen',
+  ) => void;
   onEnterOwnedParcel?: (prop: PropertyInfo) => void;
   onSelectLandmark: (landmark: (typeof LANDMARKS)[number]) => void;
   onSelectChest: (chest: ChestInfo) => void;
@@ -1843,7 +1848,7 @@ export class AlcalaMapEngine {
     const nextSig = summaries
       .map(
         (s) =>
-          `${s.slug}:${s.level}:${s.ownerUserId ?? 'n'}:${s.ownerName ?? ''}:${s.totalAnimals}:${Math.round(s.waterPct / 10)}:${Math.round(s.cleanlinessPct / 10)}:${Object.values(s.facilities).join('.')}`,
+          `${s.slug}:${s.level}:${s.ownerUserId ?? 'n'}:${s.ownerName ?? ''}:${s.totalAnimals}:${Math.round(s.waterPct / 10)}:${Math.round(s.cleanlinessPct / 10)}:${Object.values(s.facilities).join('.')}:${s.pendingTotalUnits ?? 0}:${Object.values(s.pendingUnitsByFacility ?? {}).join(',')}`,
       )
       .join('|');
     if (nextSig === this.livestockSummarySig) return;
@@ -2266,7 +2271,14 @@ export class AlcalaMapEngine {
       const animalProxy = rig.root.children.find((c) => c.userData?.kind === 'livestock_animal');
       if (animalProxy) arr.push(animalProxy);
     }
-    for (const h of this.propertyHandles) arr.push(h.hitProxy);
+    for (const h of this.propertyHandles) {
+      for (const ch of h.group.children) {
+        if (ch.userData?.kind === 'livestock_facility') {
+          arr.push(ch);
+        }
+      }
+      arr.push(h.hitProxy);
+    }
     for (const ch of this.chestHandles) {
       const proxy = ch.group.children.find((c) => c.userData?.kind === 'chest');
       if (proxy) arr.push(proxy);
@@ -2708,6 +2720,7 @@ export class AlcalaMapEngine {
 
   public enterLivestockParcel(p: PropertyInfo, focusPlayerIfInside = true) {
     this.livestockParcelActive = true;
+    this.minZoom = 0.24;
     this.maxZoom = 1.85;
     this.trackedLivestockRig = null;
     const isInside =
@@ -2716,11 +2729,9 @@ export class AlcalaMapEngine {
     if (isInside && focusPlayerIfInside) {
       this.followPlayer = true;
       this.livestockFocusCoords = null;
-      this.targetZoom = Math.min(1.5, Math.max(this.targetZoom, 1.28));
+      this.targetZoom = Math.min(1.38, Math.max(this.targetZoom, 1.18));
     } else {
-      this.followPlayer = false;
-      this.livestockFocusCoords = { x: p.mapX, y: p.mapY + 20 };
-      this.targetZoom = 1.08;
+      this.focusLivestockSector(p, 'general');
     }
   }
 
@@ -2729,75 +2740,66 @@ export class AlcalaMapEngine {
     sector: 'general' | 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'cabras' | 'tractor' | 'player',
   ) {
     this.livestockParcelActive = true;
+    this.minZoom = 0.24;
     this.maxZoom = 1.85;
+    this.trackedLivestockRig = null;
+
     if (sector === 'player') {
       this.followPlayer = true;
       this.livestockFocusCoords = null;
-      this.trackedLivestockRig = null;
-      this.targetZoom = 1.36;
+      this.targetZoom = 1.28;
       return;
     }
 
     const sideSign = p.mapX < PASEO_GANADERO_CENTER_X ? 1 : -1;
     const m2p = 1 / WORLD_SCALE;
+    const aspect = Math.max(0.42, this.width / Math.max(1, this.height));
+    const tanHalfV = Math.tan((21 * Math.PI) / 180);
+    const isNarrow = aspect < 0.9;
 
-    const sectorSpeciesMap: Partial<Record<typeof sector, LivestockSpeciesId[]>> = {
-      vacas: ['vaca'],
-      gallinero: ['gallina'],
-      cerdos: ['cerdo'],
-      ovino: ['oveja', 'cabra'],
-      cabras: ['cabra', 'oveja'],
+    let lx = 0;
+    let lz = isNarrow ? 7.2 : 5.2;
+    let nextZoom = 0.52;
+
+    const fitBoxZoom = (halfW: number, halfD: number, maxZ: number, minZ = this.minZoom) => {
+      const horizNeed = halfW / (tanHalfV * aspect);
+      const vertNeed = (halfD * (isNarrow ? 1.95 : 1.72)) / tanHalfV;
+      const dist = Math.max(26, Math.min(138, Math.max(horizNeed, vertNeed)));
+      return Math.max(minZ, Math.min(maxZ, 35 / dist));
     };
 
-    const speciesCandidates = sectorSpeciesMap[sector];
-    if (speciesCandidates) {
-      let matching = this.livestockAnimRigs.filter(
-        (r) => r.parcelSlug === p.slug && r.speciesId === speciesCandidates[0],
-      );
-      if (matching.length === 0 && speciesCandidates.length > 1) {
-        matching = this.livestockAnimRigs.filter(
-          (r) => r.parcelSlug === p.slug && r.speciesId === speciesCandidates[1],
-        );
-      }
-      if (matching.length > 0) {
-        const picked = matching[this.trackedSectorCycle % matching.length];
-        this.trackedSectorCycle += 1;
-        this.followPlayer = false;
-        this.trackedLivestockRig = picked;
-        this.livestockFocusCoords = {
-          x: p.mapX + picked.curX * m2p,
-          y: p.mapY + picked.curZ * m2p,
-        };
-        this.targetZoom = 1.36;
-        return;
-      }
+    if (sector === 'general') {
+      // Panoramic view of the entire 41.6m x 26.4m parcel (all buildings, pens & animals visible)
+      lx = 0;
+      lz = isNarrow ? 7.0 : 5.2;
+      nextZoom = fitBoxZoom(23.5, 14.5, 0.72, this.minZoom);
+    } else if (sector === 'vacas') {
+      // Frame BOTH the cattle barn and its full corral together
+      lx = -sideSign * 10.9;
+      lz = isNarrow ? 2.2 : 0.6;
+      nextZoom = fitBoxZoom(9.8, 13.0, 0.95, 0.42);
+    } else if (sector === 'gallinero') {
+      // Full coop + fenced poultry yard
+      lx = sideSign * 12.8;
+      lz = isNarrow ? -6.2 : -7.0;
+      nextZoom = fitBoxZoom(6.8, 5.2, 1.15, 0.55);
+    } else if (sector === 'cerdos') {
+      // Full pigsty building + muddy pen
+      lx = sideSign * 0.8;
+      lz = isNarrow ? 7.4 : 6.6;
+      nextZoom = fitBoxZoom(6.8, 6.2, 1.12, 0.55);
+    } else if (sector === 'ovino' || sector === 'cabras') {
+      // Full sheep/goat shelter + fenced enclosure
+      lx = sideSign * 12.2;
+      lz = isNarrow ? 7.2 : 6.4;
+      nextZoom = fitBoxZoom(7.8, 6.2, 1.08, 0.52);
+    } else if (sector === 'tractor') {
+      // Full machinery shed + tractor + trailer + silos
+      lx = sideSign * 1.4;
+      lz = isNarrow ? -6.4 : -7.4;
+      nextZoom = fitBoxZoom(7.8, 5.0, 1.1, 0.52);
     }
 
-    this.trackedLivestockRig = null;
-    let lx = 0;
-    let lz = 2.0;
-    let nextZoom = 1.06;
-    if (sector === 'vacas') {
-      lx = -sideSign * 11.2;
-      lz = 6.2;
-      nextZoom = 1.28;
-    } else if (sector === 'gallinero') {
-      lx = sideSign * 12.6;
-      lz = -7.2;
-      nextZoom = 1.32;
-    } else if (sector === 'cerdos') {
-      lx = sideSign * 0.8;
-      lz = 6.2;
-      nextZoom = 1.32;
-    } else if (sector === 'ovino' || sector === 'cabras') {
-      lx = sideSign * 12.2;
-      lz = 6.0;
-      nextZoom = 1.32;
-    } else if (sector === 'tractor') {
-      lx = sideSign * 1.4;
-      lz = -8.4;
-      nextZoom = 1.32;
-    }
     this.followPlayer = false;
     this.livestockFocusCoords = {
       x: p.mapX + lx * m2p,
@@ -2810,8 +2812,9 @@ export class AlcalaMapEngine {
     this.livestockParcelActive = false;
     this.livestockFocusCoords = null;
     this.trackedLivestockRig = null;
+    this.minZoom = 0.55;
     this.maxZoom = 1.9;
-    this.targetZoom = Math.min(this.targetZoom, 0.95);
+    this.targetZoom = Math.max(this.minZoom, Math.min(this.targetZoom, 0.95));
     this.followPlayer = true;
   }
 
@@ -3795,8 +3798,9 @@ export class AlcalaMapEngine {
     const hits = _raycaster.intersectObjects(this.clickables, false);
     if (hits.length === 0) return;
 
-    // Prioritize chests, livestock animals, fairground, lake, cabin and portal if overlapping with buildings
+    // Prioritize chests, livestock facilities/animals, fairground, lake, cabin and portal if overlapping with buildings
     const order = [
+      'livestock_facility',
       'livestock_animal',
       'clanChest',
       'platformer',
@@ -3816,14 +3820,27 @@ export class AlcalaMapEngine {
     });
 
     const data = hits[0].object.userData;
-    if (data.kind === 'livestock_animal' && data.property && data.speciesId) {
-      this.livestockParcelActive = true;
-      this.maxZoom = 1.85;
-      this.followPlayer = false;
-      this.trackedLivestockRig = (data.rig as AnimatedAnimalRig) ?? null;
-      this.targetZoom = 1.36;
+    if (data.kind === 'livestock_facility' && data.property && data.sector && data.facilityId) {
+      const sec = data.sector as 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'tractor';
+      const facId = data.facilityId as 'establo' | 'gallinero' | 'porqueriza' | 'ovino' | 'almacen';
+      this.focusLivestockSector(data.property, sec);
+      if (this.callbacks.onSelectLivestockFacility) {
+        this.callbacks.onSelectLivestockFacility(data.property, sec, facId);
+      } else {
+        this.callbacks.onSelectProperty(data.property);
+      }
+    } else if (data.kind === 'livestock_animal' && data.property && data.speciesId) {
+      const spId = data.speciesId as LivestockSpeciesId;
+      const sectorMap: Record<LivestockSpeciesId, 'vacas' | 'gallinero' | 'cerdos' | 'ovino' | 'cabras'> = {
+        vaca: 'vacas',
+        gallina: 'gallinero',
+        cerdo: 'cerdos',
+        oveja: 'ovino',
+        cabra: 'cabras',
+      };
+      this.focusLivestockSector(data.property, sectorMap[spId]);
       if (this.callbacks.onSelectLivestockAnimal) {
-        this.callbacks.onSelectLivestockAnimal(data.property, data.speciesId as LivestockSpeciesId);
+        this.callbacks.onSelectLivestockAnimal(data.property, spId);
       } else {
         this.callbacks.onSelectProperty(data.property);
       }
@@ -4609,10 +4626,10 @@ export class AlcalaMapEngine {
       this.camX = THREE.MathUtils.damp(this.camX, goalX, 5.4, dt);
       this.camY = THREE.MathUtils.damp(this.camY, goalY, 5.4, dt);
     } else if (this.livestockFocusCoords) {
-      this.camX = THREE.MathUtils.damp(this.camX, this.livestockFocusCoords.x, 4.6, dt);
-      this.camY = THREE.MathUtils.damp(this.camY, this.livestockFocusCoords.y, 4.6, dt);
+      this.camX = THREE.MathUtils.damp(this.camX, this.livestockFocusCoords.x, 4.2, dt);
+      this.camY = THREE.MathUtils.damp(this.camY, this.livestockFocusCoords.y, 4.2, dt);
     }
-    this.zoom = THREE.MathUtils.damp(this.zoom, this.targetZoom, this.livestockParcelActive ? 5.2 : 9, dt);
+    this.zoom = THREE.MathUtils.damp(this.zoom, this.targetZoom, this.livestockParcelActive ? 4.0 : 9, dt);
     this.camYaw = THREE.MathUtils.damp(this.camYaw, this.targetCamYaw, 9, dt);
 
     const tx = to3DX(this.camX);

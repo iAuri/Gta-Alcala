@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   churchDonations,
@@ -80,6 +80,10 @@ import {
   getDailyResetWindow,
   getWeeklyResetWindow,
   getEffectiveFishingTier,
+  PROPERTY_LEVEL_MULTIPLIERS,
+  balancedBaseIncomeForSpent,
+  balancedPropertyIncomeForPrice,
+  effectivePropertyIncome,
   getPropertyMaxLevel,
   propertyIncomeAtLevel,
   propertyUpgradeCost,
@@ -92,6 +96,7 @@ import {
   buildLivestockParcelSummary,
   createInitialLivestockFarmState,
   formatLivestockParcelName,
+  LIVESTOCK_PARCEL_PRICE,
   normalizeLivestockFarmState,
   type LivestockFarmState,
   type LivestockParcelSummary,
@@ -559,7 +564,7 @@ export async function computeWalletInfo(
     .where(eq(properties.ownerUserId, userId));
 
   const propertiesIncomePerHour = ownedProps.reduce(
-    (sum, p) => sum + propertyIncomeAtLevel(p.baseIncomePerHour, p.level),
+    (sum, p) => sum + effectivePropertyIncome(p),
     0,
   );
 
@@ -670,14 +675,14 @@ export async function fetchEnrichedProperties(
   return rows.map(({ prop, ownerName, ownerClanId }) => {
     const ownerClan = ownerClanId ? clanMap.get(ownerClanId) : undefined;
     const isLivestockParcel = prop.slug.startsWith('ganaderia-parcela-');
-    const resolvedBasePrice = isLivestockParcel ? 100000 : prop.basePrice;
+    const resolvedBasePrice = isLivestockParcel ? LIVESTOCK_PARCEL_PRICE : prop.basePrice;
     const inflated = isLivestockParcel
-      ? 100000
+      ? LIVESTOCK_PARCEL_PRICE
       : Math.round(prop.basePrice * cfg.inflationMultiplier);
     const effectivePrice = isLivestockParcel
-      ? 100000
+      ? LIVESTOCK_PARCEL_PRICE
       : Math.round(inflated * (1 - discountPct / 100));
-    const currentIncomePerHour = propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
+    const currentIncomePerHour = effectivePropertyIncome(prop);
     const maxLevel = getPropertyMaxLevel(prop);
     const upgradeCost =
       prop.level < maxLevel ? propertyUpgradeCost(inflated, prop.level) : null;
@@ -1864,5 +1869,280 @@ export async function fetchLivestockSummaries(): Promise<LivestockParcelSummary[
   }
   summaries.sort((a, b) => a.slug.localeCompare(b.slug));
   return summaries;
+}
+
+export interface EconomyAuditPropertyRow {
+  propertyId: number;
+  slug: string;
+  name: string;
+  zone: string;
+  ownerUserId: number;
+  ownerName: string;
+  level: number;
+  catalogPrice: number;
+  catalogEquivalentInvested: number;
+  storedTotalInvested: number;
+  buySpent: number;
+  upgradeSpent: number;
+  actualSpent: number;
+  spentSource: 'transactions' | 'total_invested';
+  boughtBeforePriceIncrease: boolean;
+  oldBaseIncomePerHour: number;
+  newBaseIncomePerHour: number;
+  incomeBeforePerHour: number;
+  incomeAfterPerHour: number;
+  diffPerHour: number;
+  roiBeforePer100k: number;
+  roiAfterPer100k: number;
+}
+
+export interface EconomyAuditPlayerRow {
+  userId: number;
+  nickname: string;
+  propertiesCount: number;
+  buySpent: number;
+  upgradeSpent: number;
+  totalSpent: number;
+  totalLevelSum: number;
+  incomeBeforePerHour: number;
+  incomeAfterPerHour: number;
+  diffPerHour: number;
+  roiBeforePer100k: number;
+  roiAfterPer100k: number;
+}
+
+export interface EconomyAuditReport {
+  generatedAt: string;
+  totalOwnedProperties: number;
+  adjustedPropertiesCount: number;
+  boughtBeforeIncreaseCount: number;
+  players: EconomyAuditPlayerRow[];
+  properties: EconomyAuditPropertyRow[];
+}
+
+export const ECONOMY_REBALANCE_AUDIT_KEY = 'economy_rebalance_audit_v1';
+
+export async function computeEconomyAudit(): Promise<EconomyAuditReport> {
+  const ownedRows = await db
+    .select({
+      prop: properties,
+      ownerName: profiles.nickname,
+    })
+    .from(properties)
+    .leftJoin(profiles, eq(properties.ownerUserId, profiles.userId))
+    .where(isNotNull(properties.ownerUserId));
+
+  const ownerIds = Array.from(
+    new Set(ownedRows.map((r) => r.prop.ownerUserId).filter((id): id is number => id !== null)),
+  );
+
+  const txRows =
+    ownerIds.length > 0
+      ? await db
+          .select({
+            id: transactions.id,
+            userId: transactions.userId,
+            type: transactions.type,
+            amount: transactions.amount,
+            refId: transactions.refId,
+          })
+          .from(transactions)
+          .where(
+            and(
+              inArray(transactions.userId, ownerIds),
+              inArray(transactions.type, ['property_buy', 'property_upgrade']),
+              isNotNull(transactions.refId),
+            ),
+          )
+          .orderBy(asc(transactions.id))
+      : [];
+
+  const txByUserAndSlug = new Map<string, typeof txRows>();
+  for (const tx of txRows) {
+    if (!tx.refId) continue;
+    const key = `${tx.userId}:${tx.refId}`;
+    const list = txByUserAndSlug.get(key) ?? [];
+    list.push(tx);
+    txByUserAndSlug.set(key, list);
+  }
+
+  const propAuditRows: EconomyAuditPropertyRow[] = [];
+  const playerMap = new Map<number, EconomyAuditPlayerRow>();
+
+  for (const { prop, ownerName } of ownedRows) {
+    if (prop.ownerUserId === null) continue;
+    const isLivestockParcel = prop.slug.startsWith('ganaderia-parcela-');
+    const catalogPrice = isLivestockParcel ? LIVESTOCK_PARCEL_PRICE : Number(prop.basePrice);
+    const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
+    const levelMult = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, prop.level - 1))] ?? 1;
+    const catalogEquivalentInvested = Math.round(catalogPrice * levelMult);
+
+    const key = `${prop.ownerUserId}:${prop.slug}`;
+    const propTxs = txByUserAndSlug.get(key) ?? [];
+    // Count only transactions from the most recent purchase forward so prior ownership cycles never bleed in.
+    let lastBuyIdx = -1;
+    for (let i = propTxs.length - 1; i >= 0; i--) {
+      if (propTxs[i].type === 'property_buy') {
+        lastBuyIdx = i;
+        break;
+      }
+    }
+    const relevantTxs = lastBuyIdx >= 0 ? propTxs.slice(lastBuyIdx) : propTxs;
+
+    let txBuySpent = 0;
+    let txUpgradeSpent = 0;
+    for (const t of relevantTxs) {
+      const absAmount = Math.abs(Number(t.amount));
+      if (t.type === 'property_buy') txBuySpent += absAmount;
+      else if (t.type === 'property_upgrade') txUpgradeSpent += absAmount;
+    }
+    const txTotalSpent = txBuySpent + txUpgradeSpent;
+    const storedTotalInvested = Math.max(0, Number(prop.totalInvested));
+
+    const useTx = txTotalSpent > 0;
+    const actualSpent = useTx ? txTotalSpent : storedTotalInvested;
+    const buySpent = useTx ? txBuySpent : Math.min(actualSpent, catalogPrice);
+    const upgradeSpent = useTx ? txUpgradeSpent : Math.max(0, actualSpent - buySpent);
+    const spentSource: 'transactions' | 'total_invested' = useTx ? 'transactions' : 'total_invested';
+
+    const incomeBeforePerHour = propertyIncomeAtLevel(prop.baseIncomePerHour, prop.level);
+    const incomeAfterPerHour =
+      actualSpent > 0 ? balancedPropertyIncomeForPrice(actualSpent) : incomeBeforePerHour;
+    const newBaseIncomePerHour =
+      actualSpent > 0 ? balancedBaseIncomeForSpent(actualSpent, prop.level) : prop.baseIncomePerHour;
+    const diffPerHour = incomeAfterPerHour - incomeBeforePerHour;
+
+    const roiBeforePer100k =
+      actualSpent > 0 ? Number(((incomeBeforePerHour / actualSpent) * 100000).toFixed(2)) : 0;
+    const roiAfterPer100k =
+      actualSpent > 0 ? Number(((incomeAfterPerHour / actualSpent) * 100000).toFixed(2)) : 0;
+    const boughtBeforePriceIncrease =
+      actualSpent > 0 && actualSpent < Math.round(catalogEquivalentInvested * 0.95);
+
+    const resolvedOwnerName = ownerName ?? `Usuario #${prop.ownerUserId}`;
+    propAuditRows.push({
+      propertyId: prop.id,
+      slug: prop.slug,
+      name: formatLivestockParcelName(prop.slug, prop.name, ownerName ?? null),
+      zone: prop.zone,
+      ownerUserId: prop.ownerUserId,
+      ownerName: resolvedOwnerName,
+      level: prop.level,
+      catalogPrice,
+      catalogEquivalentInvested,
+      storedTotalInvested,
+      buySpent,
+      upgradeSpent,
+      actualSpent,
+      spentSource,
+      boughtBeforePriceIncrease,
+      oldBaseIncomePerHour: prop.baseIncomePerHour,
+      newBaseIncomePerHour,
+      incomeBeforePerHour,
+      incomeAfterPerHour,
+      diffPerHour,
+      roiBeforePer100k,
+      roiAfterPer100k,
+    });
+
+    const pRow = playerMap.get(prop.ownerUserId) ?? {
+      userId: prop.ownerUserId,
+      nickname: resolvedOwnerName,
+      propertiesCount: 0,
+      buySpent: 0,
+      upgradeSpent: 0,
+      totalSpent: 0,
+      totalLevelSum: 0,
+      incomeBeforePerHour: 0,
+      incomeAfterPerHour: 0,
+      diffPerHour: 0,
+      roiBeforePer100k: 0,
+      roiAfterPer100k: 0,
+    };
+    pRow.propertiesCount += 1;
+    pRow.buySpent += buySpent;
+    pRow.upgradeSpent += upgradeSpent;
+    pRow.totalSpent += actualSpent;
+    pRow.totalLevelSum += prop.level;
+    pRow.incomeBeforePerHour += incomeBeforePerHour;
+    pRow.incomeAfterPerHour += incomeAfterPerHour;
+    pRow.diffPerHour = pRow.incomeAfterPerHour - pRow.incomeBeforePerHour;
+    playerMap.set(prop.ownerUserId, pRow);
+  }
+
+  const players = Array.from(playerMap.values())
+    .map((p) => ({
+      ...p,
+      roiBeforePer100k:
+        p.totalSpent > 0 ? Number(((p.incomeBeforePerHour / p.totalSpent) * 100000).toFixed(2)) : 0,
+      roiAfterPer100k:
+        p.totalSpent > 0 ? Number(((p.incomeAfterPerHour / p.totalSpent) * 100000).toFixed(2)) : 0,
+    }))
+    .sort((a, b) => b.totalSpent - a.totalSpent);
+
+  propAuditRows.sort((a, b) => Math.abs(b.diffPerHour) - Math.abs(a.diffPerHour));
+
+  const adjustedPropertiesCount = propAuditRows.filter(
+    (p) =>
+      p.diffPerHour !== 0 ||
+      p.oldBaseIncomePerHour !== p.newBaseIncomePerHour ||
+      (p.spentSource === 'transactions' && p.actualSpent !== p.storedTotalInvested),
+  ).length;
+  const boughtBeforeIncreaseCount = propAuditRows.filter((p) => p.boughtBeforePriceIncrease).length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalOwnedProperties: propAuditRows.length,
+    adjustedPropertiesCount,
+    boughtBeforeIncreaseCount,
+    players,
+    properties: propAuditRows,
+  };
+}
+
+export async function reconcileOwnedPropertiesByActualSpend(): Promise<EconomyAuditReport> {
+  const report = await computeEconomyAudit();
+
+  for (const row of report.properties) {
+    if (row.actualSpent <= 0) continue;
+    const needsIncomeUpdate = row.oldBaseIncomePerHour !== row.newBaseIncomePerHour;
+    const needsInvestedUpdate =
+      row.spentSource === 'transactions' && row.actualSpent !== row.storedTotalInvested;
+
+    if (!needsIncomeUpdate && !needsInvestedUpdate) continue;
+
+    await db
+      .update(properties)
+      .set({
+        ...(needsInvestedUpdate ? { totalInvested: row.actualSpent } : {}),
+        ...(needsIncomeUpdate ? { baseIncomePerHour: row.newBaseIncomePerHour } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(properties.id, row.propertyId));
+
+    console.info(
+      `[economy-rebalance] ${row.slug} (${row.ownerName}, Nv.${row.level}): gastado=${row.actualSpent} (${row.spentSource}, catálogo eq=${row.catalogEquivalentInvested}), renta ${row.incomeBeforePerHour} -> ${row.incomeAfterPerHour} GZC/h (${row.diffPerHour >= 0 ? '+' : ''}${row.diffPerHour})`,
+    );
+  }
+
+  // Persist the initial before/after snapshot once so admins can always review the retroactive correction.
+  const [existing] = await db
+    .select({ key: gameConfig.key })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, ECONOMY_REBALANCE_AUDIT_KEY))
+    .limit(1);
+
+  if (!existing && report.adjustedPropertiesCount > 0) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: ECONOMY_REBALANCE_AUDIT_KEY,
+        value: JSON.stringify(report),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+  }
+
+  return report;
 }
 
