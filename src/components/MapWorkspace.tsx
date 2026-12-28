@@ -102,6 +102,8 @@ import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
 import { LostForestModal } from './LostForestModal.tsx';
+import { AreaSurModal } from './AreaSurModal.tsx';
+import { AREA_SUR_ENTRANCE_SPOT } from '../shared/areaSur.ts';
 import { MineCaveModal } from './MineCaveModal.tsx';
 import { PineTempleModal } from './PineTempleModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
@@ -209,6 +211,7 @@ interface Props {
   onSendCoopMessage: (payload: Record<string, unknown>) => void;
   onSubscribeCoop: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onSubscribeMine?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeAreaSur?: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onSubscribeShark?: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onBuyProperty: (id: number) => void;
   onUpgradeProperty: (id: number) => void;
@@ -532,6 +535,7 @@ export const MapWorkspace: React.FC<Props> = ({
   onSendCoopMessage,
   onSubscribeCoop,
   onSubscribeMine,
+  onSubscribeAreaSur,
   onSubscribeShark,
   onBuyProperty,
   onUpgradeProperty,
@@ -615,6 +619,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [boutiqueOpen, setBoutiqueOpen] = useState(false);
   const [pineTempleOpen, setPineTempleOpen] = useState(false);
   const [lostForestOpen, setLostForestOpen] = useState(false);
+  const [areaSurOpen, setAreaSurOpen] = useState(false);
   const [rhythmOpen, setRhythmOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
@@ -622,6 +627,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [nearForest, setNearForest] = useState(false);
   const [nearPineTemple, setNearPineTemple] = useState(false);
   const [nearLostForest, setNearLostForest] = useState(false);
+  const [nearAreaSur, setNearAreaSur] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
   const [nearSeaPort, setNearSeaPort] = useState(false);
   const [nearBoutique, setNearBoutique] = useState(false);
@@ -660,6 +666,8 @@ export const MapWorkspace: React.FC<Props> = ({
   nearPineTempleRef.current = nearPineTemple;
   const nearLostForestRef = useRef(nearLostForest);
   nearLostForestRef.current = nearLostForest;
+  const nearAreaSurRef = useRef(nearAreaSur);
+  nearAreaSurRef.current = nearAreaSur;
   const nearSeaPortRef = useRef(nearSeaPort);
   nearSeaPortRef.current = nearSeaPort;
   const nearBoutiqueRef = useRef(nearBoutique);
@@ -763,6 +771,7 @@ export const MapWorkspace: React.FC<Props> = ({
       boutiqueOpen ||
       pineTempleOpen ||
       lostForestOpen ||
+      areaSurOpen ||
       rhythmOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
@@ -789,6 +798,7 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    areaSurOpen,
     rhythmOpen,
     chatOpen,
     sellingNpc,
@@ -844,7 +854,9 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [onLivestockModeChange]);
 
   useEffect(() => {
-    const modalActivity = lostForestOpen
+    const modalActivity = areaSurOpen
+      ? 'Explorando Área Sur'
+      : lostForestOpen
       ? 'Explorando los bosques'
       : rhythmOpen
       ? 'Jugando a Ritmo Musical'
@@ -888,6 +900,7 @@ export const MapWorkspace: React.FC<Props> = ({
     onModalActivityChange?.(modalActivity);
   }, [
     lostForestOpen,
+    areaSurOpen,
     rhythmOpen,
     pineTempleOpen,
     livestockOpen,
@@ -1043,6 +1056,7 @@ export const MapWorkspace: React.FC<Props> = ({
         boutiqueOpen ||
         pineTempleOpen ||
         lostForestOpen ||
+        areaSurOpen ||
         chatOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
@@ -1077,6 +1091,8 @@ export const MapWorkspace: React.FC<Props> = ({
           setPineTempleOpen(true);
         } else if (nearLostForest) {
           setLostForestOpen(true);
+        } else if (nearAreaSur) {
+          setAreaSurOpen(true);
         } else if (nearSeaPort) {
           setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
           setSeaPortOpen(true);
@@ -1113,6 +1129,7 @@ export const MapWorkspace: React.FC<Props> = ({
     nearForest,
     nearPineTemple,
     nearLostForest,
+    nearAreaSur,
     nearHighway,
     nearSeaPort,
     nearBoutique,
@@ -1135,6 +1152,7 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    areaSurOpen,
     chatOpen,
     selectedChest,
     clanChestModalMode,
@@ -1529,6 +1547,29 @@ export const MapWorkspace: React.FC<Props> = ({
       },
       onLostForestProximityChange: (near) => {
         setNearLostForest(near);
+      },
+      onOpenAreaSur: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (
+          !nearAreaSurRef.current &&
+          !isNearSpot(AREA_SUR_ENTRANCE_SPOT.x, AREA_SUR_ENTRANCE_SPOT.y, 290)
+        ) {
+          sfx.tap();
+          engineRef.current?.focusCoordinates(
+            AREA_SUR_ENTRANCE_SPOT.x,
+            AREA_SUR_ENTRANCE_SPOT.y,
+          );
+          onNotify?.('Acércate a la entrada principal de Área Sur (cristaleras sur) para entrar.');
+          return;
+        }
+        sfx.tap();
+        setAreaSurOpen(true);
+      },
+      onAreaSurProximityChange: (near) => {
+        setNearAreaSur(near);
       },
       onOpenSeaPort: () => {
         setSelectedProp(null);
@@ -2031,10 +2072,10 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearPineTemple || nearLostForest || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearPineTemple || nearLostForest || nearAreaSur || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-2.5 sm:bottom-3 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearPineTemple && !nearLostForest && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearPineTemple && !nearLostForest && !nearAreaSur && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
           {seaHud.ridingVesselSlug ? (
@@ -2178,6 +2219,22 @@ export const MapWorkspace: React.FC<Props> = ({
             >
               <Compass className="w-4 h-4 shrink-0 text-amber-300" />
               <span>Sendero del Ídolo 3D</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearAreaSur ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setAreaSurOpen(true);
+              }}
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0F172A] via-[#1E3A5F] to-[#0F172A] hover:brightness-110 active:scale-95 text-amber-100 text-xs font-bold shadow-xl border border-amber-400/70 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar al Centro Comercial Área Sur 3D (tecla E)"
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>Entrar a Área Sur 3D</span>
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
                 [E]
               </span>
@@ -2913,6 +2970,29 @@ export const MapWorkspace: React.FC<Props> = ({
         onClose={() => {
           setLostForestOpen(false);
           engineRef.current?.placePlayerAtLostForestExit();
+        }}
+        onApplyState={(nextState) => onApplyState?.(nextState)}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Centro Comercial Área Sur (Jerez) — Interior 3D de 3 plantas */}
+      <AreaSurModal
+        open={areaSurOpen}
+        balance={totalFunds}
+        myUid={myUid}
+        myAppearance={{
+          nickname: profile.nickname,
+          shirtColor: profile.shirtColor,
+          hatStyle: profile.hatStyle,
+          accessory: profile.accessory || 'ninguno',
+          pantsColor: shopItems.find((s) => s.effectType === 'pants' && s.equipped)?.effectValue || '#1e293b',
+          outfitStyle: shopItems.find((s) => s.effectType === 'outfit' && s.equipped)?.effectValue || 'default',
+        }}
+        onSendWs={onSendCoopMessage}
+        onSubscribeAreaSur={onSubscribeAreaSur}
+        onClose={() => {
+          setAreaSurOpen(false);
+          engineRef.current?.placePlayerAtAreaSurExit();
         }}
         onApplyState={(nextState) => onApplyState?.(nextState)}
         onNotify={(text) => onNotify?.(text)}

@@ -1096,7 +1096,7 @@ interface AsphaltRoadTextureSet {
 
 let cachedAsphaltRoadTextures: AsphaltRoadTextureSet | null = null;
 
-function getAsphaltRoadTextures(maxAnisotropy = 8): AsphaltRoadTextureSet {
+export function getAsphaltRoadTextures(maxAnisotropy = 8): AsphaltRoadTextureSet {
   if (cachedAsphaltRoadTextures) return cachedAsphaltRoadTextures;
 
   const w = 256;
@@ -2147,9 +2147,10 @@ export function createPropertyGroup(
 
     // 5. Shuttered Warm Paned Windows & Wooden Flower Boxes
     const winGlassMat = new THREE.MeshStandardMaterial({
+      name: 'alcala_house_window',
       color: 0xfde68a,
       emissive: 0xd97706,
-      emissiveIntensity: 0.48,
+      emissiveIntensity: 0.18,
       roughness: 0.2,
     });
     for (const wx of [-cabW * 0.28, cabW * 0.28]) {
@@ -7801,11 +7802,36 @@ export function createUnderseaHighwayTunnel(
   buildPortalAndDune(westPortalX, false, westSignTex);
 
   // 6. WEST EXIT ARRIVAL HIGHWAY & LANDSCAPED ROUNDABOUT (Opening onto Llanura Verde del Oeste!)
+  const rtWest = getRealismTextures(anisotropy);
+  const westAsphaltSet = getAsphaltRoadTextures(anisotropy);
+  const exitApronMap = westAsphaltSet.apronAlbedo.clone();
+  exitApronMap.colorSpace = THREE.SRGBColorSpace;
+  exitApronMap.repeat.set(3.5, 3.5);
+  exitApronMap.anisotropy = anisotropy;
+  exitApronMap.needsUpdate = true;
+  const exitApronBump = westAsphaltSet.bump.clone();
+  exitApronBump.repeat.set(3.5, 3.5);
+  exitApronBump.anisotropy = anisotropy;
+  exitApronBump.needsUpdate = true;
+
   const exitAsphaltMat = new THREE.MeshStandardMaterial({
-    color: 0x1e232b,
-    roughness: 0.78,
-    metalness: 0.06,
+    color: 0xd0d4dc,
+    map: exitApronMap,
+    bumpMap: exitApronBump,
+    bumpScale: 0.08,
+    roughness: 0.84,
+    metalness: 0.05,
   });
+  const rbGrassMap = rtWest.grassAlbedo.clone();
+  rbGrassMap.colorSpace = THREE.SRGBColorSpace;
+  rbGrassMap.repeat.set(2.4, 2.4);
+  rbGrassMap.anisotropy = anisotropy;
+  rbGrassMap.needsUpdate = true;
+  const rbGrassBump = rtWest.grassBump.clone();
+  rbGrassBump.repeat.set(2.4, 2.4);
+  rbGrassBump.anisotropy = anisotropy;
+  rbGrassBump.needsUpdate = true;
+
   const plazaBaseY = 0.49;
 
   // Connecting 3-lane boulevard from westRampEndX (-1110) to roundabout center (-1215)
@@ -7813,7 +7839,7 @@ export function createUnderseaHighwayTunnel(
   const westRoadMidX = to3DX((westRampEndX + -1215) * 0.5);
   const westRoadBed = new THREE.Mesh(
     new THREE.BoxGeometry(westRoadLen + 1.0, 0.28, 7.8),
-    darkConcreteMat,
+    rawConcreteMat,
   );
   westRoadBed.position.set(westRoadMidX, plazaBaseY - 0.16, 0);
   const westRoadTop = new THREE.Mesh(
@@ -7843,11 +7869,15 @@ export function createUnderseaHighwayTunnel(
 
   // Circular paved roundabout welcoming drivers onto the vast western green plain
   const rbCenterX = to3DX(-1215);
+  const rbExitAsphaltMat = exitAsphaltMat.clone();
+  rbExitAsphaltMat.polygonOffset = true;
+  rbExitAsphaltMat.polygonOffsetFactor = -1;
+  rbExitAsphaltMat.polygonOffsetUnits = -1;
   const rbOuter = new THREE.Mesh(
-    new THREE.CylinderGeometry(7.2, 7.6, 0.34, 32),
-    exitAsphaltMat,
+    new THREE.CylinderGeometry(7.2, 7.6, 0.34, 40),
+    rbExitAsphaltMat,
   );
-  rbOuter.position.set(rbCenterX, plazaBaseY - 0.14, 0);
+  rbOuter.position.set(rbCenterX, plazaBaseY - 0.114, 0);
   rbOuter.receiveShadow = true;
 
   // Segmented outer granite kerb leaving clean openings: East (tunnel), West (Jerez) & North (El Bosque Perdido)
@@ -7860,7 +7890,7 @@ export function createUnderseaHighwayTunnel(
   ];
   for (const [startAng, arcLen] of rbCurbArcs) {
     const seg = new THREE.Mesh(
-      new THREE.TorusGeometry(7.25, 0.22, 8, 20, arcLen),
+      new THREE.TorusGeometry(7.25, 0.22, 8, 24, arcLen),
       rawConcreteMat,
     );
     seg.rotation.x = Math.PI / 2;
@@ -7869,36 +7899,39 @@ export function createUnderseaHighwayTunnel(
   }
 
   const rbIslandGrass = new THREE.Mesh(
-    new THREE.CylinderGeometry(3.2, 3.4, 0.38, 24),
-    new THREE.MeshStandardMaterial({ color: 0x4f7d32, roughness: 0.92 }),
+    new THREE.CylinderGeometry(3.2, 3.4, 0.38, 32),
+    new THREE.MeshStandardMaterial({
+      color: 0x5c8c3d,
+      map: rbGrassMap,
+      bumpMap: rbGrassBump,
+      bumpScale: 0.14,
+      roughness: 0.92,
+    }),
   );
   rbIslandGrass.position.set(rbCenterX, plazaBaseY + 0.04, 0);
   rbIslandGrass.receiveShadow = true;
 
   const rbIslandRim = new THREE.Mesh(
-    new THREE.TorusGeometry(3.28, 0.16, 8, 28),
-    curbWhiteMat,
+    new THREE.TorusGeometry(3.28, 0.16, 8, 32),
+    copingConcreteMat,
   );
   rbIslandRim.rotation.x = Math.PI / 2;
   rbIslandRim.position.set(rbCenterX, plazaBaseY + 0.16, 0);
 
-  // Ornamental palm/olive monument tree in the center of the roundabout
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f34, roughness: 0.94 });
-  const palmTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 3.4, 8), trunkMat);
-  palmTrunk.position.set(rbCenterX, plazaBaseY + 1.8, 0);
-  palmTrunk.castShadow = !isSoftwareGl;
-  const crownGroup = new THREE.Group();
-  crownGroup.position.set(rbCenterX, plazaBaseY + 3.5, 0);
-  const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b6e28, roughness: 0.8 });
-  for (let f = 0; f < 7; f++) {
-    const ang = (f * Math.PI * 2) / 7;
-    const frond = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 1.9), frondMat);
-    frond.position.set(Math.cos(ang) * 0.9, 0.08, Math.sin(ang) * 0.9);
-    frond.rotation.y = -ang + Math.PI / 2;
-    frond.rotation.x = 0.32;
-    crownGroup.add(frond);
-  }
-  group.add(rbOuter, rbCurbGroup, rbIslandGrass, rbIslandRim, palmTrunk, crownGroup);
+  // Textured stone plinth + realistic Mediterranean palm monument in the center of the roundabout
+  const rbPlinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.95, 1.15, 0.42, 16),
+    rawConcreteMat,
+  );
+  rbPlinth.position.set(rbCenterX, plazaBaseY + 0.34, 0);
+  const rbPalmTree = createRealisticTreeGroup(
+    [{ x: -1215, y: UNDERSEA_TUNNEL.y, r: 24, kind: 'palm' }],
+    () => plazaBaseY + 0.48,
+    to3DX,
+    (py) => to3DZ(py - UNDERSEA_TUNNEL.y),
+    anisotropy,
+  );
+  group.add(rbOuter, rbCurbGroup, rbIslandGrass, rbIslandRim, rbPlinth, rbPalmTree.group);
 
   // West Welcome Signpost positioned cleanly on road shoulder pointing straight into Jerez de la Frontera
   const westWelcomeTex = makeTunnelSignTexture(
@@ -7945,7 +7978,6 @@ export function createUnderseaHighwayTunnel(
     const pulse = 1.3 + Math.sin(elapsed * 4.2) * 0.85;
     amberBeaconMat.emissiveIntensity = pulse;
     subseaBeaconMat.emissiveIntensity = 1.45 + Math.cos(elapsed * 2.8) * 0.65;
-    crownGroup.rotation.z = Math.sin(elapsed * 1.3) * 0.04;
 
     if (Math.abs(currentOpacity - targetOpacity) > 0.005) {
       currentOpacity += (targetOpacity - currentOpacity) * 0.09;

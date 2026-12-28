@@ -2054,9 +2054,13 @@ export function createLivestockInfrastructure(
   const boxColliders: LivestockBoxCollider[] = [];
   const gy = LIVESTOCK_ZONE_BOUNDS.groundY;
 
-  for (const branchX of [-2380, -2100]) {
-    const link = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.12, 23.0), mats.cobbleMat);
-    link.position.set(to3DX(branchX), gy + 0.02, to3DZ(1640));
+  const linkStartY = 1524;
+  const linkEndY = 1775;
+  const linkLen3D = (linkEndY - linkStartY) * WORLD_SCALE;
+  const linkCenterZ = to3DZ((linkStartY + linkEndY) * 0.5);
+  for (const branchX of [-2360, -2120]) {
+    const link = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, linkLen3D), mats.cobbleMat);
+    link.position.set(to3DX(branchX), gy + 0.02, linkCenterZ);
     link.receiveShadow = true;
     group.add(link);
   }

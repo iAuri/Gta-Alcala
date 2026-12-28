@@ -666,3 +666,14 @@ export const lostForestSaves = pgTable('lost_forest_saves', {
   stateJson: text('state_json').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+// Persistent save state for Centro Comercial Área Sur (Jerez)
+export const areaSurSaves = pgTable('area_sur_saves', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  stateJson: text('state_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});

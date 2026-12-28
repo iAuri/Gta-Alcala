@@ -1859,6 +1859,7 @@ export function createHyperRealHouseGroup(opts: {
 
   // 5. Realistic Dark-Glass Windows + Wood Shutters + Wrought-Iron Rejas + Flowerbox
   const glassMat = new THREE.MeshPhysicalMaterial({
+    name: 'alcala_house_window',
     map: rt.windowGlassTex,
     roughness: 0.12,
     metalness: 0.2,

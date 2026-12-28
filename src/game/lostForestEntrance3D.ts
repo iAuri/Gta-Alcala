@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
-import { getTerrainHeight, to3DX, to3DZ, WORLD_SCALE } from './alcalaModels3D.ts';
+import { getAsphaltRoadTextures, getTerrainHeight, to3DX, to3DZ, WORLD_SCALE } from './alcalaModels3D.ts';
 import { createLabelSprite } from './threeShared.ts';
 import {
   getRealismTextures,
@@ -607,16 +607,33 @@ export function buildLostForestEntrance3D(anisotropy = 8): LostForestEntranceBun
   {
     const rbRoadX = -1215;
     const rbPlazaY = 0.49;
+    const roadTexSet = getAsphaltRoadTextures(anisotropy);
+    const apronMap = roadTexSet.apronAlbedo.clone();
+    apronMap.colorSpace = THREE.SRGBColorSpace;
+    apronMap.repeat.set(1.5, 3.0);
+    apronMap.anisotropy = anisotropy;
+    apronMap.needsUpdate = true;
+    const apronBump = roadTexSet.bump.clone();
+    apronBump.repeat.set(1.5, 3.0);
+    apronBump.anisotropy = anisotropy;
+    apronBump.needsUpdate = true;
+
     const apronMat = new THREE.MeshStandardMaterial({
-      color: 0x1e232b,
-      roughness: 0.78,
-      metalness: 0.06,
+      color: 0xd0d4dc,
+      map: apronMap,
+      bumpMap: apronBump,
+      bumpScale: 0.08,
+      roughness: 0.84,
+      metalness: 0.05,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
     const apronCurbMat = new THREE.MeshStandardMaterial({
       color: 0xc2beb6,
+      map: rt.ashlarAlbedo,
+      bumpMap: rt.ashlarBump,
+      bumpScale: 0.08,
       roughness: 0.88,
       metalness: 0.02,
     });

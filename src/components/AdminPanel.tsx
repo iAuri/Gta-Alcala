@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { Clock, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import type { GameConfig } from '../shared/types.ts';
+import {
+  applyWorldTimeControl,
+  getWorldTimeControl,
+  getWorldTimeSnapshot,
+  subscribeWorldTimeControl,
+  type WorldTimeControlState,
+} from '../shared/worldTime.ts';
 
 interface AdminOverview {
   players: {
@@ -121,6 +128,79 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
     zone: 'alameda',
     bonusPct: 20,
   });
+  const [clockControl, setClockControl] = useState<WorldTimeControlState>(() => getWorldTimeControl());
+  const [clockSnap, setClockSnap] = useState(() => getWorldTimeSnapshot());
+  const [clockHourDraft, setClockHourDraft] = useState<number>(() => getWorldTimeSnapshot().hourFloat);
+  const [clockBusy, setClockBusy] = useState(false);
+
+  const loadWorldTime = async () => {
+    try {
+      const res = await authFetch('/api/admin/world-time');
+      if (res.ok) {
+        const json = (await res.json()) as {
+          worldTime: WorldTimeControlState;
+          serverTimeMs?: number;
+        };
+        applyWorldTimeControl(json.worldTime, json.serverTimeMs);
+        setClockControl(json.worldTime);
+        const s = getWorldTimeSnapshot();
+        setClockSnap(s);
+        setClockHourDraft(Number(s.hourFloat.toFixed(2)));
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const sendWorldTimeAction = async (
+    payload: {
+      action: 'set_hour' | 'freeze' | 'resume' | 'set_speed' | 'reset';
+      hour?: number;
+      speedMultiplier?: number;
+      keepFrozen?: boolean;
+    },
+    successLabel: string,
+  ) => {
+    setClockBusy(true);
+    try {
+      const res = await authFetch('/api/admin/world-time', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        worldTime?: WorldTimeControlState;
+        serverTimeMs?: number;
+      };
+      if (!res.ok || !json.worldTime) {
+        setError(json.error ?? 'No se pudo actualizar el reloj del mundo.');
+        return;
+      }
+      applyWorldTimeControl(json.worldTime, json.serverTimeMs);
+      setClockControl(json.worldTime);
+      setClockSnap(getWorldTimeSnapshot());
+      setMsg(successLabel);
+    } catch {
+      setError('No se pudo conectar con el servidor para cambiar la hora.');
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const unsub = subscribeWorldTimeControl((st) => {
+      setClockControl(st);
+      setClockSnap(getWorldTimeSnapshot());
+    });
+    const timer = window.setInterval(() => {
+      setClockSnap(getWorldTimeSnapshot());
+    }, 500);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const load = async () => {
     setError(null);
@@ -175,6 +255,7 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
   useEffect(() => {
     void load();
     void loadEconomyAudit();
+    void loadWorldTime();
   }, []);
 
   const loadAudit = async (userId: number) => {
@@ -313,6 +394,178 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
           {msg}
         </div>
       )}
+
+      {/* Global World Clock Control (synced across all players via WebSocket) */}
+      <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-5 h-5 text-[#C2522C]" />
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#241E1A]">
+                Control del reloj del mundo
+              </h3>
+              <p className="text-xs text-[#6B5B45]">
+                Cambia la hora, pausa el ciclo o acelera el día/noche para todos los jugadores en tiempo real.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F3EB] border border-[#E7E0D3] px-3 py-1.5 font-mono-num text-sm font-bold text-[#241E1A]">
+              <span>{clockSnap.icon}</span>
+              <span>{clockSnap.timeLabel}</span>
+              <span className="text-xs font-sans font-semibold text-[#6B5B45]">· {clockSnap.phaseLabel}</span>
+            </span>
+            <span
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                clockControl.mode === 'frozen'
+                  ? 'bg-[#FBECE8] text-[#9A3412]'
+                  : 'bg-[#EDF3EB] text-[#2B4324]'
+              }`}
+            >
+              {clockControl.mode === 'frozen' ? 'Pausado' : `En curso · ${clockControl.speedMultiplier}×`}
+            </span>
+          </div>
+        </div>
+
+        {/* Phase quick presets */}
+        <div className="flex flex-wrap gap-2">
+          {[
+            { label: '🌅 Amanecer', hour: 6.75, note: 'Amanecer (06:45)' },
+            { label: '☀️ Día', hour: 13.0, note: 'Día (13:00)' },
+            { label: '🌇 Atardecer', hour: 18.83, note: 'Atardecer (18:50)' },
+            { label: '🌙 Noche', hour: 23.0, note: 'Noche (23:00)' },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              disabled={clockBusy}
+              onClick={() => {
+                setClockHourDraft(preset.hour);
+                void sendWorldTimeAction(
+                  { action: 'set_hour', hour: preset.hour },
+                  `Hora global cambiada a ${preset.note}.`,
+                );
+              }}
+              className="rounded-lg border border-[#DDD5C7] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#241E1A] hover:bg-[#EFE8DA] disabled:opacity-50"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Exact hour slider + time picker */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex-1 flex items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={23.98}
+              step={0.05}
+              value={clockHourDraft}
+              onChange={(e) => setClockHourDraft(Number(e.target.value))}
+              className="w-full accent-[#C2522C]"
+            />
+            <span className="font-mono-num text-xs font-bold text-[#241E1A] w-12 text-right">
+              {String(Math.floor(clockHourDraft) % 24).padStart(2, '0')}:
+              {String(Math.floor((clockHourDraft % 1) * 60) % 60).padStart(2, '0')}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={clockBusy}
+              onClick={() => {
+                const hh = String(Math.floor(clockHourDraft) % 24).padStart(2, '0');
+                const mm = String(Math.floor((clockHourDraft % 1) * 60) % 60).padStart(2, '0');
+                void sendWorldTimeAction(
+                  { action: 'set_hour', hour: clockHourDraft },
+                  `Hora global fijada en ${hh}:${mm}.`,
+                );
+              }}
+              className="rounded-lg bg-[#241E1A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#3A312A] disabled:opacity-50"
+            >
+              Aplicar hora
+            </button>
+            {clockControl.mode === 'frozen' ? (
+              <button
+                type="button"
+                disabled={clockBusy}
+                onClick={() =>
+                  void sendWorldTimeAction({ action: 'resume' }, 'Reloj global reanudado.')
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#2B4324] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#38572F] disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Reanudar
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={clockBusy}
+                onClick={() =>
+                  void sendWorldTimeAction(
+                    { action: 'freeze', hour: clockSnap.hourFloat },
+                    `Reloj global pausado en ${clockSnap.timeLabel}.`,
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#C2522C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#A64220] disabled:opacity-50"
+              >
+                <Pause className="w-3.5 h-3.5" />
+                Pausar
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Cycle speed selector + Reset */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFE8DA]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-[#6B5B45] mr-1">Velocidad:</span>
+            {[
+              { mult: 0.5, label: '0.5× (4h)' },
+              { mult: 1, label: '1× (2h)' },
+              { mult: 2, label: '2× (1h)' },
+              { mult: 6, label: '6× (20m)' },
+              { mult: 12, label: '12× (10m)' },
+              { mult: 60, label: '60× (2m)' },
+              { mult: 120, label: '120× (1m)' },
+            ].map((sp) => (
+              <button
+                key={sp.mult}
+                type="button"
+                disabled={clockBusy}
+                onClick={() =>
+                  void sendWorldTimeAction(
+                    { action: 'set_speed', speedMultiplier: sp.mult },
+                    `Velocidad del ciclo cambiada a ${sp.label}.`,
+                  )
+                }
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                  Math.abs(clockControl.speedMultiplier - sp.mult) < 0.01
+                    ? 'bg-[#241E1A] text-white'
+                    : 'bg-[#F7F3EB] text-[#5C4F42] border border-[#E7E0D3] hover:bg-[#EFE8DA]'
+                }`}
+              >
+                {sp.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={clockBusy}
+            onClick={() =>
+              void sendWorldTimeAction(
+                { action: 'reset' },
+                'Reloj restaurado al ciclo automático de 2 horas.',
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-[#DDD5C7] px-3 py-1.5 text-xs font-semibold text-[#5C4F42] hover:bg-[#F7F3EB] disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Restaurar ciclo 2h
+          </button>
+        </div>
+      </div>
 
       {/* Retroactive property economy audit & rebalance */}
       <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">

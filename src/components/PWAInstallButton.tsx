@@ -52,12 +52,14 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
       <button
         type="button"
         onClick={() => void install()}
+        title="Instalar app"
+        aria-label="Instalar app"
         className={`flex items-center gap-1.5 rounded-xl bg-[#3F5A36] text-white font-semibold transition hover:bg-[#32492B] active:scale-[0.98] whitespace-nowrap shrink-0 ${
-          compact ? 'px-2.5 py-1.5 text-xs min-h-[36px]' : 'px-4 py-2.5 text-sm min-h-[44px]'
+          compact ? 'px-1.5 sm:px-2.5 py-1 sm:py-1.5 text-xs min-h-[32px] sm:min-h-[36px]' : 'px-4 py-2.5 text-sm min-h-[44px]'
         }`}
       >
-        <Download className="w-4 h-4 shrink-0" />
-        <span>Instalar app</span>
+        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+        <span className={compact ? 'hidden sm:inline' : ''}>Instalar app</span>
       </button>
     );
   }
@@ -68,12 +70,14 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
+          title="Instalar app"
+          aria-label="Instalar app"
           className={`flex items-center gap-1.5 rounded-xl border border-[#D8CEBE] bg-white text-[#241E1A] font-medium transition hover:bg-[#F7F3EB] whitespace-nowrap shrink-0 ${
-            compact ? 'px-2.5 py-1.5 text-xs min-h-[36px]' : 'px-3.5 py-2 text-sm min-h-[44px]'
+            compact ? 'px-1.5 sm:px-2.5 py-1 sm:py-1.5 text-xs min-h-[32px] sm:min-h-[36px]' : 'px-3.5 py-2 text-sm min-h-[44px]'
           }`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Instalar</span>
+          <span className={compact ? 'hidden sm:inline' : ''}>Instalar</span>
         </button>
         <IOSInstallGuideModal open={showIOSGuide} onClose={() => setShowIOSGuide(false)} />
       </>

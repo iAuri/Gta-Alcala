@@ -103,6 +103,7 @@ function buildAndalusianEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
 export function createSkyDome(radius = 245): THREE.Mesh {
   const geo = new THREE.SphereGeometry(radius, 36, 20);
   const sunDir = new THREE.Vector3(0.55, 0.46, 0.44).normalize();
+  const moonDir = new THREE.Vector3(-0.55, 0.35, -0.38).normalize();
 
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -110,10 +111,17 @@ export function createSkyDome(radius = 245): THREE.Mesh {
     fog: false,
     uniforms: {
       uSunDir: { value: sunDir },
+      uMoonDir: { value: moonDir },
       uZenithColor: { value: new THREE.Color('#3B7CC4') },
       uMidSkyColor: { value: new THREE.Color('#86BBE8') },
       uHorizonColor: { value: new THREE.Color('#DCE9F2') },
       uGroundColor: { value: new THREE.Color('#C4C1AE') },
+      uSunGlowColor: { value: new THREE.Color('#FFE6AD') },
+      uCloudTint: { value: new THREE.Color('#FBF8F0') },
+      uStarIntensity: { value: 0.0 },
+      uMoonIntensity: { value: 0.0 },
+      uSunIntensity: { value: 1.0 },
+      uTime: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -124,10 +132,17 @@ export function createSkyDome(radius = 245): THREE.Mesh {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
+      uniform vec3 uMoonDir;
       uniform vec3 uZenithColor;
       uniform vec3 uMidSkyColor;
       uniform vec3 uHorizonColor;
       uniform vec3 uGroundColor;
+      uniform vec3 uSunGlowColor;
+      uniform vec3 uCloudTint;
+      uniform float uStarIntensity;
+      uniform float uMoonIntensity;
+      uniform float uSunIntensity;
+      uniform float uTime;
       varying vec3 vWorldDir;
 
       float hash2(vec2 p) {
@@ -154,21 +169,45 @@ export function createSkyDome(radius = 245): THREE.Mesh {
           sky = mix(uHorizonColor, uGroundColor, smoothstep(0.0, 0.25, -d.y));
         }
 
-        // Soft wispy high Mediterranean cirrus clouds
-        if (d.y > 0.04) {
-          vec2 cuv = d.xz / (d.y + 0.18) * 1.45;
-          float c1 = vnoise(cuv * 1.3 + vec2(2.1, -0.7));
-          float c2 = vnoise(cuv * 2.9 - vec2(1.4, 3.2));
-          float cloud = smoothstep(0.56, 0.84, c1 * 0.65 + c2 * 0.35);
-          cloud *= smoothstep(0.04, 0.22, d.y) * smoothstep(0.95, 0.38, d.y);
-          sky = mix(sky, vec3(0.99, 0.98, 0.95), cloud * 0.42);
+        // Crisp procedural night starfield with gentle twinkling
+        if (uStarIntensity > 0.01 && d.y > 0.04) {
+          vec2 sp = d.xz / (d.y + 0.35) * 95.0;
+          vec2 cell = floor(sp);
+          vec2 local = fract(sp) - 0.5;
+          float rnd = hash2(cell);
+          if (rnd > 0.962) {
+            vec2 jitter = (vec2(hash2(cell + 13.7), hash2(cell + 71.3)) - 0.5) * 0.58;
+            float dist = length(local - jitter);
+            float core = smoothstep(0.16, 0.02, dist);
+            float twinkle = 0.72 + 0.28 * sin(uTime * (1.6 + rnd * 2.4) + rnd * 40.0);
+            float horizonFade = smoothstep(0.04, 0.28, d.y);
+            vec3 starCol = mix(vec3(0.84, 0.91, 1.0), vec3(1.0, 0.94, 0.82), fract(rnd * 17.3));
+            sky += starCol * core * twinkle * horizonFade * uStarIntensity * 1.15;
+          }
         }
 
-        // Warm Mie sun glow + subtle sun disc
-        float sunCos = max(dot(d, uSunDir), 0.0);
-        sky += vec3(1.0, 0.91, 0.72) * pow(sunCos, 10.0) * 0.28;
-        sky += vec3(1.0, 0.96, 0.85) * pow(sunCos, 96.0) * 0.55;
-        sky += vec3(1.0, 0.99, 0.94) * smoothstep(0.9985, 0.9996, sunCos) * 1.4;
+        // Soft wispy high Mediterranean cirrus clouds tinted dynamically by hour
+        if (d.y > 0.04) {
+          vec2 cuv = d.xz / (d.y + 0.18) * 1.45;
+          float c1 = vnoise(cuv * 1.3 + vec2(2.1 + uTime * 0.002, -0.7));
+          float c2 = vnoise(cuv * 2.9 - vec2(1.4, 3.2 - uTime * 0.001));
+          float cloud = smoothstep(0.56, 0.84, c1 * 0.65 + c2 * 0.35);
+          cloud *= smoothstep(0.04, 0.22, d.y) * smoothstep(0.95, 0.38, d.y);
+          sky = mix(sky, uCloudTint, cloud * (0.28 + 0.16 * uSunIntensity));
+        }
+
+        // Warm Mie sun glow + dynamic sunset horizon scatter + sun disc
+        float sunCos = max(dot(d, normalize(uSunDir)), 0.0);
+        sky += uSunGlowColor * pow(sunCos, 6.0) * 0.34 * max(0.08, uSunIntensity);
+        sky += mix(uSunGlowColor, vec3(1.0, 0.96, 0.85), 0.5) * pow(sunCos, 72.0) * 0.55 * uSunIntensity;
+        sky += vec3(1.0, 0.99, 0.94) * smoothstep(0.9982, 0.9995, sunCos) * 1.45 * uSunIntensity;
+
+        // Soft glowing moon disc & silver halo at night
+        if (uMoonIntensity > 0.01) {
+          float moonCos = max(dot(d, normalize(uMoonDir)), 0.0);
+          sky += vec3(0.45, 0.62, 0.88) * pow(moonCos, 16.0) * 0.18 * uMoonIntensity;
+          sky += vec3(0.86, 0.92, 1.0) * smoothstep(0.9984, 0.9993, moonCos) * 1.15 * uMoonIntensity;
+        }
 
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -179,6 +218,24 @@ export function createSkyDome(radius = 245): THREE.Mesh {
   mesh.renderOrder = -10;
   mesh.frustumCulled = false;
   return mesh;
+}
+
+/** Shared soft radial amber texture for streetlamp ground light pools (AdditiveBlending). */
+export function createLampGroundPoolTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(255, 224, 150, 0.95)');
+  grad.addColorStop(0.28, 'rgba(255, 198, 108, 0.55)');
+  grad.addColorStop(0.62, 'rgba(255, 166, 68, 0.16)');
+  grad.addColorStop(1, 'rgba(255, 140, 40, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createStudioRenderer(container: HTMLElement): StudioRendererBundle {

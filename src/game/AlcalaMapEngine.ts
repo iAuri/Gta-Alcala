@@ -113,6 +113,12 @@ import {
 import { buildLostForestEntrance3D } from './lostForestEntrance3D.ts';
 import { LOST_FOREST_ENTRANCE_SPOT, LOST_FOREST_RETURN_SPOT } from '../shared/lostForest.ts';
 import {
+  AREA_SUR_AUTO_ENTER_RADIUS,
+  AREA_SUR_ENTRANCE_SPOT,
+  AREA_SUR_ENTRY_RADIUS,
+  AREA_SUR_RETURN_SPOT,
+} from '../shared/areaSur.ts';
+import {
   PASEO_GANADERO_CENTER_X,
   type LivestockParcelSummary,
   type LivestockSpeciesId,
@@ -121,6 +127,7 @@ import { createPremiumCar3D } from './showroomCars3D.ts';
 import {
   createAvatarRig,
   createLabelSprite,
+  createLampGroundPoolTexture,
   createProceduralTextures,
   createSkyDome,
   createSpeechBubbleSprite,
@@ -132,6 +139,12 @@ import {
   type ProceduralTextures,
   type StudioRendererBundle,
 } from './threeShared.ts';
+import {
+  createWorldLightingState,
+  evaluateWorldLighting,
+  getWorldHourFloat,
+  type WorldLightingState,
+} from '../shared/worldTime.ts';
 import { sfx } from '../lib/audio.ts';
 import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
 
@@ -578,6 +591,8 @@ export interface MapCallbacks {
   onPineTempleProximityChange?: (near: boolean) => void;
   onOpenLostForest?: () => void;
   onLostForestProximityChange?: (near: boolean) => void;
+  onOpenAreaSur?: () => void;
+  onAreaSurProximityChange?: (near: boolean) => void;
   onOpenSeaPort?: (nearCoast: boolean) => void;
   onSeaProximityChange?: (near: boolean) => void;
   onBoutiqueProximityChange?: (near: boolean) => void;
@@ -706,6 +721,8 @@ export class AlcalaMapEngine {
   private camera: THREE.PerspectiveCamera;
   private skyDome: THREE.Mesh;
   private sunLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
   private callbacks: MapCallbacks;
 
   private rafId: number | null = null;
@@ -791,6 +808,24 @@ export class AlcalaMapEngine {
   private lastFishingNear = false;
   private forestAnimator: ((elapsed: number) => void) | null = null;
   private jerezAnimator: ((elapsed: number) => void) | null = null;
+  private jerezApplyDayNight: ((lighting: WorldLightingState) => void) | null = null;
+  private lampWorldCoords: Array<[number, number, number]> = [];
+  private pooledLampLights: THREE.PointLight[] = [];
+  private alcalaLampHeadMat: THREE.MeshStandardMaterial | null = null;
+  private alcalaLampPoolMat: THREE.MeshBasicMaterial | null = null;
+  private alcalaStaticNightWindows: Array<{ mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial; weight: number; warm: boolean }> = [];
+  private alcalaPropNightWindows: Array<{ mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial; weight: number; warm: boolean }> = [];
+  private readonly lightingState = createWorldLightingState();
+  private lastPoolLightUpdate = -999;
+  private lastLightDirX = Number.NaN;
+  private lastLightDirY = Number.NaN;
+  private lastLightDirZ = Number.NaN;
+  private readonly _tmpColor = new THREE.Color();
+  private readonly _warmWinColor = new THREE.Color(0xffca6b);
+  private readonly _coolWinColor = new THREE.Color(0xa6cbff);
+  private readonly _lampHeadDay = new THREE.Color(0xcfd8e3);
+  private readonly _lampHeadNight = new THREE.Color(0xffd27a);
+  private readonly _nearestLampBuf: Array<{ idx: number; dSq: number }> = [];
   private livestockSummariesMap = new Map<string, LivestockParcelSummary>();
   private livestockSummarySig = '';
   private livestockAnimRigs: AnimatedAnimalRig[] = [];
@@ -803,6 +838,8 @@ export class AlcalaMapEngine {
   private lastPineTempleNear = false;
   private lastLostForestNear = false;
   private lostForestPortalCooldownUntil = 0;
+  private lastAreaSurNear = false;
+  private areaSurCooldownUntil = 0;
   private lostForestAnimator: ((elapsed: number) => void) | null = null;
   private lastHighwayNear = false;
   private lastBoutiqueNear = false;
@@ -901,8 +938,9 @@ export class AlcalaMapEngine {
 
     this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420);
 
-    // Golden-Hour Andalusian Sun + Cool Azure Sky / Ochre Bounce Hemisphere Fill + Subtle Rim
+    // Dynamic Andalusian Sun/Moon + Sky/Ground Hemisphere Fill + Rim
     const hemi = new THREE.HemisphereLight(0x9ec8f5, 0x7d6548, 0.62);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xffe9c8, 2.6);
@@ -937,6 +975,7 @@ export class AlcalaMapEngine {
 
     const rim = new THREE.DirectionalLight(0x8fb8f0, 0.42);
     rim.position.set(-40, 45, -50);
+    this.rimLight = rim;
     this.scene.add(rim);
 
     // Static 3D World Geometry (matrixAutoUpdate frozen once computed)
@@ -1081,8 +1120,23 @@ export class AlcalaMapEngine {
     // Mega City Expansion: JEREZ DE LA FRONTERA
     const jerezCity = createJerezCityGroup(this.textures, this.studio.isSoftwareGl);
     this.jerezAnimator = jerezCity.animate;
+    this.jerezApplyDayNight = jerezCity.applyDayNight;
+    for (let i = 0; i < jerezCity.lampWorldCoords.length; i++) {
+      this.lampWorldCoords.push(jerezCity.lampWorldCoords[i]);
+    }
     this.scene.add(jerezCity.group);
     this.staticClickables.push(...jerezCity.hitProxies);
+
+    // Alcalá village, plazas & road network streetlamps + pooled dynamic lamp PointLights
+    this.buildAlcalaStreetlampNetwork();
+    this.collectNightWindowMaterials(this.scene, this.alcalaStaticNightWindows, 17);
+    const poolCount = this.studio.isSoftwareGl ? 3 : 6;
+    for (let i = 0; i < poolCount; i++) {
+      const pl = new THREE.PointLight(0xffcf80, 0, 28, 1.6);
+      pl.position.set(0, -100, 0);
+      this.scene.add(pl);
+      this.pooledLampLights.push(pl);
+    }
 
     const jerezBanner = createLabelSprite('Jerez de la Frontera', {
       bg: 'rgba(10, 44, 92, 0.72)',
@@ -1959,6 +2013,8 @@ export class AlcalaMapEngine {
       }
       this.rebuildPropertyColliders();
       this.rebuildClickables();
+      this.alcalaPropNightWindows = [];
+      this.collectNightWindowMaterials(this.propertiesGroup, this.alcalaPropNightWindows, 71);
       // Clear stale rig pointer if property group rebuilt
       if (this.trackedLivestockRig && !this.livestockAnimRigs.includes(this.trackedLivestockRig)) {
         this.trackedLivestockRig = null;
@@ -2942,6 +2998,33 @@ export class AlcalaMapEngine {
     this.flushCurrentPosition();
   }
 
+  public placePlayerAtAreaSurExit() {
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+    this.keys.clear();
+    this.joyDx = 0;
+    this.joyDy = 0;
+    this.playerX = AREA_SUR_RETURN_SPOT.x;
+    this.playerY = AREA_SUR_RETURN_SPOT.y;
+    this.playerYaw = 0;
+    this.followPlayer = true;
+    this.lastAreaSurNear = true;
+    this.areaSurCooldownUntil = this.elapsed + 4.0;
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = true;
+      this.selfAvatar.group.position.set(
+        to3DX(this.playerX),
+        getTerrainHeight(this.playerX, this.playerY),
+        to3DZ(this.playerY),
+      );
+      this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+    }
+    this.callbacks.onAreaSurProximityChange?.(true);
+    this.flushCurrentPosition();
+  }
+
   public stopPlayerInPlace() {
     this.keys.clear();
     this.joyDx = 0;
@@ -3833,6 +3916,279 @@ export class AlcalaMapEngine {
     }
   }
 
+  private collectNightWindowMaterials(
+    root: THREE.Object3D,
+    target: Array<{ mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial; weight: number; warm: boolean }>,
+    seedOffset: number,
+  ) {
+    const seen = new Set<string>();
+    const wp = new THREE.Vector3();
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const mat = mesh.material;
+      if (!mat || Array.isArray(mat)) return;
+      if (mat.name !== 'alcala_house_window') return;
+      if (seen.has(mat.uuid)) return;
+      seen.add(mat.uuid);
+      const std = mat as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+      if (!('emissive' in std)) return;
+      mesh.getWorldPosition(wp);
+      // Deterministic hash per house location -> ~56% warmly lit, ~18% cool/soft, ~26% dark!
+      const hRaw = Math.sin(wp.x * 12.9898 + wp.z * 78.233 + seedOffset * 19.31) * 43758.5453;
+      const r = hRaw - Math.floor(hRaw);
+      let weight = 0;
+      let warm = true;
+      if (r < 0.26) {
+        weight = 0; // dark house
+      } else if (r < 0.44) {
+        weight = 0.35 + ((r - 0.26) / 0.18) * 0.45; // soft cool / TV glow
+        warm = false;
+      } else {
+        weight = 0.55 + ((r - 0.44) / 0.56) * 0.85; // cozy warm Andalusian amber
+        warm = true;
+      }
+      target.push({ mat: std, weight, warm });
+    });
+  }
+
+  private buildAlcalaStreetlampNetwork() {
+    const positions: Array<{ x: number; z: number; y: number; yaw: number }> = [];
+    const minSpacing = 12.5; // ~156 map units
+
+    const tryAdd = (x3: number, z3: number, y3: number, yaw: number) => {
+      for (let i = 0; i < positions.length; i++) {
+        const dx = positions[i].x - x3;
+        const dz = positions[i].z - z3;
+        if (dx * dx + dz * dz < minSpacing * minSpacing) return;
+      }
+      positions.push({ x: x3, z: z3, y: y3, yaw });
+    };
+
+    // Along Alcalá roads (skip Jerez West & undersea tunnel interior)
+    for (const road of CAR_ROAD_NETWORK) {
+      const pts = road.pts;
+      const halfRoad = Math.max(2.6, road.widthPx * WORLD_SCALE * 0.5 + 1.05);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[i + 1];
+        const segLen = Math.hypot(x2 - x1, y2 - y1);
+        const steps = Math.max(1, Math.floor(segLen / 175));
+        const dx = (x2 - x1) / Math.max(1, segLen);
+        const dy = (y2 - y1) / Math.max(1, segLen);
+        // Perpendicular outward vector
+        const px = -dy;
+        const py = dx;
+        for (let s = 0; s < steps; s++) {
+          const t = (s + 0.5) / steps;
+          const mx = x1 + (x2 - x1) * t;
+          const my = y1 + (y2 - y1) * t;
+          if (mx < -1050) continue; // Jerez has its own dedicated avenue lamps
+          if (isPointInUnderseaTunnelInterior(mx, my)) continue;
+          if (isPointInOceanWater(mx, my) || isPointInLakeWater(mx, my)) continue;
+          const side = (i + s) % 2 === 0 ? 1 : -1;
+          const lx2d = mx + px * side * (halfRoad / WORLD_SCALE);
+          const ly2d = my + py * side * (halfRoad / WORLD_SCALE);
+          if (isPointInOceanWater(lx2d, ly2d) || isPointInLakeWater(lx2d, ly2d)) continue;
+          tryAdd(to3DX(lx2d), to3DZ(ly2d), getTerrainHeight(lx2d, ly2d), Math.atan2(-px * side, -py * side));
+        }
+      }
+    }
+
+    // Ring the 4 main Alcalá plazas with welcoming pedestrian lanterns
+    const plazas: Array<[number, number, number, number]> = [
+      [1420, 263, 62, 32],
+      [980, 235, 86, 46],
+      [957, 634, 96, 50],
+      [432, 285, 70, 38],
+    ];
+    for (const [cx, cy, rx, ry] of plazas) {
+      for (const [sx, sy] of [
+        [-1, -1], [0, -1], [1, -1],
+        [-1, 1], [0, 1], [1, 1],
+      ]) {
+        const lx = cx + sx * rx;
+        const ly = cy + sy * ry;
+        tryAdd(to3DX(lx), to3DZ(ly), getTerrainHeight(lx, ly), Math.atan2(-sx, -sy));
+      }
+    }
+
+    if (positions.length === 0) return;
+
+    const group = new THREE.Group();
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e252c, roughness: 0.42, metalness: 0.72 });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: 0xcfd8e3,
+      emissive: 0xffb347,
+      emissiveIntensity: 0.0,
+      roughness: 0.25,
+    });
+    const poolTex = createLampGroundPoolTexture();
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTex,
+      color: 0xffc66d,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this.alcalaLampHeadMat = headMat;
+    this.alcalaLampPoolMat = poolMat;
+
+    const count = positions.length;
+    const baseMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.22, 0.65, 8), poleMat, count);
+    const poleMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.055, 0.085, 3.6, 8), poleMat, count);
+    const capMesh = new THREE.InstancedMesh(new THREE.ConeGeometry(0.32, 0.24, 6), poleMat, count);
+    const headMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.14, 0.36, 6), headMat, count);
+    const poolMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(8.2, 8.2), poolMat, count);
+    poolMesh.renderOrder = 2;
+
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < count; i++) {
+      const p = positions[i];
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+
+      dummy.position.set(p.x, p.y + 0.32, p.z);
+      dummy.updateMatrix();
+      baseMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, p.y + 2.15, p.z);
+      dummy.updateMatrix();
+      poleMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, p.y + 3.92, p.z);
+      dummy.updateMatrix();
+      headMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, p.y + 4.2, p.z);
+      dummy.updateMatrix();
+      capMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.position.set(p.x, p.y + 0.12, p.z);
+      dummy.updateMatrix();
+      poolMesh.setMatrixAt(i, dummy.matrix);
+
+      this.lampWorldCoords.push([p.x, p.y + 3.7, p.z]);
+    }
+    baseMesh.instanceMatrix.needsUpdate = true;
+    poleMesh.instanceMatrix.needsUpdate = true;
+    headMesh.instanceMatrix.needsUpdate = true;
+    capMesh.instanceMatrix.needsUpdate = true;
+    poolMesh.instanceMatrix.needsUpdate = true;
+
+    group.add(baseMesh, poleMesh, headMesh, capMesh, poolMesh);
+    freezeStaticHierarchy(group);
+    this.scene.add(group);
+  }
+
+  private applyWorldDayNight(tx: number, tz: number) {
+    const wl = evaluateWorldLighting(getWorldHourFloat(), this.lightingState);
+
+    // 1. Procedural Sky Dome Shader (zenith, mid, horizon, ground, stars, moon, Mie sunset glow, clouds)
+    const skyMat = this.skyDome.material as THREE.ShaderMaterial;
+    const u = skyMat.uniforms;
+    if (u) {
+      u.uSunDir.value.set(wl.sunDir.x, wl.sunDir.y, wl.sunDir.z);
+      u.uMoonDir.value.set(wl.moonDir.x, wl.moonDir.y, wl.moonDir.z);
+      u.uZenithColor.value.setRGB(wl.zenith.r, wl.zenith.g, wl.zenith.b);
+      u.uMidSkyColor.value.setRGB(wl.midSky.r, wl.midSky.g, wl.midSky.b);
+      u.uHorizonColor.value.setRGB(wl.horizon.r, wl.horizon.g, wl.horizon.b);
+      u.uGroundColor.value.setRGB(wl.ground.r, wl.ground.g, wl.ground.b);
+      u.uSunGlowColor.value.setRGB(wl.sunGlow.r, wl.sunGlow.g, wl.sunGlow.b);
+      u.uCloudTint.value.setRGB(wl.cloudTint.r, wl.cloudTint.g, wl.cloudTint.b);
+      u.uStarIntensity.value = wl.starIntensity;
+      u.uMoonIntensity.value = wl.moonIntensity;
+      u.uSunIntensity.value = THREE.MathUtils.clamp(wl.sunIntensity / 2.2, 0, 1.15);
+      u.uTime.value = this.elapsed;
+    }
+
+    // 2. Background, Atmospheric Fog, Exposure, Hemisphere & Rim Fill
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
+      this.scene.fog.density = wl.fogDensity;
+    }
+    this.studio.renderer.toneMappingExposure = wl.exposure;
+    this.hemiLight.color.setRGB(wl.hemiSky.r, wl.hemiSky.g, wl.hemiSky.b);
+    this.hemiLight.groundColor.setRGB(wl.hemiGround.r, wl.hemiGround.g, wl.hemiGround.b);
+    this.hemiLight.intensity = wl.hemiIntensity;
+    this.rimLight.color.setRGB(wl.rimColor.r, wl.rimColor.g, wl.rimColor.b);
+    this.rimLight.intensity = wl.rimIntensity;
+    this.sunLight.color.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b);
+    this.sunLight.intensity = wl.sunIntensity;
+
+    // 3. Jerez skyscrapers, apartments, storefronts, Área Sur exterior facade & lamps
+    this.jerezApplyDayNight?.(wl);
+
+    // 4. Alcalá streetlamp heads & additive ground pools
+    if (this.alcalaLampHeadMat) {
+      this.alcalaLampHeadMat.emissiveIntensity = wl.lampFactor * 2.4;
+      this.alcalaLampHeadMat.color.copy(this._lampHeadDay).lerp(this._lampHeadNight, wl.lampFactor);
+    }
+    if (this.alcalaLampPoolMat) {
+      this.alcalaLampPoolMat.opacity = wl.lampFactor * 0.44;
+    }
+
+    // 5. Varied lived-in Alcalá house & landmark windows
+    const wf = wl.windowFactor;
+    const applyWinArr = (arr: typeof this.alcalaStaticNightWindows) => {
+      for (let i = 0; i < arr.length; i++) {
+        const entry = arr[i];
+        if (entry.weight <= 0 || wf <= 0.01) {
+          entry.mat.emissiveIntensity = 0;
+        } else {
+          entry.mat.emissive.copy(entry.warm ? this._warmWinColor : this._coolWinColor);
+          entry.mat.emissiveIntensity = wf * entry.weight * 1.15;
+        }
+      }
+    };
+    applyWinArr(this.alcalaStaticNightWindows);
+    applyWinArr(this.alcalaPropNightWindows);
+
+    // 6. Pooled real dynamic PointLights attached to the closest active streetlamps around the camera/player
+    if (this.pooledLampLights.length > 0 && this.elapsed - this.lastPoolLightUpdate >= 0.25) {
+      this.lastPoolLightUpdate = this.elapsed;
+      if (wl.lampFactor <= 0.04) {
+        for (let i = 0; i < this.pooledLampLights.length; i++) {
+          this.pooledLampLights[i].intensity = 0;
+        }
+      } else {
+        const buf = this._nearestLampBuf;
+        buf.length = 0;
+        const maxRangeSq = 68 * 68;
+        const coords = this.lampWorldCoords;
+        for (let i = 0; i < coords.length; i++) {
+          const c = coords[i];
+          const dx = c[0] - tx;
+          const dz = c[2] - tz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq > maxRangeSq) continue;
+          buf.push({ idx: i, dSq });
+        }
+        buf.sort((a, b) => a.dSq - b.dSq);
+        for (let i = 0; i < this.pooledLampLights.length; i++) {
+          const pl = this.pooledLampLights[i];
+          if (i < buf.length) {
+            const c = coords[buf[i].idx];
+            const fade = Math.max(0, 1 - Math.sqrt(buf[i].dSq) / 68);
+            pl.position.set(c[0], c[1], c[2]);
+            pl.intensity = wl.lampFactor * 16 * fade;
+          } else {
+            pl.intensity = 0;
+          }
+        }
+      }
+    }
+
+    return wl;
+  }
+
   private bindEvents() {
     const dom = this.studio.renderer.domElement;
     window.addEventListener('resize', this.handleResize);
@@ -4041,6 +4397,8 @@ export class AlcalaMapEngine {
           this.drivenCarId === null &&
           Math.hypot(this.playerX - MUSIC_VENUE_SPOT.x, this.playerY - MUSIC_VENUE_SPOT.y) <= MUSIC_VENUE_RADIUS;
         this.callbacks.onOpenMusicVenue?.(near);
+      } else if (data.landmark.id === 'jerez-area-sur') {
+        this.callbacks.onOpenAreaSur?.();
       } else {
         this.callbacks.onSelectLandmark(data.landmark);
       }
@@ -4694,6 +5052,26 @@ export class AlcalaMapEngine {
       this.callbacks.onOpenLostForest?.();
     }
 
+    // Centro Comercial Área Sur — South automatic sliding glass entrance doors
+    const distAreaSur = Math.hypot(
+      this.playerX - AREA_SUR_ENTRANCE_SPOT.x,
+      this.playerY - AREA_SUR_ENTRANCE_SPOT.y,
+    );
+    const nearAreaSur = distAreaSur <= AREA_SUR_ENTRY_RADIUS;
+    if (nearAreaSur !== this.lastAreaSurNear) {
+      this.lastAreaSurNear = nearAreaSur;
+      this.callbacks.onAreaSurProximityChange?.(nearAreaSur);
+    }
+    if (
+      !this.inputPaused &&
+      this.drivenCarId === null &&
+      distAreaSur <= AREA_SUR_AUTO_ENTER_RADIUS &&
+      this.elapsed >= this.areaSurCooldownUntil
+    ) {
+      this.areaSurCooldownUntil = this.elapsed + 4.0;
+      this.callbacks.onOpenAreaSur?.();
+    }
+
     const nearHighway =
       Math.hypot(this.playerX - HIGHWAY_SPOT.x, this.playerY - HIGHWAY_SPOT.y) <= HIGHWAY_ENTRY_RADIUS;
     if (nearHighway !== this.lastHighwayNear) {
@@ -4908,19 +5286,32 @@ export class AlcalaMapEngine {
     this.camera.position.set(finalCamX, finalCamY, finalCamZ);
     this.camera.lookAt(_camTarget);
 
-    // Keep procedural sky dome & texel-snapped throttled shadow frustum anchored to view
+    // Keep procedural sky dome & dynamic 2-hour Day/Sunset/Night cycle synced
     this.skyDome.position.set(tx, ty, tz);
+    const wl = this.applyWorldDayNight(tx, tz);
     this.frameCounter++;
     if (!this.studio.isSoftwareGl) {
       const texelStep = (56 * 2) / 1536;
       const snapX = Math.round(tx / texelStep) * texelStep;
       const snapZ = Math.round(tz / texelStep) * texelStep;
-      const moved = snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ;
+      const dirMoved =
+        Math.abs(wl.lightDir.x - this.lastLightDirX) > 0.008 ||
+        Math.abs(wl.lightDir.y - this.lastLightDirY) > 0.008 ||
+        Math.abs(wl.lightDir.z - this.lastLightDirZ) > 0.008;
+      const moved = snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || dirMoved;
       if (moved) {
         this.lastShadowSnapX = snapX;
         this.lastShadowSnapZ = snapZ;
+        this.lastLightDirX = wl.lightDir.x;
+        this.lastLightDirY = wl.lightDir.y;
+        this.lastLightDirZ = wl.lightDir.z;
+        const sunDist = 96;
         this.sunLight.target.position.set(snapX, 0, snapZ);
-        this.sunLight.position.set(snapX + 54, 78, snapZ + 46);
+        this.sunLight.position.set(
+          snapX + wl.lightDir.x * sunDist,
+          wl.lightDir.y * sunDist,
+          snapZ + wl.lightDir.z * sunDist,
+        );
         this.sunLight.target.updateMatrixWorld();
         this.studio.renderer.shadowMap.needsUpdate = true;
       } else if (this.frameCounter % 4 === 0) {

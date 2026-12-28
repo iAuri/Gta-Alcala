@@ -176,6 +176,15 @@ import {
   type LostForestSaveState,
 } from './shared/lostForest.ts';
 import {
+  AREA_SUR_GROCERY_MAP,
+  AREA_SUR_MOVIE_MAP,
+  BOWLING_GAME_PRICE,
+  createInitialAreaSurState,
+  findAreaSurCatalogItem,
+  sanitizeAreaSurSavePatch,
+  type AreaSurSaveState,
+} from './shared/areaSur.ts';
+import {
   pickRandomChestSpot,
   resolveSalonGame,
   rollChestLoot,
@@ -211,7 +220,19 @@ import type {
   ShopItemInfo,
   TransactionEntry,
   WalletInfo,
+  GameConfig,
 } from './shared/types.ts';
+import {
+  DEFAULT_WORLD_TIME_CONTROL,
+  type WorldTimeControlState,
+} from './shared/worldTime.ts';
+
+export interface DemoWorldTimeHooks {
+  getWorldTime: () => WorldTimeControlState;
+  applyWorldTimeAction: (
+    payload: unknown,
+  ) => Promise<{ ok: true; worldTime: WorldTimeControlState; serverTimeMs: number } | { ok: false; error: string }>;
+}
 
 export const DEMO_UID = 'demo-local-user';
 export const DEMO_TOKEN = 'demo-local-token';
@@ -291,6 +312,8 @@ interface DemoState {
   missionsWeekKey: string;
   chestOpenedAt: Map<number, string>;
   clanChestOpenedAt: string | null;
+  adminConfig: GameConfig;
+  isSuspended: boolean;
 }
 
 function createInitialDemoState(): DemoState {
@@ -586,6 +609,8 @@ function createInitialDemoState(): DemoState {
     missionsWeekKey: getWeeklyResetWindow().weekKey,
     chestOpenedAt: new Map<number, string>(),
     clanChestOpenedAt: null as string | null,
+    adminConfig: { ...DEFAULT_GAME_CONFIG },
+    isSuspended: false,
   };
 }
 
@@ -815,8 +840,8 @@ function buildBootstrap(): BootstrapResponse {
       id: 1,
       uid: DEMO_UID,
       email: 'demo@alcala.local',
-      isAdmin: false,
-      isSuspended: false,
+      isAdmin: true,
+      isSuspended: demoState.isSuspended,
     },
     profile: { ...demoState.profile },
     wallet: computeWallet(),
@@ -878,7 +903,7 @@ function buildBootstrap(): BootstrapResponse {
   };
 }
 
-export function createDevDemoRouter(): express.Router {
+export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): express.Router {
   const router = express.Router();
 
   router.post('/bootstrap', (_req, res) => {
@@ -4589,6 +4614,348 @@ export function createDevDemoRouter(): express.Router {
     }
     demoLostForestState.updatedAt = new Date().toISOString();
     res.json({ ok: true, forestState: demoLostForestState, state: buildBootstrap(), boughtName: item.name });
+  });
+
+  // Centro Comercial Área Sur (Jerez) demo handlers
+  let demoAreaSurState: AreaSurSaveState = createInitialAreaSurState();
+
+  router.get('/area-sur/state', (_req, res) => {
+    res.json({ ok: true, mallState: demoAreaSurState, state: buildBootstrap() });
+  });
+
+  router.post('/area-sur/save', (req, res) => {
+    demoAreaSurState = sanitizeAreaSurSavePatch(req.body?.mallState, demoAreaSurState);
+    res.json({ ok: true, mallState: demoAreaSurState });
+  });
+
+  router.post('/area-sur/buy', (req, res) => {
+    const kind = req.body?.kind;
+    let totalCost = 0;
+    let boughtLabel = '';
+    let txDesc = '';
+    if (kind === 'bowling_game') {
+      totalCost = BOWLING_GAME_PRICE;
+      boughtLabel = 'Partida de bolos en Ilusiona';
+      txDesc = 'Área Sur · Ilusiona Bolera';
+    } else if (kind === 'cinema_ticket') {
+      const movie = AREA_SUR_MOVIE_MAP.get(String(req.body?.movieId ?? ''));
+      if (!movie) {
+        res.status(404).json({ error: 'Película no encontrada.' });
+        return;
+      }
+      totalCost = movie.price;
+      const showtime = movie.showtimes.includes(req.body?.showtime) ? req.body.showtime : movie.showtimes[0];
+      boughtLabel = `Entrada: ${movie.title} (${showtime})`;
+      txDesc = `Área Sur · Cines Yelmo · ${movie.title}`;
+      demoAreaSurState.cinemaTickets.unshift({
+        id: `tk-${Date.now()}`,
+        movieId: movie.id,
+        movieTitle: movie.title,
+        auditorium: movie.auditorium,
+        showtime,
+        purchasedAt: new Date().toISOString(),
+      });
+    } else {
+      const storeId = String(req.body?.storeId ?? '');
+      const itemId = String(req.body?.itemId ?? '');
+      const found = findAreaSurCatalogItem(storeId, itemId);
+      if (!found) {
+        res.status(404).json({ error: 'Producto no disponible.' });
+        return;
+      }
+      totalCost = found.item.price;
+      boughtLabel = found.item.name;
+      txDesc = `Área Sur · ${found.storeName} · ${found.item.name}`;
+      const existing = demoAreaSurState.inventory.find((e) => e.itemId === found.item.id && e.storeId === storeId);
+      if (existing) {
+        existing.qty = Math.min(99, existing.qty + 1);
+      } else {
+        demoAreaSurState.inventory.unshift({
+          itemId: found.item.id,
+          name: found.item.name,
+          storeId,
+          storeName: found.storeName,
+          category: found.category,
+          price: found.item.price,
+          qty: 1,
+          color: found.item.color,
+        });
+      }
+      if (found.category === 'restauracion') demoAreaSurState.mealsConsumed += 1;
+    }
+    if (demoState.balance < totalCost) {
+      res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
+      return;
+    }
+    demoState.balance -= totalCost;
+    demoState.totalSpent += totalCost;
+    recordTx('area_sur_purchase', -totalCost, txDesc);
+    demoAreaSurState.totalSpentGzc += totalCost;
+    demoAreaSurState.updatedAt = new Date().toISOString();
+    res.json({ ok: true, mallState: demoAreaSurState, state: buildBootstrap(), boughtLabel, cost: totalCost });
+  });
+
+  router.post('/area-sur/mercadona-checkout', (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    let totalCost = 0;
+    const valid: Array<{ id: string; name: string; price: number; qty: number; color: string }> = [];
+    for (const entry of items) {
+      const item = AREA_SUR_GROCERY_MAP.get(String(entry?.itemId ?? ''));
+      const qty = Math.max(1, Math.min(30, Math.round(Number(entry?.qty ?? 1))));
+      if (!item) continue;
+      valid.push({ id: item.id, name: item.name, price: item.price, qty, color: item.color });
+      totalCost += item.price * qty;
+    }
+    if (valid.length === 0) {
+      res.status(400).json({ error: 'La cesta está vacía.' });
+      return;
+    }
+    if (demoState.balance < totalCost) {
+      res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
+      return;
+    }
+    demoState.balance -= totalCost;
+    demoState.totalSpent += totalCost;
+    recordTx('area_sur_mercadona', -totalCost, `Área Sur · Mercadona (${valid.reduce((a, b) => a + b.qty, 0)} uds)`);
+    for (const ln of valid) {
+      const existing = demoAreaSurState.inventory.find((e) => e.itemId === ln.id && e.storeId === 'mercadona');
+      if (existing) existing.qty = Math.min(99, existing.qty + ln.qty);
+      else {
+        demoAreaSurState.inventory.unshift({
+          itemId: ln.id,
+          name: ln.name,
+          storeId: 'mercadona',
+          storeName: 'Mercadona',
+          category: 'supermercado',
+          price: ln.price,
+          qty: ln.qty,
+          color: ln.color,
+        });
+      }
+    }
+    demoAreaSurState.totalSpentGzc += totalCost;
+    demoAreaSurState.updatedAt = new Date().toISOString();
+    res.json({ ok: true, mallState: demoAreaSurState, state: buildBootstrap(), totalCost });
+  });
+
+  // ---- Demo Admin endpoints (mirrors production AdminPanel cleanly) ----
+  router.get('/admin/overview', (_req, res) => {
+    const ownedCount = demoState.properties.filter((p) => p.ownerUserId === 1).length;
+    res.json({
+      players: [
+        {
+          userId: 1,
+          email: 'demo@alcala.local',
+          isAdmin: true,
+          isSuspended: demoState.isSuspended,
+          nickname: demoState.profile.nickname,
+          level: demoState.profile.level,
+          prestige: demoState.profile.prestige,
+          balance: demoState.balance,
+          ownedPropertiesCount: ownedCount,
+        },
+      ],
+      transactions: demoState.transactions,
+      config: demoState.adminConfig,
+      properties: demoState.properties,
+      passiveItems: demoState.passiveItems,
+      clans: demoState.clans,
+      events: demoState.events,
+    });
+  });
+
+  router.get('/admin/player/:id/audit', (_req, res) => {
+    const ownedProps = demoState.properties
+      .filter((p) => p.ownerUserId === 1)
+      .map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        zone: p.zone,
+        basePrice: p.basePrice,
+        baseIncomePerHour: p.baseIncomePerHour,
+        currentIncomePerHour: p.currentIncomePerHour,
+        roiPer100k: p.basePrice > 0 ? Math.round((p.currentIncomePerHour / p.basePrice) * 100_000) : 0,
+        level: p.level,
+        totalInvested: p.totalInvested,
+      }));
+    const ownedPassives = demoState.passiveItems
+      .filter((it) => it.ownedQty > 0)
+      .map((it) => ({
+        itemId: it.id,
+        name: it.name,
+        price: it.price,
+        quantity: it.ownedQty,
+      }));
+    res.json({
+      wallet: {
+        balance: demoState.balance,
+        totalEarned: demoState.totalEarned,
+        totalSpent: demoState.totalSpent,
+      },
+      ownedProperties: ownedProps,
+      ownedPassives,
+      gameStats: [],
+      transactions: demoState.transactions,
+    });
+  });
+
+  router.get('/admin/economy-audit', (_req, res) => {
+    const ownedProps = demoState.properties.filter((p) => p.ownerUserId === 1);
+    let incTotal = 0;
+    let spentTotal = 0;
+    let levelSum = 0;
+    const rows = ownedProps.map((p) => {
+      incTotal += p.currentIncomePerHour;
+      spentTotal += p.totalInvested || p.basePrice;
+      levelSum += p.level;
+      return {
+        propertyId: p.id,
+        slug: p.slug,
+        name: p.name,
+        zone: p.zone,
+        ownerUserId: 1,
+        ownerName: demoState.profile.nickname,
+        level: p.level,
+        catalogPrice: p.basePrice,
+        catalogEquivalentInvested: p.totalInvested || p.basePrice,
+        storedTotalInvested: p.totalInvested || p.basePrice,
+        buySpent: p.basePrice,
+        upgradeSpent: Math.max(0, (p.totalInvested || p.basePrice) - p.basePrice),
+        actualSpent: p.totalInvested || p.basePrice,
+        spentSource: 'total_invested' as const,
+        boughtBeforePriceIncrease: false,
+        incomeBeforePerHour: p.currentIncomePerHour,
+        incomeAfterPerHour: p.currentIncomePerHour,
+        diffPerHour: 0,
+        roiBeforePer100k: p.basePrice > 0 ? Math.round((p.currentIncomePerHour / p.basePrice) * 100_000) : 0,
+        roiAfterPer100k: p.basePrice > 0 ? Math.round((p.currentIncomePerHour / p.basePrice) * 100_000) : 0,
+      };
+    });
+    const report = {
+      generatedAt: new Date().toISOString(),
+      totalOwnedProperties: rows.length,
+      adjustedPropertiesCount: 0,
+      boughtBeforeIncreaseCount: 0,
+      players: [
+        {
+          userId: 1,
+          nickname: demoState.profile.nickname,
+          propertiesCount: rows.length,
+          buySpent: rows.reduce((a, r) => a + r.buySpent, 0),
+          upgradeSpent: rows.reduce((a, r) => a + r.upgradeSpent, 0),
+          totalSpent: spentTotal,
+          totalLevelSum: levelSum,
+          incomeBeforePerHour: incTotal,
+          incomeAfterPerHour: incTotal,
+          diffPerHour: 0,
+          roiBeforePer100k: spentTotal > 0 ? Math.round((incTotal / spentTotal) * 100_000) : 0,
+          roiAfterPer100k: spentTotal > 0 ? Math.round((incTotal / spentTotal) * 100_000) : 0,
+        },
+      ],
+      properties: rows,
+    };
+    res.json({ current: report, initialSnapshot: null });
+  });
+
+  router.post('/admin/economy-rebalance', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  router.post('/admin/adjust-balance', (req, res) => {
+    const delta = Math.round(Number(req.body?.delta ?? 0));
+    const reason = String(req.body?.reason ?? 'Ajuste admin demo');
+    demoState.balance = Math.max(0, demoState.balance + delta);
+    if (delta > 0) demoState.totalEarned += delta;
+    recordTx('admin_adjust', delta, reason);
+    res.json({ ok: true, balance: demoState.balance });
+  });
+
+  router.post('/admin/set-balance', (req, res) => {
+    const next = Math.max(0, Math.round(Number(req.body?.balance ?? 0)));
+    const reason = String(req.body?.reason ?? `Saldo fijado a ${next}`);
+    const diff = next - demoState.balance;
+    demoState.balance = next;
+    recordTx('admin_set', diff, reason);
+    res.json({ ok: true, balance: demoState.balance });
+  });
+
+  router.post('/admin/properties/:id/revoke', (req, res) => {
+    const propId = Number(req.params.id);
+    const prop = demoState.properties.find((p) => p.id === propId);
+    if (prop) {
+      prop.ownerUserId = null;
+      prop.ownerName = null;
+      prop.ownerClanColor = null;
+      prop.level = 1;
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/admin/player/:id/passive-items/:itemId/revoke', (req, res) => {
+    const itemId = Number(req.params.itemId);
+    const item = demoState.passiveItems.find((i) => i.id === itemId);
+    if (item && item.ownedQty > 0) {
+      item.ownedQty -= 1;
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/admin/users/:id/suspend', (req, res) => {
+    demoState.isSuspended = Boolean(req.body?.suspended);
+    res.json({ ok: true });
+  });
+
+  router.post('/admin/config', (req, res) => {
+    demoState.adminConfig = {
+      maxBet: Math.max(50, Number(req.body?.maxBet ?? demoState.adminConfig.maxBet)),
+      minBet: Math.max(1, Number(req.body?.minBet ?? demoState.adminConfig.minBet)),
+      inflationMultiplier: Math.max(0.5, Number(req.body?.inflationMultiplier ?? demoState.adminConfig.inflationMultiplier)),
+      dailyRewardBase: Math.max(50, Number(req.body?.dailyRewardBase ?? demoState.adminConfig.dailyRewardBase)),
+      rouletteZeroHouseEdge: Boolean(req.body?.rouletteZeroHouseEdge ?? true),
+    };
+    res.json({ ok: true, config: demoState.adminConfig });
+  });
+
+  router.post('/admin/events', (req, res) => {
+    const now = Date.now();
+    const id = demoState.nextId++;
+    const name = String(req.body?.name ?? 'Evento especial');
+    demoState.events.unshift({
+      id,
+      slug: `demo-event-${id}`,
+      name,
+      description: String(req.body?.description ?? ''),
+      humorQuote: String(req.body?.humorQuote ?? ''),
+      zone: String(req.body?.zone ?? 'alameda'),
+      bonusType: 'passive_income',
+      bonusPct: Number(req.body?.bonusPct ?? 20),
+      startsAt: new Date(now).toISOString(),
+      endsAt: new Date(now + 2 * 60 * 60 * 1000).toISOString(),
+      active: true,
+    });
+    res.json({ ok: true });
+  });
+
+  router.get('/admin/world-time', (_req, res) => {
+    res.json({
+      ok: true,
+      worldTime: worldTimeHooks ? worldTimeHooks.getWorldTime() : { ...DEFAULT_WORLD_TIME_CONTROL },
+      serverTimeMs: Date.now(),
+    });
+  });
+
+  router.post('/admin/world-time', async (req, res) => {
+    if (!worldTimeHooks) {
+      res.status(503).json({ error: 'Control de reloj no inicializado.' });
+      return;
+    }
+    const result = await worldTimeHooks.applyWorldTimeAction(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
   });
 
   router.use((_req, res) => {

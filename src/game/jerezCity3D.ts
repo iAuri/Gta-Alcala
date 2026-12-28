@@ -7,7 +7,7 @@ import {
   createCar3D,
 } from './alcalaModels3D.ts';
 import type { BiomeColliderCircle } from './alcalaBiomes3D.ts';
-import { createLabelSprite, type ProceduralTextures } from './threeShared.ts';
+import { createLabelSprite, createLampGroundPoolTexture, type ProceduralTextures } from './threeShared.ts';
 import {
   getRealismTextures,
   createRealisticTreeGroup,
@@ -16,6 +16,7 @@ import {
 } from './alcalaRealism3D.ts';
 import type { ZoneId } from '../shared/constants.ts';
 import type { CarBodyStyle } from '../shared/types.ts';
+import type { WorldLightingState } from '../shared/worldTime.ts';
 
 export const JEREZ_BOUNDS = {
   minX: -3320,
@@ -38,7 +39,7 @@ export const JEREZ_LANDMARKS: Array<{
     name: 'Catedral de Jerez',
     zone: 'zona-natural',
     x: -2440,
-    y: 675,
+    y: 648,
     humor:
       'Majestuosa catedral de San Salvador en piedra ostionera dorada, con su gran cúpula octogonal sobre tambor, fachada barroca y torre campanario exenta.',
   },
@@ -55,8 +56,8 @@ export const JEREZ_LANDMARKS: Array<{
     id: 'jerez-gallo-azul',
     name: 'El Gallo Azul',
     zone: 'zona-natural',
-    x: -1995,
-    y: 775,
+    x: -1961,
+    y: 752,
     humor:
       'Emblemático edificio circular de Aníbal González en plena calle comercial, con soportales arqueados, balcones de azulejo y veleta dorada.',
   },
@@ -83,7 +84,7 @@ export const JEREZ_LANDMARKS: Array<{
     name: 'Pasos al Ritmo',
     zone: 'zona-natural',
     x: -1690,
-    y: 652,
+    y: 646,
     humor:
       'Sala musical moderna de La Granja. Acércate a su entrada iluminada para jugar a Pasos al Ritmo.',
   },
@@ -145,6 +146,8 @@ export interface JerezCityBundle {
   circleColliders: BiomeColliderCircle[];
   boxColliders: JerezCityBoxCollider[];
   hitProxies: THREE.Mesh[];
+  lampWorldCoords: Array<[number, number, number]>;
+  applyDayNight: (lighting: WorldLightingState) => void;
   animate: (elapsed: number) => void;
 }
 
@@ -262,7 +265,7 @@ export const JEREZ_PEDESTRIANS: Array<{
   {
     id: 203,
     x: -2440,
-    y: 855,
+    y: 742,
     shirt: '#d97706',
     hat: 'gorra',
     seed: 12003,
@@ -285,8 +288,8 @@ export const JEREZ_PEDESTRIANS: Array<{
   },
   {
     id: 205,
-    x: -2155,
-    y: 350,
+    x: -2180,
+    y: 170,
     shirt: '#2563eb',
     hat: 'gorra',
     seed: 12005,
@@ -297,8 +300,8 @@ export const JEREZ_PEDESTRIANS: Array<{
   },
   {
     id: 206,
-    x: -1990,
-    y: 830,
+    x: -1961,
+    y: 822,
     shirt: '#059669',
     hat: 'none',
     seed: 12006,
@@ -321,8 +324,8 @@ export const JEREZ_PEDESTRIANS: Array<{
   },
   {
     id: 208,
-    x: -1680,
-    y: 920,
+    x: -1690,
+    y: 895,
     shirt: '#ea580c',
     hat: 'gorra',
     seed: 12008,
@@ -342,7 +345,62 @@ function seededRand(seed: number): () => number {
 }
 
 // ---------------------------------------------------------------------------
-// High-Resolution Procedural PBR Albedo & Bump Textures (zero 404s)
+// Metric UV Scaling Helpers (zero texture stretching across varying Box/Cyl sizes)
+// ---------------------------------------------------------------------------
+function scaleBoxUVs(
+  geo: THREE.BoxGeometry,
+  w: number,
+  h: number,
+  d: number,
+  tileU: number,
+  tileV = tileU,
+): THREE.BoxGeometry {
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (ny > 0.5) {
+      uv.setXY(i, (x + w * 0.5) / tileU, (z + d * 0.5) / tileV);
+    } else if (nx > 0.5) {
+      uv.setXY(i, (z + d * 0.5) / tileU, (y + h * 0.5) / tileV);
+    } else {
+      uv.setXY(i, (x + w * 0.5) / tileU, (y + h * 0.5) / tileV);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function scaleCylinderUVs(
+  geo: THREE.CylinderGeometry,
+  r: number,
+  h: number,
+  tileU: number,
+  tileV = tileU,
+): THREE.CylinderGeometry {
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  const circ = Math.max(0.5, 2 * Math.PI * r);
+  for (let i = 0; i < pos.count; i++) {
+    const ny = Math.abs(norm.getY(i));
+    if (ny > 0.5) {
+      uv.setXY(i, (pos.getX(i) + r) / tileU, (pos.getZ(i) + r) / tileV);
+    } else {
+      uv.setXY(i, uv.getX(i) * (circ / tileU), uv.getY(i) * (h / tileV));
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// High-Resolution Procedural PBR Albedo & Bump Textures (repeat 1x1 metric UVs)
 // ---------------------------------------------------------------------------
 function makeAsphaltRoadTextures(anisotropy: number): {
   map: THREE.CanvasTexture;
@@ -355,14 +413,18 @@ function makeAsphaltRoadTextures(anisotropy: number): {
   ctx.fillStyle = '#2B3038';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle dual-lane tire wear polishing streaks
-  for (const bandY of [118, 178, 334, 394]) {
-    const g = ctx.createLinearGradient(0, bandY - 26, 0, bandY + 26);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.5, 'rgba(66,73,82,0.28)');
+  // Subtle multi-directional weathered tarmac variation (seamless 1x1 tileable)
+  for (let i = 0; i < 28; i++) {
+    const px = (i * 157) % 512;
+    const py = (i * 239) % 512;
+    const rad = 28 + (i % 5) * 14;
+    const g = ctx.createRadialGradient(px, py, 4, px, py, rad);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(62,69,78,0.2)' : 'rgba(18,21,26,0.22)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, bandY - 26, 512, 52);
+    ctx.beginPath();
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Fine mineral aggregate stone speckle + subtle micro-cracks
@@ -373,7 +435,7 @@ function makeAsphaltRoadTextures(anisotropy: number): {
   bCtx.fillStyle = '#787878';
   bCtx.fillRect(0, 0, 512, 512);
 
-  for (let i = 0; i < 12000; i++) {
+  for (let i = 0; i < 14000; i++) {
     const x = (i * 131 + (i % 7) * 19) % 512;
     const y = (i * 227 + (i % 5) * 31) % 512;
     const v = 26 + (i % 46);
@@ -383,26 +445,526 @@ function makeAsphaltRoadTextures(anisotropy: number): {
     bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
     bCtx.fillRect(x, y, 2, 2);
   }
-  ctx.strokeStyle = 'rgba(18, 20, 24, 0.35)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(18, 20, 24, 0.24)';
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(70, 0);
   ctx.lineTo(84, 160);
   ctx.lineTo(66, 310);
-  ctx.lineTo(90, 512);
+  ctx.lineTo(70, 512);
   ctx.stroke();
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(3, 1);
   map.anisotropy = anisotropy;
 
   const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(3, 1);
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeJerezSidewalkTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 512;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#8F6A4E';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#303030';
+  bCtx.fillRect(0, 0, s, s);
+
+  const rows = 8;
+  const cols = 8;
+  const pw = s / cols;
+  const ph = s / rows;
+  const tones = ['#D8B08A', '#CFA47C', '#DFBA94', '#C79B73', '#D4A982'];
+  for (let r = 0; r < rows; r++) {
+    const shift = (r % 2) * (pw * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const px = col * pw + shift;
+      const py = r * ph;
+      ctx.fillStyle = tones[(r * 5 + Math.abs(col) * 3) % tones.length];
+      ctx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
+      ctx.fillStyle = 'rgba(255,244,230,0.16)';
+      ctx.fillRect(px + 3, py + 3, pw - 6, 4);
+      const bVal = 175 + ((r * 11 + Math.abs(col) * 19) % 35);
+      bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+      bCtx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
+    }
+  }
+  for (let i = 0; i < 4500; i++) {
+    const x = (i * 149) % s;
+    const y = (i * 251) % s;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(60,52,40,0.07)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeGraniteCurbTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#ABA59B';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#B8B8B8';
+  bCtx.fillRect(0, 0, s, s);
+
+  for (let x = 0; x < s; x += 64) {
+    ctx.fillStyle = x % 128 === 0 ? '#B2ACA2' : '#A49E94';
+    ctx.fillRect(x + 2, 0, 60, s);
+    ctx.fillStyle = 'rgba(42,38,34,0.35)';
+    ctx.fillRect(x, 0, 2, s);
+    bCtx.fillStyle = '#484848';
+    bCtx.fillRect(x, 0, 3, s);
+  }
+  for (let i = 0; i < 4200; i++) {
+    const x = (i * 89) % s;
+    const y = (i * 173) % s;
+    const light = i % 3 === 0;
+    ctx.fillStyle = light ? 'rgba(255,255,250,0.18)' : 'rgba(48,44,40,0.2)';
+    ctx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = light ? '#D8D8D8' : '#808080';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeJerezParkGrassTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 512;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#4B7B32';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#7A7A7A';
+  bCtx.fillRect(0, 0, s, s);
+
+  for (let i = 0; i < 24; i++) {
+    const px = (i * 149) % s;
+    const py = (i * 227) % s;
+    const rad = 36 + (i % 4) * 18;
+    const g = ctx.createRadialGradient(px, py, 6, px, py, rad);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(116,162,64,0.22)' : 'rgba(46,82,30,0.2)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const rnd = seededRand(8831);
+  for (let i = 0; i < 6500; i++) {
+    const x = rnd() * s;
+    const y = rnd() * s;
+    const len = 3 + rnd() * 6;
+    const ang = -Math.PI / 2 + (rnd() - 0.5) * 1.4;
+    ctx.strokeStyle = rnd() > 0.45 ? 'rgba(138,184,78,0.34)' : 'rgba(44,78,28,0.36)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+    bCtx.fillStyle = rnd() > 0.5 ? '#B6B6B6' : '#585858';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeAshlarStoneTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 512;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#8D7F6B';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#383838';
+  bCtx.fillRect(0, 0, s, s);
+
+  const rows = 8;
+  const rh = s / rows;
+  const tones = ['#D5C6AE', '#C9B99E', '#DDD0BA', '#C2B094'];
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * 48;
+    for (let x = -96; x < s + 96; x += 96) {
+      ctx.fillStyle = tones[(r * 5 + Math.abs(Math.floor(x / 96)) * 3) % tones.length];
+      ctx.fillRect(x + off + 3, r * rh + 3, 90, rh - 6);
+      ctx.fillStyle = 'rgba(255,250,238,0.16)';
+      ctx.fillRect(x + off + 4, r * rh + 4, 88, 4);
+      bCtx.fillStyle = '#D4D4D4';
+      bCtx.fillRect(x + off + 3, r * rh + 3, 90, rh - 6);
+    }
+  }
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 113) % s;
+    const y = (i * 197) % s;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,252,244,0.07)' : 'rgba(72,60,44,0.09)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeLimeStuccoTextures(baseHex: string, anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, s, s);
+
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 97) % s;
+    const y = (i * 181) % s;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(65,48,28,0.08)';
+    ctx.fillRect(x, y, 3, 3);
+    bCtx.fillStyle = i % 2 === 0 ? '#AEAEAE' : '#747474';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeSlateDomeTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const s = 512;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+  const r = document.createElement('canvas');
+  r.width = s;
+  r.height = s;
+  const rCtx = r.getContext('2d')!;
+
+  ctx.fillStyle = '#4A5563';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, s, s);
+  rCtx.fillStyle = '#707070';
+  rCtx.fillRect(0, 0, s, s);
+
+  const cols = 16;
+  const rows = 16;
+  const cw = s / cols;
+  const rh = s / rows;
+  for (let row = 0; row < rows; row++) {
+    const off = (row % 2) * (cw * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const px = col * cw + off;
+      const py = row * rh;
+      const v = 64 + ((row * 13 + Math.abs(col) * 17) % 24);
+      ctx.fillStyle = `rgb(${v},${v + 9},${v + 20})`;
+      ctx.fillRect(px + 1, py + 1, cw - 2, rh - 2);
+      ctx.fillStyle = 'rgba(200,220,240,0.12)';
+      ctx.fillRect(px + 1, py + 1, cw - 2, 3);
+      ctx.fillStyle = 'rgba(18,24,32,0.45)';
+      ctx.fillRect(px, py + rh - 2, cw, 2);
+      bCtx.fillStyle = '#D4D4D4';
+      bCtx.fillRect(px + 1, py + 1, cw - 2, rh - 2);
+      const rVal = 84 + ((row * 7 + Math.abs(col) * 11) % 36);
+      rCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+      rCtx.fillRect(px + 1, py + 1, cw - 2, rh - 2);
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3, 2);
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(3, 2);
+  bumpMap.anisotropy = anisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(3, 2);
+  roughnessMap.anisotropy = anisotropy;
+  return { map, bumpMap, roughnessMap };
+}
+
+function makeWovenCanvasTextures(baseHex: string, anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 4) {
+    ctx.fillStyle = 'rgba(0,0,0,0.04)';
+    ctx.fillRect(0, y, s, 1);
+    ctx.fillRect(y, 0, 1, s);
+    bCtx.fillStyle = '#686868';
+    bCtx.fillRect(0, y, s, 1);
+    bCtx.fillRect(y, 0, 1, s);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3, 2);
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(3, 2);
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeWoodLouverTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+  ctx.fillStyle = '#946944';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 6) {
+    ctx.fillStyle = y % 12 === 0 ? 'rgba(62,38,18,0.18)' : 'rgba(232,190,145,0.12)';
+    ctx.fillRect(0, y, s, 3);
+    bCtx.fillStyle = y % 12 === 0 ? '#747474' : '#ACACAC';
+    bCtx.fillRect(0, y, s, 3);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeArchitecturalConcreteTextures(baseHex: string, anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#888888';
+  bCtx.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 64) {
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(0, y, s, 2);
+    bCtx.fillStyle = '#484848';
+    bCtx.fillRect(0, y, s, 2);
+  }
+  for (let i = 0; i < 3200; i++) {
+    const x = (i * 83) % s;
+    const y = (i * 157) % s;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
+    ctx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = i % 2 === 0 ? '#A4A4A4' : '#6A6A6A';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = anisotropy;
+  return { map, bumpMap };
+}
+
+function makeRedCarpetTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const b = document.createElement('canvas');
+  b.width = s;
+  b.height = s;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#8B1630';
+  ctx.fillRect(0, 0, s, s);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, s, s);
+  // Gold woven trim border along carpet sides
+  ctx.fillStyle = '#D4A448';
+  ctx.fillRect(10, 0, 8, s);
+  ctx.fillRect(s - 18, 0, 8, s);
+  for (let i = 0; i < 4000; i++) {
+    const x = (i * 71) % s;
+    const y = (i * 139) % s;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,210,210,0.06)' : 'rgba(40,4,12,0.12)';
+    ctx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = i % 2 === 0 ? '#A2A2A2' : '#646464';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = anisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = anisotropy;
   return { map, bumpMap };
 }
@@ -454,13 +1016,12 @@ function makeOstioneraStoneTextures(anisotropy: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(2, 2);
   map.anisotropy = anisotropy;
 
   const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(2, 2);
   bumpMap.anisotropy = anisotropy;
   return { map, bumpMap };
 }
@@ -472,7 +1033,7 @@ function makeFacadeTextures(
   cols: number,
   anisotropy: number,
   hasShopGround = false,
-): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
@@ -481,6 +1042,13 @@ function makeFacadeTextures(
   b.width = 512;
   b.height = 512;
   const bCtx = b.getContext('2d')!;
+  const e = document.createElement('canvas');
+  e.width = 512;
+  e.height = 512;
+  const eCtx = e.getContext('2d')!;
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, 512, 512);
+  const seed = baseHex.charCodeAt(1) * 31 + shutterHex.charCodeAt(1) * 17 + rows * 13;
 
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 512, 512);
@@ -547,6 +1115,18 @@ function makeFacadeTextures(
         ctx.fill();
         bCtx.fillStyle = '#262626';
         bCtx.fillRect(sx, sy, sw, sh);
+        // Ground-floor storefronts brightly illuminated at dusk & night
+        const sRnd = ((seed + col * 73) * 2654435761) >>> 0;
+        const sg = eCtx.createLinearGradient(sx, sy, sx, sy + sh);
+        if ((sRnd % 5) === 0) {
+          sg.addColorStop(0, '#c8e4ff');
+          sg.addColorStop(1, '#fff1cc');
+        } else {
+          sg.addColorStop(0, '#ffd485');
+          sg.addColorStop(1, '#f59e0b');
+        }
+        eCtx.fillStyle = sg;
+        eCtx.fillRect(sx + 3, sy + 3, sw - 6, sh - 6);
       } else {
         const ww = cellW * 0.42;
         const wh = floorH * 0.62;
@@ -583,6 +1163,27 @@ function makeFacadeTextures(
         ctx.fillRect(wx, wy + wh * 0.44, ww, 3);
         bCtx.fillStyle = '#1E1E1E';
         bCtx.fillRect(wx, wy, ww, wh);
+        // Varied natural lived-in apartment lighting (~48% lit with warm/soft tones, rest dark)
+        const wHash = (((seed + r * 97 + col * 193) * 2654435761) >>> 0) % 100;
+        if (wHash < 48) {
+          const wg = eCtx.createLinearGradient(wx, wy, wx, wy + wh);
+          if (wHash < 24) {
+            wg.addColorStop(0, '#ffe29c');
+            wg.addColorStop(1, '#d98a2b');
+          } else if (wHash < 40) {
+            wg.addColorStop(0, '#ffcb7a');
+            wg.addColorStop(1, '#c46f24');
+          } else {
+            wg.addColorStop(0, '#e0f0ff');
+            wg.addColorStop(1, '#a3c8eb');
+          }
+          eCtx.fillStyle = wg;
+          eCtx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
+          // Dark mullions remain crisp over lit panes
+          eCtx.fillStyle = '#161412';
+          eCtx.fillRect(wx + ww * 0.47, wy, 3, wh);
+          eCtx.fillRect(wx, wy + wh * 0.44, ww, 3);
+        }
       }
     }
   }
@@ -597,12 +1198,19 @@ function makeFacadeTextures(
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = anisotropy;
-  return { map, bumpMap };
+
+  const emissiveMap = new THREE.CanvasTexture(e);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.RepeatWrapping;
+  emissiveMap.anisotropy = anisotropy;
+  return { map, bumpMap, emissiveMap };
 }
 
 function makeGlassTowerTextures(baseHex: string, anisotropy: number): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
 } {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -612,6 +1220,12 @@ function makeGlassTowerTextures(baseHex: string, anisotropy: number): {
   b.width = 512;
   b.height = 512;
   const bCtx = b.getContext('2d')!;
+  const e = document.createElement('canvas');
+  e.width = 512;
+  e.height = 512;
+  const eCtx = e.getContext('2d')!;
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, 512, 512);
 
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 512, 512);
@@ -641,6 +1255,11 @@ function makeGlassTowerTextures(baseHex: string, anisotropy: number): {
       }
       bCtx.fillStyle = '#252525';
       bCtx.fillRect(gx, gy, cw - 6, rh - 9);
+      const h = (((r * 131 + col * 257 + 19) * 2654435761) >>> 0) % 100;
+      if (h < 42) {
+        eCtx.fillStyle = h < 18 ? '#ffe29c' : h < 31 ? '#dbeeff' : '#ffd178';
+        eCtx.fillRect(gx + 3, gy + 3, cw - 12, rh - 15);
+      }
     }
   }
   const map = new THREE.CanvasTexture(c);
@@ -653,7 +1272,13 @@ function makeGlassTowerTextures(baseHex: string, anisotropy: number): {
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = anisotropy;
-  return { map, bumpMap };
+
+  const emissiveMap = new THREE.CanvasTexture(e);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.RepeatWrapping;
+  emissiveMap.anisotropy = anisotropy;
+  return { map, bumpMap, emissiveMap };
 }
 
 function makeSignTexture(
@@ -702,15 +1327,15 @@ function makePlazaTileTextures(anisotropy: number): {
   b.height = 512;
   const bCtx = b.getContext('2d')!;
 
-  ctx.fillStyle = '#C9BBA6';
+  ctx.fillStyle = '#B8B0A2';
   ctx.fillRect(0, 0, 512, 512);
-  bCtx.fillStyle = '#505050';
+  bCtx.fillStyle = '#484848';
   bCtx.fillRect(0, 0, 512, 512);
   const step = 64;
   for (let y = 0; y < 512; y += step) {
     for (let x = 0; x < 512; x += step) {
       const checker = (x / step + y / step) % 2 === 0;
-      ctx.fillStyle = checker ? '#E2D8C8' : '#CFC2AE';
+      ctx.fillStyle = checker ? '#ECE7DE' : '#D5CEC2';
       ctx.fillRect(x + 2, y + 2, step - 4, step - 4);
       bCtx.fillStyle = checker ? '#DCDCDC' : '#C2C2C2';
       bCtx.fillRect(x + 3, y + 3, step - 6, step - 6);
@@ -726,13 +1351,12 @@ function makePlazaTileTextures(anisotropy: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(6, 6);
   map.anisotropy = anisotropy;
 
   const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(6, 6);
   bumpMap.anisotropy = anisotropy;
   return { map, bumpMap };
 }
@@ -760,7 +1384,6 @@ function makeRoofTileTexture(anisotropy: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 3);
   tex.anisotropy = anisotropy;
   return tex;
 }
@@ -1252,13 +1875,12 @@ function makeParkingAsphaltTextures(anisotropy: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(4, 2);
   map.anisotropy = anisotropy;
 
   const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(4, 2);
   bumpMap.anisotropy = anisotropy;
   return { map, bumpMap };
 }
@@ -1297,13 +1919,12 @@ function makeGravelRoofTextures(anisotropy: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(5, 2.5);
   map.anisotropy = anisotropy;
 
   const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.colorSpace = THREE.NoColorSpace;
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(5, 2.5);
   bumpMap.anisotropy = anisotropy;
   return { map, bumpMap };
 }
@@ -1327,7 +1948,7 @@ export function createJerezCityGroup(
   const baseY = JEREZ_BOUNDS.groundY;
   const rt = getRealismTextures(anisotropy);
 
-  // Shared High-Fidelity PBR Materials
+  // Shared High-Fidelity PBR Materials (repeat 1x1 paired with metric UV scaling)
   const asphaltTex = makeAsphaltRoadTextures(anisotropy);
   const asphaltMat = new THREE.MeshStandardMaterial({
     map: asphaltTex.map,
@@ -1336,18 +1957,19 @@ export function createJerezCityGroup(
     roughness: 0.86,
     metalness: 0.05,
   });
+  const sidewalkTex = makeJerezSidewalkTextures(anisotropy);
   const sidewalkMat = new THREE.MeshStandardMaterial({
-    color: 0xdcd4c6,
-    map: textures.townStone,
-    bumpMap: textures.townStoneBump,
+    map: sidewalkTex.map,
+    bumpMap: sidewalkTex.bumpMap,
+    bumpScale: 0.09,
+    roughness: 0.84,
+  });
+  const curbTex = makeGraniteCurbTextures(anisotropy);
+  const curbMat = new THREE.MeshStandardMaterial({
+    map: curbTex.map,
+    bumpMap: curbTex.bumpMap,
     bumpScale: 0.08,
     roughness: 0.86,
-  });
-  const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xa49e94,
-    bumpMap: rt.rockBump,
-    bumpScale: 0.06,
-    roughness: 0.9,
   });
   const laneWhiteMat = new THREE.MeshBasicMaterial({
     color: 0xf8fafc,
@@ -1362,29 +1984,35 @@ export function createJerezCityGroup(
     bumpScale: 0.22,
     roughness: 0.84,
   });
+  const ashlarTex = makeAshlarStoneTextures(anisotropy);
   const ashlarTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xeee0c6,
-    map: rt.ashlarAlbedo,
-    bumpMap: rt.ashlarBump,
+    map: ashlarTex.map,
+    bumpMap: ashlarTex.bumpMap,
     bumpScale: 0.14,
     roughness: 0.78,
   });
+  const whiteStuccoTex = makeLimeStuccoTextures('#F6F2E8', anisotropy);
   const whiteStuccoMat = new THREE.MeshStandardMaterial({
-    color: 0xf6f2e8,
-    bumpMap: textures.townStoneBump,
-    bumpScale: 0.05,
+    map: whiteStuccoTex.map,
+    bumpMap: whiteStuccoTex.bumpMap,
+    bumpScale: 0.06,
     roughness: 0.84,
   });
+  const ochreStuccoTex = makeLimeStuccoTextures('#D69F3A', anisotropy);
   const ochreTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd69f3a,
-    bumpMap: rt.ashlarBump,
-    bumpScale: 0.08,
-    roughness: 0.76,
+    map: ochreStuccoTex.map,
+    bumpMap: ochreStuccoTex.bumpMap,
+    bumpScale: 0.09,
+    roughness: 0.78,
   });
+  const slateDomeTex = makeSlateDomeTextures(anisotropy);
   const slateDomeMat = new THREE.MeshStandardMaterial({
-    color: 0x4b5563,
-    roughness: 0.36,
-    metalness: 0.52,
+    map: slateDomeTex.map,
+    bumpMap: slateDomeTex.bumpMap,
+    bumpScale: 0.12,
+    roughnessMap: slateDomeTex.roughnessMap,
+    roughness: 0.44,
+    metalness: 0.42,
   });
   const bronzeMat = new THREE.MeshStandardMaterial({
     color: 0x826037,
@@ -1431,12 +2059,12 @@ export function createJerezCityGroup(
     bumpScale: 0.1,
     roughness: 0.78,
   });
+  const parkGrassTex = makeJerezParkGrassTextures(anisotropy);
   const grassParkMat = new THREE.MeshStandardMaterial({
-    color: 0x5c8c3d,
-    map: rt.grassAlbedo,
-    bumpMap: rt.grassBump,
-    bumpScale: 0.16,
-    roughness: 0.93,
+    map: parkGrassTex.map,
+    bumpMap: parkGrassTex.bumpMap,
+    bumpScale: 0.14,
+    roughness: 0.92,
   });
   const azulejoMat = new THREE.MeshPhysicalMaterial({
     map: rt.azulejoAlbedo,
@@ -1450,13 +2078,24 @@ export function createJerezCityGroup(
     roughness: 0.85,
     side: THREE.DoubleSide,
   });
+  const umbrellaCanvasTex = makeWovenCanvasTextures('#F8F3E6', anisotropy);
   const umbrellaWhiteMat = new THREE.MeshStandardMaterial({
-    color: 0xf8f3e6,
+    map: umbrellaCanvasTex.map,
+    bumpMap: umbrellaCanvasTex.bumpMap,
+    bumpScale: 0.04,
     roughness: 0.85,
     side: THREE.DoubleSide,
   });
 
-  // Facade PBR materials (albedo + bump maps!)
+  // Dynamic night illumination handles (windows, streetlamps, ground light pools, Área Sur exterior)
+  const nightWindowMats: THREE.MeshStandardMaterial[] = [];
+  const nightSignBasicMats: Array<{ mat: THREE.MeshBasicMaterial; dayCol: THREE.Color; nightCol: THREE.Color }> = [];
+  const lampWorldCoords: Array<[number, number, number]> = [];
+  let lampHeadMatRef: THREE.MeshStandardMaterial | null = null;
+  let lampPoolMatRef: THREE.MeshBasicMaterial | null = null;
+  let areaSurCurtainMatRef: THREE.MeshPhysicalMaterial | null = null;
+
+  // Facade PBR materials (albedo + bump + night emissive window maps!)
   const midFacadeSpecs: [string, string, number, number][] = [
     ['#F6F0E4', '#166534', 4, 5],
     ['#ECD7B0', '#7C2D12', 4, 5],
@@ -1465,23 +2104,31 @@ export function createJerezCityGroup(
   ];
   const midFacadeMats = midFacadeSpecs.map(([bg, sh, r, c]) => {
     const t = makeFacadeTextures(bg, sh, r, c, anisotropy, true);
-    return new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardMaterial({
       map: t.map,
       bumpMap: t.bumpMap,
       bumpScale: 0.12,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: t.emissiveMap,
+      emissiveIntensity: 0,
       roughness: 0.78,
     });
+    nightWindowMats.push(mat);
+    return mat;
   });
 
   const highRiseSpecs: THREE.MeshStandardMaterial[] = (() => {
     const gTex = makeGlassTowerTextures('#2B4258', anisotropy);
     const m1 = makeFacadeTextures('#E3E8EF', '#334155', 8, 5, anisotropy, true);
     const m2 = makeFacadeTextures('#DBD2C3', '#475569', 7, 5, anisotropy, true);
-    return [
+    const arr = [
       new THREE.MeshStandardMaterial({
         map: gTex.map,
         bumpMap: gTex.bumpMap,
         bumpScale: 0.1,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: gTex.emissiveMap,
+        emissiveIntensity: 0,
         roughness: 0.24,
         metalness: 0.56,
       }),
@@ -1489,6 +2136,9 @@ export function createJerezCityGroup(
         map: m1.map,
         bumpMap: m1.bumpMap,
         bumpScale: 0.1,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: m1.emissiveMap,
+        emissiveIntensity: 0,
         roughness: 0.58,
         metalness: 0.18,
       }),
@@ -1496,9 +2146,14 @@ export function createJerezCityGroup(
         map: m2.map,
         bumpMap: m2.bumpMap,
         bumpScale: 0.12,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: m2.emissiveMap,
+        emissiveIntensity: 0,
         roughness: 0.66,
       }),
     ];
+    nightWindowMats.push(...arr);
+    return arr;
   })();
 
   const awningMats = [
@@ -1508,7 +2163,7 @@ export function createJerezCityGroup(
     new THREE.MeshStandardMaterial({ map: makeStripedUmbrellaTexture('#B45309', '#F8F4EC'), roughness: 0.88 }),
   ];
 
-  // Grounded box helper
+  // Grounded box helper with optional metric world UV scaling
   const addBox = (
     parent: THREE.Object3D,
     w: number,
@@ -1519,8 +2174,11 @@ export function createJerezCityGroup(
     lz: number,
     mat: THREE.Material,
     castShadow = false,
+    uvTile?: number,
   ) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const geo = new THREE.BoxGeometry(w, h, d);
+    if (uvTile && uvTile > 0) scaleBoxUVs(geo, w, h, d, uvTile);
+    const m = new THREE.Mesh(geo, mat);
     m.position.set(lx, ly + h * 0.5, lz);
     if (castShadow && !isSoftwareGl) m.castShadow = true;
     m.receiveShadow = true;
@@ -1578,184 +2236,474 @@ export function createJerezCityGroup(
   }[] = [];
 
   // ---------------------------------------------------------------------------
-  // 1. ROAD NETWORK (Granular Asphalt, Curbs, Sidewalks, Crosswalks, Arrows)
+  // 1. SPLIT ROAD NETWORK, INTERSECTIONS, SIDEWALKS & ROUNDABOUTS (Zero Overlaps)
   // ---------------------------------------------------------------------------
-  const addRoadSegment = (
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-    roadWidthPx: number,
-    withSidewalks = true,
+  type RoadH = { y: number; x1: number; x2: number; w: number; withSidewalks?: boolean };
+  type RoadV = { x: number; y1: number; y2: number; w: number; withSidewalks?: boolean };
+  type RoundaboutSpec = {
+    cx: number;
+    cy: number;
+    outerR: number;
+    islandR: number;
+    openings: { ang: number; halfSpan: number }[];
+  };
+
+  const hRoads: RoadH[] = [
+    { y: 460, x1: -3082, x2: -1478, w: 84 },
+    { y: 715, x1: -1898, x2: -1478, w: 58 },
+    { y: 810, x1: -2456, x2: -2024, w: 62 },
+    { y: 970, x1: -2086, x2: -1295, w: 84 },
+    { y: 970, x1: -3082, x2: -2394, w: 84 },
+    { y: 1130, x1: -2456, x2: -2024, w: 62 },
+    { y: 1225, x1: -3082, x2: -2202, w: 58 },
+    { y: 1225, x1: -1898, x2: -1478, w: 58 },
+    { y: 1480, x1: -3082, x2: -1478, w: 84 },
+  ];
+
+  const vRoads: RoadV[] = [
+    { x: -3040, y1: 418, y2: 1522, w: 84 },
+    { x: -2640, y1: 418, y2: 1522, w: 76 },
+    { x: -2425, y1: 779, y2: 1161, w: 62 },
+    { x: -2240, y1: 418, y2: 841, w: 76 },
+    { x: -2240, y1: 1099, y2: 1522, w: 76 },
+    { x: -2055, y1: 779, y2: 1161, w: 62 },
+    { x: -1860, y1: 418, y2: 1522, w: 76 },
+    { x: -1520, y1: 418, y2: 1522, w: 84 },
+    // Dual vehicle access driveways into Área Sur parking lot (no sidewalks)
+    { x: -2415, y1: 368, y2: 460, w: 62, withSidewalks: false },
+    { x: -2065, y1: 368, y2: 460, w: 62, withSidewalks: false },
+  ];
+
+  const roundabouts: RoundaboutSpec[] = [
+    {
+      cx: -1520,
+      cy: 970,
+      outerR: 6.2,
+      islandR: 2.75,
+      openings: [
+        { ang: 0, halfSpan: 0.56 },
+        { ang: Math.PI * 0.5, halfSpan: 0.56 },
+        { ang: Math.PI, halfSpan: 0.56 },
+        { ang: Math.PI * 1.5, halfSpan: 0.56 },
+      ],
+    },
+    {
+      cx: -2240,
+      cy: 460,
+      outerR: 5.8,
+      islandR: 2.55,
+      openings: [
+        { ang: 0, halfSpan: 0.6 },
+        { ang: Math.PI * 0.5, halfSpan: 0.55 },
+        { ang: Math.PI, halfSpan: 0.6 },
+      ],
+    },
+    {
+      cx: -3040,
+      cy: 970,
+      outerR: 5.8,
+      islandR: 2.55,
+      openings: [
+        { ang: 0, halfSpan: 0.6 },
+        { ang: Math.PI * 0.5, halfSpan: 0.6 },
+        { ang: Math.PI * 1.5, halfSpan: 0.6 },
+      ],
+    },
+    {
+      cx: -2240,
+      cy: 1480,
+      outerR: 6.0,
+      islandR: 2.65,
+      openings: [
+        { ang: 0, halfSpan: 0.58 },
+        { ang: Math.PI, halfSpan: 0.58 },
+        { ang: Math.PI * 1.5, halfSpan: 0.53 },
+      ],
+    },
+  ];
+
+  const subtractIntervals = (baseMin: number, baseMax: number, cuts: [number, number][]): [number, number][] => {
+    let spans: [number, number][] = [[baseMin, baseMax]];
+    for (const [cMin, cMax] of cuts) {
+      if (cMax <= cMin) continue;
+      const next: [number, number][] = [];
+      for (const [sMin, sMax] of spans) {
+        if (cMax <= sMin || cMin >= sMax) {
+          next.push([sMin, sMax]);
+        } else {
+          if (cMin > sMin) next.push([sMin, cMin]);
+          if (cMax < sMax) next.push([cMax, sMax]);
+        }
+      }
+      spans = next;
+    }
+    return spans.filter(([a, b]) => b - a >= 1.5);
+  };
+
+  const swWidthPx = 1.32 / WORLD_SCALE; // 16.5px
+  const swWidth3 = 1.32;
+  const curbWidth3 = 0.16;
+
+  // Helper to emit a single road-axis asphalt + markings span cleanly between cuts
+  const emitAsphaltSpan = (
+    horiz: boolean,
+    fixedCoord: number,
+    aPx: number,
+    bPx: number,
+    roadWpx: number,
+    drawCenterDashes = true,
   ) => {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lenPx = Math.hypot(dx, dy);
+    const lenPx = bPx - aPx;
+    if (lenPx < 2) return;
     const len3 = lenPx * WORLD_SCALE;
-    const w3 = roadWidthPx * WORLD_SCALE;
-    const midX = to3DX((x1 + x2) * 0.5);
-    const midZ = to3DZ((y1 + y2) * 0.5);
-    const ang = -Math.atan2(dy, dx);
+    const w3 = roadWpx * WORLD_SCALE;
+    const midSpan = (aPx + bPx) * 0.5;
+    const cx = horiz ? midSpan : fixedCoord;
+    const cy = horiz ? fixedCoord : midSpan;
 
     const rg = new THREE.Group();
-    rg.position.set(midX, baseY, midZ);
-    rg.rotation.y = ang;
+    rg.position.set(to3DX(cx), baseY, to3DZ(cy));
+    if (!horiz) rg.rotation.y = Math.PI / 2;
 
-    if (withSidewalks) {
-      const swW = 1.32;
-      for (const side of [-1, 1]) {
-        const sw = new THREE.Mesh(new THREE.BoxGeometry(len3 + 0.45, 0.14, swW), sidewalkMat);
-        sw.position.set(0, 0.055, side * (w3 * 0.5 + swW * 0.5));
-        sw.receiveShadow = true;
-        rg.add(sw);
-        const curb = new THREE.Mesh(new THREE.BoxGeometry(len3 + 0.45, 0.17, 0.16), curbMat);
-        curb.position.set(0, 0.07, side * (w3 * 0.5 + 0.08));
-        rg.add(curb);
-      }
-    }
-
-    const road = new THREE.Mesh(new THREE.BoxGeometry(len3 + 0.65, 0.08, w3), asphaltMat);
-    road.position.set(0, 0.01, 0);
+    const roadGeo = new THREE.BoxGeometry(len3, 0.08, w3);
+    scaleBoxUVs(roadGeo, len3, 0.08, w3, 3.2);
+    const road = new THREE.Mesh(roadGeo, asphaltMat);
+    road.position.set(0, 0.016, 0);
     road.receiveShadow = true;
     rg.add(road);
 
     for (const side of [-1, 1]) {
       const sh = new THREE.Mesh(new THREE.PlaneGeometry(len3, 0.11), laneWhiteMat);
       sh.rotation.x = -Math.PI / 2;
-      sh.position.set(0, 0.062, side * (w3 * 0.5 - 0.34));
+      sh.position.set(0, 0.068, side * (w3 * 0.5 - 0.34));
       rg.add(sh);
     }
 
-    for (let lx = -len3 * 0.5 + 1.8; lx < len3 * 0.5 - 1.8; lx += 2.6) {
-      const dash = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.12), laneWhiteMat);
-      dash.rotation.x = -Math.PI / 2;
-      dash.position.set(lx, 0.064, 0);
-      rg.add(dash);
-    }
-
-    group.add(rg);
-
-    // Streetlights angled cleanly inward over the road on both sides
-    const ux = dx / lenPx;
-    const uy = dy / lenPx;
-    const nx = -uy;
-    const ny = ux;
-    for (let d = 135; d < lenPx - 135; d += 195) {
-      const px = x1 + ux * d;
-      const py = y1 + uy * d;
-      for (const side of [-1, 1]) {
-        const offPx = roadWidthPx * 0.5 + 12;
-        // Local +X arm rotates to (cos(yaw), 0, -sin(yaw)); point INWARD (-nx*side, -ny*side) over the road
-        const lampYaw = Math.atan2(ny * side, -nx * side);
-        lampPositions.push([px + nx * side * offPx, py + ny * side * offPx, lampYaw]);
+    if (drawCenterDashes && len3 > 2.4) {
+      for (let lx = -len3 * 0.5 + 1.25; lx < len3 * 0.5 - 1.25; lx += 2.55) {
+        const dash = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 0.12), laneWhiteMat);
+        dash.rotation.x = -Math.PI / 2;
+        dash.position.set(lx, 0.07, 0);
+        rg.add(dash);
       }
     }
+    group.add(rg);
   };
 
-  addRoadSegment(-3080, 460, -1480, 460, 84);
-  addRoadSegment(-1215, 970, -2060, 970, 84);
-  addRoadSegment(-2420, 970, -3080, 970, 84);
-  addRoadSegment(-3080, 1480, -1480, 1480, 84);
+  // Emit sidewalk & curb strip spans cleanly (never crossing asphalt or roundabout circles)
+  const emitSidewalkStrip = (
+    horiz: boolean,
+    fixedCenterPx: number,
+    curbEdgePx: number,
+    aPx: number,
+    bPx: number,
+  ) => {
+    const lenPx = bPx - aPx;
+    if (lenPx < 1.5) return;
+    const len3 = lenPx * WORLD_SCALE;
+    const mid = (aPx + bPx) * 0.5;
+    const swGeo = new THREE.BoxGeometry(len3, 0.14, swWidth3);
+    scaleBoxUVs(swGeo, len3, 0.14, swWidth3, 2.4);
+    const sw = new THREE.Mesh(swGeo, sidewalkMat);
+    sw.position.set(
+      to3DX(horiz ? mid : fixedCenterPx),
+      baseY + 0.058,
+      to3DZ(horiz ? fixedCenterPx : mid),
+    );
+    if (!horiz) sw.rotation.y = Math.PI / 2;
+    sw.receiveShadow = true;
+    group.add(sw);
 
-  addRoadSegment(-3040, 460, -3040, 1480, 84);
-  addRoadSegment(-2640, 460, -2640, 1480, 76);
-  addRoadSegment(-2240, 460, -2240, 815, 76);
-  addRoadSegment(-2240, 1125, -2240, 1480, 76);
-  addRoadSegment(-1860, 460, -1860, 1480, 76);
-  addRoadSegment(-1520, 460, -1520, 1480, 84);
+    const curbGeo = new THREE.BoxGeometry(len3, 0.17, curbWidth3);
+    scaleBoxUVs(curbGeo, len3, 0.17, curbWidth3, 1.6, 0.8);
+    const curb = new THREE.Mesh(curbGeo, curbMat);
+    curb.position.set(
+      to3DX(horiz ? mid : curbEdgePx),
+      baseY + 0.075,
+      to3DZ(horiz ? curbEdgePx : mid),
+    );
+    if (!horiz) curb.rotation.y = Math.PI / 2;
+    curb.receiveShadow = true;
+    group.add(curb);
+  };
 
-  addRoadSegment(-2430, 810, -2050, 810, 62);
-  addRoadSegment(-2430, 1130, -2050, 1130, 62);
-  addRoadSegment(-2425, 810, -2425, 1130, 62);
-  addRoadSegment(-2055, 810, -2055, 1130, 62);
+  const emitCurbOnlyStrip = (horiz: boolean, curbEdgePx: number, aPx: number, bPx: number) => {
+    const lenPx = bPx - aPx;
+    if (lenPx < 1.5) return;
+    const len3 = lenPx * WORLD_SCALE;
+    const mid = (aPx + bPx) * 0.5;
+    const curbGeo = new THREE.BoxGeometry(len3, 0.17, curbWidth3);
+    scaleBoxUVs(curbGeo, len3, 0.17, curbWidth3, 1.6, 0.8);
+    const curb = new THREE.Mesh(curbGeo, curbMat);
+    curb.position.set(
+      to3DX(horiz ? mid : curbEdgePx),
+      baseY + 0.075,
+      to3DZ(horiz ? curbEdgePx : mid),
+    );
+    if (!horiz) curb.rotation.y = Math.PI / 2;
+    curb.receiveShadow = true;
+    group.add(curb);
+  };
 
-  addRoadSegment(-1860, 715, -1520, 715, 58);
-  addRoadSegment(-1860, 1225, -1520, 1225, 58);
-  addRoadSegment(-2640, 1225, -2240, 1225, 58);
-  addRoadSegment(-3040, 1225, -2640, 1225, 58);
-  // Dual vehicle access driveways connecting North Avenue (y=460) into Área Sur parking lot (flanking roundabout)
-  addRoadSegment(-2415, 368, -2415, 460, 62, false);
-  addRoadSegment(-2065, 368, -2065, 460, 62, false);
+  // Emit single non-overlapping asphalt intersection pads for every non-roundabout H×V crossing
+  for (const h of hRoads) {
+    for (const v of vRoads) {
+      if (v.x < h.x1 - 1 || v.x > h.x2 + 1 || h.y < v.y1 - 1 || h.y > v.y2 + 1) continue;
+      if (v.withSidewalks === false) continue; // Driveways terminate cleanly at north edge of y=460
+      const isRb = roundabouts.some((rb) => Math.hypot(rb.cx - v.x, rb.cy - h.y) < 30);
+      if (isRb) continue;
+      const w3 = v.w * WORLD_SCALE;
+      const d3 = h.w * WORLD_SCALE;
+      const padGeo = new THREE.BoxGeometry(w3, 0.08, d3);
+      scaleBoxUVs(padGeo, w3, 0.08, d3, 3.2);
+      const pad = new THREE.Mesh(padGeo, asphaltMat);
+      pad.position.set(to3DX(v.x), baseY + 0.016, to3DZ(h.y));
+      pad.receiveShadow = true;
+      group.add(pad);
+    }
+  }
 
-  // Zebra crosswalks & stop lines
-  const addCrosswalk = (px: number, py: number, horiz: boolean) => {
+  // Horizontal road asphalt spans + sidewalks + curbs + streetlights
+  for (const h of hRoads) {
+    const halfW = h.w * 0.5;
+    const asphaltCuts: [number, number][] = [];
+    for (const v of vRoads) {
+      if (v.withSidewalks === false) continue;
+      if (h.y >= v.y1 - 1 && h.y <= v.y2 + 1) {
+        asphaltCuts.push([v.x - v.w * 0.5, v.x + v.w * 0.5]);
+      }
+    }
+    for (const rb of roundabouts) {
+      if (Math.abs(h.y - rb.cy) < 20) {
+        const rbAsphCut = (rb.outerR * 0.72) / WORLD_SCALE;
+        asphaltCuts.push([rb.cx - rbAsphCut, rb.cx + rbAsphCut]);
+      }
+    }
+    for (const [a, b] of subtractIntervals(h.x1, h.x2, asphaltCuts)) {
+      emitAsphaltSpan(true, h.y, a, b, h.w);
+    }
+
+    if (h.withSidewalks !== false) {
+      for (const side of [-1, 1] as const) {
+        const swCenterY = h.y + side * (halfW + swWidthPx * 0.5);
+        const curbY = h.y + side * (halfW + 1.0);
+        const swCuts: [number, number][] = [];
+        for (const v of vRoads) {
+          const touchesSide =
+            side < 0 ? v.y1 < h.y - halfW - 0.5 && v.y2 >= h.y - halfW - 2 : v.y2 > h.y + halfW + 0.5 && v.y1 <= h.y + halfW + 2;
+          if (touchesSide) {
+            swCuts.push([v.x - v.w * 0.5, v.x + v.w * 0.5]);
+          }
+        }
+        for (const rb of roundabouts) {
+          if (Math.abs(h.y - rb.cy) < 20) {
+            const rcPx = (rb.outerR + 0.15) / WORLD_SCALE;
+            const dxEdge = Math.sqrt(Math.max(0, rcPx * rcPx - halfW * halfW));
+            swCuts.push([rb.cx - dxEdge, rb.cx + dxEdge]);
+          }
+        }
+        // Extend outer NW/NE/SW/SE ring & Arenal outer corners cleanly around vertical sidewalk edges
+        const isOuterCap =
+          h.y === 460 ||
+          h.y === 1480 ||
+          (h.y === 810 && side < 0) ||
+          (h.y === 1130 && side > 0);
+        const extL = isOuterCap ? swWidthPx : 0;
+        const extR = isOuterCap ? swWidthPx : 0;
+        for (const [a, b] of subtractIntervals(h.x1 - extL, h.x2 + extR, swCuts)) {
+          emitSidewalkStrip(true, swCenterY, curbY, a, b);
+        }
+      }
+    }
+
+    for (let px = h.x1 + 135; px < h.x2 - 135; px += 195) {
+      if (vRoads.some((v) => Math.abs(v.x - px) < v.w * 0.85)) continue;
+      if (roundabouts.some((rb) => Math.hypot(rb.cx - px, rb.cy - h.y) < rb.outerR / WORLD_SCALE + 35)) continue;
+      for (const side of [-1, 1]) {
+        const py = h.y + side * (halfW + 12);
+        const lampYaw = side < 0 ? -Math.PI / 2 : Math.PI / 2;
+        lampPositions.push([px, py, lampYaw]);
+      }
+    }
+  }
+
+  // Vertical road asphalt spans + sidewalks + curbs + streetlights
+  for (const v of vRoads) {
+    const halfW = v.w * 0.5;
+    const asphaltCuts: [number, number][] = [];
+    for (const h of hRoads) {
+      if (v.x >= h.x1 - 1 && v.x <= h.x2 + 1) {
+        asphaltCuts.push([h.y - h.w * 0.5, h.y + h.w * 0.5]);
+      }
+    }
+    for (const rb of roundabouts) {
+      if (Math.abs(v.x - rb.cx) < 20) {
+        const rbAsphCut = (rb.outerR * 0.72) / WORLD_SCALE;
+        asphaltCuts.push([rb.cy - rbAsphCut, rb.cy + rbAsphCut]);
+      }
+    }
+    for (const [a, b] of subtractIntervals(v.y1, v.y2, asphaltCuts)) {
+      emitAsphaltSpan(false, v.x, a, b, v.w, v.withSidewalks !== false);
+    }
+
+    if (v.withSidewalks !== false) {
+      for (const side of [-1, 1] as const) {
+        const swCenterX = v.x + side * (halfW + swWidthPx * 0.5);
+        const curbX = v.x + side * (halfW + 1.0);
+        const swCuts: [number, number][] = [];
+        const curbCuts: [number, number][] = [];
+        for (const h of hRoads) {
+          const touchesSide =
+            side < 0 ? h.x1 < v.x - halfW - 0.5 && h.x2 >= v.x - halfW - 2 : h.x2 > v.x + halfW + 0.5 && h.x1 <= v.x + halfW + 2;
+          if (touchesSide) {
+            swCuts.push([h.y - h.w * 0.5 - swWidthPx, h.y + h.w * 0.5 + swWidthPx]);
+            curbCuts.push([h.y - h.w * 0.5, h.y + h.w * 0.5]);
+          }
+        }
+        for (const rb of roundabouts) {
+          if (Math.abs(v.x - rb.cx) < 20) {
+            const rcPx = (rb.outerR + 0.15) / WORLD_SCALE;
+            const dyEdge = Math.sqrt(Math.max(0, rcPx * rcPx - halfW * halfW));
+            swCuts.push([rb.cy - dyEdge, rb.cy + dyEdge]);
+            curbCuts.push([rb.cy - dyEdge, rb.cy + dyEdge]);
+          }
+        }
+        // Emit V-sidewalk strictly between H-sidewalk outer edges (zero corner overlap!)
+        for (const [a, b] of subtractIntervals(v.y1, v.y2, swCuts)) {
+          const swGeo = new THREE.BoxGeometry(lenOrMin(b - a), 0.14, swWidth3);
+          scaleBoxUVs(swGeo, lenOrMin(b - a), 0.14, swWidth3, 2.4);
+          const sw = new THREE.Mesh(swGeo, sidewalkMat);
+          sw.position.set(to3DX(swCenterX), baseY + 0.058, to3DZ((a + b) * 0.5));
+          sw.rotation.y = Math.PI / 2;
+          sw.receiveShadow = true;
+          group.add(sw);
+        }
+        // Emit V-curb along V's asphalt edge (including the 16.5px corner sidewalk edge!)
+        for (const [a, b] of subtractIntervals(v.y1, v.y2, curbCuts)) {
+          emitCurbOnlyStrip(false, curbX, a, b);
+        }
+      }
+    }
+
+    if (v.withSidewalks !== false) {
+      for (let py = v.y1 + 135; py < v.y2 - 135; py += 195) {
+        if (hRoads.some((h) => Math.abs(h.y - py) < h.w * 0.85)) continue;
+        if (roundabouts.some((rb) => Math.hypot(rb.cx - v.x, rb.cy - py) < rb.outerR / WORLD_SCALE + 35)) continue;
+        for (const side of [-1, 1]) {
+          const px = v.x + side * (halfW + 12);
+          const lampYaw = side < 0 ? 0 : Math.PI;
+          lampPositions.push([px, py, lampYaw]);
+        }
+      }
+    }
+  }
+
+  function lenOrMin(px: number): number {
+    return Math.max(0.15, px * WORLD_SCALE);
+  }
+
+  // Zebra crosswalks & stop lines (pulled cleanly outside roundabout outer diameters)
+  const addCrosswalk = (px: number, py: number, horiz: boolean, roadHalfSpan = 2.3) => {
     const g = new THREE.Group();
-    g.position.set(to3DX(px), baseY + 0.072, to3DZ(py));
+    g.position.set(to3DX(px), baseY + 0.074, to3DZ(py));
     if (!horiz) g.rotation.y = Math.PI / 2;
-    for (let s = -2.4; s <= 2.4; s += 0.66) {
-      const bar = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.34), laneWhiteMat);
+    for (let s = -roadHalfSpan; s <= roadHalfSpan + 0.01; s += 0.66) {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.3), laneWhiteMat);
       bar.rotation.x = -Math.PI / 2;
       bar.position.z = s;
       g.add(bar);
     }
-    const stopLine = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 5.4), laneWhiteMat);
+    const stopLine = new THREE.Mesh(new THREE.PlaneGeometry(0.16, roadHalfSpan * 2 + 0.45), laneWhiteMat);
     stopLine.rotation.x = -Math.PI / 2;
-    stopLine.position.x = 1.25;
+    stopLine.position.x = 1.18;
     g.add(stopLine);
     group.add(g);
   };
-  for (const [cx, cy, h] of [
-    [-1520, 912, false],
-    [-1520, 1028, false],
-    [-1578, 970, true],
-    [-1860, 912, false],
-    [-1860, 1028, false],
-    [-1995, 970, true],
-    [-2055, 870, false],
-    [-2240, 755, false],
-    [-2240, 1185, false],
-    [-2640, 912, false],
-    [-2640, 1028, false],
-    [-2640, 1422, false],
-    [-3040, 912, false],
-    [-2240, 1422, false],
-    [-2240, 518, false],
-  ] as [number, number, boolean][]) {
-    addCrosswalk(cx, cy, h);
+  for (const [cx, cy, h, span] of [
+    [-1520, 882, false, 2.3],
+    [-1520, 1058, false, 2.3],
+    [-1608, 970, true, 2.3],
+    [-1860, 912, false, 2.1],
+    [-1860, 1028, false, 2.1],
+    [-1995, 970, true, 2.3],
+    [-2055, 870, false, 1.8],
+    [-2240, 755, false, 2.1],
+    [-2240, 1185, false, 2.1],
+    [-2640, 912, false, 2.1],
+    [-2640, 1028, false, 2.1],
+    [-2640, 1422, false, 2.1],
+    [-3040, 886, false, 2.3],
+    [-2240, 1392, false, 2.1],
+    [-2240, 548, false, 2.1],
+  ] as [number, number, boolean, number][]) {
+    addCrosswalk(cx, cy, h, span);
   }
 
-  // Roundabouts with stone sculpture plinths, lush grass islands, real palms & flower tufts
-  const addRoundabout = (cx: number, cy: number, outerR: number, islandR: number) => {
+  // Roundabouts with segmented curbs open at road entries, textured asphalt/grass & palm plinths
+  const rbAsphaltMat = asphaltMat.clone();
+  rbAsphaltMat.polygonOffset = true;
+  rbAsphaltMat.polygonOffsetFactor = -1;
+  rbAsphaltMat.polygonOffsetUnits = -1;
+
+  for (const rb of roundabouts) {
     const rg = new THREE.Group();
-    rg.position.set(to3DX(cx), baseY, to3DZ(cy));
-    const outer = new THREE.Mesh(
-      new THREE.CylinderGeometry(outerR, outerR + 0.3, 0.14, 40),
-      asphaltMat,
-    );
-    outer.position.y = -0.02;
+    rg.position.set(to3DX(rb.cx), baseY, to3DZ(rb.cy));
+
+    const outerGeo = new THREE.CylinderGeometry(rb.outerR, rb.outerR + 0.25, 0.12, 44);
+    scaleCylinderUVs(outerGeo, rb.outerR, 0.12, 3.2);
+    const outer = new THREE.Mesh(outerGeo, rbAsphaltMat);
+    outer.position.y = 0.0;
     outer.receiveShadow = true;
-    const curb = new THREE.Mesh(new THREE.TorusGeometry(outerR + 0.15, 0.16, 8, 40), curbMat);
-    curb.rotation.x = Math.PI / 2;
-    curb.position.y = 0.08;
-    const island = new THREE.Mesh(
-      new THREE.CylinderGeometry(islandR, islandR + 0.22, 0.28, 32),
-      grassParkMat,
-    );
+    rg.add(outer);
+
+    // Segmented outer roundabout curbs: leave every road entrance completely unobstructed!
+    const sortedOpen = [...rb.openings].sort((a, b) => a.ang - b.ang);
+    for (let i = 0; i < sortedOpen.length; i++) {
+      const curr = sortedOpen[i];
+      const next = sortedOpen[(i + 1) % sortedOpen.length];
+      const startAng = curr.ang + curr.halfSpan;
+      const endAng = (i === sortedOpen.length - 1 ? next.ang + Math.PI * 2 : next.ang) - next.halfSpan;
+      const arcLen = endAng - startAng;
+      if (arcLen <= 0.12) continue;
+      const arcSegs = Math.max(4, Math.round(arcLen * 12));
+      const curbArc = new THREE.Mesh(
+        new THREE.TorusGeometry(rb.outerR + 0.15, 0.15, 8, arcSegs, arcLen),
+        curbMat,
+      );
+      curbArc.rotation.x = Math.PI / 2;
+      curbArc.rotation.z = startAng;
+      curbArc.position.y = 0.095;
+      curbArc.receiveShadow = true;
+      rg.add(curbArc);
+    }
+
+    const islandGeo = new THREE.CylinderGeometry(rb.islandR, rb.islandR + 0.22, 0.28, 32);
+    scaleCylinderUVs(islandGeo, rb.islandR, 0.28, 3.0);
+    const island = new THREE.Mesh(islandGeo, grassParkMat);
     island.position.y = 0.12;
     island.receiveShadow = true;
-    const innerCurb = new THREE.Mesh(new THREE.TorusGeometry(islandR + 0.08, 0.14, 8, 32), ashlarTrimMat);
+    const innerCurb = new THREE.Mesh(new THREE.TorusGeometry(rb.islandR + 0.08, 0.14, 8, 32), ashlarTrimMat);
     innerCurb.rotation.x = Math.PI / 2;
-    innerCurb.position.y = 0.2;
-    // Tiered stone monument planter
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 1.08, 0.58, 12), ostioneraMat);
+    innerCurb.position.y = 0.21;
+    const plinthGeo = new THREE.CylinderGeometry(0.82, 1.08, 0.58, 12);
+    scaleCylinderUVs(plinthGeo, 1.08, 0.58, 1.8);
+    const plinth = new THREE.Mesh(plinthGeo, ostioneraMat);
     plinth.position.y = 0.48;
     plinth.castShadow = !isSoftwareGl;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.92, 0.14, 12), ashlarTrimMat);
+    const rimGeo = new THREE.CylinderGeometry(0.95, 0.92, 0.14, 12);
+    scaleCylinderUVs(rimGeo, 0.95, 0.14, 1.8);
+    const rim = new THREE.Mesh(rimGeo, ashlarTrimMat);
     rim.position.y = 0.78;
-    rg.add(outer, curb, island, innerCurb, plinth, rim);
+    rg.add(island, innerCurb, plinth, rim);
     group.add(rg);
 
-    jerezTrees.push({ x: cx, y: cy, r: 24, kind: 'palm' });
+    jerezTrees.push({ x: rb.cx, y: rb.cy, r: 24, kind: 'palm' });
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI * 2) / 6;
-      grassTuftPositions.push([cx + Math.cos(a) * 18, cy + Math.sin(a) * 18, 0.9]);
+      grassTuftPositions.push([rb.cx + Math.cos(a) * 18, rb.cy + Math.sin(a) * 18, 0.9]);
     }
-    circleColliders.push({ cx, cy, r: Math.round(islandR / WORLD_SCALE) });
-  };
-  addRoundabout(-1520, 970, 6.2, 2.75);
-  addRoundabout(-2240, 460, 5.8, 2.55);
-  addRoundabout(-3040, 970, 5.8, 2.55);
-  addRoundabout(-2240, 1480, 6.0, 2.65);
+    circleColliders.push({ cx: rb.cx, cy: rb.cy, r: Math.round(rb.islandR / WORLD_SCALE) });
+  }
 
   // Animated traffic lights
   const addTrafficLight = (px: number, py: number, yaw: number, phase: number) => {
@@ -1831,43 +2779,43 @@ export function createJerezCityGroup(
   }
 
   // ---------------------------------------------------------------------------
-  // 2. LANDMARK 1: CATEDRAL DE JEREZ — (-2440, 675)
+  // 2. LANDMARK 1: CATEDRAL DE JEREZ — (-2440, 648)
   // ---------------------------------------------------------------------------
   {
     const cx = -2440;
-    const cy = 675;
+    const cy = 648;
     const g = new THREE.Group();
     g.position.set(to3DX(cx), baseY, to3DZ(cy));
 
-    addBox(g, 21.4, 0.18, 18.6, 0, 0, 0, plazaTileMat);
+    addBox(g, 21.2, 0.16, 16.6, 0, 0.02, 0, plazaTileMat, false, 5.4);
     for (let st = 0; st < 4; st++) {
-      addBox(g, 11.8 - st * 0.4, 0.14, 0.72, 0, st * 0.14, 6.2 - st * 0.55, ashlarTrimMat);
+      addBox(g, 11.8 - st * 0.4, 0.14, 0.72, 0, st * 0.14, 6.2 - st * 0.55, ashlarTrimMat, false, 2.4);
     }
 
     const bodyY = 0.56;
-    addBox(g, 13.8, 5.4, 10.6, 0, bodyY, -0.4, ostioneraMat, true);
-    addBox(g, 6.6, 8.2, 10.4, 0, bodyY, -0.4, ostioneraMat, true);
+    addBox(g, 13.8, 5.4, 10.6, 0, bodyY, -0.4, ostioneraMat, true, 3.2);
+    addBox(g, 6.6, 8.2, 10.4, 0, bodyY, -0.4, ostioneraMat, true, 3.2);
     // Clerestory side windows + flying buttresses & ornate stone pinnacles
     for (const side of [-1, 1]) {
       for (const bz of [-4.2, -1.8, 0.6, 3.0]) {
-        addBox(g, 1.45, 6.2, 0.78, side * 6.55, bodyY, bz, ashlarTrimMat, true);
+        addBox(g, 1.45, 6.2, 0.78, side * 6.55, bodyY, bz, ashlarTrimMat, true, 2.4);
         addBox(g, 0.25, 2.2, 0.65, side * 3.32, bodyY + 5.6, bz, glassBlueMat);
         const fin = new THREE.Mesh(new THREE.ConeGeometry(0.34, 1.15, 4), ashlarTrimMat);
         fin.position.set(side * 6.55, bodyY + 6.75, bz);
         fin.rotation.y = Math.PI / 4;
         g.add(fin);
       }
-      addBox(g, 1.05, 0.65, 11.0, side * 6.95, bodyY + 5.2, -0.4, ashlarTrimMat);
-      addBox(g, 0.72, 0.55, 10.6, side * 3.35, bodyY + 8.1, -0.4, ashlarTrimMat);
+      addBox(g, 1.05, 0.65, 11.0, side * 6.95, bodyY + 5.2, -0.4, ashlarTrimMat, false, 2.4);
+      addBox(g, 0.72, 0.55, 10.6, side * 3.35, bodyY + 8.1, -0.4, ashlarTrimMat, false, 2.4);
     }
 
     // Baroque Main South Facade
-    addBox(g, 14.5, 6.1, 1.15, 0, bodyY, 4.9, ostioneraMat, true);
-    addBox(g, 7.7, 9.6, 1.25, 0, bodyY, 4.95, ostioneraMat, true);
+    addBox(g, 14.5, 6.1, 1.15, 0, bodyY, 4.9, ostioneraMat, true, 3.2);
+    addBox(g, 7.7, 9.6, 1.25, 0, bodyY, 4.95, ostioneraMat, true, 3.2);
     for (const px of [-6.4, -3.5, -1.4, 1.4, 3.5, 6.4]) {
       const hPil = Math.abs(px) < 4 ? 9.4 : 6.0;
-      addBox(g, 0.56, hPil, 1.5, px, bodyY, 5.08, ashlarTrimMat);
-      addBox(g, 0.72, 0.36, 1.66, px, bodyY + hPil, 5.08, ashlarTrimMat);
+      addBox(g, 0.56, hPil, 1.5, px, bodyY, 5.08, ashlarTrimMat, false, 2.4);
+      addBox(g, 0.72, 0.36, 1.66, px, bodyY + hPil, 5.08, ashlarTrimMat, false, 2.0);
     }
     for (const dx of [-3.6, 0, 3.6]) {
       const wD = dx === 0 ? 1.85 : 1.15;
@@ -1889,8 +2837,8 @@ export function createJerezCityGroup(
     g.add(rose, roseRim);
     // Baroque Main Triangular Pediment (proper ExtrudeGeometry flush with central bay — zero skewed cone!)
     const entabY = bodyY + 9.52;
-    addBox(g, 8.48, 0.42, 1.74, 0, entabY, 5.05, ashlarTrimMat, true);
-    addBox(g, 8.15, 0.14, 1.56, 0, entabY - 0.14, 5.02, ashlarTrimMat);
+    addBox(g, 8.48, 0.42, 1.74, 0, entabY, 5.05, ashlarTrimMat, true, 2.4);
+    addBox(g, 8.15, 0.14, 1.56, 0, entabY - 0.14, 5.02, ashlarTrimMat, false, 2.4);
 
     const pedBaseY = entabY + 0.42;
     const pedHalfW = 3.76;
@@ -1915,10 +2863,9 @@ export function createJerezCityGroup(
     const rakingLen = Math.hypot(rakingRun, rakingRise);
     const rakingAng = Math.atan2(rakingRise, rakingRun);
     for (const side of [-1, 1] as const) {
-      const cornice = new THREE.Mesh(
-        new THREE.BoxGeometry(rakingLen + 0.24, 0.34, 1.72),
-        ashlarTrimMat,
-      );
+      const corniceGeo = new THREE.BoxGeometry(rakingLen + 0.24, 0.34, 1.72);
+      scaleBoxUVs(corniceGeo, rakingLen + 0.24, 0.34, 1.72, 2.4);
+      const cornice = new THREE.Mesh(corniceGeo, ashlarTrimMat);
       cornice.position.set(side * (rakingRun * 0.5), pedBaseY + rakingRise * 0.5 + 0.08, 5.04);
       cornice.rotation.z = -side * rakingAng;
       cornice.castShadow = !isSoftwareGl;
@@ -1937,11 +2884,15 @@ export function createJerezCityGroup(
     addBox(g, 0.62, 0.12, 0.12, 0, pedBaseY + rakingRise + 1.12, 5.04, goldMat);
 
     // Octagonal Crossing Drum, Ribs & Dome
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(2.95, 3.12, 3.15, 8), ostioneraMat);
+    const drumGeo = new THREE.CylinderGeometry(2.95, 3.12, 3.15, 8);
+    scaleCylinderUVs(drumGeo, 3.12, 3.15, 3.2);
+    const drum = new THREE.Mesh(drumGeo, ostioneraMat);
     drum.position.set(0, bodyY + 9.4, -1.6);
     drum.castShadow = !isSoftwareGl;
     g.add(drum);
-    const drumCornice = new THREE.Mesh(new THREE.CylinderGeometry(3.34, 3.15, 0.45, 8), ashlarTrimMat);
+    const drumCorniceGeo = new THREE.CylinderGeometry(3.34, 3.15, 0.45, 8);
+    scaleCylinderUVs(drumCorniceGeo, 3.34, 0.45, 2.4);
+    const drumCornice = new THREE.Mesh(drumCorniceGeo, ashlarTrimMat);
     drumCornice.position.set(0, bodyY + 10.95, -1.6);
     g.add(drumCornice);
     for (let i = 0; i < 8; i++) {
@@ -1965,7 +2916,9 @@ export function createJerezCityGroup(
     dome.scale.set(1, 1.25, 1);
     dome.castShadow = !isSoftwareGl;
     g.add(dome);
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.72, 1.55, 8), ashlarTrimMat);
+    const lanternGeo = new THREE.CylinderGeometry(0.66, 0.72, 1.55, 8);
+    scaleCylinderUVs(lanternGeo, 0.72, 1.55, 2.0);
+    const lantern = new THREE.Mesh(lanternGeo, ashlarTrimMat);
     lantern.position.set(0, bodyY + 15.1, -1.6);
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.8, 1.2, 8), slateDomeMat);
     cap.position.set(0, bodyY + 16.38, -1.6);
@@ -1976,9 +2929,11 @@ export function createJerezCityGroup(
     // Freestanding Iconic Bell Tower
     const tx = 8.4;
     const tz = 4.6;
-    addBox(g, 3.65, 8.8, 3.65, tx, 0.18, tz, ostioneraMat, true);
-    addBox(g, 4.0, 0.5, 4.0, tx, 8.8, tz, ashlarTrimMat);
-    const belfry = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.68, 4.5, 8), ostioneraMat);
+    addBox(g, 3.65, 8.8, 3.65, tx, 0.18, tz, ostioneraMat, true, 3.2);
+    addBox(g, 4.0, 0.5, 4.0, tx, 8.8, tz, ashlarTrimMat, false, 2.4);
+    const belfryGeo = new THREE.CylinderGeometry(1.58, 1.68, 4.5, 8);
+    scaleCylinderUVs(belfryGeo, 1.68, 4.5, 3.0);
+    const belfry = new THREE.Mesh(belfryGeo, ostioneraMat);
     belfry.position.set(tx, 11.4, tz);
     belfry.castShadow = !isSoftwareGl;
     g.add(belfry);
@@ -2016,19 +2971,75 @@ export function createJerezCityGroup(
     const g = new THREE.Group();
     g.position.set(to3DX(cx), baseY, to3DZ(cy));
 
-    const square = new THREE.Mesh(new THREE.BoxGeometry(24.8, 0.14, 21.8), plazaTileMat);
-    square.position.y = 0.05;
+    const sqGeo = new THREE.BoxGeometry(22.0, 0.14, 18.0);
+    scaleBoxUVs(sqGeo, 22.0, 0.14, 18.0, 2.6);
+    const square = new THREE.Mesh(sqGeo, plazaTileMat);
+    square.position.y = 0.058;
     square.receiveShadow = true;
     g.add(square);
-    const borderFrame = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.16, 12.2), ashlarTrimMat);
-    borderFrame.position.y = 0.06;
+
+    const arenalCenterMat = (() => {
+      const s = 512;
+      const c = document.createElement('canvas');
+      c.width = s;
+      c.height = s;
+      const ctx = c.getContext('2d')!;
+      const b = document.createElement('canvas');
+      b.width = s;
+      b.height = s;
+      const bCtx = b.getContext('2d')!;
+      ctx.fillStyle = '#7E5834';
+      ctx.fillRect(0, 0, s, s);
+      bCtx.fillStyle = '#383838';
+      bCtx.fillRect(0, 0, s, s);
+      const rows = 10;
+      const rh = s / rows;
+      const brickTones = ['#D29456', '#C48548', '#DB9F62', '#B97B40', '#CC8D50'];
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * 44;
+        for (let x = -88; x < s + 88; x += 88) {
+          ctx.fillStyle = brickTones[(r * 7 + Math.abs(Math.floor(x / 88)) * 3) % brickTones.length];
+          ctx.fillRect(x + off + 3, r * rh + 3, 82, rh - 6);
+          ctx.fillStyle = 'rgba(255,232,196,0.16)';
+          ctx.fillRect(x + off + 4, r * rh + 4, 80, 4);
+          bCtx.fillStyle = '#D4D4D4';
+          bCtx.fillRect(x + off + 3, r * rh + 3, 82, rh - 6);
+        }
+      }
+      for (let i = 0; i < 3600; i++) {
+        const x = (i * 113) % s;
+        const y = (i * 197) % s;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,235,205,0.08)' : 'rgba(68,40,18,0.1)';
+        ctx.fillRect(x, y, 2, 2);
+      }
+      const map = new THREE.CanvasTexture(c);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.RepeatWrapping;
+      map.anisotropy = anisotropy;
+      const bumpMap = new THREE.CanvasTexture(b);
+      bumpMap.colorSpace = THREE.NoColorSpace;
+      bumpMap.wrapS = THREE.RepeatWrapping;
+      bumpMap.wrapT = THREE.RepeatWrapping;
+      bumpMap.anisotropy = anisotropy;
+      return new THREE.MeshStandardMaterial({
+        map,
+        bumpMap,
+        bumpScale: 0.16,
+        roughness: 0.82,
+      });
+    })();
+    const bfGeo = new THREE.BoxGeometry(10.8, 0.16, 10.8);
+    scaleBoxUVs(bfGeo, 10.8, 0.16, 10.8, 3.2);
+    const borderFrame = new THREE.Mesh(bfGeo, arenalCenterMat);
+    borderFrame.position.y = 0.068;
     borderFrame.receiveShadow = true;
     g.add(borderFrame);
 
     // Monumental Equestrian Statue (Monumento ecuestre en bronce sobre pedestal)
-    addBox(g, 3.85, 0.56, 4.65, 0, 0.12, 0, ashlarTrimMat, true);
-    addBox(g, 2.55, 2.85, 3.45, 0, 0.65, 0, ostioneraMat, true);
-    addBox(g, 2.9, 0.32, 3.8, 0, 3.42, 0, ashlarTrimMat);
+    addBox(g, 3.85, 0.56, 4.65, 0, 0.12, 0, ashlarTrimMat, true, 2.4);
+    addBox(g, 2.55, 2.85, 3.45, 0, 0.65, 0, ostioneraMat, true, 2.4);
+    addBox(g, 2.9, 0.32, 3.8, 0, 3.42, 0, ashlarTrimMat, false, 2.4);
     for (const side of [-1, 1]) {
       addBox(g, 0.08, 1.15, 1.85, side * 1.3, 1.55, 0, bronzeMat);
     }
@@ -2057,14 +3068,14 @@ export function createJerezCityGroup(
     g.add(statue);
 
     // TWIN HYPER-REAL AZULEJO FOUNTAINS (same quality as Alameda de Alcalá!)
-    for (const fx of [-6.8, 6.8]) {
+    for (const fx of [-6.4, 6.4]) {
       const f = createHyperRealFountainGroup(
         textures.water,
         textures.waterBump,
         anisotropy,
         0.72,
       );
-      f.group.position.set(fx, 0.11, 0);
+      f.group.position.set(fx, 0.12, 0);
       g.add(f.group);
       fountainAnimators.push(f.animate);
       circleColliders.push({
@@ -2076,35 +3087,35 @@ export function createJerezCityGroup(
 
     // Perimeter planter beds with real palms & wildflower grass tufts
     for (const [tx, tz] of [
-      [-9.8, -7.8],
-      [-5.2, -7.8],
-      [5.2, -7.8],
-      [9.8, -7.8],
-      [-9.8, 7.8],
-      [-5.2, 7.8],
-      [5.2, 7.8],
-      [9.8, 7.8],
+      [-8.4, -6.4],
+      [-4.2, -6.4],
+      [4.2, -6.4],
+      [8.4, -6.4],
+      [-8.4, 6.4],
+      [-4.2, 6.4],
+      [4.2, 6.4],
+      [8.4, 6.4],
     ]) {
-      addBox(g, 2.25, 0.24, 2.25, tx, 0.06, tz, ashlarTrimMat);
-      addBox(g, 1.9, 0.28, 1.9, tx, 0.08, tz, grassParkMat);
+      addBox(g, 2.15, 0.24, 2.15, tx, 0.06, tz, ashlarTrimMat, false, 2.4);
+      addBox(g, 1.82, 0.28, 1.82, tx, 0.08, tz, grassParkMat, false, 3.0);
       const tpx = cx + tx / WORLD_SCALE;
       const tpy = cy + tz / WORLD_SCALE;
-      jerezTrees.push({ x: tpx, y: tpy, r: 22, kind: Math.abs(tx) > 7 ? 'palm' : 'orange' });
+      jerezTrees.push({ x: tpx, y: tpy, r: 22, kind: Math.abs(tx) > 6 ? 'palm' : 'orange' });
       grassTuftPositions.push([tpx - 6, tpy - 5, 0.72], [tpx + 6, tpy + 5, 0.68]);
     }
-    for (const bx of [-7.5, -2.5, 2.5, 7.5]) {
-      benchPositions.push([cx + bx / WORLD_SCALE, cy - 58, 0]);
-      benchPositions.push([cx + bx / WORLD_SCALE, cy + 58, Math.PI]);
+    for (const bx of [-6.5, -2.5, 2.5, 6.5]) {
+      benchPositions.push([cx + bx / WORLD_SCALE, cy - 50, 0]);
+      benchPositions.push([cx + bx / WORLD_SCALE, cy + 50, Math.PI]);
     }
-    binPositions.push([cx - 115, cy - 35], [cx + 115, cy + 35], [cx - 115, cy + 35], [cx + 115, cy - 35]);
+    binPositions.push([cx - 102, cy - 32], [cx + 102, cy + 32], [cx - 102, cy + 32], [cx + 102, cy - 32]);
 
     // Outdoor café terraces with striped umbrellas, round marble tables & wooden chairs
-    for (const ux of [-8.4, -5.8, 5.8, 8.4]) {
-      for (const uz of [-4.9, 4.9]) {
+    for (const ux of [-7.2, -4.8, 4.8, 7.2]) {
+      for (const uz of [-4.2, 4.2]) {
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.05, 8), darkIronMat);
         pole.position.set(ux, 1.12, uz);
         const umb = new THREE.Mesh(
-          new THREE.ConeGeometry(1.22, 0.45, 8),
+          new THREE.ConeGeometry(1.16, 0.45, 8),
           (ux + uz) > 0 ? umbrellaCreamStripe : umbrellaWhiteMat,
         );
         umb.position.set(ux, 2.08, uz);
@@ -2128,85 +3139,96 @@ export function createJerezCityGroup(
   }
 
   // ---------------------------------------------------------------------------
-  // 4. LANDMARK 3: EL GALLO AZUL — (-1995, 775)
+  // 4. LANDMARK 3: EL GALLO AZUL — (-1961, 752)
   // ---------------------------------------------------------------------------
   {
-    const cx = -1995;
-    const cy = 775;
+    const cx = -1961;
+    const cy = 752;
     const g = new THREE.Group();
     g.position.set(to3DX(cx), baseY, to3DZ(cy));
 
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(4.65, 4.85, 0.16, 24), plazaTileMat);
+    const plinthGeo = new THREE.CylinderGeometry(3.55, 3.65, 0.16, 24);
+    scaleCylinderUVs(plinthGeo, 3.65, 0.16, 2.6);
+    const plinth = new THREE.Mesh(plinthGeo, plazaTileMat);
     plinth.position.y = 0.06;
     plinth.receiveShadow = true;
     g.add(plinth);
 
-    const groundDrum = new THREE.Mesh(new THREE.CylinderGeometry(3.15, 3.25, 3.25, 24), whiteStuccoMat);
+    const gDrumGeo = new THREE.CylinderGeometry(2.75, 2.85, 3.25, 24);
+    scaleCylinderUVs(gDrumGeo, 2.85, 3.25, 3.6);
+    const groundDrum = new THREE.Mesh(gDrumGeo, whiteStuccoMat);
     groundDrum.position.y = 1.72;
     groundDrum.castShadow = !isSoftwareGl;
     groundDrum.receiveShadow = true;
     g.add(groundDrum);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI * 2) / 8;
-      const arch = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.1, 0.36), glassBlueMat);
-      arch.position.set(Math.cos(a) * 3.12, 1.25, Math.sin(a) * 3.12);
+      const arch = new THREE.Mesh(new THREE.BoxGeometry(0.88, 2.1, 0.34), glassBlueMat);
+      arch.position.set(Math.cos(a) * 2.74, 1.25, Math.sin(a) * 2.74);
       arch.rotation.y = -a + Math.PI / 2;
       g.add(arch);
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 2.75, 10), ashlarTrimMat);
-      col.position.set(Math.cos(a + Math.PI / 8) * 3.38, 1.45, Math.sin(a + Math.PI / 8) * 3.38);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 2.75, 10), ashlarTrimMat);
+      col.position.set(Math.cos(a + Math.PI / 8) * 2.98, 1.45, Math.sin(a + Math.PI / 8) * 2.98);
       g.add(col);
     }
 
     // Real glazed painted Andalusian azulejo ceramic frieze + wrought-iron balcony balusters
-    const balcFloor = new THREE.Mesh(new THREE.CylinderGeometry(3.72, 3.45, 0.28, 24), ashlarTrimMat);
+    const balcFloorGeo = new THREE.CylinderGeometry(3.32, 3.05, 0.28, 24);
+    scaleCylinderUVs(balcFloorGeo, 3.32, 0.28, 2.4);
+    const balcFloor = new THREE.Mesh(balcFloorGeo, ashlarTrimMat);
     balcFloor.position.y = 3.38;
-    const balcRail = new THREE.Mesh(new THREE.TorusGeometry(3.56, 0.1, 8, 28), darkIronMat);
+    const balcRail = new THREE.Mesh(new THREE.TorusGeometry(3.16, 0.1, 8, 28), darkIronMat);
     balcRail.rotation.x = Math.PI / 2;
     balcRail.position.y = 3.92;
-    const tileBand = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 0.62, 24), azulejoMat);
+    const tileBandGeo = new THREE.CylinderGeometry(2.8, 2.8, 0.62, 24);
+    scaleCylinderUVs(tileBandGeo, 2.8, 0.62, 2.2);
+    const tileBand = new THREE.Mesh(tileBandGeo, azulejoMat);
     tileBand.position.y = 3.1;
     g.add(balcFloor, balcRail, tileBand);
     for (let i = 0; i < 20; i++) {
       const a = (i * Math.PI * 2) / 20;
-      const bal = addBox(g, 0.06, 0.54, 0.06, Math.cos(a) * 3.56, 3.4, Math.sin(a) * 3.56, darkIronMat);
+      const bal = addBox(g, 0.06, 0.54, 0.06, Math.cos(a) * 3.16, 3.4, Math.sin(a) * 3.16, darkIronMat);
       bal.rotation.y = -a;
     }
 
-    const upperDrum = new THREE.Mesh(new THREE.CylinderGeometry(2.86, 2.96, 3.28, 24), whiteStuccoMat);
+    const uDrumGeo = new THREE.CylinderGeometry(2.5, 2.6, 3.28, 24);
+    scaleCylinderUVs(uDrumGeo, 2.6, 3.28, 3.6);
+    const upperDrum = new THREE.Mesh(uDrumGeo, whiteStuccoMat);
     upperDrum.position.y = 5.15;
     upperDrum.castShadow = !isSoftwareGl;
     g.add(upperDrum);
-    const upperRing = new THREE.Mesh(new THREE.CylinderGeometry(3.15, 2.95, 0.36, 24), ochreTrimMat);
+    const upperRing = new THREE.Mesh(new THREE.CylinderGeometry(2.82, 2.6, 0.36, 24), ochreTrimMat);
     upperRing.position.y = 6.72;
     g.add(upperRing);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI * 2) / 8;
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.66, 1.6, 0.24), glassBlueMat);
-      win.position.set(Math.cos(a) * 2.86, 5.12, Math.sin(a) * 2.86);
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.6, 0.24), glassBlueMat);
+      win.position.set(Math.cos(a) * 2.52, 5.12, Math.sin(a) * 2.52);
       win.rotation.y = -a + Math.PI / 2;
       g.add(win);
     }
 
-    const cupola = new THREE.Mesh(new THREE.ConeGeometry(3.18, 2.68, 20), roofTileMat);
-    cupola.position.y = 8.16;
+    const cupola = new THREE.Mesh(new THREE.ConeGeometry(2.85, 2.55, 20), roofTileMat);
+    cupola.position.y = 8.1;
     cupola.castShadow = !isSoftwareGl;
-    const goldMast = addBox(g, 0.1, 1.32, 0.1, 0, 9.3, 0, goldMat);
-    const rooster = addBox(g, 0.7, 0.4, 0.16, 0.2, 10.45, 0, goldMat);
+    const goldMast = addBox(g, 0.1, 1.32, 0.1, 0, 9.2, 0, goldMat);
+    const rooster = addBox(g, 0.7, 0.4, 0.16, 0.2, 10.35, 0, goldMat);
     g.add(cupola, goldMast, rooster);
 
-    addBox(g, 4.4, 6.4, 3.4, 3.2, 0.16, -2.4, midFacadeMats[0], true);
-    addBox(g, 4.65, 0.48, 3.65, 3.2, 6.55, -2.4, roofTileMat);
+    addBox(g, 4.0, 6.2, 3.1, 0.4, 0.16, -3.2, midFacadeMats[0], true);
+    addBox(g, 4.25, 0.48, 3.35, 0.4, 6.35, -3.2, roofTileMat, false, 2.2);
 
-    for (const uz of [-1.4, 1.8]) {
+    // Outdoor terrace umbrellas cleanly on the South plaza inside the block
+    for (const ux of [-1.9, 1.9]) {
       const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.9, 6), darkIronMat);
-      uPole.position.set(-4.1, 1.05, uz);
+      uPole.position.set(ux, 1.05, 4.6);
       const umb = new THREE.Mesh(new THREE.ConeGeometry(1.0, 0.38, 8), umbrellaCreamStripe);
-      umb.position.set(-4.1, 1.95, uz);
+      umb.position.set(ux, 1.95, 4.6);
       g.add(uPole, umb);
     }
 
     group.add(g);
-    circleColliders.push({ cx, cy, r: 42 });
+    circleColliders.push({ cx, cy, r: 36 });
     addHitProxy('jerez-gallo-azul', cx, cy, 10, 12, 10);
     addPublicLabel('El Gallo Azul', cx, cy, 13.0);
   }
@@ -2262,12 +3284,15 @@ export function createJerezCityGroup(
       map: curtainTex.map,
       bumpMap: curtainTex.bumpMap,
       bumpScale: 0.09,
+      emissive: new THREE.Color(0xffdfa3),
+      emissiveIntensity: 0,
       roughness: 0.08,
       metalness: 0.28,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
       reflectivity: 0.96,
     });
+    areaSurCurtainMatRef = curtainGlassMat;
 
     const canopyGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0xaad0e6,
@@ -2301,10 +3326,13 @@ export function createJerezCityGroup(
       metalness: 0.72,
       roughness: 0.32,
     });
+    const louverWoodTex = makeWoodLouverTextures(anisotropy);
     const louverWoodAluMat = new THREE.MeshStandardMaterial({
-      color: 0x8f6642,
-      roughness: 0.56,
-      metalness: 0.18,
+      map: louverWoodTex.map,
+      bumpMap: louverWoodTex.bumpMap,
+      bumpScale: 0.06,
+      roughness: 0.54,
+      metalness: 0.16,
     });
     const solarPanelMat = new THREE.MeshPhysicalMaterial({
       color: 0x162436,
@@ -2315,6 +3343,10 @@ export function createJerezCityGroup(
     });
     const warmCeilingGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff1d4 });
     const ledStripMat = new THREE.MeshBasicMaterial({ color: 0xf4f8ff });
+    nightSignBasicMats.push(
+      { mat: warmCeilingGlowMat, dayCol: new THREE.Color(0xd9ceb8), nightCol: new THREE.Color(0xfff4d6) },
+      { mat: ledStripMat, dayCol: new THREE.Color(0xcfdbe6), nightCol: new THREE.Color(0xffffff) },
+    );
     const pmrBlueMat = new THREE.MeshBasicMaterial({
       color: 0x2563eb,
       polygonOffset: true,
@@ -2338,40 +3370,50 @@ export function createJerezCityGroup(
     });
     const graniteCurbMat = new THREE.MeshStandardMaterial({
       color: 0x9b9790,
-      bumpMap: rt.rockBump,
-      bumpScale: 0.07,
+      map: curbTex.map,
+      bumpMap: curbTex.bumpMap,
+      bumpScale: 0.08,
       roughness: 0.84,
     });
     const mallPromenadeMat = new THREE.MeshStandardMaterial({
-      color: 0xcfc9be,
+      color: 0xd4cec2,
       map: plazaTileTex.map,
       bumpMap: plazaTileTex.bumpMap,
       bumpScale: 0.09,
       roughness: 0.82,
     });
     const interiorGlowMat = new THREE.MeshBasicMaterial({ color: 0xf7e1b5 });
+    nightSignBasicMats.push({
+      mat: interiorGlowMat,
+      dayCol: new THREE.Color(0xb8a582),
+      nightCol: new THREE.Color(0xffe8b5),
+    });
 
     // -------------------------------------------------------------------------
     // A. PARKING LOT, ACCESS LANES, CROSSWALKS, PMR STALLS & PROMENADE
     // -------------------------------------------------------------------------
-    const lot = new THREE.Mesh(new THREE.BoxGeometry(36.0, 0.08, 15.8), parkAsphaltMat);
+    const lotGeo = new THREE.BoxGeometry(36.0, 0.08, 15.8);
+    scaleBoxUVs(lotGeo, 36.0, 0.08, 15.8, 4.2);
+    const lot = new THREE.Mesh(lotGeo, parkAsphaltMat);
     lot.position.set(0, 0.02, lotZ);
     lot.receiveShadow = true;
     g.add(lot);
 
     // Subtle perimeter granite curbs along north, west, east edges (leaving dual driveways open at ±14.0)
-    addBox(g, 20.6, 0.18, 0.34, 0, 0.02, 17.95, graniteCurbMat);
-    addBox(g, 1.5, 0.18, 0.34, -17.25, 0.02, 17.95, graniteCurbMat);
-    addBox(g, 1.5, 0.18, 0.34, 17.25, 0.02, 17.95, graniteCurbMat);
-    addBox(g, 0.34, 0.18, 15.8, -17.85, 0.02, lotZ, graniteCurbMat);
-    addBox(g, 0.34, 0.18, 15.8, 17.85, 0.02, lotZ, graniteCurbMat);
+    addBox(g, 20.6, 0.18, 0.34, 0, 0.02, 17.95, graniteCurbMat, false, 1.8);
+    addBox(g, 1.5, 0.18, 0.34, -17.25, 0.02, 17.95, graniteCurbMat, false, 1.8);
+    addBox(g, 1.5, 0.18, 0.34, 17.25, 0.02, 17.95, graniteCurbMat, false, 1.8);
+    addBox(g, 0.34, 0.18, 15.8, -17.85, 0.02, lotZ, graniteCurbMat, false, 1.8);
+    addBox(g, 0.34, 0.18, 15.8, 17.85, 0.02, lotZ, graniteCurbMat, false, 1.8);
 
     // Raised granite-paved pedestrian entrance promenade hugging front of mall
-    const prom = new THREE.Mesh(new THREE.BoxGeometry(34.8, 0.14, 4.15), mallPromenadeMat);
-    prom.position.set(0, 0.05, 0.32);
+    const promGeo = new THREE.BoxGeometry(34.8, 0.14, 4.15);
+    scaleBoxUVs(promGeo, 34.8, 0.14, 4.15, 2.6);
+    const prom = new THREE.Mesh(promGeo, mallPromenadeMat);
+    prom.position.set(0, 0.055, 0.32);
     prom.receiveShadow = true;
     g.add(prom);
-    addBox(g, 34.8, 0.16, 0.22, 0, 0.02, 2.38, graniteCurbMat);
+    addBox(g, 34.8, 0.16, 0.22, 0, 0.02, 2.38, graniteCurbMat, false, 1.8);
 
     // Stainless steel protective bollards along the entire front promenade
     for (let bx = -15.4; bx <= 15.4; bx += 2.2) {
@@ -2396,8 +3438,8 @@ export function createJerezCityGroup(
       g.add(bar);
     }
     // Central raised pedestrian refuge path from south lot to promenade
-    addBox(g, 3.2, 0.06, 4.2, 0, 0.04, 5.2, mallPromenadeMat);
-    addBox(g, 3.2, 0.06, 4.2, 0, 0.04, 14.5, mallPromenadeMat);
+    addBox(g, 3.2, 0.06, 4.2, 0, 0.04, 5.2, mallPromenadeMat, false, 2.4);
+    addBox(g, 3.2, 0.06, 4.2, 0, 0.04, 14.5, mallPromenadeMat, false, 2.4);
 
     // Crisp parking stall stripes + concrete wheel stops (west block & east block)
     const stallXOffsets = [-10.4, -7.8, -5.2, 5.2, 7.8, 10.4];
@@ -2414,7 +3456,7 @@ export function createJerezCityGroup(
       // Concrete wheel stops inside each bay
       const stopDir = rowZ < lotZ ? -1.45 : 1.45;
       for (const sx of stallXOffsets) {
-        addBox(g, 1.48, 0.1, 0.14, sx, 0.06, rowZ + stopDir, graniteCurbMat);
+        addBox(g, 1.48, 0.1, 0.14, sx, 0.06, rowZ + stopDir, graniteCurbMat, false, 1.4);
       }
     }
 
@@ -2539,15 +3581,15 @@ export function createJerezCityGroup(
       }
     }
 
-    // Curved landscaped granite-curb islands flanking the parking lot corners
+    // Curved landscaped granite-curb islands flanking the parking lot corners (clear of dual driveways)
     for (const [ix, iz, iw, id] of [
-      [-16.2, 16.3, 2.2, 2.1],
-      [16.2, 16.3, 2.2, 2.1],
+      [-17.1, 16.5, 1.45, 1.65],
+      [17.1, 16.5, 1.45, 1.65],
       [-15.8, 3.7, 2.1, 1.9],
       [15.8, 3.7, 2.1, 1.9],
     ]) {
-      addBox(g, iw, 0.22, id, ix, 0.04, iz, graniteCurbMat);
-      addBox(g, iw - 0.28, 0.25, id - 0.28, ix, 0.05, iz, grassParkMat);
+      addBox(g, iw, 0.22, id, ix, 0.04, iz, graniteCurbMat, false, 1.8);
+      addBox(g, iw - 0.26, 0.25, id - 0.26, ix, 0.05, iz, grassParkMat, false, 3.0);
       jerezTrees.push({
         x: cx + ix / WORLD_SCALE,
         y: cy + iz / WORLD_SCALE,
@@ -2558,8 +3600,8 @@ export function createJerezCityGroup(
 
     // Entrance plaza planters & architectural benches flanking the south glass doors
     for (const bx of [-5.8, -4.1, 4.1, 5.8]) {
-      addBox(g, 1.35, 0.46, 0.85, bx, 0.12, 1.45, graniteCurbMat);
-      addBox(g, 1.15, 0.5, 0.65, bx, 0.12, 1.45, grassParkMat);
+      addBox(g, 1.35, 0.46, 0.85, bx, 0.12, 1.45, graniteCurbMat, false, 1.8);
+      addBox(g, 1.15, 0.5, 0.65, bx, 0.12, 1.45, grassParkMat, false, 3.0);
       grassTuftPositions.push([cx + bx / WORLD_SCALE, cy + 1.45 / WORLD_SCALE, 0.65]);
     }
     for (const bx of [-9.4, 9.4]) {
@@ -2942,13 +3984,13 @@ export function createJerezCityGroup(
     const g = new THREE.Group();
     g.position.set(to3DX(cx), baseY, to3DZ(cy));
 
-    addBox(g, 23.2, 0.12, 30.2, 0, 0, 0, plazaTileMat);
-    addBox(g, 23.2, 1.55, 0.5, 0, 0.1, -14.7, whiteStuccoMat);
-    addBox(g, 23.2, 0.18, 0.65, 0, 1.65, -14.7, roofTileMat);
-    addBox(g, 0.5, 1.55, 30.2, -11.2, 0.1, 0, whiteStuccoMat);
-    addBox(g, 0.65, 0.18, 30.2, -11.2, 1.65, 0, roofTileMat);
-    addBox(g, 0.9, 4.2, 10.2, 11.2, 0.1, 0, whiteStuccoMat, true);
-    addBox(g, 1.1, 0.35, 10.6, 11.2, 4.25, 0, ochreTrimMat);
+    addBox(g, 22.6, 0.12, 30.2, 0, 0.01, 0, plazaTileMat, false, 5.4);
+    addBox(g, 22.6, 1.55, 0.5, 0, 0.1, -14.7, whiteStuccoMat, false, 3.6);
+    addBox(g, 22.6, 0.18, 0.65, 0, 1.65, -14.7, roofTileMat, false, 2.2);
+    addBox(g, 0.5, 1.55, 30.2, -11.0, 0.1, 0, whiteStuccoMat, false, 3.6);
+    addBox(g, 0.65, 0.18, 30.2, -11.0, 1.65, 0, roofTileMat, false, 2.2);
+    addBox(g, 0.9, 4.2, 10.2, 11.0, 0.1, 0, whiteStuccoMat, true, 3.6);
+    addBox(g, 1.1, 0.35, 10.6, 11.0, 4.25, 0, ochreTrimMat, false, 2.4);
     const bodegaSignTex = makeSignTexture(
       'BODEGAS DE JEREZ',
       'FINO · AMONTILLADO · OLOROSO · TRADICIÓN',
@@ -3079,13 +4121,13 @@ export function createJerezCityGroup(
     addBox(g, w, h, d, 0, 0, 0, mat, true);
 
     if (kind === 'historic') {
-      addBox(g, w + 0.38, 0.42, d + 0.38, 0, h, 0, roofTileMat);
-      addBox(g, w * 0.42, 1.05, d * 0.42, -w * 0.14, h + 0.38, 0, whiteStuccoMat);
+      addBox(g, w + 0.38, 0.42, d + 0.38, 0, h, 0, roofTileMat, false, 2.2);
+      addBox(g, w * 0.42, 1.05, d * 0.42, -w * 0.14, h + 0.38, 0, whiteStuccoMat, false, 3.2);
       addBox(g, 0.36, 0.72, 0.36, w * 0.24, h + 0.38, 0.2, ashlarTrimMat); // Chimney stack
     } else {
-      addBox(g, w + 0.28, 0.48, d + 0.28, 0, h, 0, curbMat);
+      addBox(g, w + 0.28, 0.48, d + 0.28, 0, h, 0, curbMat, false, 2.2);
       addBox(g, w * 0.36, 1.15, d * 0.36, 0, h + 0.45, 0, darkIronMat);
-      addBox(g, 1.2, 0.65, 0.9, w * 0.22, h + 0.45, 0.2, curbMat); // HVAC unit
+      addBox(g, 1.2, 0.65, 0.9, w * 0.22, h + 0.45, 0.2, curbMat, false, 1.8); // HVAC unit
       if (floors >= 9) {
         addBox(g, w + 0.3, 0.12, d + 0.3, 0, h + 0.5, 0, new THREE.MeshBasicMaterial({ color: 0xe0f2fe }));
       }
@@ -3098,7 +4140,9 @@ export function createJerezCityGroup(
       for (const side of [-1, 1]) {
         if (side === 1 && fl === 1 && awningIdx >= 0) continue;
         const bw = w * 0.74;
-        const bSlab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.12, 0.58), ashlarTrimMat);
+        const bSlabGeo = new THREE.BoxGeometry(bw, 0.12, 0.58);
+        scaleBoxUVs(bSlabGeo, bw, 0.12, 0.58, 2.0);
+        const bSlab = new THREE.Mesh(bSlabGeo, ashlarTrimMat);
         bSlab.position.set(0, by, side * (d * 0.5 + 0.26));
         const bRail = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.08, 0.08), darkIronMat);
         bRail.position.set(0, by + 0.42, side * (d * 0.5 + 0.52));
@@ -3176,10 +4220,10 @@ export function createJerezCityGroup(
   addSpanishBuilding(-1980, 600, 115, 115, 4, 'historic', 1);
   addSpanishBuilding(-2120, 1320, 130, 115, 5, 'historic', 2);
   addSpanishBuilding(-1975, 1320, 120, 115, 4, 'historic', 3);
-  addSpanishBuilding(-2505, 1075, 100, 120, 4, 'historic', 0);
+  addSpanishBuilding(-2522, 1075, 96, 112, 4, 'historic', 0);
   addSpanishBuilding(-2505, 1325, 125, 115, 4, 'historic', 1);
   addSpanishBuilding(-2355, 1325, 125, 115, 5, 'historic', 3);
-  addSpanishBuilding(-1965, 1075, 95, 115, 4, 'historic', 2);
+  addSpanishBuilding(-1961, 1075, 88, 112, 4, 'historic', 2);
 
   addSpanishBuilding(-2895, 1110, 130, 110, 6, 'modern', 1);
   addSpanishBuilding(-2745, 1110, 120, 110, 5, 'historic', 0);
@@ -3196,10 +4240,10 @@ export function createJerezCityGroup(
   addSpanishBuilding(-1750, 1655, 150, 120, 7, 'modern', 0);
   addSpanishBuilding(-1510, 1655, 125, 120, 6, 'historic', 2);
 
-  // PASOS AL RITMO · SALA MUSICAL (-1690, 600) — replaces Supermercado de La Granja
+  // PASOS AL RITMO · SALA MUSICAL (-1690, 594) — replaces Supermercado de La Granja
   {
     const sx = -1690;
-    const sy = 600;
+    const sy = 594;
     const mg = new THREE.Group();
     mg.position.set(to3DX(sx), baseY, to3DZ(sy));
 
@@ -3250,6 +4294,7 @@ export function createJerezCityGroup(
       map.anisotropy = anisotropy;
 
       const bumpMap = new THREE.CanvasTexture(b);
+      bumpMap.colorSpace = THREE.NoColorSpace;
       bumpMap.wrapS = THREE.RepeatWrapping;
       bumpMap.wrapT = THREE.RepeatWrapping;
       bumpMap.repeat.set(3, 1);
@@ -3262,8 +4307,14 @@ export function createJerezCityGroup(
       c.width = 512;
       c.height = 512;
       const ctx = c.getContext('2d')!;
+      const b = document.createElement('canvas');
+      b.width = 512;
+      b.height = 512;
+      const bCtx = b.getContext('2d')!;
       ctx.fillStyle = '#23262E';
       ctx.fillRect(0, 0, 512, 512);
+      bCtx.fillStyle = '#4A4A4A';
+      bCtx.fillRect(0, 0, 512, 512);
       const step = 64;
       for (let y = 0; y < 512; y += step) {
         for (let x = 0; x < 512; x += step) {
@@ -3271,15 +4322,21 @@ export function createJerezCityGroup(
           const shade = 31 + v * 3;
           ctx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 7})`;
           ctx.fillRect(x + 2, y + 2, step - 4, step - 4);
+          bCtx.fillStyle = `rgb(${155 + v * 7}, ${155 + v * 7}, ${155 + v * 7})`;
+          bCtx.fillRect(x + 2, y + 2, step - 4, step - 4);
         }
       }
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(4, 3);
       tex.anisotropy = anisotropy;
-      return tex;
+      const bump = new THREE.CanvasTexture(b);
+      bump.colorSpace = THREE.NoColorSpace;
+      bump.wrapS = THREE.RepeatWrapping;
+      bump.wrapT = THREE.RepeatWrapping;
+      bump.anisotropy = anisotropy;
+      return { map: tex, bumpMap: bump };
     };
 
     const makeClubInteriorTexture = () => {
@@ -3410,13 +4467,19 @@ export function createJerezCityGroup(
       roughness: 0.36,
       metalness: 0.72,
     });
+    const archConcreteTex = makeArchitecturalConcreteTextures('#3E424C', anisotropy);
     const concretePlanterMat = new THREE.MeshStandardMaterial({
-      color: 0x3a3d46,
+      map: archConcreteTex.map,
+      bumpMap: archConcreteTex.bumpMap,
+      bumpScale: 0.08,
       roughness: 0.85,
       metalness: 0.05,
     });
+    const redCarpetTex = makeRedCarpetTextures(anisotropy);
     const carpetMat = new THREE.MeshStandardMaterial({
-      color: 0x8b1630,
+      map: redCarpetTex.map,
+      bumpMap: redCarpetTex.bumpMap,
+      bumpScale: 0.06,
       roughness: 0.92,
       metalness: 0.02,
     });
@@ -3433,39 +4496,44 @@ export function createJerezCityGroup(
     const neonMagentaMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
     const neonGoldMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
     const warmGlowMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    const granPlazaTex = makeGranitePlazaTexture();
     const plazaMat = new THREE.MeshStandardMaterial({
-      map: makeGranitePlazaTexture(),
+      map: granPlazaTex.map,
+      bumpMap: granPlazaTex.bumpMap,
+      bumpScale: 0.08,
       roughness: 0.62,
       metalness: 0.14,
     });
 
-    // 1. Dark granite entrance plaza flush with ground, framed with crisp light stone curb
-    const plaza = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.1, 12.6), plazaMat);
+    // 1. Dark granite entrance plaza flush with ground, framed with crisp light stone curb (cleanly inside block)
+    const plazaGeo = new THREE.BoxGeometry(15.8, 0.1, 11.8);
+    scaleBoxUVs(plazaGeo, 15.8, 0.1, 11.8, 2.8);
+    const plaza = new THREE.Mesh(plazaGeo, plazaMat);
     plaza.position.set(0, 0.03, 0);
     plaza.receiveShadow = true;
     mg.add(plaza);
-    addBox(mg, 16.4, 0.12, 0.28, 0, 0.0, 6.3, curbMat);
-    addBox(mg, 16.4, 0.12, 0.28, 0, 0.0, -6.3, curbMat);
-    addBox(mg, 0.28, 0.12, 12.6, -8.1, 0.0, 0, curbMat);
-    addBox(mg, 0.28, 0.12, 12.6, 8.1, 0.0, 0, curbMat);
+    addBox(mg, 16.0, 0.12, 0.28, 0, 0.0, 5.9, curbMat, false, 1.8);
+    addBox(mg, 16.0, 0.12, 0.28, 0, 0.0, -5.9, curbMat, false, 1.8);
+    addBox(mg, 0.28, 0.12, 11.8, -7.9, 0.0, 0, curbMat, false, 1.8);
+    addBox(mg, 0.28, 0.12, 11.8, 7.9, 0.0, 0, curbMat, false, 1.8);
 
     // 2. Main architectural dark fluted club volume (north side of block, south-facing facade)
-    addBox(mg, 12.8, 5.2, 6.6, 0, 0.08, -2.55, darkFlutedMat, true);
+    addBox(mg, 12.8, 5.2, 6.6, 0, 0.08, -2.4, darkFlutedMat, true);
     // Raised center acoustic crown / penthouse volume
-    addBox(mg, 8.6, 1.35, 5.2, 0, 5.28, -2.75, darkSteelMat, true);
+    addBox(mg, 8.6, 1.35, 5.2, 0, 5.28, -2.6, darkSteelMat, true);
     // Brushed gold cornice trim strips around parapet
-    addBox(mg, 13.05, 0.18, 6.85, 0, 5.18, -2.55, brushedBrassMat);
-    addBox(mg, 8.85, 0.16, 5.45, 0, 6.56, -2.75, brushedBrassMat);
+    addBox(mg, 13.05, 0.18, 6.85, 0, 5.18, -2.4, brushedBrassMat);
+    addBox(mg, 8.85, 0.16, 5.45, 0, 6.56, -2.6, brushedBrassMat);
     // Subtle rooftop skylight glass strip & HVAC housing for aerial silhouette
     const skylight = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 1.9), glassBlueMat);
-    skylight.position.set(0, 6.72, -2.75);
+    skylight.position.set(0, 6.72, -2.6);
     mg.add(skylight);
-    addBox(mg, 1.4, 0.65, 1.1, -3.1, 6.63, -4.1, concretePlanterMat);
-    addBox(mg, 1.2, 0.55, 1.0, 3.2, 6.63, -4.0, concretePlanterMat);
+    addBox(mg, 1.4, 0.65, 1.1, -3.1, 6.63, -3.95, concretePlanterMat, false, 1.6);
+    addBox(mg, 1.2, 0.55, 1.0, 3.2, 6.63, -3.85, concretePlanterMat, false, 1.6);
 
     // Flanking brushed-brass architectural pilasters framing the glass atrium
     for (const px of [-6.35, -3.05, 3.05, 6.35]) {
-      addBox(mg, 0.28, 5.15, 0.36, px, 0.08, 0.82, brushedBrassMat, true);
+      addBox(mg, 0.28, 5.15, 0.36, px, 0.08, 0.97, brushedBrassMat, true);
     }
 
     // 3. Full-height glowing glass atrium curtain wall + visible club interior stage depth
@@ -3473,50 +4541,46 @@ export function createJerezCityGroup(
       new THREE.PlaneGeometry(5.85, 3.65),
       new THREE.MeshBasicMaterial({ map: makeClubInteriorTexture() }),
     );
-    interiorBack.position.set(0, 1.95, 0.54);
+    interiorBack.position.set(0, 1.95, 0.69);
     mg.add(interiorBack);
     // Slim dark glass front pane with vertical aluminum mullions
     const glassPane = new THREE.Mesh(new THREE.BoxGeometry(5.88, 3.7, 0.12), tintedGlassMat);
-    glassPane.position.set(0, 1.93, 0.78);
+    glassPane.position.set(0, 1.93, 0.93);
     mg.add(glassPane);
     for (const mx of [-2.9, -1.45, 0, 1.45, 2.9]) {
-      addBox(mg, 0.1, 3.75, 0.18, mx, 0.08, 0.8, darkSteelMat);
+      addBox(mg, 0.1, 3.75, 0.18, mx, 0.08, 0.95, darkSteelMat);
     }
     // Horizontal door transom & brass double-door pull handles
-    addBox(mg, 5.95, 0.12, 0.2, 0, 2.52, 0.8, darkSteelMat);
-    addBox(mg, 0.08, 0.62, 0.14, -0.18, 0.92, 0.88, brushedBrassMat);
-    addBox(mg, 0.08, 0.62, 0.14, 0.18, 0.92, 0.88, brushedBrassMat);
+    addBox(mg, 5.95, 0.12, 0.2, 0, 2.52, 0.95, darkSteelMat);
+    addBox(mg, 0.08, 0.62, 0.14, -0.18, 0.92, 1.03, brushedBrassMat);
+    addBox(mg, 0.08, 0.62, 0.14, 0.18, 0.92, 1.03, brushedBrassMat);
 
     // 4. Cantilevered entrance marquee canopy with warm underside glow & crisp backlit signage
-    addBox(mg, 7.6, 0.52, 2.8, 0, 3.45, 2.05, darkSteelMat, true);
-    addBox(mg, 7.72, 0.08, 2.92, 0, 3.42, 2.05, neonGoldMat);
-    addBox(mg, 7.72, 0.08, 2.92, 0, 3.94, 2.05, brushedBrassMat);
-    // Slim steel canopy support columns
+    addBox(mg, 7.6, 0.52, 2.8, 0, 3.45, 2.15, darkSteelMat, true);
+    addBox(mg, 7.72, 0.08, 2.92, 0, 3.42, 2.15, neonGoldMat);
+    addBox(mg, 7.72, 0.08, 2.92, 0, 3.94, 2.15, brushedBrassMat);
     for (const cx of [-3.35, 3.35]) {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.42, 12), darkSteelMat);
-      col.position.set(cx, 1.78, 3.12);
-      col.castShadow = true;
+      col.position.set(cx, 1.78, 3.22);
+      col.castShadow = !isSoftwareGl;
       mg.add(col);
       const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.12, 12), brushedBrassMat);
-      collar.position.set(cx, 0.14, 3.12);
+      collar.position.set(cx, 0.14, 3.22);
       mg.add(collar);
     }
-    // Underside warm recessed downlight strips
     const underLight = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 1.3), warmGlowMat);
     underLight.rotation.x = Math.PI / 2;
-    underLight.position.set(0, 3.41, 2.05);
+    underLight.position.set(0, 3.41, 2.15);
     mg.add(underLight);
-    // Front illuminated marquee sign
     const marqueeMat = new THREE.MeshBasicMaterial({ map: makeMarqueeTexture() });
     const marqueeSign = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 1.35), marqueeMat);
-    marqueeSign.position.set(0, 4.48, 0.96);
+    marqueeSign.position.set(0, 4.48, 1.11);
     mg.add(marqueeSign);
-    addBox(mg, 7.05, 1.52, 0.22, 0, 3.74, 0.84, darkSteelMat);
-    // Outer canopy lip neon strip (cyan left / magenta right)
+    addBox(mg, 7.05, 1.52, 0.22, 0, 3.74, 0.99, darkSteelMat);
     const lipCyan = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.07, 0.08), neonCyanMat);
-    lipCyan.position.set(-1.88, 3.72, 3.46);
+    lipCyan.position.set(-1.88, 3.72, 3.56);
     const lipMag = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.07, 0.08), neonMagentaMat);
-    lipMag.position.set(1.88, 3.72, 3.46);
+    lipMag.position.set(1.88, 3.72, 3.56);
     mg.add(lipCyan, lipMag);
 
     // 5. Sculptural rooftop emblem (glowing twin acoustic rings flanking center crown)
@@ -3527,32 +4591,32 @@ export function createJerezCityGroup(
     ] as [number, THREE.MeshBasicMaterial][]) {
       const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.22, 24), darkSteelMat);
       housing.rotation.x = Math.PI / 2;
-      housing.position.set(rx, 5.95, -0.05);
+      housing.position.set(rx, 5.95, 0.1);
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.06, 10, 28), mat);
-      ring.position.set(rx, 5.95, 0.08);
+      ring.position.set(rx, 5.95, 0.23);
       const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.42, 0.14, 18), brushedBrassMat);
       cone.rotation.x = Math.PI / 2;
-      cone.position.set(rx, 5.95, 0.06);
+      cone.position.set(rx, 5.95, 0.21);
       mg.add(housing, ring, cone);
       pulseRings.push(ring);
     }
 
     // 6. Sculptural vertical blade landmark tower on west facade corner
-    addBox(mg, 0.56, 8.95, 0.56, -5.55, 0.08, 1.35, darkSteelMat, true);
+    addBox(mg, 0.56, 8.95, 0.56, -5.55, 0.08, 1.5, darkSteelMat, true);
     const bladeTex = makeVerticalBladeTexture();
     const bladeMat = new THREE.MeshBasicMaterial({ map: bladeTex });
     const bladeFrame = new THREE.Mesh(new THREE.BoxGeometry(1.55, 6.2, 0.26), darkSteelMat);
-    bladeFrame.position.set(-5.55, 5.95, 2.02);
-    bladeFrame.castShadow = true;
+    bladeFrame.position.set(-5.55, 5.95, 2.16);
+    bladeFrame.castShadow = !isSoftwareGl;
     const bladeFront = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 5.9), bladeMat);
-    bladeFront.position.set(-5.55, 5.95, 2.16);
+    bladeFront.position.set(-5.55, 5.95, 2.3);
     const bladeBack = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 5.9), bladeMat);
-    bladeBack.position.set(-5.55, 5.95, 1.88);
+    bladeBack.position.set(-5.55, 5.95, 2.02);
     bladeBack.rotation.y = Math.PI;
     const bladeEdgeL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 6.25, 0.3), neonCyanMat);
-    bladeEdgeL.position.set(-6.34, 5.95, 2.02);
+    bladeEdgeL.position.set(-6.34, 5.95, 2.16);
     const bladeEdgeR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 6.25, 0.3), neonMagentaMat);
-    bladeEdgeR.position.set(-4.76, 5.95, 2.02);
+    bladeEdgeR.position.set(-4.76, 5.95, 2.16);
     mg.add(bladeFrame, bladeFront, bladeBack, bladeEdgeL, bladeEdgeR);
 
     // 7. Animated 3D facade equalizer LED fins on left & right wings (pulsed at 95 BPM!)
@@ -3564,32 +4628,33 @@ export function createJerezCityGroup(
       const barMat = new THREE.MeshBasicMaterial({ color: colHex });
       const baseH = 1.65;
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.26, baseH, 0.14), barMat);
-      bar.position.set(wx, 1.2 + baseH * 0.5, 0.88);
+      bar.position.set(wx, 1.2 + baseH * 0.5, 1.03);
       mg.add(bar);
       eqBars.push({ mesh: bar, phase: idx * 0.72, baseH });
 
-      // Dark recessed vertical backing groove
-      addBox(mg, 0.34, 3.55, 0.06, wx, 0.7, 0.78, darkSteelMat);
+      addBox(mg, 0.34, 3.55, 0.06, wx, 0.7, 0.93, darkSteelMat);
     });
 
     // 8. VIP red carpet runner + inset LED guide strips + polished brass stanchions & velvet ropes
-    const carpet = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.04, 4.8), carpetMat);
-    carpet.position.set(0, 0.095, 3.25);
+    const carpetGeo = new THREE.BoxGeometry(2.55, 0.04, 4.55);
+    scaleBoxUVs(carpetGeo, 2.55, 0.04, 4.55, 2.4);
+    const carpet = new THREE.Mesh(carpetGeo, carpetMat);
+    carpet.position.set(0, 0.095, 3.3);
     carpet.receiveShadow = true;
     mg.add(carpet);
     for (const lx of [-1.42, 1.42]) {
       const ledStrip = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.045, 4.8),
+        new THREE.BoxGeometry(0.08, 0.045, 4.55),
         lx < 0 ? neonCyanMat : neonMagentaMat,
       );
-      ledStrip.position.set(lx, 0.095, 3.25);
+      ledStrip.position.set(lx, 0.095, 3.3);
       mg.add(ledStrip);
     }
     const postMat = brushedBrassMat;
     const ropeMat = new THREE.MeshStandardMaterial({ color: 0x5f0f24, roughness: 0.78, metalness: 0.1 });
     for (const side of [-1, 1]) {
       const px = side * 1.62;
-      const zStops = [1.55, 3.1, 4.65];
+      const zStops = [1.65, 3.2, 4.75];
       for (const pz of zStops) {
         const base = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.06, 12), postMat);
         base.position.set(px, 0.11, pz);
@@ -3615,8 +4680,8 @@ export function createJerezCityGroup(
     const foliageDark = new THREE.MeshStandardMaterial({ color: 0x1e4d32, roughness: 0.88 });
     const foliageLight = new THREE.MeshStandardMaterial({ color: 0x2f754a, roughness: 0.85 });
     for (const px of [-3.35, 3.35]) {
-      addBox(mg, 1.55, 0.62, 1.25, px, 0.08, 1.85, concretePlanterMat, true);
-      addBox(mg, 1.61, 0.06, 1.31, px, 0.68, 1.85, brushedBrassMat);
+      addBox(mg, 1.55, 0.62, 1.25, px, 0.08, 1.95, concretePlanterMat, true, 1.6);
+      addBox(mg, 1.61, 0.06, 1.31, px, 0.68, 1.95, brushedBrassMat);
       for (const [ox, oz, r, m] of [
         [-0.36, 0.08, 0.42, foliageDark],
         [0.34, -0.1, 0.38, foliageLight],
@@ -3624,20 +4689,20 @@ export function createJerezCityGroup(
         [0.0, -0.18, 0.34, foliageDark],
       ] as [number, number, number, THREE.MeshStandardMaterial][]) {
         const shrub = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), m);
-        shrub.position.set(px + ox, 0.96 + r * 0.25, 1.85 + oz);
-        shrub.castShadow = true;
+        shrub.position.set(px + ox, 0.96 + r * 0.25, 1.95 + oz);
+        shrub.castShadow = !isSoftwareGl;
         mg.add(shrub);
       }
     }
 
     // 10. Sleek illuminated entrance plaza bollards along front sidewalk edge
-    for (const bx of [-7.2, -3.9, -2.15, 2.15, 3.9, 7.2]) {
+    for (const bx of [-7.0, -3.9, -2.15, 2.15, 3.9, 7.0]) {
       const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.78, 10), darkSteelMat);
-      bBody.position.set(bx, 0.47, 5.75);
+      bBody.position.set(bx, 0.47, 5.45);
       const bLight = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.16, 10), warmGlowMat);
-      bLight.position.set(bx, 0.74, 5.75);
+      bLight.position.set(bx, 0.74, 5.45);
       const bCap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.125, 0.06, 10), darkSteelMat);
-      bCap.position.set(bx, 0.86, 5.75);
+      bCap.position.set(bx, 0.86, 5.45);
       mg.add(bBody, bLight, bCap);
     }
 
@@ -3659,14 +4724,14 @@ export function createJerezCityGroup(
     });
 
     group.add(mg);
-    boxColliders.push({ minX: sx - 82, maxX: sx + 82, minY: sy - 76, maxY: sy + 14 });
-    addHitProxy('jerez-musica', sx, sy - 31, 13.8, 6.2, 7.6);
-    addPublicLabel('Pasos al Ritmo', sx, sy - 31, 7.8);
+    boxColliders.push({ minX: sx - 82, maxX: sx + 82, minY: sy - 74, maxY: sy + 14 });
+    addHitProxy('jerez-musica', sx, sy - 30, 13.8, 6.2, 7.6);
+    addPublicLabel('Pasos al Ritmo', sx, sy - 30, 7.8);
 
-    // Two sleek valet cars parked parallel on outer wings (central VIP entrance wide open)
+    // Two sleek valet cars parked parallel on outer wings of the plaza (central VIP entrance wide open)
     parkedCarSpecs.push(
-      { px: sx - 72, py: sy + 56, yaw: 0, color: '#111827', style: 'coupe' },
-      { px: sx + 72, py: sy + 56, yaw: Math.PI, color: '#CBD5E1', style: 'sedan' },
+      { px: sx - 66, py: sy + 42, yaw: 0, color: '#111827', style: 'coupe' },
+      { px: sx + 66, py: sy + 42, yaw: Math.PI, color: '#CBD5E1', style: 'sedan' },
     );
   }
 
@@ -3676,20 +4741,30 @@ export function createJerezCityGroup(
     const gy = 845;
     const gg = new THREE.Group();
     gg.position.set(to3DX(gx), baseY, to3DZ(gy));
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.08, 9.8), asphaltMat);
-    pad.position.set(0, 0.02, 0);
+    const padGeo = new THREE.BoxGeometry(14.5, 0.08, 9.8);
+    scaleBoxUVs(padGeo, 14.5, 0.08, 9.8, 3.2);
+    const pad = new THREE.Mesh(padGeo, asphaltMat);
+    pad.position.set(0, 0.026, 0);
     pad.receiveShadow = true;
     gg.add(pad);
+    const gasRedTex = makeArchitecturalConcreteTextures('#B91C1C', anisotropy);
+    const gasRedMat = new THREE.MeshStandardMaterial({
+      map: gasRedTex.map,
+      bumpMap: gasRedTex.bumpMap,
+      bumpScale: 0.07,
+      roughness: 0.42,
+      metalness: 0.25,
+    });
     for (const px of [-4.2, 4.2]) {
-      addBox(gg, 0.44, 4.0, 0.44, px, 0, 1.2, whiteStuccoMat, true);
+      addBox(gg, 0.44, 4.0, 0.44, px, 0, 1.2, whiteStuccoMat, true, 2.4);
     }
-    addBox(gg, 11.2, 0.72, 5.2, 0, 3.85, 1.2, whiteStuccoMat, true);
-    addBox(gg, 11.3, 0.25, 5.3, 0, 4.5, 1.2, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.4 }));
+    addBox(gg, 11.2, 0.72, 5.2, 0, 3.85, 1.2, whiteStuccoMat, true, 2.8);
+    addBox(gg, 11.3, 0.25, 5.3, 0, 4.5, 1.2, gasRedMat, false, 2.8);
     for (const ix of [-2.4, 2.4]) {
-      addBox(gg, 1.6, 0.18, 0.85, ix, 0.05, 1.2, curbMat);
-      addBox(gg, 0.75, 1.55, 0.48, ix, 0.22, 1.2, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35 }));
+      addBox(gg, 1.6, 0.18, 0.85, ix, 0.05, 1.2, curbMat, false, 1.6);
+      addBox(gg, 0.75, 1.55, 0.48, ix, 0.22, 1.2, gasRedMat, false, 1.4);
     }
-    addBox(gg, 7.6, 3.1, 3.2, 0, 0, -3.1, whiteStuccoMat, true);
+    addBox(gg, 7.6, 3.1, 3.2, 0, 0, -3.1, whiteStuccoMat, true, 2.8);
     addBox(gg, 4.2, 2.0, 0.2, 0, 0, -1.42, glassBlueMat);
     addBox(gg, 1.4, 5.2, 0.45, -6.2, 0, 3.4, darkIronMat, true);
     const pylonTex = makeSignTexture('24H', 'G-95 · DIÉSEL · GLP', '#991B1B', '#FFFFFF', '#FDE047', anisotropy);
@@ -3714,13 +4789,21 @@ export function createJerezCityGroup(
     const py = 1100;
     const pg = new THREE.Group();
     pg.position.set(to3DX(px), baseY, to3DZ(py));
-    const lawn = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.1, 10.6), grassParkMat);
+    const lawnGeo = new THREE.BoxGeometry(16.2, 0.1, 10.6);
+    scaleBoxUVs(lawnGeo, 16.2, 0.1, 10.6, 3.0);
+    const lawn = new THREE.Mesh(lawnGeo, grassParkMat);
     lawn.position.y = 0.04;
     lawn.receiveShadow = true;
-    const crossA = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.12, 2.2), plazaTileMat);
+    const crossAGeo = new THREE.BoxGeometry(16.2, 0.12, 2.2);
+    scaleBoxUVs(crossAGeo, 16.2, 0.12, 2.2, 5.4);
+    const crossA = new THREE.Mesh(crossAGeo, plazaTileMat);
     crossA.position.y = 0.05;
-    const crossB = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 10.6), plazaTileMat);
+    crossA.receiveShadow = true;
+    const crossBGeo = new THREE.BoxGeometry(2.2, 0.12, 10.6);
+    scaleBoxUVs(crossBGeo, 2.2, 0.12, 10.6, 5.4);
+    const crossB = new THREE.Mesh(crossBGeo, plazaTileMat);
     crossB.position.y = 0.05;
+    crossB.receiveShadow = true;
     const parkFountain = createHyperRealFountainGroup(
       textures.water,
       textures.waterBump,
@@ -3831,7 +4914,7 @@ export function createJerezCityGroup(
     group.add(instA, instB);
   }
 
-  // Multi-part Spanish LED streetlamps (base, tapered pole, arm, fixture + warm LED lens)
+  // Multi-part Spanish LED streetlamps (base, tapered pole, arm, emissive fixture + radial ground light pool!)
   if (lampPositions.length > 0) {
     const baseGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.55, 8);
     baseGeo.translate(0, 0.275, 0);
@@ -3841,18 +4924,37 @@ export function createJerezCityGroup(
     armGeo.translate(0.38, 3.84, 0);
     const headGeo = new THREE.BoxGeometry(0.38, 0.11, 0.22);
     headGeo.translate(0.75, 3.8, 0);
+    const poolGeo = new THREE.PlaneGeometry(7.6, 7.6);
+    poolGeo.rotateX(-Math.PI / 2);
+
+    const lampHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xe6e0d4,
+      emissive: new THREE.Color(0xffd07a),
+      emissiveIntensity: 0,
+      roughness: 0.25,
+    });
+    lampHeadMatRef = lampHeadMat;
+
+    const lampPoolMat = new THREE.MeshBasicMaterial({
+      map: createLampGroundPoolTexture(),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    lampPoolMatRef = lampPoolMat;
+
     const bInst = new THREE.InstancedMesh(baseGeo, darkIronMat, lampPositions.length);
     const pInst = new THREE.InstancedMesh(poleGeo, darkIronMat, lampPositions.length);
     const aInst = new THREE.InstancedMesh(armGeo, darkIronMat, lampPositions.length);
-    const hInst = new THREE.InstancedMesh(
-      headGeo,
-      new THREE.MeshBasicMaterial({ color: 0xfff8dc }),
-      lampPositions.length,
-    );
+    const hInst = new THREE.InstancedMesh(headGeo, lampHeadMat, lampPositions.length);
+    const poolInst = new THREE.InstancedMesh(poolGeo, lampPoolMat, lampPositions.length);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < lampPositions.length; i++) {
       const [px, py, yaw] = lampPositions[i];
-      dummy.position.set(to3DX(px), baseY, to3DZ(py));
+      const wx = to3DX(px);
+      const wz = to3DZ(py);
+      dummy.position.set(wx, baseY, wz);
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.setScalar(1);
       dummy.updateMatrix();
@@ -3860,8 +4962,17 @@ export function createJerezCityGroup(
       pInst.setMatrixAt(i, dummy.matrix);
       aInst.setMatrixAt(i, dummy.matrix);
       hInst.setMatrixAt(i, dummy.matrix);
+
+      // Position soft ground light pool directly under the overhanging LED fixture
+      const hx = wx + Math.cos(yaw) * 0.75;
+      const hz = wz - Math.sin(yaw) * 0.75;
+      lampWorldCoords.push([hx, baseY + 3.6, hz]);
+      dummy.position.set(hx, baseY + 0.14, hz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      poolInst.setMatrixAt(i, dummy.matrix);
     }
-    for (const inst of [bInst, pInst, aInst, hInst]) {
+    for (const inst of [bInst, pInst, aInst, hInst, poolInst]) {
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
       group.add(inst);
@@ -3920,5 +5031,26 @@ export function createJerezCityGroup(
     }
   };
 
-  return { group, circleColliders, boxColliders, hitProxies, animate };
+  // Smooth Day / Sunset / Night response across Jerez windows, streetlamps, light pools & Área Sur exterior
+  const applyDayNight = (lighting: WorldLightingState) => {
+    const winInt = lighting.windowFactor * 1.15;
+    for (let i = 0; i < nightWindowMats.length; i++) {
+      nightWindowMats[i].emissiveIntensity = winInt;
+    }
+    if (lampHeadMatRef) {
+      lampHeadMatRef.emissiveIntensity = lighting.lampFactor * 2.8;
+    }
+    if (lampPoolMatRef) {
+      lampPoolMatRef.opacity = lighting.lampFactor * 0.56;
+    }
+    if (areaSurCurtainMatRef) {
+      areaSurCurtainMatRef.emissiveIntensity = lighting.shopSignFactor * 0.42;
+    }
+    for (let i = 0; i < nightSignBasicMats.length; i++) {
+      const entry = nightSignBasicMats[i];
+      entry.mat.color.copy(entry.dayCol).lerp(entry.nightCol, lighting.shopSignFactor);
+    }
+  };
+
+  return { group, circleColliders, boxColliders, hitProxies, lampWorldCoords, applyDayNight, animate };
 }

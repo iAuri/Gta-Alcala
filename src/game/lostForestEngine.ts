@@ -49,6 +49,11 @@ import {
 import { LostForestAudio } from './lostForestAudio.ts';
 import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
 import { detectSoftwareGl, freezeStaticHierarchy } from './threeShared.ts';
+import {
+  createWorldLightingState,
+  evaluateWorldLighting,
+  getWorldHourFloat,
+} from '../shared/worldTime.ts';
 
 export type InteractTarget =
   | { kind: 'chest'; def: ForestChestDef; prompt: string }
@@ -218,6 +223,16 @@ export class LostForestEngine {
   private lastShadowSnapX = Number.POSITIVE_INFINITY;
   private lastShadowSnapZ = Number.POSITIVE_INFINITY;
   private unsubscribeGraphics?: () => void;
+  private readonly _worldLighting = createWorldLightingState();
+  private readonly _wlTop = new THREE.Color();
+  private readonly _wlMid = new THREE.Color();
+  private readonly _wlHori = new THREE.Color();
+  private readonly _wlSun = new THREE.Color();
+  private readonly _wlHemiSky = new THREE.Color();
+  private readonly _wlHemiGnd = new THREE.Color();
+  private readonly _baseTop = new THREE.Color(0x0b1f29);
+  private readonly _baseMid = new THREE.Color(0x1b4540);
+  private lastWorldLightApply = -999;
 
   private dungeonLightA!: THREE.PointLight;
   private dungeonLightB!: THREE.PointLight;
@@ -2007,13 +2022,34 @@ export class LostForestEngine {
       if (this.altarRig) this.altarRig.altarLight.intensity = inOverworld ? 2.6 : 0;
     }
     const rDef = LOST_FOREST_REGIONS[this.currentRegion];
-    this.fog.color.lerp(_color.set(rDef.fogColor), 0.06);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, rDef.fogDensity, 0.06);
-    if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.copy(this.fog.color);
-    }
-    if (this.skyMat) {
-      this.skyMat.uniforms.uHorizon.value.copy(this.fog.color);
+    const inOverworld = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final';
+    if (inOverworld) {
+      const wl = evaluateWorldLighting(getWorldHourFloat(), this._worldLighting);
+      // Blend enchanted forest palette softly with global time-of-day (sunlit canopy -> golden dusk -> moonlit mystique)
+      this._wlHori.set(rDef.fogColor);
+      const tCol = _color.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
+      this._wlHori.lerp(tCol, 0.56);
+      this.fog.color.lerp(this._wlHori, 0.08);
+      this.fog.density = THREE.MathUtils.lerp(this.fog.density, rDef.fogDensity * (wl.isNightLight ? 1.12 : 0.96), 0.06);
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.copy(this.fog.color);
+      }
+      if (this.skyMat) {
+        this._wlTop.copy(this._baseTop).lerp(_color.setRGB(wl.zenith.r, wl.zenith.g, wl.zenith.b), 0.65);
+        this._wlMid.copy(this._baseMid).lerp(_color.setRGB(wl.midSky.r, wl.midSky.g, wl.midSky.b), 0.62);
+        this.skyMat.uniforms.uTop.value.lerp(this._wlTop, 0.08);
+        this.skyMat.uniforms.uMid.value.lerp(this._wlMid, 0.08);
+        this.skyMat.uniforms.uHorizon.value.copy(this.fog.color);
+      }
+    } else {
+      this.fog.color.lerp(_color.set(rDef.fogColor), 0.06);
+      this.fog.density = THREE.MathUtils.lerp(this.fog.density, rDef.fogDensity, 0.06);
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.copy(this.fog.color);
+      }
+      if (this.skyMat) {
+        this.skyMat.uniforms.uHorizon.value.copy(this.fog.color);
+      }
     }
     const dPond = Math.hypot(this.px - 56, this.pz - 14);
     const waterProx = Math.max(0, 1 - dPond / 32);
@@ -2269,11 +2305,40 @@ export class LostForestEngine {
       this.camera.rotation.y = this.yaw;
       this.camera.rotation.x = this.pitch;
 
-      // Shadow light snapped to texel grid tracks player without shadow shimmer or wasted per-frame map rebuilds
+      // Shadow light snapped to texel grid tracks player & orbits smoothly with the global 2-hour clock
+      const wl = evaluateWorldLighting(getWorldHourFloat(), this._worldLighting);
+      const inOverworldNow = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final';
+      if (inOverworldNow && this.elapsed - this.lastWorldLightApply >= 0.12) {
+        this.lastWorldLightApply = this.elapsed;
+        this._wlSun.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b);
+        this.sunLight.color.lerp(this._wlSun, 0.18);
+        const targetSunI = THREE.MathUtils.clamp(wl.sunIntensity * 0.78, 0.42, 2.05);
+        this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, targetSunI, 0.18);
+        this._wlHemiSky.setRGB(wl.hemiSky.r, wl.hemiSky.g, wl.hemiSky.b).lerp(_color.setHex(0x98d8c8), 0.35);
+        this._wlHemiGnd.setRGB(wl.hemiGround.r, wl.hemiGround.g, wl.hemiGround.b).lerp(_color.setHex(0x2a3322), 0.45);
+        this.hemiLight.color.lerp(this._wlHemiSky, 0.18);
+        this.hemiLight.groundColor.lerp(this._wlHemiGnd, 0.18);
+        this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, 0.52 + wl.hemiIntensity * 0.65, 0.18);
+        this.renderer.toneMappingExposure = THREE.MathUtils.lerp(this.renderer.toneMappingExposure, wl.exposure + 0.08, 0.12);
+        // Subtle enchanted fairy glow blooms stronger at night!
+        if (this.fairyGlowLight) {
+          this.fairyGlowLight.intensity = 3.0 + wl.lampFactor * 2.2;
+        }
+        const beamVis = !wl.isNightLight && wl.sunIntensity > 0.7;
+        for (let bi = 0; bi < this.sunbeams.length; bi++) {
+          this.sunbeams[bi].visible = beamVis;
+        }
+      }
+
       const shadowTexel = (58 * 2) / 1024;
       const snapX = Math.round(this.px / shadowTexel) * shadowTexel;
       const snapZ = Math.round(this.pz / shadowTexel) * shadowTexel;
-      this.sunLight.position.set(snapX + 34, 58, snapZ + 28);
+      const lDist = 72;
+      this.sunLight.position.set(
+        snapX + wl.lightDir.x * lDist,
+        this.py + Math.max(26, wl.lightDir.y * lDist),
+        snapZ + wl.lightDir.z * lDist,
+      );
       this.sunLight.target.position.set(snapX, this.py, snapZ);
       this.sunLight.target.updateMatrixWorld();
       if (!this.isSoftwareGl && (snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || this.frameCounter % 3 === 0)) {

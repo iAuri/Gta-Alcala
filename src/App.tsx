@@ -22,7 +22,20 @@ import {
   signInWithGoogle,
 } from './lib/firebase.ts';
 import { GAME_ASSETS } from './lib/assets.ts';
-import { popMusicOverride, pushMusicOverride, setMusicScene, sfx } from './lib/audio.ts';
+import {
+  popMusicOverride,
+  pushMusicOverride,
+  setMusicScene,
+  setWorldAmbientPhase,
+  sfx,
+} from './lib/audio.ts';
+import {
+  applyWorldTimeControl,
+  getWorldTimeSnapshot,
+  syncWorldClockOffset,
+  type WorldDayPhase,
+  type WorldTimeControlState,
+} from './shared/worldTime.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
@@ -55,6 +68,56 @@ import { AutoPWAInstallBanner, OfflineIndicator, PWAInstallButton } from './comp
 import { SettingsModal } from './components/SettingsModal.tsx';
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
+
+const WorldClockBadge = React.memo(function WorldClockBadge({
+  ambientActive,
+}: {
+  ambientActive: boolean;
+}) {
+  const [snap, setSnap] = useState(() => getWorldTimeSnapshot());
+  const lastPhaseRef = useRef<WorldDayPhase | null>(null);
+
+  useEffect(() => {
+    const tick = () => {
+      const next = getWorldTimeSnapshot();
+      setSnap((prev) =>
+        prev.timeLabel === next.timeLabel && prev.phase === next.phase ? prev : next,
+      );
+      if (ambientActive) {
+        if (lastPhaseRef.current !== next.phase) {
+          lastPhaseRef.current = next.phase;
+          setWorldAmbientPhase(next.phase);
+        }
+      } else if (lastPhaseRef.current !== null) {
+        lastPhaseRef.current = null;
+        setWorldAmbientPhase(null);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [ambientActive]);
+
+  useEffect(() => {
+    return () => {
+      setWorldAmbientPhase(null);
+    };
+  }, []);
+
+  return (
+    <span
+      className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded bg-[#F7F3EB] border border-[#E7E0D3] text-[9px] font-mono-num font-bold leading-none text-[#241E1A] whitespace-nowrap shrink-0 select-none"
+      title={`Hora del juego · ${snap.phaseLabel}`}
+    >
+      <span aria-hidden="true" className="text-[9px] leading-none">
+        {snap.icon}
+      </span>
+      <span>{snap.timeLabel}</span>
+    </span>
+  );
+});
 
 export default function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -114,6 +177,7 @@ export default function App() {
   const [coopRooms, setCoopRooms] = useState<PlatformerCoopRoomInfo[]>([]);
   const coopListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const mineListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const areaSurListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const sharkListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const latestSharkRef = useRef<OceanSharkState | null>(null);
   const combatListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
@@ -381,7 +445,22 @@ export default function App() {
         ws.onmessage = (evt) => {
           try {
             const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
+            if (msg.type === 'worldTime:state' && msg.worldTime && typeof msg.worldTime === 'object') {
+              applyWorldTimeControl(
+                msg.worldTime as Partial<WorldTimeControlState>,
+                typeof msg.serverTimeMs === 'number' ? msg.serverTimeMs : undefined,
+              );
+              return;
+            }
             if (msg.type === 'presence:init' && Array.isArray(msg.players)) {
+              if (msg.worldTime && typeof msg.worldTime === 'object') {
+                applyWorldTimeControl(
+                  msg.worldTime as Partial<WorldTimeControlState>,
+                  typeof msg.serverTimeMs === 'number' ? msg.serverTimeMs : undefined,
+                );
+              } else if (typeof msg.serverTimeMs === 'number') {
+                syncWorldClockOffset(msg.serverTimeMs);
+              }
               setOnlinePlayers(msg.players as OnlinePlayer[]);
               if (msg.shark && typeof msg.shark === 'object') {
                 latestSharkRef.current = msg.shark as OceanSharkState;
@@ -478,6 +557,10 @@ export default function App() {
               }
             } else if (typeof msg.type === 'string' && msg.type.startsWith('mine:')) {
               for (const cb of mineListenersRef.current) {
+                cb(msg);
+              }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('areasur:')) {
+              for (const cb of areaSurListenersRef.current) {
                 cb(msg);
               }
             } else if (msg.type === 'shark:state' || msg.type === 'shark:bite') {
@@ -765,6 +848,13 @@ export default function App() {
     mineListenersRef.current.add(cb);
     return () => {
       mineListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeAreaSurMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    areaSurListenersRef.current.add(cb);
+    return () => {
+      areaSurListenersRef.current.delete(cb);
     };
   }, []);
 
@@ -1608,7 +1698,8 @@ export default function App() {
     { id: 'ranking', label: 'Ranking', icon: <Trophy className="w-5 h-5" /> },
   ];
   const canAccessAdmin = Boolean(
-    gameState.user.isAdmin && isAuriAdminEmail(gameState.user.email),
+    (gameState.user.isAdmin && isAuriAdminEmail(gameState.user.email)) ||
+      (demoSession && gameState.user.isAdmin),
   );
   if (canAccessAdmin) {
     navItems.push({ id: 'admin', label: 'Admin', icon: <ShieldAlert className="w-5 h-5" /> });
@@ -1620,11 +1711,14 @@ export default function App() {
 
       {/* Top HUD bar (oculto dentro de una parcela ganadera para maximizar el mundo 3D) */}
       {!(inLivestockMode && tab === 'mapa') && (
-      <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-3 sm:px-5 flex items-center justify-between gap-3 z-30 touch-manipulation">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 shrink-0 bg-white border-b border-[#E7E0D3] px-2 sm:px-5 flex items-center justify-between gap-1.5 sm:gap-3 z-30 touch-manipulation">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
           <div className="flex flex-col leading-tight select-none shrink-0" title="GTA - Alcalá de los Gazules">
-            <span className="text-[10px] font-black uppercase tracking-[0.25em] text-[#C2522C]">GTA -</span>
-            <span className="font-display text-base sm:text-lg font-black tracking-wider text-[#241E1A] uppercase">Alcalá</span>
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] font-black uppercase tracking-[0.18em] sm:tracking-[0.25em] text-[#C2522C] whitespace-nowrap">GTA -</span>
+              <WorldClockBadge ambientActive={tab === 'mapa'} />
+            </div>
+            <span className="font-display text-[15px] sm:text-lg font-black tracking-wide sm:tracking-wider text-[#241E1A] uppercase">Alcalá</span>
           </div>
           <span className="hidden md:inline text-xs text-[#6B5B45] truncate">
             {gameState.profile.nickname} · Nv.{gameState.profile.level} · {gameState.profile.title}
@@ -1653,7 +1747,7 @@ export default function App() {
         </nav>
 
         {/* Currency & utility controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 ml-auto">
           {/* Active online players dropdown (LEFT) */}
           {(() => {
             const distinctOtherPlayers = Array.from(
@@ -1666,17 +1760,17 @@ export default function App() {
             const totalOnlineCount = distinctOtherPlayers.length + 1;
 
             return (
-              <div className="relative">
+              <div className="relative shrink-0">
                 <button
                   onClick={() => setOnlineDropdownOpen(!onlineDropdownOpen)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold hover:bg-emerald-100 transition shadow-xs"
+                  className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 h-[32px] sm:h-[34px] rounded-lg sm:rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] sm:text-xs font-bold hover:bg-emerald-100 transition shadow-xs whitespace-nowrap"
                   title="Jugadores activos en línea"
                 >
-                  <span className="relative flex h-2 w-2">
+                  <span className="relative flex h-1.5 w-1.5 sm:h-2 sm:w-2">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 sm:h-2 sm:w-2 bg-emerald-500" />
                   </span>
-                  <span className="text-sm">👥</span>
+                  <span className="text-xs sm:text-sm leading-none">👥</span>
                   <span>{totalOnlineCount}</span>
                 </button>
 
@@ -1795,16 +1889,16 @@ export default function App() {
             return (
               <button
                 onClick={() => setTab('negocios')}
-                className="flex items-center gap-1.5 sm:gap-2 rounded-xl bg-[#FDF6E7] border border-[#E7D4A3] px-2 sm:px-2.5 h-[36px] font-mono-num whitespace-nowrap shrink-0"
+                className="flex items-center gap-1 sm:gap-2 rounded-lg sm:rounded-xl bg-[#FDF6E7] border border-[#E7D4A3] px-1.5 sm:px-2.5 h-[32px] sm:h-[36px] font-mono-num whitespace-nowrap shrink-0"
                 title={`Total: ${total.toLocaleString('es-ES')} GZC · Efectivo: ${cash.toLocaleString('es-ES')} GZC · Caja fuerte: ${vault.toLocaleString('es-ES')} GZC`}
               >
                 <div className="flex items-center gap-1 text-[11px] sm:text-xs font-bold text-[#6E4D08] leading-none">
-                  <Coins className="w-3.5 h-3.5 text-[#B88414] shrink-0" />
+                  <Coins className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#B88414] shrink-0" />
                   <span className="sm:hidden">{fmtShort(total)}</span>
                   <span className="hidden sm:inline">{total.toLocaleString('es-ES')} GZC</span>
                 </div>
-                <span className="h-5 w-px bg-[#E7D4A3] shrink-0" aria-hidden="true" />
-                <div className="flex flex-col justify-center leading-[1.08] text-[9px] font-bold text-left">
+                <span className="h-4 sm:h-5 w-px bg-[#E7D4A3] shrink-0" aria-hidden="true" />
+                <div className="flex flex-col justify-center leading-[1.06] text-[8.5px] sm:text-[9px] font-bold text-left">
                   <span className="text-emerald-800">
                     Ef: <span className="sm:hidden">{fmtShort(cash)}</span>
                     <span className="hidden sm:inline">{cash.toLocaleString('es-ES')}</span>
@@ -1826,7 +1920,7 @@ export default function App() {
               sfx.tap();
               setSettingsOpen(true);
             }}
-            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center transition"
+            className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center transition shrink-0"
             aria-label="Ajustes"
             title="Ajustes"
           >
@@ -1835,7 +1929,7 @@ export default function App() {
 
           <button
             onClick={() => void handleLogout()}
-            className="w-9 h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center"
+            className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg hover:bg-[#F7F3EB] text-[#5C4F42] flex items-center justify-center shrink-0"
             aria-label="Cerrar sesión"
           >
             <LogOut className="w-4 h-4" />
@@ -1889,6 +1983,7 @@ export default function App() {
             onSendCoopMessage={sendCoopMessage}
             onSubscribeCoop={subscribeCoopMessages}
             onSubscribeMine={subscribeMineMessages}
+            onSubscribeAreaSur={subscribeAreaSurMessages}
             onSubscribeShark={subscribeSharkMessages}
             onBuyProperty={(id) => void handleBuyProperty(id)}
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}

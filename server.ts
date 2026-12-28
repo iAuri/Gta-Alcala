@@ -43,6 +43,7 @@ import {
   playerPassiveItems,
   playerSeaVessels,
   lostForestSaves,
+  areaSurSaves,
   predictionBets,
   predictions,
   privateRooms,
@@ -177,6 +178,11 @@ import {
   propertyUpgradeCost,
   rollRandomHuntCatch,
 } from './src/shared/constants.ts';
+import {
+  DEFAULT_WORLD_TIME_CONTROL,
+  computeControlledWorldHour,
+  type WorldTimeControlState,
+} from './src/shared/worldTime.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
 import {
   MINE_BOUNDS,
@@ -273,6 +279,20 @@ import {
   LOST_FOREST_ENEMY_DAILY_GZC_CAP,
   type LostForestSaveState,
 } from './src/shared/lostForest.ts';
+import {
+  AREA_SUR_GROCERY_MAP,
+  AREA_SUR_MOVIE_MAP,
+  BOWLING_GAME_PRICE,
+  MALL_FLOOR_HEIGHT,
+  MALL_HALF_D,
+  MALL_HALF_W,
+  createInitialAreaSurState,
+  findAreaSurCatalogItem,
+  sanitizeAreaSurSavePatch,
+  type AreaSurFloor,
+  type AreaSurRemotePlayer,
+  type AreaSurSaveState,
+} from './src/shared/areaSur.ts';
 import type {
   HighwayLeaderboardEntry,
   MinePlayerStateInfo,
@@ -369,6 +389,145 @@ function broadcastGlobal(payload: Record<string, unknown>) {
   }
 }
 
+// Server-authoritative global 2-hour Day / Sunset / Night clock control
+const WORLD_TIME_CONFIG_KEY = 'world_time';
+let worldTimeControl: WorldTimeControlState = { ...DEFAULT_WORLD_TIME_CONTROL };
+
+function sanitizeWorldTimeControl(raw: unknown): WorldTimeControlState {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_WORLD_TIME_CONTROL };
+  const obj = raw as Record<string, unknown>;
+  const mode = obj.mode === 'frozen' ? 'frozen' : 'auto';
+  const frozenHour =
+    typeof obj.frozenHour === 'number' && Number.isFinite(obj.frozenHour)
+      ? ((obj.frozenHour % 24) + 24) % 24
+      : DEFAULT_WORLD_TIME_CONTROL.frozenHour;
+  const speedMultiplier =
+    typeof obj.speedMultiplier === 'number' &&
+    Number.isFinite(obj.speedMultiplier) &&
+    obj.speedMultiplier >= 0.25 &&
+    obj.speedMultiplier <= 240
+      ? obj.speedMultiplier
+      : 1;
+  const anchorRealMs =
+    typeof obj.anchorRealMs === 'number' && Number.isFinite(obj.anchorRealMs)
+      ? obj.anchorRealMs
+      : DEFAULT_WORLD_TIME_CONTROL.anchorRealMs;
+  const anchorHour =
+    typeof obj.anchorHour === 'number' && Number.isFinite(obj.anchorHour)
+      ? ((obj.anchorHour % 24) + 24) % 24
+      : DEFAULT_WORLD_TIME_CONTROL.anchorHour;
+  const updatedAtMs =
+    typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs)
+      ? obj.updatedAtMs
+      : Date.now();
+  return { mode, frozenHour, speedMultiplier, anchorRealMs, anchorHour, updatedAtMs };
+}
+
+async function loadWorldTimeControlFromDb() {
+  try {
+    const [row] = await db
+      .select({ value: gameConfig.value })
+      .from(gameConfig)
+      .where(eq(gameConfig.key, WORLD_TIME_CONFIG_KEY))
+      .limit(1);
+    if (row?.value) {
+      worldTimeControl = sanitizeWorldTimeControl(JSON.parse(row.value));
+    }
+  } catch (err) {
+    console.warn('Could not load world_time config:', err);
+  }
+}
+
+async function saveWorldTimeControlToDb(state: WorldTimeControlState) {
+  if (!process.env['SQL_HOST']) return;
+  await db
+    .insert(gameConfig)
+    .values({ key: WORLD_TIME_CONFIG_KEY, value: JSON.stringify(state), updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: gameConfig.key,
+      set: { value: JSON.stringify(state), updatedAt: new Date() },
+    });
+}
+
+const worldTimeActionSchema = z.object({
+  action: z.enum(['set_hour', 'freeze', 'resume', 'set_speed', 'reset']),
+  hour: z.number().min(0).max(24).optional(),
+  speedMultiplier: z.number().min(0.25).max(240).optional(),
+  keepFrozen: z.boolean().optional(),
+});
+
+async function handleWorldTimeAction(
+  body: unknown,
+): Promise<
+  | { ok: true; worldTime: WorldTimeControlState; serverTimeMs: number }
+  | { ok: false; error: string }
+> {
+  const parsed = worldTimeActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return { ok: false, error: 'Control de reloj inválido.' };
+  }
+
+  const nowMs = Date.now();
+  const curHour = computeControlledWorldHour(worldTimeControl, nowMs);
+  const { action, hour, speedMultiplier, keepFrozen } = parsed.data;
+  const normHour = (h: number) => ((h % 24) + 24) % 24;
+
+  if (action === 'reset') {
+    worldTimeControl = {
+      ...DEFAULT_WORLD_TIME_CONTROL,
+      updatedAtMs: nowMs,
+    };
+  } else if (action === 'set_hour') {
+    const targetHour = normHour(typeof hour === 'number' ? hour : curHour);
+    const freezeNow = typeof keepFrozen === 'boolean' ? keepFrozen : worldTimeControl.mode === 'frozen';
+    worldTimeControl = {
+      mode: freezeNow ? 'frozen' : 'auto',
+      frozenHour: targetHour,
+      speedMultiplier: worldTimeControl.speedMultiplier,
+      anchorRealMs: nowMs,
+      anchorHour: targetHour,
+      updatedAtMs: nowMs,
+    };
+  } else if (action === 'freeze') {
+    const targetHour = normHour(typeof hour === 'number' ? hour : curHour);
+    worldTimeControl = {
+      mode: 'frozen',
+      frozenHour: targetHour,
+      speedMultiplier: worldTimeControl.speedMultiplier,
+      anchorRealMs: nowMs,
+      anchorHour: targetHour,
+      updatedAtMs: nowMs,
+    };
+  } else if (action === 'resume') {
+    worldTimeControl = {
+      mode: 'auto',
+      frozenHour: curHour,
+      speedMultiplier: worldTimeControl.speedMultiplier,
+      anchorRealMs: nowMs,
+      anchorHour: curHour,
+      updatedAtMs: nowMs,
+    };
+  } else if (action === 'set_speed') {
+    const nextSpeed = typeof speedMultiplier === 'number' ? speedMultiplier : 1;
+    worldTimeControl = {
+      mode: worldTimeControl.mode,
+      frozenHour: curHour,
+      speedMultiplier: nextSpeed,
+      anchorRealMs: nowMs,
+      anchorHour: curHour,
+      updatedAtMs: nowMs,
+    };
+  }
+
+  await saveWorldTimeControlToDb(worldTimeControl);
+  broadcastGlobal({
+    type: 'worldTime:state',
+    worldTime: worldTimeControl,
+    serverTimeMs: nowMs,
+  });
+  return { ok: true, worldTime: worldTimeControl, serverTimeMs: nowMs };
+}
+
 // Active Mundo Saltarín 2-player co-op rooms, ready votes & recent co-op authorizations
 const coopRooms = new Map<string, PlatformerCoopRoomInfo>();
 const coopReadyVotes = new Map<
@@ -424,6 +583,21 @@ function broadcastMine(payload: Record<string, unknown>, excludeUid?: string) {
   for (const [uid, client] of liveClients.entries()) {
     if (excludeUid && uid === excludeUid) continue;
     if (minePlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+// Active shared players inside Centro Comercial Área Sur (Jerez)
+const areaSurPlayers = new Map<string, AreaSurRemotePlayer>();
+const AREA_SUR_ALLOWED_OUTFITS = new Set(['default', 'traje', 'streetwear', 'gabardina', 'chaleco', 'chandal']);
+const AREA_SUR_ALLOWED_ACTIVITIES = new Set(['walk', 'idle', 'escalator', 'elevator', 'bowling', 'cinema', 'shop']);
+
+function broadcastAreaSur(payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    if (areaSurPlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(data);
     }
   }
@@ -682,7 +856,13 @@ app.get('/api/health', (_req, res) => {
 
 if (isDevDemoMode) {
   console.warn('[AI Studio] SQL_HOST not set in dev — local demo mode enabled.');
-  app.use('/api', createDevDemoRouter());
+  app.use(
+    '/api',
+    createDevDemoRouter({
+      getWorldTime: () => worldTimeControl,
+      applyWorldTimeAction: handleWorldTimeAction,
+    }),
+  );
 } else {
   app.use('/api', (_req, res, next) => {
     if (!process.env['SQL_HOST']) {
@@ -8413,6 +8593,27 @@ app.post('/api/admin/config', requireAuth, requireAdmin, async (req: AuthRequest
   }
 });
 
+app.get('/api/admin/world-time', requireAuth, requireAdmin, async (_req, res) => {
+  res.json({
+    ok: true,
+    worldTime: worldTimeControl,
+    serverTimeMs: Date.now(),
+  });
+});
+
+app.post('/api/admin/world-time', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const result = await handleWorldTimeAction(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  } catch (error) {
+    handleError(res, error, 'Error actualizando el reloj del mundo.');
+  }
+});
+
 app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const targetId = Number(req.params.id);
@@ -10407,6 +10608,285 @@ app.post('/api/lost-forest/buy-item', requireAuth, async (req: AuthRequest, res)
   }
 });
 
+// ---------------------------------------------------------------------------
+// CENTRO COMERCIAL ÁREA SUR (JEREZ) — Persistence & Real Economy Endpoints
+// ---------------------------------------------------------------------------
+let areaSurTableReady = false;
+async function ensureAreaSurTable() {
+  if (areaSurTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS area_sur_saves (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL UNIQUE REFERENCES users(id),
+        state_json text NOT NULL,
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    areaSurTableReady = true;
+  } catch (err) {
+    console.warn('[AreaSur] ensureAreaSurTable error:', err);
+    areaSurTableReady = false;
+  }
+}
+
+async function loadUserAreaSurState(userId: number): Promise<AreaSurSaveState> {
+  await ensureAreaSurTable();
+  const [row] = await db
+    .select()
+    .from(areaSurSaves)
+    .where(eq(areaSurSaves.userId, userId))
+    .limit(1);
+  if (!row) return createInitialAreaSurState();
+  try {
+    const parsed = JSON.parse(row.stateJson) as AreaSurSaveState;
+    return {
+      ...createInitialAreaSurState(),
+      ...parsed,
+      inventory: Array.isArray(parsed.inventory) ? parsed.inventory : [],
+      cinemaTickets: Array.isArray(parsed.cinemaTickets) ? parsed.cinemaTickets : [],
+    };
+  } catch {
+    return createInitialAreaSurState();
+  }
+}
+
+async function saveUserAreaSurState(userId: number, state: AreaSurSaveState) {
+  await ensureAreaSurTable();
+  const json = JSON.stringify(state);
+  await db
+    .insert(areaSurSaves)
+    .values({ userId, stateJson: json, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: areaSurSaves.userId,
+      set: { stateJson: json, updatedAt: new Date() },
+    });
+}
+
+app.get('/api/area-sur/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const mallState = await loadUserAreaSurState(user.id);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, mallState, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar Área Sur.');
+  }
+});
+
+app.post('/api/area-sur/save', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const current = await loadUserAreaSurState(user.id);
+    const next = sanitizeAreaSurSavePatch(req.body?.mallState, current);
+    await saveUserAreaSurState(user.id, next);
+    res.json({ ok: true, mallState: next });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar tu progreso en Área Sur.');
+  }
+});
+
+app.post('/api/area-sur/buy', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        kind: z.enum(['store_item', 'cinema_ticket', 'bowling_game']),
+        storeId: z.string().max(64).optional(),
+        itemId: z.string().max(64).optional(),
+        movieId: z.string().max(64).optional(),
+        showtime: z.string().max(16).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Solicitud de compra no válida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const mallState = await loadUserAreaSurState(user.id);
+    const { kind } = parsed.data;
+
+    let totalCost = 0;
+    let txDesc = '';
+    let boughtLabel = '';
+
+    if (kind === 'bowling_game') {
+      totalCost = BOWLING_GAME_PRICE;
+      txDesc = 'Área Sur · Ilusiona Bolera (Partida)';
+      boughtLabel = 'Partida de bolos en Ilusiona';
+    } else if (kind === 'cinema_ticket') {
+      const movie = parsed.data.movieId ? AREA_SUR_MOVIE_MAP.get(parsed.data.movieId) : null;
+      if (!movie) {
+        res.status(404).json({ error: 'Película no encontrada.' });
+        return;
+      }
+      totalCost = movie.price;
+      const showtime = movie.showtimes.includes(parsed.data.showtime ?? '')
+        ? parsed.data.showtime!
+        : movie.showtimes[0];
+      txDesc = `Área Sur · Cines Yelmo · ${movie.title} (${showtime})`;
+      boughtLabel = `Entrada: ${movie.title} (${showtime})`;
+      mallState.cinemaTickets.unshift({
+        id: `tk-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        movieId: movie.id,
+        movieTitle: movie.title,
+        auditorium: movie.auditorium,
+        showtime,
+        purchasedAt: new Date().toISOString(),
+      });
+      if (mallState.cinemaTickets.length > 20) mallState.cinemaTickets.length = 20;
+    } else {
+      const found = findAreaSurCatalogItem(parsed.data.storeId ?? '', parsed.data.itemId ?? '');
+      if (!found) {
+        res.status(404).json({ error: 'Producto no disponible en esta tienda.' });
+        return;
+      }
+      totalCost = found.item.price;
+      txDesc = `Área Sur · ${found.storeName} · ${found.item.name}`;
+      boughtLabel = found.item.name;
+      const existing = mallState.inventory.find(
+        (e) => e.itemId === found.item.id && e.storeId === (parsed.data.storeId ?? ''),
+      );
+      if (existing) {
+        existing.qty = Math.min(99, existing.qty + 1);
+      } else {
+        mallState.inventory.unshift({
+          itemId: found.item.id,
+          name: found.item.name,
+          storeId: parsed.data.storeId ?? '',
+          storeName: found.storeName,
+          category: found.category,
+          price: found.item.price,
+          qty: 1,
+          color: found.item.color,
+        });
+      }
+      if (found.category === 'restauracion') {
+        mallState.mealsConsumed += 1;
+      }
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+      const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!wallet || wallet.balance < totalCost) {
+        throw Object.assign(new Error('No tienes suficientes GazulCoins para esta compra.'), { status: 400 });
+      }
+      const [updated] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${totalCost}`,
+          totalSpent: sql`${wallets.totalSpent} + ${totalCost}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'area_sur_purchase',
+        amount: -totalCost,
+        balanceAfter: updated.balance,
+        description: txDesc,
+      });
+    });
+
+    mallState.totalSpentGzc += totalCost;
+    mallState.updatedAt = new Date().toISOString();
+    await saveUserAreaSurState(user.id, mallState);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, mallState, state, boughtLabel, cost: totalCost });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la compra en Área Sur.');
+  }
+});
+
+app.post('/api/area-sur/mercadona-checkout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        items: z
+          .array(
+            z.object({
+              itemId: z.string().min(1).max(64),
+              qty: z.number().int().min(1).max(30),
+            }),
+          )
+          .min(1)
+          .max(40),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Cesta de la compra no válida.' });
+      return;
+    }
+
+    const lines: Array<{ id: string; name: string; price: number; qty: number; color: string }> = [];
+    let totalCost = 0;
+    for (const entry of parsed.data.items) {
+      const item = AREA_SUR_GROCERY_MAP.get(entry.itemId);
+      if (!item) continue;
+      lines.push({ id: item.id, name: item.name, price: item.price, qty: entry.qty, color: item.color });
+      totalCost += item.price * entry.qty;
+    }
+    if (lines.length === 0 || totalCost <= 0) {
+      res.status(400).json({ error: 'La cesta está vacía.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const mallState = await loadUserAreaSurState(user.id);
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+      const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!wallet || wallet.balance < totalCost) {
+        throw Object.assign(new Error('No tienes suficientes GazulCoins para pagar la compra.'), { status: 400 });
+      }
+      const [updated] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${totalCost}`,
+          totalSpent: sql`${wallets.totalSpent} + ${totalCost}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'area_sur_mercadona',
+        amount: -totalCost,
+        balanceAfter: updated.balance,
+        description: `Área Sur · Mercadona (${lines.reduce((a, b) => a + b.qty, 0)} productos)`,
+      });
+    });
+
+    for (const ln of lines) {
+      const existing = mallState.inventory.find((e) => e.itemId === ln.id && e.storeId === 'mercadona');
+      if (existing) {
+        existing.qty = Math.min(99, existing.qty + ln.qty);
+      } else {
+        mallState.inventory.unshift({
+          itemId: ln.id,
+          name: ln.name,
+          storeId: 'mercadona',
+          storeName: 'Mercadona',
+          category: 'supermercado',
+          price: ln.price,
+          qty: ln.qty,
+          color: ln.color,
+        });
+      }
+    }
+    mallState.totalSpentGzc += totalCost;
+    mallState.updatedAt = new Date().toISOString();
+    await saveUserAreaSurState(user.id, mallState);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, mallState, state, totalCost });
+  } catch (error) {
+    handleError(res, error, 'No se pudo procesar el pago en Mercadona.');
+  }
+});
+
 // Create HTTP server & attach WebSocket server cleanly on /ws only
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -10449,6 +10929,8 @@ wss.on('connection', (ws) => {
               type: 'presence:init',
               players: roomPlayers,
               shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
+              serverTimeMs: Date.now(),
+              worldTime: worldTimeControl,
             }),
           );
           ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
@@ -10503,6 +10985,8 @@ wss.on('connection', (ws) => {
           JSON.stringify({
             type: 'presence:init',
             players: roomPlayers,
+            serverTimeMs: Date.now(),
+            worldTime: worldTimeControl,
             shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
           }),
         );
@@ -10951,6 +11435,90 @@ wss.on('connection', (ws) => {
         broadcastMine({ type: 'mine:player_swing', uid: authedUid }, authedUid);
         return;
       }
+
+      // Live shared Centro Comercial Área Sur presence & movement sync
+      if (msg.type === 'areasur:enter') {
+        let profileAccessory = 'ninguno';
+        try {
+          const [prof] = await db
+            .select({ accessory: profiles.accessory })
+            .from(profiles)
+            .where(eq(profiles.userId, client.player.userId))
+            .limit(1);
+          if (prof?.accessory) profileAccessory = prof.accessory;
+        } catch {
+          // fallback cleanly
+        }
+        const safePants =
+          typeof msg.pantsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(msg.pantsColor) ? msg.pantsColor : '#1e293b';
+        const safeOutfit =
+          typeof msg.outfitStyle === 'string' && AREA_SUR_ALLOWED_OUTFITS.has(msg.outfitStyle) ? msg.outfitStyle : 'default';
+        const safeAccessory =
+          typeof msg.accessory === 'string' && msg.accessory.length <= 32 ? msg.accessory : profileAccessory;
+        const startFloor: AreaSurFloor = msg.floor === 1 || msg.floor === 2 ? msg.floor : 0;
+        const sx = typeof msg.x === 'number' && Number.isFinite(msg.x)
+          ? Math.max(-MALL_HALF_W + 1, Math.min(MALL_HALF_W - 1, Math.round(msg.x * 100) / 100))
+          : 0;
+        const sz = typeof msg.z === 'number' && Number.isFinite(msg.z)
+          ? Math.max(-MALL_HALF_D + 1, Math.min(MALL_HALF_D - 1, Math.round(msg.z * 100) / 100))
+          : 39;
+        const ap: AreaSurRemotePlayer = {
+          uid: authedUid,
+          nickname: client.player.nickname,
+          shirtColor: client.player.shirtColor,
+          hatStyle: client.player.hatStyle,
+          accessory: safeAccessory || profileAccessory,
+          pantsColor: safePants,
+          outfitStyle: safeOutfit,
+          clanColor: client.player.clanColor ?? null,
+          floor: startFloor,
+          x: sx,
+          y: startFloor * MALL_FLOOR_HEIGHT,
+          z: sz,
+          yaw: typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : 0,
+          moving: false,
+          activity: 'idle',
+          updatedAt: Date.now(),
+        };
+        areaSurPlayers.set(authedUid, ap);
+        ws.send(
+          JSON.stringify({
+            type: 'areasur:presence_init',
+            players: [...areaSurPlayers.values()].filter((p) => p.uid !== authedUid),
+          }),
+        );
+        broadcastAreaSur({ type: 'areasur:player_joined', player: ap }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'areasur:leave') {
+        if (areaSurPlayers.delete(authedUid)) {
+          broadcastAreaSur({ type: 'areasur:player_left', uid: authedUid }, authedUid);
+        }
+        return;
+      }
+
+      if (msg.type === 'areasur:move' && typeof msg.x === 'number' && typeof msg.z === 'number') {
+        const ap = areaSurPlayers.get(authedUid);
+        if (!ap) return;
+        if (!Number.isFinite(msg.x) || !Number.isFinite(msg.z)) return;
+        ap.floor = msg.floor === 1 || msg.floor === 2 ? msg.floor : 0;
+        ap.x = Math.max(-MALL_HALF_W + 0.5, Math.min(MALL_HALF_W - 0.5, Math.round(msg.x * 100) / 100));
+        ap.z = Math.max(-MALL_HALF_D + 0.5, Math.min(MALL_HALF_D - 0.5, Math.round(msg.z * 100) / 100));
+        if (typeof msg.y === 'number' && Number.isFinite(msg.y)) {
+          ap.y = Math.max(0, Math.min(MALL_FLOOR_HEIGHT * 2 + 2, Math.round(msg.y * 100) / 100));
+        } else {
+          ap.y = ap.floor * MALL_FLOOR_HEIGHT;
+        }
+        if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) ap.yaw = msg.yaw;
+        ap.moving = Boolean(msg.moving);
+        if (typeof msg.activity === 'string' && AREA_SUR_ALLOWED_ACTIVITIES.has(msg.activity)) {
+          ap.activity = msg.activity as AreaSurRemotePlayer['activity'];
+        }
+        ap.updatedAt = Date.now();
+        broadcastAreaSur({ type: 'areasur:player_moved', player: ap }, authedUid);
+        return;
+      }
     } catch (error) {
       console.error('WS message handling error:', error);
     }
@@ -10961,6 +11529,9 @@ wss.on('connection', (ws) => {
       cleanupPlayerCoopRooms(authedUid);
       if (minePlayers.delete(authedUid)) {
         broadcastMine({ type: 'mine:player_left', uid: authedUid }, authedUid);
+      }
+      if (areaSurPlayers.delete(authedUid)) {
+        broadcastAreaSur({ type: 'areasur:player_left', uid: authedUid }, authedUid);
       }
       const existing = liveClients.get(authedUid);
       if (existing) {
@@ -11480,6 +12051,7 @@ async function startServer() {
     console.log(`ALCALÁ: EL PODER DEL PUEBLO listening on http://0.0.0.0:${PORT}`);
     if (process.env['SQL_HOST']) {
       void (async () => {
+        await loadWorldTimeControlFromDb();
         await runMercedesTombolaRollbackOnce();
         await runGrantAndreaPiscinaOnce();
       })();

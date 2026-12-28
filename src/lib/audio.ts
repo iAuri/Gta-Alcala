@@ -2333,6 +2333,7 @@ export function setSoundEnabled(next: boolean) {
     // ignore storage errors
   }
   syncMusicPlayback();
+  syncWorldAmbientPlayback();
   notifyAudioSettings();
 }
 
@@ -2344,5 +2345,158 @@ export function setMusicEnabled(next: boolean) {
     // ignore storage errors
   }
   syncMusicPlayback();
+  syncWorldAmbientPlayback();
   notifyAudioSettings();
 }
+
+// ---------------------------------------------------------------------------
+// Subtle Procedural Day / Sunset / Night World Ambient Layer (zero harsh noise)
+// ---------------------------------------------------------------------------
+export type WorldAmbientPhase = 'dawn' | 'day' | 'sunset' | 'night';
+
+let ambientPhase: WorldAmbientPhase | null = null;
+let ambientTimer: number | null = null;
+let ambientWindSrc: AudioBufferSourceNode | null = null;
+let ambientWindGain: GainNode | null = null;
+let ambientWindFilter: BiquadFilterNode | null = null;
+let ambientNoiseBuf: AudioBuffer | null = null;
+
+function ensureAmbientNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (ambientNoiseBuf && ambientNoiseBuf.sampleRate === ctx.sampleRate) return ambientNoiseBuf;
+  const len = Math.floor(ctx.sampleRate * 3.0);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.025 * white) / 1.025;
+    data[i] = last * 1.4;
+  }
+  ambientNoiseBuf = buf;
+  return buf;
+}
+
+function playGentleCricketChirp(ctx: AudioContext) {
+  const now = ctx.currentTime;
+  const baseFreq = 3700 + Math.random() * 520;
+  const pulses = 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < pulses; i++) {
+    const t = now + i * 0.085;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseFreq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.0085, t + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.068);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.075);
+  }
+}
+
+function stopAmbientNodes() {
+  if (ambientTimer !== null) {
+    window.clearInterval(ambientTimer);
+    ambientTimer = null;
+  }
+  if (ambientWindGain && audioCtx) {
+    try {
+      const now = audioCtx.currentTime;
+      ambientWindGain.gain.cancelScheduledValues(now);
+      ambientWindGain.gain.setValueAtTime(ambientWindGain.gain.value, now);
+      ambientWindGain.gain.linearRampToValueAtTime(0, now + 0.25);
+    } catch {
+      // ignore teardown errors
+    }
+  }
+  if (ambientWindSrc) {
+    const oldSrc = ambientWindSrc;
+    ambientWindSrc = null;
+    window.setTimeout(() => {
+      try {
+        oldSrc.stop();
+        oldSrc.disconnect();
+      } catch {
+        // ignore
+      }
+    }, 300);
+  }
+  ambientWindGain = null;
+  ambientWindFilter = null;
+}
+
+function syncWorldAmbientPlayback() {
+  if (!ambientPhase || !shouldMusicPlay()) {
+    stopAmbientNodes();
+    return;
+  }
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+
+  if (!ambientWindSrc) {
+    const src = ctx.createBufferSource();
+    src.buffer = ensureAmbientNoiseBuffer(ctx);
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(420, ctx.currentTime);
+    filter.Q.setValueAtTime(0.5, ctx.currentTime);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    try {
+      src.start();
+    } catch {
+      return;
+    }
+
+    ambientWindSrc = src;
+    ambientWindFilter = filter;
+    ambientWindGain = gain;
+  }
+
+  const now = ctx.currentTime;
+  const targetGain =
+    ambientPhase === 'day' ? 0.018 : ambientPhase === 'dawn' ? 0.015 : ambientPhase === 'sunset' ? 0.012 : 0.008;
+  const targetFreq =
+    ambientPhase === 'day' ? 460 : ambientPhase === 'dawn' ? 390 : ambientPhase === 'sunset' ? 340 : 250;
+
+  if (ambientWindGain && ambientWindFilter) {
+    ambientWindGain.gain.cancelScheduledValues(now);
+    ambientWindGain.gain.setValueAtTime(ambientWindGain.gain.value, now);
+    ambientWindGain.gain.linearRampToValueAtTime(targetGain, now + 0.8);
+    ambientWindFilter.frequency.cancelScheduledValues(now);
+    ambientWindFilter.frequency.setValueAtTime(ambientWindFilter.frequency.value, now);
+    ambientWindFilter.frequency.linearRampToValueAtTime(targetFreq, now + 0.8);
+  }
+
+  if (ambientTimer === null) {
+    ambientTimer = window.setInterval(() => {
+      if (!shouldMusicPlay() || !ambientPhase) return;
+      if (ambientPhase === 'night' && audioCtx && audioCtx.state === 'running' && Math.random() < 0.42) {
+        playGentleCricketChirp(audioCtx);
+      } else if (ambientPhase === 'sunset' && audioCtx && audioCtx.state === 'running' && Math.random() < 0.14) {
+        playGentleCricketChirp(audioCtx);
+      }
+    }, 2800);
+  }
+}
+
+export function setWorldAmbientPhase(phase: WorldAmbientPhase | null) {
+  if (ambientPhase === phase) return;
+  ambientPhase = phase;
+  syncWorldAmbientPlayback();
+}
+
+export function stopWorldAmbient() {
+  ambientPhase = null;
+  stopAmbientNodes();
+}
+
