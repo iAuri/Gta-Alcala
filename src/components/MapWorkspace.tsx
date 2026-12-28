@@ -25,6 +25,7 @@ import {
   Shield,
   ShoppingBag,
   Target,
+  Trees,
   TrendingUp,
   Volume2,
   Waves,
@@ -57,6 +58,7 @@ import {
   type ZoneId,
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
+import { LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
 import {
   LIVESTOCK_ZONE_BOUNDS,
   MERCADONA_AGRO_DOCK,
@@ -98,6 +100,7 @@ import { HighwayModal } from './HighwayModal.tsx';
 import { HuntingModal } from './HuntingModal.tsx';
 import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
 import { LaCorachaModal } from './LaCorachaModal.tsx';
+import { LostForestModal } from './LostForestModal.tsx';
 import { MineCaveModal } from './MineCaveModal.tsx';
 import { PineTempleModal } from './PineTempleModal.tsx';
 import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
@@ -589,12 +592,14 @@ export const MapWorkspace: React.FC<Props> = ({
   livestockPropIdRef.current = livestockPropId;
   const [boutiqueOpen, setBoutiqueOpen] = useState(false);
   const [pineTempleOpen, setPineTempleOpen] = useState(false);
+  const [lostForestOpen, setLostForestOpen] = useState(false);
   const [rhythmOpen, setRhythmOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
   const [nearForest, setNearForest] = useState(false);
   const [nearPineTemple, setNearPineTemple] = useState(false);
+  const [nearLostForest, setNearLostForest] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
   const [nearSeaPort, setNearSeaPort] = useState(false);
   const [nearBoutique, setNearBoutique] = useState(false);
@@ -631,6 +636,8 @@ export const MapWorkspace: React.FC<Props> = ({
   nearForestRef.current = nearForest;
   const nearPineTempleRef = useRef(nearPineTemple);
   nearPineTempleRef.current = nearPineTemple;
+  const nearLostForestRef = useRef(nearLostForest);
+  nearLostForestRef.current = nearLostForest;
   const nearSeaPortRef = useRef(nearSeaPort);
   nearSeaPortRef.current = nearSeaPort;
   const nearBoutiqueRef = useRef(nearBoutique);
@@ -732,7 +739,8 @@ export const MapWorkspace: React.FC<Props> = ({
       seaPortOpen ||
       supermarketOpen ||
       boutiqueOpen ||
-      pineTempleOpen;
+      pineTempleOpen ||
+      lostForestOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -757,6 +765,7 @@ export const MapWorkspace: React.FC<Props> = ({
     supermarketOpen,
     boutiqueOpen,
     pineTempleOpen,
+    lostForestOpen,
     chatOpen,
     sellingNpc,
     selectedChest,
@@ -799,7 +808,11 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [onLivestockModeChange]);
 
   useEffect(() => {
-    const modalActivity = pineTempleOpen
+    const modalActivity = lostForestOpen
+      ? 'Jugando a El Bosque Perdido'
+      : rhythmOpen
+      ? 'Jugando a Ritmo Musical'
+      : pineTempleOpen
       ? 'En el Sendero del Ídolo'
       : livestockOpen
       ? 'En Explotación Ganadera'
@@ -838,6 +851,8 @@ export const MapWorkspace: React.FC<Props> = ({
                                 : null;
     onModalActivityChange?.(modalActivity);
   }, [
+    lostForestOpen,
+    rhythmOpen,
     pineTempleOpen,
     livestockOpen,
     supermarketOpen,
@@ -869,7 +884,10 @@ export const MapWorkspace: React.FC<Props> = ({
     let next: MusicScene = 'map';
     let priority = 10;
 
-    if (rhythmOpen) {
+    if (lostForestOpen) {
+      next = 'silent';
+      priority = 35;
+    } else if (rhythmOpen) {
       next = 'silent';
       priority = 30;
     } else if (pineTempleOpen) {
@@ -925,6 +943,7 @@ export const MapWorkspace: React.FC<Props> = ({
     pushMusicOverride('map-workspace', next, priority);
   }, [
     isActive,
+    lostForestOpen,
     rhythmOpen,
     pineTempleOpen,
     livestockOpen,
@@ -987,6 +1006,7 @@ export const MapWorkspace: React.FC<Props> = ({
         livestockOpen ||
         boutiqueOpen ||
         pineTempleOpen ||
+        lostForestOpen ||
         chatOpen ||
         Boolean(selectedChest) ||
         Boolean(clanChestModalMode) ||
@@ -1015,6 +1035,8 @@ export const MapWorkspace: React.FC<Props> = ({
           setHuntingOpen(true);
         } else if (nearPineTemple) {
           setPineTempleOpen(true);
+        } else if (nearLostForest) {
+          setLostForestOpen(true);
         } else if (nearSeaPort) {
           setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
           setSeaPortOpen(true);
@@ -1050,6 +1072,7 @@ export const MapWorkspace: React.FC<Props> = ({
     nearLake,
     nearForest,
     nearPineTemple,
+    nearLostForest,
     nearHighway,
     nearSeaPort,
     nearBoutique,
@@ -1071,6 +1094,7 @@ export const MapWorkspace: React.FC<Props> = ({
     livestockOpen,
     boutiqueOpen,
     pineTempleOpen,
+    lostForestOpen,
     chatOpen,
     selectedChest,
     clanChestModalMode,
@@ -1440,6 +1464,31 @@ export const MapWorkspace: React.FC<Props> = ({
       },
       onPineTempleProximityChange: (near) => {
         setNearPineTemple(near);
+      },
+      onOpenLostForest: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (
+          !nearLostForestRef.current &&
+          !isNearSpot(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 220)
+        ) {
+          sfx.tap();
+          engineRef.current?.focusCoordinates(
+            LOST_FOREST_ENTRANCE_SPOT.x,
+            LOST_FOREST_ENTRANCE_SPOT.y,
+          );
+          onNotify?.(
+            'El portal está al norte de Jerez (rodea Área Sur por el oeste). Acércate para cruzarlo o púlsalo de cerca.',
+          );
+          return;
+        }
+        sfx.tap();
+        setLostForestOpen(true);
+      },
+      onLostForestProximityChange: (near) => {
+        setNearLostForest(near);
       },
       onOpenSeaPort: () => {
         setSelectedProp(null);
@@ -2084,6 +2133,22 @@ export const MapWorkspace: React.FC<Props> = ({
             >
               <Compass className="w-4 h-4 shrink-0 text-amber-300" />
               <span>Sendero del Ídolo 3D</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearLostForest ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setLostForestOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#0F2A1D] via-[#1B4332] to-[#0A1F16] hover:brightness-110 active:scale-95 text-emerald-50 text-xs font-bold shadow-xl border border-emerald-300/60 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar en El Bosque Perdido: El Corazón del Bosque (tecla E)"
+            >
+              <Trees className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Explorar El Bosque Perdido</span>
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
                 [E]
               </span>
@@ -2752,6 +2817,18 @@ export const MapWorkspace: React.FC<Props> = ({
         hatStyle={profile.hatStyle}
         onClose={() => setPineTempleOpen(false)}
         onStateSync={(nextState) => onApplyState?.(nextState)}
+        onNotify={(text) => onNotify?.(text)}
+      />
+
+      {/* Norte de Jerez · El Bosque Perdido: El Corazón del Bosque */}
+      <LostForestModal
+        open={lostForestOpen}
+        balance={totalFunds}
+        onClose={() => {
+          setLostForestOpen(false);
+          engineRef.current?.placePlayerAtLostForestExit();
+        }}
+        onApplyState={(nextState) => onApplyState?.(nextState)}
         onNotify={(text) => onNotify?.(text)}
       />
 

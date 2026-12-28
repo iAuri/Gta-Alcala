@@ -7850,12 +7850,23 @@ export function createUnderseaHighwayTunnel(
   rbOuter.position.set(rbCenterX, plazaBaseY - 0.14, 0);
   rbOuter.receiveShadow = true;
 
-  const rbCurb = new THREE.Mesh(
-    new THREE.TorusGeometry(7.25, 0.22, 8, 36),
-    rawConcreteMat,
-  );
-  rbCurb.rotation.x = Math.PI / 2;
-  rbCurb.position.set(rbCenterX, plazaBaseY + 0.02, 0);
+  // Segmented outer granite kerb leaving clean openings: East (tunnel), West (Jerez) & North (El Bosque Perdido)
+  const rbCurbGroup = new THREE.Group();
+  rbCurbGroup.position.set(rbCenterX, plazaBaseY + 0.02, 0);
+  const rbCurbArcs: [number, number][] = [
+    [0.48, Math.PI - 0.96],                // South arc
+    [Math.PI + 0.48, Math.PI * 0.5 - 0.98], // North-West arc
+    [Math.PI * 1.5 + 0.50, Math.PI * 0.5 - 0.98], // North-East arc
+  ];
+  for (const [startAng, arcLen] of rbCurbArcs) {
+    const seg = new THREE.Mesh(
+      new THREE.TorusGeometry(7.25, 0.22, 8, 20, arcLen),
+      rawConcreteMat,
+    );
+    seg.rotation.x = Math.PI / 2;
+    seg.rotation.z = startAng;
+    rbCurbGroup.add(seg);
+  }
 
   const rbIslandGrass = new THREE.Mesh(
     new THREE.CylinderGeometry(3.2, 3.4, 0.38, 24),
@@ -7887,7 +7898,7 @@ export function createUnderseaHighwayTunnel(
     frond.rotation.x = 0.32;
     crownGroup.add(frond);
   }
-  group.add(rbOuter, rbCurb, rbIslandGrass, rbIslandRim, palmTrunk, crownGroup);
+  group.add(rbOuter, rbCurbGroup, rbIslandGrass, rbIslandRim, palmTrunk, crownGroup);
 
   // West Welcome Signpost positioned cleanly on road shoulder pointing straight into Jerez de la Frontera
   const westWelcomeTex = makeTunnelSignTexture(

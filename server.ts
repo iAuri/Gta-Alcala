@@ -41,6 +41,7 @@ import {
   playerMiningState,
   playerPassiveItems,
   playerSeaVessels,
+  lostForestSaves,
   predictionBets,
   predictions,
   privateRooms,
@@ -255,6 +256,22 @@ import {
   type LivestockSpeciesId,
   type ProducingFacilityId,
 } from './src/shared/livestock.ts';
+import {
+  FOREST_CHESTS,
+  FOREST_ENEMY_SPAWNS,
+  FOREST_ITEMS,
+  FOREST_QUESTS,
+  countDungeonRelics,
+  createInitialLostForestState,
+  sanitizeLostForestSavePatch,
+  syncLostForestSealProgress,
+  ensureWeeklyLostForestState,
+  getWeeklyResetKey,
+  isWeeklyRewardId,
+  LOST_FOREST_ENEMY_KILL_GZC,
+  LOST_FOREST_ENEMY_DAILY_GZC_CAP,
+  type LostForestSaveState,
+} from './src/shared/lostForest.ts';
 import type {
   HighwayLeaderboardEntry,
   MinePlayerStateInfo,
@@ -9881,6 +9898,439 @@ app.post('/api/rhythm/complete', requireAuth, async (req: AuthRequest, res) => {
     });
   } catch (error) {
     handleError(res, error, 'No se pudo validar la recompensa diaria de Pasos al Ritmo.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// El Bosque Perdido — Independent 3D Adventure Persistence & Economy Routes
+// ---------------------------------------------------------------------------
+let lostForestTableReady = false;
+async function ensureLostForestTable() {
+  if (lostForestTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS lost_forest_saves (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL UNIQUE REFERENCES users(id),
+        state_json text NOT NULL,
+        updated_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    lostForestTableReady = true;
+  } catch {
+    lostForestTableReady = false;
+  }
+}
+
+async function loadUserLostForestState(userId: number): Promise<LostForestSaveState> {
+  await ensureLostForestTable();
+  const [row] = await db
+    .select()
+    .from(lostForestSaves)
+    .where(eq(lostForestSaves.userId, userId))
+    .limit(1);
+  if (!row) return createInitialLostForestState();
+  try {
+    const parsed = JSON.parse(row.stateJson) as unknown;
+    return sanitizeLostForestSavePatch(parsed, createInitialLostForestState());
+  } catch {
+    return createInitialLostForestState();
+  }
+}
+
+async function saveUserLostForestState(userId: number, state: LostForestSaveState) {
+  await ensureLostForestTable();
+  const payload = JSON.stringify(state);
+  await db
+    .insert(lostForestSaves)
+    .values({ userId, stateJson: payload, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: lostForestSaves.userId,
+      set: { stateJson: payload, updatedAt: new Date() },
+    });
+}
+
+function resolveLostForestReward(rewardId: string): {
+  gzc: number;
+  label: string;
+  items: { itemId: string; qty: number }[];
+  arrows: number;
+  kind: 'chest' | 'boss' | 'quest' | 'altar' | 'trial';
+  refKey: string;
+} | null {
+  if (rewardId === 'altar:tres_sellos') {
+    return {
+      gzc: 3500,
+      label: 'Ofrenda del Altar Ancestral',
+      items: [
+        { itemId: 'llave_arbol_ancestral', qty: 1 },
+        { itemId: 'corazon_sagrado', qty: 1 },
+      ],
+      arrows: 10,
+      kind: 'altar',
+      refKey: 'altar_tres_sellos',
+    };
+  }
+  if (rewardId.startsWith('trial:')) {
+    const parts = rewardId.split(':');
+    const dungeonId = parts[1];
+    const variant = Number(parts[2]);
+    if (
+      (dungeonId === 'dungeon_raices' || dungeonId === 'dungeon_aguas' || dungeonId === 'dungeon_niebla') &&
+      Number.isInteger(variant) &&
+      variant >= 0 &&
+      variant <= 2
+    ) {
+      return {
+        gzc: 850,
+        label: `Desafío del Santuario (${dungeonId.replace('dungeon_', '')} #${variant + 1})`,
+        items: [
+          { itemId: 'fragmento_reliquia', qty: 1 },
+          { itemId: 'elixir_rocio', qty: 1 },
+        ],
+        arrows: 6,
+        kind: 'trial',
+        refKey: `${dungeonId}:${variant}`,
+      };
+    }
+    return null;
+  }
+  if (rewardId.startsWith('chest:')) {
+    const id = rewardId.slice(6);
+    const chest = FOREST_CHESTS.find((c) => c.id === id);
+    if (!chest) return null;
+    return {
+      gzc: chest.rewardGzc,
+      label: chest.label,
+      items: chest.items,
+      arrows: chest.arrows ?? 0,
+      kind: 'chest',
+      refKey: id,
+    };
+  }
+  if (rewardId.startsWith('boss:')) {
+    const id = rewardId.slice(5);
+    const boss = FOREST_ENEMY_SPAWNS.find((e) => e.id === id && e.isBoss);
+    if (!boss) return null;
+    return {
+      gzc: boss.rewardGzc ?? 0,
+      label: boss.name,
+      items: boss.relicItemId ? [{ itemId: boss.relicItemId, qty: 1 }] : [],
+      arrows: 0,
+      kind: 'boss',
+      refKey: id,
+    };
+  }
+  if (rewardId.startsWith('quest:')) {
+    const id = rewardId.slice(6);
+    const quest = FOREST_QUESTS.find((q) => q.id === id);
+    if (!quest) return null;
+    return {
+      gzc: quest.rewardGzc,
+      label: quest.title,
+      items: quest.rewardItems ?? [],
+      arrows: 0,
+      kind: 'quest',
+      refKey: id,
+    };
+  }
+  return null;
+}
+
+app.get('/api/lost-forest/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const loaded = await loadUserLostForestState(user.id);
+    const forestState = ensureWeeklyLostForestState(loaded);
+    if (forestState.weeklyResetKey !== loaded.weeklyResetKey) {
+      await saveUserLostForestState(user.id, forestState);
+    }
+    const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+    res.json({
+      ok: true,
+      forestState,
+      balance: wallet?.balance ?? 0,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar El Bosque Perdido.');
+  }
+});
+
+app.post('/api/lost-forest/save', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const current = ensureWeeklyLostForestState(await loadUserLostForestState(user.id));
+    const next = ensureWeeklyLostForestState(sanitizeLostForestSavePatch(req.body?.forestState, current));
+    await saveUserLostForestState(user.id, next);
+    res.json({ ok: true, forestState: next });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el progreso del bosque.');
+  }
+});
+
+app.post('/api/lost-forest/claim-reward', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        rewardId: z.string().min(3).max(96),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Recompensa no válida.' });
+      return;
+    }
+
+    const def = resolveLostForestReward(parsed.data.rewardId);
+    if (!def) {
+      res.status(404).json({ error: 'Recompensa del bosque no encontrada.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const preState = ensureWeeklyLostForestState(await loadUserLostForestState(user.id));
+    if (def.kind === 'altar' && countDungeonRelics(preState.inventory) < 3) {
+      res.status(400).json({ error: 'Necesitas los tres Sellos sagrados para realizar la ofrenda.' });
+      return;
+    }
+    const weekKey = preState.weeklyResetKey ?? getWeeklyResetKey();
+    const refId = isWeeklyRewardId(parsed.data.rewardId)
+      ? `lf:${weekKey}:${parsed.data.rewardId}`
+      : `lf:${parsed.data.rewardId}`;
+
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+
+      const [existing] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'lost_forest_reward'),
+            eq(transactions.refId, refId),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        return { rewarded: false, alreadyClaimed: true };
+      }
+
+      if (def.gzc > 0) {
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${def.gzc}`,
+            totalEarned: sql`${wallets.totalEarned} + ${def.gzc}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+
+        if (!updatedWallet) {
+          throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+        }
+
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'lost_forest_reward',
+          amount: def.gzc,
+          balanceAfter: updatedWallet.balance,
+          description: `El Bosque Perdido · ${def.label}`,
+          refId,
+        });
+      }
+      return { rewarded: true, alreadyClaimed: false };
+    });
+
+    const loaded = ensureWeeklyLostForestState(await loadUserLostForestState(user.id));
+    let current = loaded;
+    if (outcome.rewarded) {
+      if (!current.claimedRewards.includes(parsed.data.rewardId)) {
+        current.claimedRewards.push(parsed.data.rewardId);
+      }
+      if (def.kind === 'chest' && !current.openedChests.includes(def.refKey)) {
+        current.openedChests.push(def.refKey);
+        current.stats.chestsOpened += 1;
+      }
+      if (def.kind === 'boss' && !current.defeatedBosses.includes(def.refKey)) {
+        current.defeatedBosses.push(def.refKey);
+      }
+      if (def.kind === 'boss' && def.refKey === 'boss_malvorn') {
+        current.weeklyCompletedAt = new Date().toISOString();
+      }
+      if (def.kind === 'altar') {
+        current.altarUnlocked = true;
+        current.maxHp = 3;
+        current.hp = Math.min(3, Math.max(1, current.hp));
+      }
+      if (def.kind === 'trial' && !current.dungeonTrialClears.includes(def.refKey)) {
+        current.dungeonTrialClears.push(def.refKey);
+      }
+      if (def.kind === 'quest' && !current.completedQuests.includes(def.refKey)) {
+        current.completedQuests.push(def.refKey);
+        current.activeQuests = current.activeQuests.filter((q) => q !== def.refKey);
+      }
+      for (const it of def.items) {
+        current.inventory[it.itemId] = Math.min(99, (current.inventory[it.itemId] ?? 0) + it.qty);
+      }
+      if (def.arrows > 0) {
+        current.arrows = Math.min(99, current.arrows + def.arrows);
+      }
+      current = syncLostForestSealProgress(current);
+      current.updatedAt = new Date().toISOString();
+      await saveUserLostForestState(user.id, current);
+      if (def.gzc > 0) {
+        await addXpAndPrestige(user.id, def.kind === 'boss' || def.kind === 'altar' ? 80 : 30, def.kind === 'boss' || def.kind === 'altar' ? 40 : 12);
+        await advanceMissionProgress(user.id, 'earn_gzc', def.gzc);
+      }
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      ok: true,
+      rewarded: outcome.rewarded,
+      alreadyClaimed: outcome.alreadyClaimed,
+      rewardGzc: outcome.rewarded ? def.gzc : 0,
+      items: outcome.rewarded ? def.items : [],
+      arrows: outcome.rewarded ? def.arrows : 0,
+      forestState: current,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo reclamar la recompensa del bosque.');
+  }
+});
+
+// Hidden daily cap of 5,000 GZC for enemy kills inside El Bosque Perdido (50 GZC per kill)
+app.post('/api/lost-forest/enemy-kill', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const { start: startOfDay } = getDailyResetWindow();
+
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+
+      const [sumRow] = await tx
+        .select({
+          total: sql<number>`coalesce(sum(${transactions.amount}), 0)::int`,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'lost_forest_enemy_kill'),
+            gte(transactions.createdAt, startOfDay),
+          ),
+        );
+
+      const earnedToday = Number(sumRow?.total ?? 0);
+      if (earnedToday + LOST_FOREST_ENEMY_KILL_GZC > LOST_FOREST_ENEMY_DAILY_GZC_CAP) {
+        return { rewarded: false, limitReached: true, rewardGzc: 0 };
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${LOST_FOREST_ENEMY_KILL_GZC}`,
+          totalEarned: sql`${wallets.totalEarned} + ${LOST_FOREST_ENEMY_KILL_GZC}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'lost_forest_enemy_kill',
+        amount: LOST_FOREST_ENEMY_KILL_GZC,
+        balanceAfter: updatedWallet.balance,
+        description: 'El Bosque Perdido · Enemigo derrotado',
+      });
+
+      return { rewarded: true, limitReached: false, rewardGzc: LOST_FOREST_ENEMY_KILL_GZC };
+    });
+
+    if (outcome.rewarded) {
+      await advanceMissionProgress(user.id, 'earn_gzc', outcome.rewardGzc);
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      ok: true,
+      rewarded: outcome.rewarded,
+      limitReached: outcome.limitReached,
+      rewardGzc: outcome.rewardGzc,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo procesar la recompensa del enemigo.');
+  }
+});
+
+app.post('/api/lost-forest/buy-item', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        itemId: z.string().min(1).max(64),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Objeto no válido.' });
+      return;
+    }
+
+    const item = FOREST_ITEMS[parsed.data.itemId];
+    if (!item || !item.buyPrice) {
+      res.status(404).json({ error: 'Bram no vende este objeto.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const current = await loadUserLostForestState(user.id);
+    if ((item.category === 'arma' || item.category === 'escudo') && current.inventory[item.id]) {
+      res.status(400).json({ error: 'Ya tienes este equipo en tu alforja.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+      const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+      if (!wallet || wallet.balance < item.buyPrice!) {
+        throw Object.assign(new Error('No tienes suficientes GazulCoins.'), { status: 400 });
+      }
+      const [updated] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} - ${item.buyPrice!}`,
+          totalSpent: sql`${wallets.totalSpent} + ${item.buyPrice!}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'lost_forest_shop',
+        amount: -item.buyPrice!,
+        balanceAfter: updated.balance,
+        description: `Bram el Buhonero · ${item.name}`,
+      });
+    });
+
+    if (item.id === 'flechas_pack') {
+      current.arrows = Math.min(99, current.arrows + 10);
+    } else {
+      current.inventory[item.id] = Math.min(99, (current.inventory[item.id] ?? 0) + 1);
+    }
+    current.updatedAt = new Date().toISOString();
+    await saveUserLostForestState(user.id, current);
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, forestState: current, state, boughtName: item.name });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la compra con Bram.');
   }
 });
 

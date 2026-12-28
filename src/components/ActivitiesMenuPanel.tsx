@@ -14,6 +14,7 @@ import {
   SUPERMARKET_SPOT,
 } from '../shared/constants.ts';
 import { PLATFORMER_LEVELS, PLATFORMER_PORTAL } from '../shared/platformer.ts';
+import { LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import type { PlatformerLevelProgressInfo, PlayerCarInfo } from '../shared/types.ts';
@@ -195,6 +196,14 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         target: caps.rhythm?.cap,
         unit: 'GZC',
         extraNote: caps.rhythm?.extraNote,
+      },
+      {
+        key: 'bosque-perdido',
+        name: 'El Bosque Perdido 3D',
+        subtitle: 'Jerez Norte · Aventura',
+        x: LOST_FOREST_ENTRANCE_SPOT.x,
+        y: LOST_FOREST_ENTRANCE_SPOT.y,
+        extraNote: 'Rodea Área Sur por el oeste ↑',
       },
       {
         key: 'sendero-pinar',

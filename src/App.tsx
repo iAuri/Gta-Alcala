@@ -35,6 +35,7 @@ import type {
 import {
   COMBAT_KILL_REWARD_GZC,
   getDailyResetWindow,
+  getWorldAreaActivityLabel,
   isAuriAdminEmail,
   type ChestLootTier,
   type ClanCosmeticTier,
@@ -1721,7 +1722,11 @@ export default function App() {
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-600 truncate mt-0.5">
-                              {currentActivity || 'Explorando Alcalá'}
+                              {currentActivity ||
+                                getWorldAreaActivityLabel(
+                                  livePlayerPosRef.current?.x ?? gameState.profile.posX,
+                                  livePlayerPosRef.current?.y ?? gameState.profile.posY,
+                                )}
                             </div>
                           </div>
                           <button
@@ -1760,7 +1765,7 @@ export default function App() {
                                   )}
                                 </div>
                                 <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  {op.activity || 'Explorando Alcalá'}
+                                  {op.activity || getWorldAreaActivityLabel(op.posX, op.posY)}
                                 </div>
                               </div>
                               <button

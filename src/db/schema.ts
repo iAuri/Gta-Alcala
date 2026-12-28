@@ -656,4 +656,13 @@ export const livestockFarms = pgTable('livestock_farms', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-
+// Independent save state for El Bosque Perdido (separate from GTA-Alcalá inventory)
+export const lostForestSaves = pgTable('lost_forest_saves', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  stateJson: text('state_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});

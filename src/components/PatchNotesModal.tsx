@@ -45,9 +45,36 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
+    version: 'v4.70-el-bosque-perdido-aventura-3d',
+    label: 'El Bosque Perdido: El Corazón del Bosque (Aventura 3D Independiente)',
+    tag: 'Última actualización',
+    summary:
+      'Una nueva aventura de fantasía 3D completamente independiente accesible desde el nuevo arco antiguo cubierto de musgo al norte de Jerez de la Frontera. Explora 6 regiones, 3 mazmorras, acertijos, fauna viva, combate con espada/escudo/arco y un jefe final multifase con banda sonora propia sin solaparse con GTA-Alcalá.',
+    items: [
+      {
+        icon: Compass,
+        title: 'Nuevo Sendero al Norte de Jerez y Mundo 3D Independiente',
+        description:
+          'Rodea el borde oeste de Área Sur siguiendo el sendero de tierra hasta el arco monumental de piedra y raíces. Al cruzarlo entras en primera persona en un bosque mágico independiente con niebla, cinemática de introducción y guardado persistente.',
+      },
+      {
+        icon: Shield,
+        title: '6 Regiones, 3 Mazmorras, Reliquia del Eco y Jefes Multifase',
+        description:
+          'Recorre el Sendero de los Susurros, Bosque de los Gigantes, Claro de las Hadas (con cascada secreta), Ruinas Olvidadas, Pantano Luminoso y Corazón del Bosque. Supera el Santuario de las Raíces, Templo de las Aguas y Santuario de la Niebla para reunir los 3 sellos y enfrentar a Malvorn.',
+      },
+      {
+        icon: Sparkles,
+        title: 'Combate, Comercio con Bram y Recompensas Reales en GazulCoins',
+        description:
+          'Empuña espadas, escudo, arco de tejo y la Reliquia del Eco para revelar muros ocultos. Completa misiones de personajes como Orel, Nera y el árbol anciano Aurelio, abre cofres con recompensas únicas en GazulCoins y comercia con Bram en controles adaptados a móvil y escritorio.',
+      },
+    ],
+  },
+  {
     version: 'v4.69-ganaderia-movil-compacta-techos-camara',
     label: 'Ganadería Móvil Compacta, 1 Parcela (100.000 GZC) y Techos/Cámara 3D Corregidos',
-    tag: 'Última actualización',
+    tag: 'Actualización anterior',
     summary:
       'Optimización profunda de las explotaciones ganaderas para teléfonos móviles manteniendo su diseño original: consola compacta con mucho más espacio 3D, ocultación automática del HUD general dentro de la parcela, regla estricta de 1 parcela por jugador a 100.000 GZC fijos y correcciones geométricas y de cámara en el mundo 3D.',
     items: [

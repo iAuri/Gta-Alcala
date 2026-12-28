@@ -3151,6 +3151,22 @@ export const PLATFORMER_DAILY_GZC_CAP = 3000;
 export const POLLEN_DAILY_SELL_CAP = 4000;
 export const CLAN_BATTLE_DAILY_CAP = 2500;
 
+/**
+ * Returns the accurate live exploration status label for any player's world coordinates
+ * so players in Jerez, Zona Ganadera, Playa Oeste, or the strait never appear as "Explorando Alcalá".
+ */
+export function getWorldAreaActivityLabel(posX: number, posY: number): string {
+  if (!Number.isFinite(posX) || !Number.isFinite(posY)) {
+    return 'Explorando Alcalá de los Gazules';
+  }
+  if (posX < -1400 && posY >= 1860) return 'Explorando Zona Ganadera';
+  if (posX < -1300 && posY >= -120 && posY < 1860) return 'Explorando Jerez de la Frontera';
+  if (posX < -1300 && posY < -120) return 'Explorando las afueras de Jerez';
+  if (posX >= -1300 && posX < -830) return 'Explorando Playa Oeste';
+  if (posX >= -830 && posX < -235) return 'En el Estrecho / Túnel';
+  return 'Explorando Alcalá de los Gazules';
+}
+
 export const DAILY_CHEST_COUNT = 6;
 export const HOURLY_CHEST_COUNT = 3;
 export const CHEST_COUNT = DAILY_CHEST_COUNT + HOURLY_CHEST_COUNT;

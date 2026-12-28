@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Banknote, ChevronDown, Gauge, ReceiptText, Send, ShieldCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
-import { CAR_MODELS_BY_SLUG } from '../shared/constants.ts';
+import { CAR_MODELS_BY_SLUG, getWorldAreaActivityLabel } from '../shared/constants.ts';
 import type {
   ChatMessage,
   ClanInfo,
@@ -559,7 +559,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
                               : 'bg-[#EDF3EB] text-[#3F5A36]'
                           }`}
                         >
-                          {op.activity ?? 'En el mapa'}
+                          {op.activity || getWorldAreaActivityLabel(op.posX, op.posY)}
                         </span>
                       </div>
                       <span className="text-xs text-[#6B5B45] capitalize shrink-0">

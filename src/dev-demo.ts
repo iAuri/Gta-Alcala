@@ -161,6 +161,20 @@ import {
   type ProducingFacilityId,
 } from './shared/livestock.ts';
 import {
+  FOREST_CHESTS,
+  FOREST_ENEMY_SPAWNS,
+  FOREST_ITEMS,
+  FOREST_QUESTS,
+  countDungeonRelics,
+  createInitialLostForestState,
+  sanitizeLostForestSavePatch,
+  syncLostForestSealProgress,
+  ensureWeeklyLostForestState,
+  LOST_FOREST_ENEMY_KILL_GZC,
+  LOST_FOREST_ENEMY_DAILY_GZC_CAP,
+  type LostForestSaveState,
+} from './shared/lostForest.ts';
+import {
   pickRandomChestSpot,
   resolveSalonGame,
   rollChestLoot,
@@ -4371,6 +4385,192 @@ export function createDevDemoRouter(): express.Router {
       detail: buildDemoLivestockDetail(prop, farm),
       state: buildBootstrap(),
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // El Bosque Perdido (Demo Mode mirroring real server routes 1:1)
+  // -------------------------------------------------------------------------
+  let demoLostForestState: LostForestSaveState = createInitialLostForestState();
+  let demoLfKillDayKey = getDailyResetWindow().dayKey;
+  let demoLfKillEarned = 0;
+
+  function resolveDemoLfReward(rewardId: string) {
+    if (rewardId === 'altar:tres_sellos') {
+      return {
+        gzc: 3500,
+        label: 'Ofrenda del Altar Ancestral',
+        items: [
+          { itemId: 'llave_arbol_ancestral', qty: 1 },
+          { itemId: 'corazon_sagrado', qty: 1 },
+        ],
+        arrows: 10,
+        kind: 'altar' as const,
+        refKey: 'altar_tres_sellos',
+      };
+    }
+    if (rewardId.startsWith('trial:')) {
+      const parts = rewardId.split(':');
+      const dungeonId = parts[1];
+      const variant = Number(parts[2]);
+      if (
+        (dungeonId === 'dungeon_raices' || dungeonId === 'dungeon_aguas' || dungeonId === 'dungeon_niebla') &&
+        Number.isInteger(variant) &&
+        variant >= 0 &&
+        variant <= 2
+      ) {
+        return {
+          gzc: 850,
+          label: `Desafío del Santuario (${dungeonId.replace('dungeon_', '')} #${variant + 1})`,
+          items: [
+            { itemId: 'fragmento_reliquia', qty: 1 },
+            { itemId: 'elixir_rocio', qty: 1 },
+          ],
+          arrows: 6,
+          kind: 'trial' as const,
+          refKey: `${dungeonId}:${variant}`,
+        };
+      }
+      return null;
+    }
+    if (rewardId.startsWith('chest:')) {
+      const id = rewardId.slice(6);
+      const chest = FOREST_CHESTS.find((c) => c.id === id);
+      if (!chest) return null;
+      return { gzc: chest.rewardGzc, label: chest.label, items: chest.items, arrows: chest.arrows ?? 0, kind: 'chest' as const, refKey: id };
+    }
+    if (rewardId.startsWith('boss:')) {
+      const id = rewardId.slice(5);
+      const boss = FOREST_ENEMY_SPAWNS.find((e) => e.id === id && e.isBoss);
+      if (!boss) return null;
+      return { gzc: boss.rewardGzc ?? 0, label: boss.name, items: boss.relicItemId ? [{ itemId: boss.relicItemId, qty: 1 }] : [], arrows: 0, kind: 'boss' as const, refKey: id };
+    }
+    if (rewardId.startsWith('quest:')) {
+      const id = rewardId.slice(6);
+      const quest = FOREST_QUESTS.find((q) => q.id === id);
+      if (!quest) return null;
+      return { gzc: quest.rewardGzc, label: quest.title, items: quest.rewardItems ?? [], arrows: 0, kind: 'quest' as const, refKey: id };
+    }
+    return null;
+  }
+
+  router.get('/lost-forest/state', (_req, res) => {
+    demoLostForestState = ensureWeeklyLostForestState(demoLostForestState);
+    res.json({ ok: true, forestState: demoLostForestState, balance: demoState.balance });
+  });
+
+  router.post('/lost-forest/save', (req, res) => {
+    demoLostForestState = ensureWeeklyLostForestState(demoLostForestState);
+    demoLostForestState = ensureWeeklyLostForestState(sanitizeLostForestSavePatch(req.body?.forestState, demoLostForestState));
+    res.json({ ok: true, forestState: demoLostForestState });
+  });
+
+  router.post('/lost-forest/claim-reward', (req, res) => {
+    const rewardId = typeof req.body?.rewardId === 'string' ? req.body.rewardId : '';
+    const def = resolveDemoLfReward(rewardId);
+    if (!def) {
+      res.status(404).json({ error: 'Recompensa del bosque no encontrada.' });
+      return;
+    }
+    demoLostForestState = ensureWeeklyLostForestState(demoLostForestState);
+    if (def.kind === 'altar' && countDungeonRelics(demoLostForestState.inventory) < 3) {
+      res.status(400).json({ error: 'Necesitas los tres Sellos sagrados para realizar la ofrenda.' });
+      return;
+    }
+    if (demoLostForestState.claimedRewards.includes(rewardId)) {
+      res.json({ ok: true, rewarded: false, alreadyClaimed: true, rewardGzc: 0, items: [], arrows: 0, forestState: demoLostForestState, state: buildBootstrap() });
+      return;
+    }
+    demoLostForestState.claimedRewards.push(rewardId);
+    if (def.kind === 'chest' && !demoLostForestState.openedChests.includes(def.refKey)) {
+      demoLostForestState.openedChests.push(def.refKey);
+      demoLostForestState.stats.chestsOpened += 1;
+    }
+    if (def.kind === 'boss' && !demoLostForestState.defeatedBosses.includes(def.refKey)) {
+      demoLostForestState.defeatedBosses.push(def.refKey);
+    }
+    if (def.kind === 'boss' && def.refKey === 'boss_malvorn') {
+      demoLostForestState.weeklyCompletedAt = new Date().toISOString();
+    }
+    if (def.kind === 'altar') {
+      demoLostForestState.altarUnlocked = true;
+      demoLostForestState.maxHp = 3;
+      demoLostForestState.hp = Math.min(3, Math.max(1, demoLostForestState.hp));
+    }
+    if (def.kind === 'trial' && !demoLostForestState.dungeonTrialClears.includes(def.refKey)) {
+      demoLostForestState.dungeonTrialClears.push(def.refKey);
+    }
+    if (def.kind === 'quest' && !demoLostForestState.completedQuests.includes(def.refKey)) {
+      demoLostForestState.completedQuests.push(def.refKey);
+      demoLostForestState.activeQuests = demoLostForestState.activeQuests.filter((q) => q !== def.refKey);
+    }
+    for (const it of def.items) {
+      demoLostForestState.inventory[it.itemId] = Math.min(99, (demoLostForestState.inventory[it.itemId] ?? 0) + it.qty);
+    }
+    if (def.arrows > 0) demoLostForestState.arrows = Math.min(99, demoLostForestState.arrows + def.arrows);
+    demoLostForestState = syncLostForestSealProgress(demoLostForestState);
+    if (def.gzc > 0) {
+      demoState.balance += def.gzc;
+      demoState.totalEarned += def.gzc;
+      recordTx('lost_forest_reward', def.gzc, `El Bosque Perdido · ${def.label}`);
+      addXp(def.kind === 'boss' || def.kind === 'altar' ? 80 : 30, def.kind === 'boss' || def.kind === 'altar' ? 40 : 12);
+      bumpMission('earn_gzc', def.gzc);
+    }
+    demoLostForestState.updatedAt = new Date().toISOString();
+    res.json({
+      ok: true,
+      rewarded: true,
+      alreadyClaimed: false,
+      rewardGzc: def.gzc,
+      items: def.items,
+      arrows: def.arrows,
+      forestState: demoLostForestState,
+      state: buildBootstrap(),
+    });
+  });
+
+  router.post('/lost-forest/enemy-kill', (_req, res) => {
+    const { dayKey } = getDailyResetWindow();
+    if (demoLfKillDayKey !== dayKey) {
+      demoLfKillDayKey = dayKey;
+      demoLfKillEarned = 0;
+    }
+    if (demoLfKillEarned + LOST_FOREST_ENEMY_KILL_GZC > LOST_FOREST_ENEMY_DAILY_GZC_CAP) {
+      res.json({ ok: true, rewarded: false, limitReached: true, rewardGzc: 0, state: buildBootstrap() });
+      return;
+    }
+    demoLfKillEarned += LOST_FOREST_ENEMY_KILL_GZC;
+    demoState.balance += LOST_FOREST_ENEMY_KILL_GZC;
+    demoState.totalEarned += LOST_FOREST_ENEMY_KILL_GZC;
+    recordTx('lost_forest_enemy_kill', LOST_FOREST_ENEMY_KILL_GZC, 'El Bosque Perdido · Enemigo derrotado');
+    bumpMission('earn_gzc', LOST_FOREST_ENEMY_KILL_GZC);
+    res.json({ ok: true, rewarded: true, limitReached: false, rewardGzc: LOST_FOREST_ENEMY_KILL_GZC, state: buildBootstrap() });
+  });
+
+  router.post('/lost-forest/buy-item', (req, res) => {
+    const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId : '';
+    const item = FOREST_ITEMS[itemId];
+    if (!item || !item.buyPrice) {
+      res.status(404).json({ error: 'Bram no vende este objeto.' });
+      return;
+    }
+    if ((item.category === 'arma' || item.category === 'escudo') && demoLostForestState.inventory[item.id]) {
+      res.status(400).json({ error: 'Ya tienes este equipo en tu alforja.' });
+      return;
+    }
+    if (demoState.balance < item.buyPrice) {
+      res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
+      return;
+    }
+    demoState.balance -= item.buyPrice;
+    demoState.totalSpent += item.buyPrice;
+    recordTx('lost_forest_shop', -item.buyPrice, `Bram el Buhonero · ${item.name}`);
+    if (item.id === 'flechas_pack') {
+      demoLostForestState.arrows = Math.min(99, demoLostForestState.arrows + 10);
+    } else {
+      demoLostForestState.inventory[item.id] = Math.min(99, (demoLostForestState.inventory[item.id] ?? 0) + 1);
+    }
+    demoLostForestState.updatedAt = new Date().toISOString();
+    res.json({ ok: true, forestState: demoLostForestState, state: buildBootstrap(), boughtName: item.name });
   });
 
   router.use((_req, res) => {

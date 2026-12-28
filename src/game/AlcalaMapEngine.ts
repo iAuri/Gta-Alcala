@@ -103,6 +103,8 @@ import {
   createLivestockPropertyGroup,
   type AnimatedAnimalRig,
 } from './livestockZone3D.ts';
+import { buildLostForestEntrance3D } from './lostForestEntrance3D.ts';
+import { LOST_FOREST_ENTRANCE_SPOT, LOST_FOREST_RETURN_SPOT } from '../shared/lostForest.ts';
 import {
   PASEO_GANADERO_CENTER_X,
   type LivestockParcelSummary,
@@ -564,6 +566,8 @@ export interface MapCallbacks {
   onHuntingProximityChange?: (near: boolean) => void;
   onOpenPineTemple?: () => void;
   onPineTempleProximityChange?: (near: boolean) => void;
+  onOpenLostForest?: () => void;
+  onLostForestProximityChange?: (near: boolean) => void;
   onOpenSeaPort?: (nearCoast: boolean) => void;
   onSeaProximityChange?: (near: boolean) => void;
   onBoutiqueProximityChange?: (near: boolean) => void;
@@ -778,6 +782,9 @@ export class AlcalaMapEngine {
   private livestockParcelActive = false;
   private lastHuntingNear = false;
   private lastPineTempleNear = false;
+  private lastLostForestNear = false;
+  private lostForestPortalCooldownUntil = 0;
+  private lostForestAnimator: ((elapsed: number) => void) | null = null;
   private lastHighwayNear = false;
   private lastBoutiqueNear = false;
   private lastMusicVenueNear = false;
@@ -1072,6 +1079,12 @@ export class AlcalaMapEngine {
     ganaderiaBanner.position.set(to3DX(-2240), 17.5, to3DZ(2520));
     this.scene.add(ganaderiaBanner);
 
+    // El Bosque Perdido — North of Jerez monumental entrance arch
+    const lostForestEntrance = buildLostForestEntrance3D(this.textures.townStone.anisotropy || 8);
+    this.lostForestAnimator = lostForestEntrance.animate;
+    this.scene.add(lostForestEntrance.group);
+    this.staticClickables.push(...lostForestEntrance.hitProxies);
+
     const allBiomeCircles = [
       ...lake.colliders,
       ...forest.colliders,
@@ -1079,6 +1092,7 @@ export class AlcalaMapEngine {
       ...northMountains.colliders,
       ...southPines.colliders,
       ...jerezCity.circleColliders,
+      ...lostForestEntrance.circleColliders,
     ];
     this.biomeColliders = [
       ...allBiomeCircles.map((c) => ({
@@ -2823,6 +2837,16 @@ export class AlcalaMapEngine {
     this.followPlayer = true;
   }
 
+  public placePlayerAtLostForestExit() {
+    this.playerX = LOST_FOREST_RETURN_SPOT.x;
+    this.playerY = LOST_FOREST_RETURN_SPOT.y;
+    this.followPlayer = true;
+    this.lastLostForestNear = true;
+    this.lostForestPortalCooldownUntil = this.elapsed + 3.5;
+    this.callbacks.onLostForestProximityChange?.(true);
+    this.flushCurrentPosition();
+  }
+
   public adjustZoom(delta: number) {
     this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom + delta));
   }
@@ -3814,6 +3838,7 @@ export class AlcalaMapEngine {
       'hunting_cabin',
       'hunting_forest',
       'pine_temple',
+      'lost_forest',
       'chest',
       'property',
       'landmark',
@@ -3863,6 +3888,8 @@ export class AlcalaMapEngine {
       this.callbacks.onOpenHunting?.(near);
     } else if (data.kind === 'pine_temple') {
       this.callbacks.onOpenPineTemple?.();
+    } else if (data.kind === 'lost_forest') {
+      this.callbacks.onOpenLostForest?.();
     } else if (data.kind === 'chest' && data.chest) {
       this.callbacks.onSelectChest(data.chest);
     } else if (data.kind === 'property' && data.property) {
@@ -4483,6 +4510,26 @@ export class AlcalaMapEngine {
       this.callbacks.onPineTempleProximityChange?.(nearPineTemple);
     }
 
+    const distLostForest = Math.hypot(
+      this.playerX - LOST_FOREST_ENTRANCE_SPOT.x,
+      this.playerY - LOST_FOREST_ENTRANCE_SPOT.y,
+    );
+    const nearLostForest = distLostForest <= 145;
+    if (nearLostForest !== this.lastLostForestNear) {
+      this.lastLostForestNear = nearLostForest;
+      this.callbacks.onLostForestProximityChange?.(nearLostForest);
+    }
+    // Walk straight into the glowing portal threshold to enter automatically
+    if (
+      !this.inputPaused &&
+      this.drivenCarId === null &&
+      distLostForest <= 48 &&
+      this.elapsed >= this.lostForestPortalCooldownUntil
+    ) {
+      this.lostForestPortalCooldownUntil = this.elapsed + 3.5;
+      this.callbacks.onOpenLostForest?.();
+    }
+
     const nearHighway =
       Math.hypot(this.playerX - HIGHWAY_SPOT.x, this.playerY - HIGHWAY_SPOT.y) <= HIGHWAY_ENTRY_RADIUS;
     if (nearHighway !== this.lastHighwayNear) {
@@ -4745,6 +4792,7 @@ export class AlcalaMapEngine {
     this.oceanAnimator?.(this.elapsed);
     this.underseaTunnelAnimator?.(this.elapsed);
     this.jerezAnimator?.(this.elapsed);
+    this.lostForestAnimator?.(this.elapsed);
     if (this.livestockAnimRigs.length > 0) {
       animateLivestockRigs(
         this.livestockAnimRigs,
