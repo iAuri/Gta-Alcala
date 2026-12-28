@@ -477,66 +477,71 @@ export async function computeJerezChurchDevotion(): Promise<{
   byUserId: Map<number, ChurchDevotionSummary>;
   entries: ChurchDevoteeEntry[];
 }> {
-  await ensureJerezChurchTable();
-  const rows = await db
-    .select({
-      userId: jerezChurchDonations.userId,
-      totalDonated: jerezChurchDonations.totalDonated,
-      donationsCount: jerezChurchDonations.donationsCount,
-      lastDonatedAt: jerezChurchDonations.lastDonatedAt,
-      name: profiles.nickname,
-      clanId: profiles.clanId,
-    })
-    .from(jerezChurchDonations)
-    .innerJoin(profiles, eq(jerezChurchDonations.userId, profiles.userId))
-    .where(sql`${jerezChurchDonations.totalDonated} > 0`)
-    .orderBy(desc(jerezChurchDonations.totalDonated), jerezChurchDonations.lastDonatedAt);
+  try {
+    await ensureJerezChurchTable();
+    const rows = await db
+      .select({
+        userId: jerezChurchDonations.userId,
+        totalDonated: jerezChurchDonations.totalDonated,
+        donationsCount: jerezChurchDonations.donationsCount,
+        lastDonatedAt: jerezChurchDonations.lastDonatedAt,
+        name: profiles.nickname,
+        clanId: profiles.clanId,
+      })
+      .from(jerezChurchDonations)
+      .innerJoin(profiles, eq(jerezChurchDonations.userId, profiles.userId))
+      .where(sql`${jerezChurchDonations.totalDonated} > 0`)
+      .orderBy(desc(jerezChurchDonations.totalDonated), jerezChurchDonations.lastDonatedAt);
 
-  const allClans = await db.select().from(clans);
-  const clanMap = new Map(allClans.map((c) => [c.id, c]));
+    const allClans = await db.select().from(clans);
+    const clanMap = new Map(allClans.map((c) => [c.id, c]));
 
-  const byUserId = new Map<number, ChurchDevotionSummary>();
-  const entries: ChurchDevoteeEntry[] = [];
+    const byUserId = new Map<number, ChurchDevotionSummary>();
+    const entries: ChurchDevoteeEntry[] = [];
 
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const rank = i + 1;
-    const totalDonated = Number(r.totalDonated);
-    const basePerHour = computeChurchBasePerHour(totalDonated);
-    const rankBonusPerHour = computeChurchRankBonusPerHour(rank, totalDonated);
-    const totalPerHour = Number((basePerHour + rankBonusPerHour).toFixed(2));
-    const title = getChurchRankTitle(rank, totalDonated);
-    const c = r.clanId ? clanMap.get(r.clanId) : undefined;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const rank = i + 1;
+      const totalDonated = Number(r.totalDonated);
+      const basePerHour = computeChurchBasePerHour(totalDonated);
+      const rankBonusPerHour = computeChurchRankBonusPerHour(rank, totalDonated);
+      const totalPerHour = Number((basePerHour + rankBonusPerHour).toFixed(2));
+      const title = getChurchRankTitle(rank, totalDonated);
+      const c = r.clanId ? clanMap.get(r.clanId) : undefined;
 
-    byUserId.set(r.userId, {
-      rank,
-      userId: r.userId,
-      totalDonated,
-      donationsCount: r.donationsCount,
-      basePerHour,
-      rankBonusPerHour,
-      totalPerHour,
-      title,
-      lastDonatedAt: r.lastDonatedAt,
-    });
+      byUserId.set(r.userId, {
+        rank,
+        userId: r.userId,
+        totalDonated,
+        donationsCount: r.donationsCount,
+        basePerHour,
+        rankBonusPerHour,
+        totalPerHour,
+        title,
+        lastDonatedAt: r.lastDonatedAt,
+      });
 
-    entries.push({
-      rank,
-      userId: r.userId,
-      name: r.name,
-      clanSlug: c?.slug ?? null,
-      clanColor: c?.color ?? null,
-      totalDonated,
-      donationsCount: r.donationsCount,
-      basePerHour,
-      rankBonusPerHour,
-      totalPerHour,
-      title,
-      lastDonatedAt: r.lastDonatedAt.toISOString(),
-    });
+      entries.push({
+        rank,
+        userId: r.userId,
+        name: r.name,
+        clanSlug: c?.slug ?? null,
+        clanColor: c?.color ?? null,
+        totalDonated,
+        donationsCount: r.donationsCount,
+        basePerHour,
+        rankBonusPerHour,
+        totalPerHour,
+        title,
+        lastDonatedAt: r.lastDonatedAt.toISOString(),
+      });
+    }
+
+    return { byUserId, entries };
+  } catch (err) {
+    console.error('Error computing Jerez church devotion:', err);
+    return { byUserId: new Map(), entries: [] };
   }
-
-  return { byUserId, entries };
 }
 
 export async function computeWalletInfo(

@@ -37,7 +37,7 @@ export const MERCADONA_AGRO_DOCK = {
 
 export const LIVESTOCK_PARCEL_WIDTH = 520;
 export const LIVESTOCK_PARCEL_HEIGHT = 330;
-export const LIVESTOCK_PARCEL_PRICE = 100000;
+export const LIVESTOCK_PARCEL_PRICE = 150000;
 
 export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
   {
@@ -51,8 +51,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
   {
     index: 2,
@@ -65,8 +65,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
   {
     index: 3,
@@ -79,8 +79,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
   {
     index: 4,
@@ -93,8 +93,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
   {
     index: 5,
@@ -107,8 +107,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
   {
     index: 6,
@@ -121,8 +121,8 @@ export const LIVESTOCK_PARCELS: LivestockParcelSpec[] = [
     width: LIVESTOCK_PARCEL_WIDTH,
     height: LIVESTOCK_PARCEL_HEIGHT,
     basePrice: LIVESTOCK_PARCEL_PRICE,
-    baseIncomePerHour: 110,
-    prestigeReward: 220,
+    baseIncomePerHour: 120,
+    prestigeReward: 350,
   },
 ];
 
@@ -149,6 +149,7 @@ export interface LivestockSpeciesDef {
   facilityId: Exclude<LivestockFacilityId, 'almacen'>;
   adultPrice: number;
   youngPrice: number;
+  breedAssistCostGzc: number;
   baseCap: number;
   capPerTier: number;
   feedKgPerAnimalHour: number;
@@ -168,18 +169,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     pluralName: 'Vacas y Terneros',
     offspringName: 'Ternero',
     facilityId: 'establo',
-    adultPrice: 2600,
-    youngPrice: 1250,
+    adultPrice: 22000,
+    youngPrice: 11500,
+    breedAssistCostGzc: 5500,
     baseCap: 4,
     capPerTier: 3,
-    feedKgPerAnimalHour: 2.4,
-    growMinutes: 26,
-    breedMinutes: 36,
+    feedKgPerAnimalHour: 0.65,
+    growMinutes: 45,
+    breedMinutes: 60,
     outputs: [
-      { productId: 'leche', unitsPerAdultHour: 6.5 },
-      { productId: 'queso', unitsPerAdultHour: 1.1 },
+      { productId: 'leche', unitsPerAdultHour: 0.28 },
+      { productId: 'queso', unitsPerAdultHour: 0.044 },
     ],
-    description: 'Ganado Holstein lechero de rendimiento constante en leche fresca y queso curado.',
+    description: 'Ganado Holstein lechero de alta pureza. Inversión mayor que rinde leche de máxima calidad y queso curado.',
   },
   {
     id: 'gallina',
@@ -187,15 +189,16 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     pluralName: 'Gallinas y Pollitos',
     offspringName: 'Pollito',
     facilityId: 'gallinero',
-    adultPrice: 280,
-    youngPrice: 130,
+    adultPrice: 8000,
+    youngPrice: 4000,
+    breedAssistCostGzc: 1800,
     baseCap: 8,
     capPerTier: 6,
-    feedKgPerAnimalHour: 0.32,
-    growMinutes: 12,
-    breedMinutes: 16,
-    outputs: [{ productId: 'huevos', unitsPerAdultHour: 4.2 }],
-    description: 'Aves camperas de puesta diaria con bajo coste de arranque y rápida reproducción.',
+    feedKgPerAnimalHour: 0.08,
+    growMinutes: 20,
+    breedMinutes: 25,
+    outputs: [{ productId: 'huevos', unitsPerAdultHour: 0.125 }],
+    description: 'Aves camperas seleccionadas con puesta constante de huevos camperos ecológicos para Mercadona.',
   },
   {
     id: 'cerdo',
@@ -203,15 +206,16 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     pluralName: 'Cerdos y Lechones',
     offspringName: 'Lechón',
     facilityId: 'porqueriza',
-    adultPrice: 1650,
-    youngPrice: 780,
+    adultPrice: 14500,
+    youngPrice: 7500,
+    breedAssistCostGzc: 3800,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 1.4,
-    growMinutes: 20,
-    breedMinutes: 26,
-    outputs: [{ productId: 'carne', unitsPerAdultHour: 3.4 }],
-    description: 'Cría ibérica seleccionada de alta demanda en el mostrador de Mercadona Agro.',
+    feedKgPerAnimalHour: 0.4,
+    growMinutes: 35,
+    breedMinutes: 45,
+    outputs: [{ productId: 'carne', unitsPerAdultHour: 0.115 }],
+    description: 'Cerdo de cebo ibérico tradicional andaluz con excelente cotización en charcutería y carnicería.',
   },
   {
     id: 'oveja',
@@ -219,18 +223,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     pluralName: 'Ovejas y Corderos',
     offspringName: 'Cordero',
     facilityId: 'ovino',
-    adultPrice: 1150,
-    youngPrice: 560,
+    adultPrice: 10000,
+    youngPrice: 5200,
+    breedAssistCostGzc: 2800,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 0.95,
-    growMinutes: 18,
-    breedMinutes: 24,
+    feedKgPerAnimalHour: 0.25,
+    growMinutes: 30,
+    breedMinutes: 40,
     outputs: [
-      { productId: 'lana', unitsPerAdultHour: 3.0 },
-      { productId: 'queso', unitsPerAdultHour: 0.7 },
+      { productId: 'lana', unitsPerAdultHour: 0.09 },
+      { productId: 'queso', unitsPerAdultHour: 0.03 },
     ],
-    description: 'Rebaño merino equilibrado que combina esquileo de lana y leche ovina para quesos.',
+    description: 'Oveja merina de estirpe de la sierra gaditana que suministra lana esquilada y queso puro de oveja.',
   },
   {
     id: 'cabra',
@@ -238,18 +243,19 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     pluralName: 'Cabras y Cabritos',
     offspringName: 'Cabrito',
     facilityId: 'ovino',
-    adultPrice: 1050,
-    youngPrice: 510,
+    adultPrice: 9500,
+    youngPrice: 4900,
+    breedAssistCostGzc: 2600,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 0.85,
-    growMinutes: 16,
-    breedMinutes: 22,
+    feedKgPerAnimalHour: 0.22,
+    growMinutes: 28,
+    breedMinutes: 38,
     outputs: [
-      { productId: 'leche', unitsPerAdultHour: 3.2 },
-      { productId: 'queso', unitsPerAdultHour: 1.1 },
+      { productId: 'leche', unitsPerAdultHour: 0.11 },
+      { productId: 'queso', unitsPerAdultHour: 0.037 },
     ],
-    description: 'Raza gaditana muy rentable a largo plazo para quesería artesanal.',
+    description: 'Raza autóctona payoya de la Sierra de Cádiz, pilar de las mejores queserías de la comarca.',
   },
 ];
 
@@ -273,8 +279,8 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     name: 'Leche fresca',
     unitLabel: 'L',
     basePriceGzc: 22,
-    minMult: 0.84,
-    maxMult: 1.34,
+    minMult: 0.85,
+    maxMult: 1.35,
     cycleMinutes: 23,
     phaseOffset: 0.2,
     mercadonaDept: 'Lácteos Hacendado',
@@ -283,9 +289,9 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     id: 'huevos',
     name: 'Huevos camperos',
     unitLabel: 'doc.',
-    basePriceGzc: 26,
-    minMult: 0.82,
-    maxMult: 1.36,
+    basePriceGzc: 24,
+    minMult: 0.85,
+    maxMult: 1.35,
     cycleMinutes: 19,
     phaseOffset: 1.4,
     mercadonaDept: 'Huevos y Desayuno',
@@ -294,8 +300,8 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     id: 'carne',
     name: 'Carne ibérica',
     unitLabel: 'kg',
-    basePriceGzc: 58,
-    minMult: 0.8,
+    basePriceGzc: 52,
+    minMult: 0.82,
     maxMult: 1.38,
     cycleMinutes: 31,
     phaseOffset: 2.3,
@@ -305,7 +311,7 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     id: 'lana',
     name: 'Lana merina',
     unitLabel: 'kg',
-    basePriceGzc: 38,
+    basePriceGzc: 36,
     minMult: 0.82,
     maxMult: 1.32,
     cycleMinutes: 29,
@@ -316,7 +322,7 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     id: 'queso',
     name: 'Queso curado artesano',
     unitLabel: 'kg',
-    basePriceGzc: 72,
+    basePriceGzc: 65,
     minMult: 0.85,
     maxMult: 1.4,
     cycleMinutes: 37,
@@ -327,9 +333,9 @@ export const LIVESTOCK_PRODUCTS: LivestockProductDef[] = [
     id: 'abono',
     name: 'Abono orgánico',
     unitLabel: 'sacos',
-    basePriceGzc: 18,
+    basePriceGzc: 16,
     minMult: 0.86,
-    maxMult: 1.24,
+    maxMult: 1.25,
     cycleMinutes: 26,
     phaseOffset: 5.2,
     mercadonaDept: 'Jardín y Vivero Agro',
@@ -354,8 +360,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Gallinero Campero',
     shortName: 'Gallinero',
     maxLevel: 5,
-    buildCost: 3600,
-    baseUpgradeCost: 6800,
+    buildCost: 14000,
+    baseUpgradeCost: 20000,
     effectLabel: 'Permite gallinas/pollitos (8 plazas iniciales, +6 por nivel) y puesta optimizada',
   },
   {
@@ -363,8 +369,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Aprisco Ovino y Caprino',
     shortName: 'Aprisco',
     maxLevel: 5,
-    buildCost: 5400,
-    baseUpgradeCost: 8800,
+    buildCost: 18000,
+    baseUpgradeCost: 24000,
     effectLabel: 'Permite ovejas y cabras (5 plazas c/u iniciales, +4 por nivel)',
   },
   {
@@ -372,8 +378,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Porqueriza Ibérica',
     shortName: 'Porqueriza',
     maxLevel: 5,
-    buildCost: 6800,
-    baseUpgradeCost: 9600,
+    buildCost: 22000,
+    baseUpgradeCost: 28000,
     effectLabel: 'Permite cerdos/lechones (5 plazas iniciales, +4 por nivel) y cebo higiénico',
   },
   {
@@ -381,8 +387,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Establo y Corral Bovino',
     shortName: 'Establo',
     maxLevel: 5,
-    buildCost: 9500,
-    baseUpgradeCost: 12500,
+    buildCost: 30000,
+    baseUpgradeCost: 38000,
     effectLabel: 'Permite vacas/terneros (4 plazas iniciales, +3 por nivel) y tanque de ordeño',
   },
   {
@@ -390,8 +396,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Silo, Nave y Tractor',
     shortName: 'Silo y Tractor',
     maxLevel: 5,
-    buildCost: 7800,
-    baseUpgradeCost: 13500,
+    buildCost: 25000,
+    baseUpgradeCost: 32000,
     effectLabel: '+220 kg pienso, +180 u. cámara fría, tractor agrícola y menor gasto de agua/limpieza',
   },
 ];
@@ -618,7 +624,7 @@ export function getFacilityUpgradeCost(facilityId: LivestockFacilityId, currentL
   const def = LIVESTOCK_FACILITIES.find((f) => f.id === facilityId);
   if (!def || currentLevel >= def.maxLevel) return null;
   if (currentLevel <= 0) return def.buildCost;
-  const mult = [1, 1.85, 3.0, 4.8][currentLevel - 1] ?? 7;
+  const mult = [1.0, 2.1, 3.6, 5.6][currentLevel - 1] ?? 8.0;
   return Math.round(def.baseUpgradeCost * mult);
 }
 
