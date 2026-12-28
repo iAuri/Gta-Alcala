@@ -669,7 +669,7 @@ export const FairgroundModal: React.FC<Props> = ({ onClose, onRefreshState, onNo
   const capPct = Math.min(100, Math.round((status.earnedToday / Math.max(1, status.dailyCap)) * 100));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-3 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
       <div className="w-full max-w-lg rounded-2xl bg-[#1C1917] text-white border border-pink-400/35 shadow-2xl overflow-hidden max-h-[95dvh] flex flex-col">
         {/* Header */}
         <div className="px-4 py-3 flex items-center justify-between border-b border-white/10 bg-gradient-to-r from-[#831843] to-[#4C1D95] shrink-0">

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AvatarEmoteId } from '../shared/emotes.ts';
+import { computeTargetPixelRatio } from '../lib/graphics.ts';
 
 export function detectSoftwareGl(): boolean {
   try {
@@ -189,7 +190,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.96;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setPixelRatio(computeTargetPixelRatio(isSoftwareGl));
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -207,7 +208,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   container.appendChild(renderer.domElement);
 
   const envMap = buildAndalusianEnvMap(renderer);
-  const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
+  const maxAnisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
 
   const afterDraw = (cb: () => void, setTimerId: (id: number) => void) => {
     const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -892,8 +893,10 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   const padX = 22;
   const cw = Math.max(120, Math.ceil(Math.max(w1, w2) + padX * 2));
   const ch = hasSub ? 70 : 44;
-  canvas.width = cw;
-  canvas.height = ch;
+  const ss = 2;
+  canvas.width = cw * ss;
+  canvas.height = ch * ss;
+  ctx.scale(ss, ss);
 
   ctx.fillStyle = opts.bg ?? 'rgba(36, 30, 26, 0.88)';
   ctx.strokeStyle = opts.border ?? 'rgba(255, 255, 255, 0.45)';
@@ -917,6 +920,7 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -978,8 +982,10 @@ export function createSpeechBubbleSprite(text: string): THREE.Sprite {
   const bodyH = Math.ceil(lines.length * lineH + padY * 2);
   const ch = bodyH + tailH;
 
-  canvas.width = cw;
-  canvas.height = ch;
+  const ss = 2;
+  canvas.width = cw * ss;
+  canvas.height = ch * ss;
+  ctx.scale(ss, ss);
 
   // Rounded speech bubble body with bottom pointer tail
   const r = 16;
@@ -1022,6 +1028,7 @@ export function createSpeechBubbleSprite(text: string): THREE.Sprite {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -1062,6 +1069,90 @@ export function disposeObject3D(root: THREE.Object3D) {
       spr.material.dispose();
     }
   });
+}
+
+/**
+ * Computes world matrices once and disables per-frame matrixAutoUpdate on static
+ * scenery objects so Three.js doesn't traverse & multiply thousands of motionless transforms.
+ */
+export function freezeStaticHierarchy(root: THREE.Object3D, exclude?: Set<THREE.Object3D>) {
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    if (exclude?.has(obj)) return;
+    obj.matrixAutoUpdate = false;
+  });
+}
+
+export interface SpatialCollider2D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/** Uniform spatial grid accelerator for 2D circle & AABB colliders. */
+export class SpatialColliderGrid2D<T extends { kind: 'circle'; cx: number; cy: number; r: number } | { kind: 'box'; minX: number; maxX: number; minY: number; maxY: number }> {
+  private readonly cellSize: number;
+  private readonly cells = new Map<number, T[]>();
+  private readonly seenStamp = new Map<T, number>();
+  private queryId = 0;
+
+  constructor(cellSize = 140) {
+    this.cellSize = cellSize;
+  }
+
+  private hashCell(gx: number, gy: number): number {
+    return ((gx + 2048) << 12) ^ (gy + 2048);
+  }
+
+  rebuild(items: readonly T[]) {
+    this.cells.clear();
+    this.seenStamp.clear();
+    const cs = this.cellSize;
+    for (let i = 0; i < items.length; i++) {
+      const c = items[i];
+      const minX = c.kind === 'circle' ? c.cx - c.r : c.minX;
+      const maxX = c.kind === 'circle' ? c.cx + c.r : c.maxX;
+      const minY = c.kind === 'circle' ? c.cy - c.r : c.minY;
+      const maxY = c.kind === 'circle' ? c.cy + c.r : c.maxY;
+      const gx0 = Math.floor(minX / cs);
+      const gx1 = Math.floor(maxX / cs);
+      const gy0 = Math.floor(minY / cs);
+      const gy1 = Math.floor(maxY / cs);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const key = this.hashCell(gx, gy);
+          let bucket = this.cells.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.cells.set(key, bucket);
+          }
+          bucket.push(c);
+        }
+      }
+    }
+  }
+
+  query(x: number, y: number, radius: number, visitor: (c: T) => void) {
+    const cs = this.cellSize;
+    const gx0 = Math.floor((x - radius) / cs);
+    const gx1 = Math.floor((x + radius) / cs);
+    const gy0 = Math.floor((y - radius) / cs);
+    const gy1 = Math.floor((y + radius) / cs);
+    const qid = ++this.queryId;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const bucket = this.cells.get(this.hashCell(gx, gy));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const item = bucket[i];
+          if (this.seenStamp.get(item) === qid) continue;
+          this.seenStamp.set(item, qid);
+          visitor(item);
+        }
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

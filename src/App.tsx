@@ -1467,61 +1467,55 @@ export default function App() {
   // 2. Sign-in hero screen
   if (!activeUid) {
     return (
-      <div className="min-h-screen bg-[#F7F3EB] flex flex-col">
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#F7F3EB] flex flex-col">
         <OfflineIndicator />
-        <main className="flex-1 flex flex-col lg:flex-row items-stretch">
-          <div className="relative flex-1 min-h-[340px] lg:min-h-screen overflow-hidden bg-[#241E1A]">
+        <main className="flex-1 flex flex-col lg:flex-row items-stretch lg:h-[calc(100vh-28px)]">
+          <div className="relative flex-1 min-h-[350px] lg:min-h-0 lg:h-full bg-[#121814] flex items-center justify-center p-2 lg:p-4 overflow-hidden">
             <img
               src={GAME_ASSETS.heroPanorama}
               alt="Alcalá de los Gazules ilustrado en 2.5D"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain max-h-full"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent lg:bg-gradient-to-r lg:from-black/15 lg:to-black/50" />
-            <div className="absolute bottom-6 left-6 right-6 text-white lg:hidden">
-              <h1 className="font-display text-3xl font-bold leading-tight">
-                ALCALÁ: EL PODER DEL PUEBLO
-              </h1>
-            </div>
           </div>
 
-          <div className="w-full lg:w-[460px] bg-white p-7 sm:p-10 flex flex-col justify-center gap-6 border-t lg:border-t-0 lg:border-l border-[#E7E0D3]">
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-[#C2522C]">
+          <div className="w-full lg:w-[440px] bg-white p-5 sm:p-7 flex flex-col justify-center gap-3.5 border-t lg:border-t-0 lg:border-l border-[#E7E0D3] lg:h-full lg:overflow-y-auto">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#C2522C]">
                 GTA Alcalá de los Gazules · Multijugador online · Cádiz
               </div>
-              <h1 className="hidden lg:block font-display text-4xl font-bold text-[#241E1A] leading-tight text-balance">
+              <h1 className="hidden lg:block font-display text-2xl sm:text-3xl font-bold text-[#241E1A] leading-tight">
                 GTA ALCALÁ DE LOS GAZULES
               </h1>
-              <p className="text-sm sm:text-base text-[#4F443A] leading-relaxed">
-                El objetivo principal es convertirte en el rey del pueblo: <strong>quien consiga más propiedades y conquiste el majestuoso Castillo de 15 millones de GZC es quien gana la partida</strong>. Explora libremente el vasto mapa en 3D y 2.5D, atiende el Supermercado Mercadona, pica oro y diamantes en la Mina de la Sierra, surfea en la Playa del Sur, caza en el Gran Pinar, pilota coches a +200 km/h en la Autovía, compite en regatas, pesca en el lago o compra conjuntos de moda en la Boutique Cristal.
+              <p className="text-xs sm:text-sm text-[#4F443A] leading-normal">
+                El objetivo principal es convertirte en el rey del pueblo: <strong>quien consiga más propiedades y conquiste el majestuoso Castillo de 15 millones de GZC es quien gana la partida</strong>. Explora el vasto mapa en 3D y 2.5D, atiende Mercadona, pica oro en la Mina, surfea en la Playa y compite clanes.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs text-[#4F443A]">
-              <div className="rounded-xl bg-[#F7F3EB] p-3">
+            <div className="grid grid-cols-2 gap-2.5 text-[11px] text-[#4F443A]">
+              <div className="rounded-xl bg-[#F7F3EB] p-2.5">
                 <strong className="text-[#241E1A] block">6 zonas reales</strong>
-                Plaza Alta, Alameda, SAFA, La Coracha y más
+                Plaza Alta, Alameda, SAFA y más
               </div>
-              <div className="rounded-xl bg-[#F7F3EB] p-3">
+              <div className="rounded-xl bg-[#F7F3EB] p-2.5">
                 <strong className="text-[#241E1A] block">7 clanes rivales</strong>
-                Lagarti, Zapatones, Pizarro, Sin Miedo y otros
+                Lagarti, Zapatones, Pizarro y más
               </div>
-              <div className="rounded-xl bg-[#F7F3EB] p-3">
-                <strong className="text-[#241E1A] block">Negocios + objetos</strong>
-                Renta pasiva constante guardada en servidor
+              <div className="rounded-xl bg-[#F7F3EB] p-2.5">
+                <strong className="text-[#241E1A] block">Negocios + Renta</strong>
+                Guardada en servidor persistente
               </div>
-              <div className="rounded-xl bg-[#F7F3EB] p-3">
+              <div className="rounded-xl bg-[#F7F3EB] p-2.5">
                 <strong className="text-[#241E1A] block">100% ficticio</strong>
-                Sin dinero real ni pagos de ningún tipo
+                Sin dinero real ni pagos
               </div>
             </div>
 
-            <div className="space-y-3 pt-1">
+            <div className="space-y-2.5 pt-0.5">
               {demoAvailable && (
                 <button
                   onClick={handleEnterDemo}
-                  className="w-full py-3.5 px-5 rounded-xl bg-[#C2522C] text-white text-sm font-bold hover:bg-[#A64220] transition shadow-sm min-h-[48px]"
+                  className="w-full py-3 px-4 rounded-xl bg-[#C2522C] text-white text-xs sm:text-sm font-bold hover:bg-[#A64220] transition shadow-sm min-h-[44px]"
                 >
                   Entrar en modo demo (local)
                 </button>
@@ -1529,7 +1523,7 @@ export default function App() {
               <button
                 onClick={() => void handleSignIn()}
                 disabled={signingIn}
-                className={`w-full py-3.5 px-5 rounded-xl text-sm font-bold disabled:opacity-60 transition shadow-sm min-h-[48px] ${
+                className={`w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-bold disabled:opacity-60 transition shadow-sm min-h-[44px] ${
                   demoAvailable
                     ? 'bg-white text-[#241E1A] border border-[#D8CFC0] hover:bg-[#F7F3EB]'
                     : 'bg-[#C2522C] text-white hover:bg-[#A64220]'
@@ -1540,7 +1534,7 @@ export default function App() {
               {authError && (
                 <p
                   role="alert"
-                  className="rounded-xl border border-[#E7B5A5] bg-[#FDF1EC] px-3.5 py-2.5 text-xs text-[#8A2F16] leading-relaxed"
+                  className="rounded-xl border border-[#E7B5A5] bg-[#FDF1EC] px-3 py-2 text-xs text-[#8A2F16] leading-relaxed"
                 >
                   {authError}
                 </p>
@@ -1550,7 +1544,7 @@ export default function App() {
               </div>
             </div>
 
-            <p className="text-xs text-center text-[#7B6956]">
+            <p className="text-[11px] text-center text-[#7B6956]">
               «El Castillo no se compra con cuatro monedas, criatura».
             </p>
           </div>
@@ -1690,7 +1684,7 @@ export default function App() {
                   <>
                     {/* Backdrop overlay */}
                     <div
-                      className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
+                      className="fixed inset-0 z-40 bg-black/45"
                       onClick={() => setOnlineDropdownOpen(false)}
                     />
                     <div className="fixed top-16 left-1/2 -translate-x-1/2 w-[calc(100vw-24px)] max-w-sm sm:max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
@@ -2044,7 +2038,7 @@ export default function App() {
 
       {/* Mobile bottom tab bar (oculto dentro de una parcela ganadera) */}
       {!(inLivestockMode && tab === 'mapa') && (
-        <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white/95 backdrop-blur-md border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30 touch-manipulation">
+        <nav className="lg:hidden h-16 pb-safe shrink-0 bg-white border-t border-[#E7E0D3] flex items-center justify-around overflow-x-auto px-1 z-30 touch-manipulation">
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -2132,7 +2126,7 @@ export default function App() {
           key={joinNotice.id}
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[9999] max-w-[90vw] rounded-2xl border border-emerald-400/70 bg-[#162219]/95 px-4 py-2.5 text-xs font-extrabold text-white shadow-2xl backdrop-blur-sm flex items-center gap-2.5"
+          className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[9999] max-w-[90vw] rounded-2xl border border-emerald-400/70 bg-[#162219] px-4 py-2.5 text-xs font-extrabold text-white shadow-2xl flex items-center gap-2.5"
         >
           <span
             className="h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white/30"

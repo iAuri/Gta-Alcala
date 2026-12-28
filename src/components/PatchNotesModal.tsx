@@ -1938,7 +1938,7 @@ export interface PatchNotesModalProps {
 export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ onClose }) => {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4 select-none animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 select-none animate-fadeIn"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           sfx.tap();

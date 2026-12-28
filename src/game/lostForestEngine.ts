@@ -47,6 +47,8 @@ import {
   type ForestTexturePack,
 } from './lostForestModels3D.ts';
 import { LostForestAudio } from './lostForestAudio.ts';
+import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
+import { detectSoftwareGl, freezeStaticHierarchy } from './threeShared.ts';
 
 export type InteractTarget =
   | { kind: 'chest'; def: ForestChestDef; prompt: string }
@@ -192,20 +194,6 @@ const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
 
-function detectSoftwareGl(): boolean {
-  try {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
-}
-
 export class LostForestEngine {
   private container: HTMLElement;
   private callbacks: LostForestEngineCallbacks;
@@ -215,11 +203,27 @@ export class LostForestEngine {
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
+  private staticWorldGroup = new THREE.Group();
   private camera: THREE.PerspectiveCamera;
   private textures: ForestTexturePack;
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private fog: THREE.FogExp2;
+
+  private targetMaxPixelRatio: number;
+  private currentPixelRatio: number;
+  private smoothFrameMs = 16.6;
+  private frameCounter = 0;
+  private lastLoopPerfMs = performance.now();
+  private lastShadowSnapX = Number.POSITIVE_INFINITY;
+  private lastShadowSnapZ = Number.POSITIVE_INFINITY;
+  private unsubscribeGraphics?: () => void;
+
+  private dungeonLightA!: THREE.PointLight;
+  private dungeonLightB!: THREE.PointLight;
+  private proximityChestLight!: THREE.PointLight;
+  private proximityPortalLight!: THREE.PointLight;
+  private fairyGlowLight: THREE.PointLight | null = null;
 
   private viewModels: ReturnType<typeof buildViewModels>;
   private chests: ActiveChest[] = [];
@@ -229,6 +233,8 @@ export class LostForestEngine {
   private switches: ActiveSwitch[] = [];
   private projectiles: ActiveProjectile[] = [];
   private particles: ActiveParticle[] = [];
+  private particlePool: THREE.Mesh[] = [];
+  private particleMatCache = new Map<number, THREE.MeshBasicMaterial>();
   private circleCols: CircleCol[] = [];
   private boxCols: BoxCol[] = [];
   private wildlifeDeer: { group: THREE.Group; legs: THREE.Object3D[]; headPivot: THREE.Group; x: number; z: number; yaw: number; fleeTimer: number; homeX: number; homeZ: number; gaitPhase: number }[] = [];
@@ -319,9 +325,10 @@ export class LostForestEngine {
   private lastPointerY = 0;
   private activeTouchId: number | null = null;
 
-  // Shared particle geo
+  // Shared particle & arrow assets
   private particleGeo = new THREE.OctahedronGeometry(0.11, 0);
   private arrowGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.9, 5);
+  private arrowMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
 
   constructor(
     container: HTMLElement,
@@ -345,6 +352,9 @@ export class LostForestEngine {
     this.introElapsed = 0;
     this.introTitleVisible = false;
 
+    this.targetMaxPixelRatio = computeTargetPixelRatio(this.isSoftwareGl);
+    this.currentPixelRatio = this.targetMaxPixelRatio;
+
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -352,13 +362,16 @@ export class LostForestEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.scene.add(this.staticWorldGroup);
     const regDef = LOST_FOREST_REGIONS[this.currentRegion];
     this.fog = new THREE.FogExp2(regDef.fogColor, regDef.fogDensity);
     this.scene.background = new THREE.Color(regDef.fogColor);
@@ -411,12 +424,18 @@ export class LostForestEngine {
     this.camera.add(this.viewModels.root);
     this.scene.add(this.camera);
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 1);
     this.textures = createForestTexturePack(maxAniso);
 
-    // Three-point warm/cool enchanted woodland lighting
+    // Three-point warm/cool enchanted woodland lighting + pooled dynamic PointLights (keeps shader uniform count low)
     this.hemiLight = new THREE.HemisphereLight(0x98d8c8, 0x2a3322, 0.92);
     this.scene.add(this.hemiLight);
+
+    this.dungeonLightA = new THREE.PointLight(0xa3e635, 0, 48, 1.4);
+    this.dungeonLightB = new THREE.PointLight(0x84cc16, 0, 48, 1.4);
+    this.proximityChestLight = new THREE.PointLight(0xfde047, 0, 12, 1.8);
+    this.proximityPortalLight = new THREE.PointLight(0x38bdf8, 0, 26, 1.5);
+    this.scene.add(this.dungeonLightA, this.dungeonLightB, this.proximityChestLight, this.proximityPortalLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffe6b3, 1.85);
     this.sunLight.position.set(42, 68, 38);
@@ -438,7 +457,15 @@ export class LostForestEngine {
     this.buildDungeonsAndBossArena();
     this.buildInteractiveEntities();
     this.buildWildlife();
+    freezeStaticHierarchy(this.staticWorldGroup);
     this.syncEquippedVisuals();
+
+    this.unsubscribeGraphics = subscribeGraphicsSettings(() => {
+      this.targetMaxPixelRatio = computeTargetPixelRatio(this.isSoftwareGl);
+      this.currentPixelRatio = this.targetMaxPixelRatio;
+      this.renderer.setPixelRatio(this.currentPixelRatio);
+      this.onResize();
+    });
 
     this.bindEvents();
     if (!this.isSoftwareGl) {
@@ -555,7 +582,7 @@ export class LostForestEngine {
     });
     const terrain = new THREE.Mesh(geo, terrainMat);
     terrain.receiveShadow = true;
-    this.scene.add(terrain);
+    this.staticWorldGroup.add(terrain);
 
     // 2) Exit mossy ashlar archway at south edge (0, 96) leading back to Jerez
     const exitArch = new THREE.Group();
@@ -578,7 +605,7 @@ export class LostForestEngine {
       v.rotation.z = -t * 0.48;
       exitArch.add(v);
     }
-    this.scene.add(exitArch);
+    this.staticWorldGroup.add(exitArch);
 
     // 3) Monumental Ancient Heart Tree (Aurelio) with expressive sculpted Deku-inspired face
     this.heartTreeRig = buildAncientHeartTree3D(barkMat, goldenGlowMat, leafCardMat);
@@ -682,7 +709,7 @@ export class LostForestEngine {
     spraysInst.count = spIdx;
     trunksInst.computeBoundingSphere();
     spraysInst.computeBoundingSphere();
-    this.scene.add(trunksInst, spraysInst);
+    this.staticWorldGroup.add(trunksInst, spraysInst);
 
     // 5) Hero colossal ancient trees in Bosque de los Gigantes & Claro de las Hadas
     const giantSpots: [number, number, number, 'oak' | 'pine' | 'elder'][] = [
@@ -696,7 +723,7 @@ export class LostForestEngine {
     for (const [gx, gz, gs, variant] of giantSpots) {
       const gt = buildHeroTree3D(darkBarkMat, leafCardMat, gs, variant);
       gt.position.set(gx, forestTerrainHeight(gx, gz) - 0.18, gz);
-      this.scene.add(gt);
+      this.staticWorldGroup.add(gt);
       this.circleCols.push({ x: gx, z: gz, r: 1.3 * gs });
     }
 
@@ -759,7 +786,7 @@ export class LostForestEngine {
     }
     fernInst.count = fIdx;
     fernInst.computeBoundingSphere();
-    this.scene.add(fernInst);
+    this.staticWorldGroup.add(fernInst);
 
     // Sculpted natural irregular mossy boulders embedded in terrain
     const rockGeoA = buildSculptedRockGeo(3, 1.35, 0.68);
@@ -783,7 +810,7 @@ export class LostForestEngine {
     }
     rockInst.count = rPlaced;
     rockInst.computeBoundingSphere();
-    this.scene.add(rockInst);
+    this.staticWorldGroup.add(rockInst);
 
     // Sculpted woodland spotted mushrooms & glowing flora near roots
     const capPts = [new THREE.Vector2(0.01, 0.3), new THREE.Vector2(0.24, 0.24), new THREE.Vector2(0.38, 0.04), new THREE.Vector2(0.12, 0.02)];
@@ -806,7 +833,7 @@ export class LostForestEngine {
       const ms = 0.7 + seedRng(i * 113) * 0.9;
       cap.scale.setScalar(ms);
       stem.scale.setScalar(ms);
-      this.scene.add(stem, cap);
+      this.staticWorldGroup.add(stem, cap);
     }
 
     // 7) Fairy Pond + Sculpted Stratified Waterfall Cliff + Animated Mist Curtain
@@ -827,7 +854,7 @@ export class LostForestEngine {
       wm.position.set(wz.x, wz.level, wz.z);
       wm.receiveShadow = true;
       this.waterPonds.push(wm);
-      this.scene.add(wm);
+      this.staticWorldGroup.add(wm);
     }
 
     // Sculpted rock cliff formation behind waterfall (NO BoxGeometry!)
@@ -837,7 +864,7 @@ export class LostForestEngine {
       cr.position.set(88 + (i % 2) * 3.5, 4.5 + (i === 1 ? 2.5 : 0), 4 + i * 6.5);
       cr.scale.set(1.1 + (i % 2) * 0.3, 1.05 + (i % 3) * 0.2, 0.9 + (i % 2) * 0.25);
       cr.rotation.y = i * 1.1;
-      this.scene.add(cr);
+      this.staticWorldGroup.add(cr);
     }
     const wfGeo = new THREE.PlaneGeometry(7.2, 12.2);
     const wfMat = new THREE.MeshBasicMaterial({
@@ -851,7 +878,7 @@ export class LostForestEngine {
     this.waterfallMesh = new THREE.Mesh(wfGeo, wfMat);
     this.waterfallMesh.position.set(82.2, 5.4, 14);
     this.waterfallMesh.rotation.y = Math.PI / 2;
-    this.scene.add(this.waterfallMesh);
+    this.staticWorldGroup.add(this.waterfallMesh);
 
     // Rising mist foam sprites at base of waterfall
     for (let i = 0; i < 5; i++) {
@@ -866,11 +893,12 @@ export class LostForestEngine {
 
     const fairyGlow = new THREE.PointLight(0x67e8f9, 3.2, 32, 1.4);
     fairyGlow.position.set(56, 4.5, 14);
+    this.fairyGlowLight = fairyGlow;
     this.scene.add(fairyGlow);
     for (const [fx, fz] of [[42, 20], [68, 24], [64, -2]] as [number, number][]) {
       const ft = buildHeroTree3D(barkMat, fairyLeafCardMat, 0.98, 'elder');
       ft.position.set(fx, forestTerrainHeight(fx, fz), fz);
-      this.scene.add(ft);
+      this.staticWorldGroup.add(ft);
     }
 
     // 8) Forgotten Ruins: carved fluted broken columns & mossy stone ring
@@ -878,7 +906,7 @@ export class LostForestEngine {
     const ruinRing = new THREE.Mesh(new THREE.CylinderGeometry(16, 17, 0.45, 28), stoneMat);
     ruinRing.position.set(58, ruinBase + 0.05, -64);
     ruinRing.receiveShadow = true;
-    this.scene.add(ruinRing);
+    this.staticWorldGroup.add(ruinRing);
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
       if (Math.abs(a - Math.PI / 2) < 0.35) continue;
@@ -888,7 +916,7 @@ export class LostForestEngine {
       const cz = -64 + Math.sin(a) * 14.5;
       col.position.set(cx, ruinBase + colH * 0.5, cz);
       col.castShadow = true;
-      this.scene.add(col);
+      this.staticWorldGroup.add(col);
       this.circleCols.push({ x: cx, z: cz, r: 0.9 });
     }
 
@@ -914,7 +942,7 @@ export class LostForestEngine {
       cone.position.set(bx + 4, forestTerrainHeight(bx, bz) + 15, bz + 2);
       cone.rotation.z = -0.24;
       cone.rotation.x = 0.12;
-      this.scene.add(cone);
+      this.staticWorldGroup.add(cone);
       this.sunbeams.push(cone);
     }
 
@@ -954,10 +982,10 @@ export class LostForestEngine {
     const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.5, d), floorMat);
     floor.position.set(cx, -0.25, cz);
     floor.receiveShadow = true;
-    this.scene.add(floor);
+    this.staticWorldGroup.add(floor);
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.5, d), wallMat);
     ceil.position.set(cx, h + 0.25, cz);
-    this.scene.add(ceil);
+    this.staticWorldGroup.add(ceil);
 
     // North, South, West, East perimeter walls
     const walls: [number, number, number, number][] = [
@@ -969,7 +997,7 @@ export class LostForestEngine {
     for (const [wx, wz, bw, bd] of walls) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(bw, h, bd), wallMat);
       m.position.set(wx, h / 2, wz);
-      this.scene.add(m);
+      this.staticWorldGroup.add(m);
       this.boxCols.push({ minX: wx - bw / 2, maxX: wx + bw / 2, minZ: wz - bd / 2, maxZ: wz + bd / 2 });
     }
   }
@@ -1009,7 +1037,7 @@ export class LostForestEngine {
     m.position.set(x, h / 2, z);
     m.castShadow = true;
     m.receiveShadow = true;
-    this.scene.add(m);
+    this.staticWorldGroup.add(m);
     this.boxCols.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
   }
 
@@ -1055,7 +1083,7 @@ export class LostForestEngine {
         const plat = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.6, py, 10), platMat);
         plat.position.set(px, py / 2, pz);
         plat.receiveShadow = true;
-        this.scene.add(plat);
+        this.staticWorldGroup.add(plat);
       }
       this.addSwitch(`${prefix}_1`, 'Runa Crono Oeste', cx - 14, cz + 18, group, accentHex);
       this.addSwitch(`${prefix}_2`, 'Runa Crono Este', cx + 14, cz + 18, group, accentHex);
@@ -1074,11 +1102,6 @@ export class LostForestEngine {
 
     // --- DUNGEON I: Santuario de las Raíces (-240, 0) ---
     this.buildRoomBox(-240, 0, 56, 76, 10, stoneMat, rootWallMat);
-    const l1 = new THREE.PointLight(0xa3e635, 2.5, 42, 1.4);
-    l1.position.set(-240, 7, 14);
-    const l2 = new THREE.PointLight(0x84cc16, 2.8, 42, 1.4);
-    l2.position.set(-240, 7, -20);
-    this.scene.add(l1, l2);
     this.buildDungeonPuzzleLayout('dungeon_raices', 'raices', -240, 0, rootWallMat, 0xa3e635);
     const d1Solved = this.state.solvedPuzzles.includes('door_raices');
     const door1 = new THREE.Mesh(new THREE.BoxGeometry(10, 8, 1.4), new THREE.MeshStandardMaterial({ map: this.textures.runeMap, emissive: 0x4d7c0f, emissiveIntensity: 0.5 }));
@@ -1091,16 +1114,11 @@ export class LostForestEngine {
     this.addInteriorWall(-223.5, -4, 23, 2, 10, rootWallMat);
     const lintel1 = new THREE.Mesh(new THREE.BoxGeometry(12, 2.2, 2.2), rootWallMat);
     lintel1.position.set(-240, 9, -4);
-    this.scene.add(lintel1);
+    this.staticWorldGroup.add(lintel1);
     this.boxCols.push({ minX: -245, maxX: -235, minZ: -5, maxZ: -3, active: () => !this.state.solvedPuzzles.includes('door_raices') });
 
     // --- DUNGEON II: Templo de las Aguas (+240, 0) ---
     this.buildRoomBox(240, 0, 56, 76, 10, stoneMat, waterWallMat);
-    const l3 = new THREE.PointLight(0x38bdf8, 2.6, 44, 1.4);
-    l3.position.set(240, 7, 14);
-    const l4 = new THREE.PointLight(0x0ea5e9, 3.0, 44, 1.4);
-    l4.position.set(240, 7, -20);
-    this.scene.add(l3, l4);
     const waterSolved = this.state.solvedPuzzles.includes('door_aguas');
     const tw = new THREE.Mesh(
       new THREE.PlaneGeometry(54, 42),
@@ -1121,16 +1139,11 @@ export class LostForestEngine {
     this.addInteriorWall(256.5, -4, 23, 2, 10, waterWallMat);
     const lintel2 = new THREE.Mesh(new THREE.BoxGeometry(12, 2.2, 2.2), waterWallMat);
     lintel2.position.set(240, 9, -4);
-    this.scene.add(lintel2);
+    this.staticWorldGroup.add(lintel2);
     this.boxCols.push({ minX: 235, maxX: 245, minZ: -5, maxZ: -3, active: () => !this.state.solvedPuzzles.includes('door_aguas') });
 
     // --- DUNGEON III: Santuario de la Niebla (0, -250) ---
     this.buildRoomBox(0, -250, 56, 76, 10, stoneMat, mistWallMat);
-    const l5 = new THREE.PointLight(0xc084fc, 2.7, 46, 1.4);
-    l5.position.set(0, 7, -236);
-    const l6 = new THREE.PointLight(0x9333ea, 3.0, 46, 1.4);
-    l6.position.set(0, 7, -272);
-    this.scene.add(l5, l6);
     this.buildDungeonPuzzleLayout('dungeon_niebla', 'niebla', 0, -250, mistWallMat, 0xc084fc);
     // Illusion wall hiding the key chest alcove at (-18, -242)
     const illSolved = this.state.solvedPuzzles.includes('illusion_niebla');
@@ -1152,22 +1165,17 @@ export class LostForestEngine {
     this.addInteriorWall(16.5, -256, 23, 2, 10, mistWallMat);
     const lintel3 = new THREE.Mesh(new THREE.BoxGeometry(12, 2.2, 2.2), mistWallMat);
     lintel3.position.set(0, 9, -256);
-    this.scene.add(lintel3);
+    this.staticWorldGroup.add(lintel3);
     this.boxCols.push({ minX: -5, maxX: 5, minZ: -257, maxZ: -255, active: () => !this.state.solvedPuzzles.includes('door_niebla') });
 
     // --- FINAL BOSS ARENA: La Cámara del Corazón (0, -470) ---
     this.buildRoomBox(0, -470, 68, 72, 16, stoneMat, bossWallMat);
-    const bf1 = new THREE.PointLight(0xfbbf24, 3.2, 56, 1.3);
-    bf1.position.set(0, 11, -470);
-    const bf2 = new THREE.PointLight(0xf43f5e, 2.5, 42, 1.5);
-    bf2.position.set(0, 6, -482);
-    this.scene.add(bf1, bf2);
     // Floating ceremonial root pillars around arena
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const pil = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.5, 16, 8), rootWallMat);
       pil.position.set(Math.cos(a) * 24, 8, -470 + Math.sin(a) * 24);
-      this.scene.add(pil);
+      this.staticWorldGroup.add(pil);
       this.circleCols.push({ x: Math.cos(a) * 24, z: -470 + Math.sin(a) * 24, r: 1.55 });
     }
   }
@@ -1175,10 +1183,10 @@ export class LostForestEngine {
   private buildInteractiveEntities() {
     const woodMat = new THREE.MeshStandardMaterial({ map: this.textures.woodMap, roughness: 0.85 });
 
-    // 1) Interactive 3D Chests
+    // 1) Interactive 3D Chests (unpooled light: handled by single proximityChestLight)
     for (const def of FOREST_CHESTS) {
       const opened = this.state.openedChests.includes(def.id);
-      const chest = buildForestChest3D(def.rarity, woodMat, opened);
+      const chest = buildForestChest3D(def.rarity, woodMat, opened, false);
       const h = forestTerrainHeight(def.x, def.z) + (def.yOffset ?? 0);
       chest.group.position.set(def.x, h, def.z);
       chest.group.rotation.y = def.yaw ?? 0;
@@ -1207,17 +1215,17 @@ export class LostForestEngine {
       this.collectibles.push({ def, mesh, collected, baseY });
     }
 
-    // 3) Ancient Carved Stone Archway Portals
+    // 3) Ancient Carved Stone Archway Portals (pooled glow via proximityPortalLight)
     const portalStoneMat = new THREE.MeshStandardMaterial({
       map: this.textures.stoneMap,
       normalMap: this.textures.stoneNormal,
       roughness: 0.88,
     });
     for (const def of FOREST_PORTALS) {
-      const portalGroup = buildStonePortal3D(portalStoneMat, def.color);
+      const portalGroup = buildStonePortal3D(portalStoneMat, def.color, false);
       const baseY = forestTerrainHeight(def.x, def.z);
       portalGroup.position.set(def.x, baseY, def.z);
-      this.scene.add(portalGroup);
+      this.staticWorldGroup.add(portalGroup);
     }
 
     // 4) NPCs (excluding Aurelio who IS the talking Heart Tree)
@@ -1238,7 +1246,7 @@ export class LostForestEngine {
     for (const ins of FOREST_INSCRIPTIONS) {
       const stele = buildInscriptionStele3D(portalStoneMat, insMat);
       stele.position.set(ins.x, forestTerrainHeight(ins.x, ins.z), ins.z);
-      this.scene.add(stele);
+      this.staticWorldGroup.add(stele);
       this.circleCols.push({ x: ins.x, z: ins.z, r: 0.85 });
     }
 
@@ -1458,10 +1466,7 @@ export class LostForestEngine {
       this.state.arrows -= 1;
       this.attackCooldown = 0.42;
       this.audio.sfxBow();
-      const arrow = new THREE.Mesh(
-        this.arrowGeo,
-        new THREE.MeshBasicMaterial({ color: 0xfde68a }),
-      );
+      const arrow = new THREE.Mesh(this.arrowGeo, this.arrowMat);
       const dirX = -Math.sin(this.yaw) * Math.cos(this.pitch);
       const dirY = Math.sin(this.pitch);
       const dirZ = -Math.cos(this.yaw) * Math.cos(this.pitch);
@@ -1594,12 +1599,23 @@ export class LostForestEngine {
   }
 
   private spawnBurst(x: number, y: number, z: number, hex: number, count: number) {
-    const mat = new THREE.MeshBasicMaterial({ color: hex });
+    let mat = this.particleMatCache.get(hex);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color: hex });
+      this.particleMatCache.set(hex, mat);
+    }
     for (let i = 0; i < count; i++) {
       if (this.particles.length > 75) break;
-      const m = new THREE.Mesh(this.particleGeo, mat);
+      let m = this.particlePool.pop();
+      if (!m) {
+        m = new THREE.Mesh(this.particleGeo, mat);
+        this.scene.add(m);
+      } else {
+        m.material = mat;
+        m.visible = true;
+      }
       m.position.set(x, y, z);
-      this.scene.add(m);
+      m.scale.setScalar(1);
       this.particles.push({
         mesh: m,
         vx: (Math.random() - 0.5) * 7,
@@ -1859,11 +1875,12 @@ export class LostForestEngine {
       return;
     }
     if (e.button === 0) {
-      this.draggingLook = true;
-      this.mouseDownX = e.clientX;
-      this.mouseDownY = e.clientY;
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
+      const dom = this.renderer.domElement;
+      if (document.pointerLockElement !== dom) {
+        dom.requestPointerLock?.();
+      } else {
+        this.triggerAttack(false);
+      }
     }
   };
 
@@ -1872,13 +1889,6 @@ export class LostForestEngine {
     if (document.pointerLockElement === this.renderer.domElement) {
       this.yaw -= e.movementX * 0.0024;
       this.pitch = Math.max(-1.05, Math.min(1.05, this.pitch - e.movementY * 0.0022));
-    } else if (this.draggingLook) {
-      const dx = e.clientX - this.lastPointerX;
-      const dy = e.clientY - this.lastPointerY;
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
-      this.yaw -= dx * 0.0048;
-      this.pitch = Math.max(-1.05, Math.min(1.05, this.pitch - dy * 0.0038));
     }
   };
 
@@ -1887,11 +1897,6 @@ export class LostForestEngine {
       this.setBlocking(false);
       return;
     }
-    if (this.draggingLook && e.button === 0 && e.target === this.renderer.domElement) {
-      const moved = Math.hypot(e.clientX - this.mouseDownX, e.clientY - this.mouseDownY);
-      if (moved < 6) this.triggerAttack(false);
-    }
-    this.draggingLook = false;
   };
 
   private onContextMenu = (e: MouseEvent) => {
@@ -1940,6 +1945,7 @@ export class LostForestEngine {
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(w, h);
   };
 
@@ -1953,6 +1959,52 @@ export class LostForestEngine {
         this.callbacks.onNotify(`Descubierto: ${rDef.name}`);
         this.callbacks.onStateMutated({ discoveredRegions: [...this.state.discoveredRegions] });
       }
+      // Configure pooled dungeon lighting & visibility when crossing regions
+      if (nextReg === 'dungeon_raices') {
+        this.dungeonLightA.color.setHex(0xa3e635);
+        this.dungeonLightA.intensity = 2.5;
+        this.dungeonLightA.distance = 42;
+        this.dungeonLightA.position.set(-240, 7, 14);
+        this.dungeonLightB.color.setHex(0x84cc16);
+        this.dungeonLightB.intensity = 2.8;
+        this.dungeonLightB.distance = 42;
+        this.dungeonLightB.position.set(-240, 7, -20);
+      } else if (nextReg === 'dungeon_aguas') {
+        this.dungeonLightA.color.setHex(0x38bdf8);
+        this.dungeonLightA.intensity = 2.6;
+        this.dungeonLightA.distance = 44;
+        this.dungeonLightA.position.set(240, 7, 14);
+        this.dungeonLightB.color.setHex(0x0ea5e9);
+        this.dungeonLightB.intensity = 3.0;
+        this.dungeonLightB.distance = 44;
+        this.dungeonLightB.position.set(240, 7, -20);
+      } else if (nextReg === 'dungeon_niebla') {
+        this.dungeonLightA.color.setHex(0xc084fc);
+        this.dungeonLightA.intensity = 2.7;
+        this.dungeonLightA.distance = 46;
+        this.dungeonLightA.position.set(0, 7, -236);
+        this.dungeonLightB.color.setHex(0x9333ea);
+        this.dungeonLightB.intensity = 3.0;
+        this.dungeonLightB.distance = 46;
+        this.dungeonLightB.position.set(0, 7, -272);
+      } else if (nextReg === 'camara_final') {
+        this.dungeonLightA.color.setHex(0xfbbf24);
+        this.dungeonLightA.intensity = 3.2;
+        this.dungeonLightA.distance = 56;
+        this.dungeonLightA.position.set(0, 11, -470);
+        this.dungeonLightB.color.setHex(0xf43f5e);
+        this.dungeonLightB.intensity = 2.5;
+        this.dungeonLightB.distance = 42;
+        this.dungeonLightB.position.set(0, 6, -482);
+      } else {
+        this.dungeonLightA.intensity = 0;
+        this.dungeonLightB.intensity = 0;
+      }
+      const inOverworld = !nextReg.startsWith('dungeon_') && nextReg !== 'camara_final';
+      if (this.fairyGlowLight) this.fairyGlowLight.intensity = inOverworld ? 3.2 : 0;
+      if (this.fireflies) this.fireflies.visible = inOverworld;
+      if (this.heartTreeRig) this.heartTreeRig.eyeLight.intensity = inOverworld ? 3.4 : 0;
+      if (this.altarRig) this.altarRig.altarLight.intensity = inOverworld ? 2.6 : 0;
     }
     const rDef = LOST_FOREST_REGIONS[this.currentRegion];
     this.fog.color.lerp(_color.set(rDef.fogColor), 0.06);
@@ -2217,9 +2269,18 @@ export class LostForestEngine {
       this.camera.rotation.y = this.yaw;
       this.camera.rotation.x = this.pitch;
 
-      // Shadow light tracks player
-      this.sunLight.position.set(this.px + 34, 58, this.pz + 28);
-      this.sunLight.target.position.set(this.px, this.py, this.pz);
+      // Shadow light snapped to texel grid tracks player without shadow shimmer or wasted per-frame map rebuilds
+      const shadowTexel = (58 * 2) / 1024;
+      const snapX = Math.round(this.px / shadowTexel) * shadowTexel;
+      const snapZ = Math.round(this.pz / shadowTexel) * shadowTexel;
+      this.sunLight.position.set(snapX + 34, 58, snapZ + 28);
+      this.sunLight.target.position.set(snapX, this.py, snapZ);
+      this.sunLight.target.updateMatrixWorld();
+      if (!this.isSoftwareGl && (snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || this.frameCounter % 3 === 0)) {
+        this.lastShadowSnapX = snapX;
+        this.lastShadowSnapZ = snapZ;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
 
       // Master-Sword-inspired Viewmodel Stance, Draw, 3-Hit Combo & Slash Arc Animation!
       const drawLift = this.drawAnimTimer > 0 ? Math.sin((this.drawAnimTimer / 0.28) * Math.PI * 0.5) * 0.35 : 0;
@@ -2295,126 +2356,286 @@ export class LostForestEngine {
   }
 
   private animateAmbientWorld(dt: number) {
-    // Smoothly open chest lids + pulse chest glow
+    const inOverworld = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final';
+
+    // Smoothly open chest lids + track single nearest unopened chest with pooled PointLight
+    let nearestChest: ActiveChest | null = null;
+    let nearestChestDist = 24;
     for (const c of this.chests) {
       const target = c.opened ? 1 : 0;
-      c.openProgress = THREE.MathUtils.damp(c.openProgress, target, 5.5, dt);
-      c.lidPivot.rotation.x = -c.openProgress * 1.85;
-      if (c.glowLight && !c.opened) {
-        c.glowLight.intensity = 1.65 + Math.sin(this.elapsed * 2.6 + c.def.x) * 0.45;
+      if (Math.abs(target - c.openProgress) > 0.002) {
+        c.openProgress = THREE.MathUtils.damp(c.openProgress, target, 5.5, dt);
+        c.lidPivot.rotation.x = -c.openProgress * 1.85;
       }
-    }
-
-    // Animate Great Tree expressive blinking eyelids, eyebrows, player-tracking pupils, speaking jaw, beard & spores!
-    if (this.heartTreeRig) {
-      const rig = this.heartTreeRig;
-      this.blinkTimer -= dt;
-      let lidClose = this.treeSpeaking ? -0.34 + Math.sin(this.elapsed * 3.1) * 0.08 : -0.52;
-      if (this.blinkTimer <= 0) {
-        const b = Math.max(0, -this.blinkTimer / 0.24);
-        lidClose = b < 0.5 ? THREE.MathUtils.lerp(-0.52, 0.38, b * 2) : THREE.MathUtils.lerp(0.38, -0.52, (b - 0.5) * 2);
-        if (this.blinkTimer < -0.24) {
-          this.blinkTimer = this.treeSpeaking ? 2.1 + Math.random() * 1.8 : 3.4 + Math.random() * 2.8;
+      if (!c.opened && c.def.rarity !== 'normal') {
+        const d = Math.hypot(c.def.x - this.px, c.def.z - this.pz);
+        if (d < nearestChestDist) {
+          nearestChestDist = d;
+          nearestChest = c;
         }
       }
-      rig.eyelidL.rotation.x = lidClose;
-      rig.eyelidR.rotation.x = lidClose;
-
-      // Expressive eyebrow lifts & slight wisdom furrow
-      const browLift = this.treeSpeaking ? 0.14 + Math.sin(this.elapsed * 5.2) * 0.09 : Math.sin(this.elapsed * 1.1) * 0.04;
-      const browTilt = this.treeSpeaking ? 0.10 * Math.sin(this.elapsed * 2.7) : 0.03;
-      rig.browL.position.y = 8.05 + browLift;
-      rig.browR.position.y = 8.05 + browLift;
-      rig.browL.rotation.z = -browTilt;
-      rig.browR.rotation.z = browTilt;
-
-      // Subtle living player-tracking pupils when player stands in Heart clearing
-      const pdx = this.px - 0;
-      const pdz = this.pz - -24;
-      const pdist = Math.hypot(pdx, pdz);
-      const trackAmt = pdist < 42 ? Math.max(-1, Math.min(1, pdx / 18)) : Math.sin(this.elapsed * 0.45) * 0.35;
-      rig.pupilL.position.x = -1.38 + trackAmt * 0.14;
-      rig.pupilR.position.x = 1.38 + trackAmt * 0.14;
-      const trackY = pdist < 42 ? Math.max(-0.08, Math.min(0.08, (this.py - 6.8) * 0.015)) : 0;
-      rig.pupilL.position.y = 6.82 + trackY;
-      rig.pupilR.position.y = 6.82 + trackY;
-
-      // Articulated jaw / upper lip movement & beard breathing sway
-      const speakWave = this.treeSpeaking
-        ? Math.abs(Math.sin(this.elapsed * 8.6)) * 0.34 + Math.sin(this.elapsed * 15.2) * 0.06
-        : Math.sin(this.elapsed * 1.25) * 0.05;
-      rig.mouthPivot.position.y = 3.25 + speakWave;
-      rig.mouthPivot.rotation.x = this.treeSpeaking ? -speakWave * 0.42 : 0;
-      rig.beardGroup.position.y = Math.sin(this.elapsed * (this.treeSpeaking ? 4.4 : 1.15)) * (this.treeSpeaking ? 0.08 : 0.03);
-      rig.faceGroup.position.y = Math.sin(this.elapsed * 0.95) * 0.05;
-
-      // Glowing irises & throat pulse with speech and unlock state
-      const unlocked = Boolean(this.state.altarUnlocked || this.state.inventory.llave_arbol_ancestral);
-      const eyePulse = this.treeSpeaking ? 1.85 + Math.sin(this.elapsed * 6.5) * 0.45 : 1.25 + Math.sin(this.elapsed * 1.8) * 0.25;
-      rig.irisMat.emissiveIntensity = eyePulse;
-      rig.eyeLight.intensity = this.treeSpeaking ? 4.8 + Math.sin(this.elapsed * 6.2) * 0.9 : 3.4 + Math.sin(this.elapsed * 1.6) * 0.45;
-      const bMat = rig.sealBarrier.material as THREE.MeshBasicMaterial;
-      bMat.opacity = THREE.MathUtils.damp(bMat.opacity, unlocked ? 0.08 : 0.44 + Math.sin(this.elapsed * 2.2) * 0.08, 4, dt);
-      bMat.color.setHex(unlocked ? 0x6ee7b7 : 0xf59e0b);
-      rig.mouthGlowMat.emissiveIntensity = unlocked ? 1.65 + (this.treeSpeaking ? Math.abs(Math.sin(this.elapsed * 7)) * 0.45 : 0) : (this.treeSpeaking ? 0.72 + Math.abs(Math.sin(this.elapsed * 7)) * 0.32 : 0.35);
-
-      // Swirling golden spirit pollen spores around Aurelio
-      for (let i = 0; i < rig.spores.length; i++) {
-        const sp = rig.spores[i];
-        const a = sp.angle + this.elapsed * sp.speed;
-        sp.mesh.position.set(
-          Math.cos(a) * sp.radius,
-          sp.y + Math.sin(this.elapsed * 1.3 + i) * 0.65,
-          Math.sin(a) * sp.radius + 3.0,
-        );
-      }
+    }
+    if (nearestChest) {
+      const hex = nearestChest.def.rarity === 'jefe' ? 0xfbbf24 : nearestChest.def.rarity === 'secreto' ? 0x67e8f9 : 0xd4a24c;
+      this.proximityChestLight.color.setHex(hex);
+      this.proximityChestLight.position.set(
+        nearestChest.def.x,
+        forestTerrainHeight(nearestChest.def.x, nearestChest.def.z) + (nearestChest.def.yOffset ?? 0) + 1.0,
+        nearestChest.def.z,
+      );
+      this.proximityChestLight.intensity = 1.65 + Math.sin(this.elapsed * 2.6 + nearestChest.def.x) * 0.45;
+    } else {
+      this.proximityChestLight.intensity = 0;
     }
 
-    // Animate Altar of the Three Seals orbs, key crystal & ritual beam
-    if (this.altarRig) {
-      const hasRaices = Boolean(this.state.inventory.reliquia_raices);
-      const hasAguas = Boolean(this.state.inventory.reliquia_aguas);
-      const hasNiebla = Boolean(this.state.inventory.reliquia_niebla);
-      const seals = (hasRaices ? 1 : 0) + (hasAguas ? 1 : 0) + (hasNiebla ? 1 : 0);
-      const altarDone = Boolean(this.state.altarUnlocked || this.state.inventory.llave_arbol_ancestral);
-
-      const updateOrb = (mesh: THREE.Mesh, active: boolean) => {
-        mesh.rotation.y += dt * (active ? 2.4 : 0.6);
-        mesh.position.y = 3.2 + Math.sin(this.elapsed * 2.4) * (active ? 0.16 : 0.05);
-        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = active ? 1.7 : 0.16;
-      };
-      updateOrb(this.altarRig.sealOrbs.raices, hasRaices);
-      updateOrb(this.altarRig.sealOrbs.aguas, hasAguas);
-      updateOrb(this.altarRig.sealOrbs.niebla, hasNiebla);
-
-      this.altarRig.keyCrystal.visible = !altarDone;
-      this.altarRig.keyCrystal.rotation.y += dt * (seals >= 3 ? 3.2 : 1.0);
-      this.altarRig.keyCrystal.position.y = 3.1 + Math.sin(this.elapsed * 2.2) * 0.14;
-      if (this.altarCinematicTimer <= 0) {
-        const targetBeam = !altarDone && seals >= 3 ? 0.24 + Math.sin(this.elapsed * 3) * 0.08 : 0.0;
-        (this.altarRig.beamMesh.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.damp(
-          (this.altarRig.beamMesh.material as THREE.MeshBasicMaterial).opacity,
-          targetBeam,
-          3.5,
-          dt,
-        );
+    // Track nearest portal in active region with pooled PointLight
+    let nearestPortal: ForestPortalDef | null = null;
+    let nearestPortalDist = 34;
+    for (const p of FOREST_PORTALS) {
+      if (p.fromRegion !== this.currentRegion) continue;
+      const d = Math.hypot(p.x - this.px, p.z - this.pz);
+      if (d < nearestPortalDist) {
+        nearestPortalDist = d;
+        nearestPortal = p;
       }
     }
-
-    // Subtle grass wind sway across the woodland
-    if (this.grassInst) {
-      this.grassInst.position.x = Math.sin(this.elapsed * 1.35) * 0.08;
+    if (nearestPortal) {
+      this.proximityPortalLight.color.set(nearestPortal.color);
+      this.proximityPortalLight.position.set(
+        nearestPortal.x,
+        forestTerrainHeight(nearestPortal.x, nearestPortal.z) + 3.2,
+        nearestPortal.z,
+      );
+      this.proximityPortalLight.intensity = 2.6 + Math.sin(this.elapsed * 2.1) * 0.35;
+    } else {
+      this.proximityPortalLight.intensity = 0;
     }
 
-    // Friendly NPC idle breathing & head/body orientation toward nearby player
-    for (const n of this.npcs) {
-      if (n.def.isTree) continue;
-      const dist = Math.hypot(this.px - n.def.x, this.pz - n.def.z);
-      if (dist < 10) {
-        const targetYaw = Math.atan2(this.px - n.def.x, this.pz - n.def.z);
-        n.root.rotation.y = THREE.MathUtils.lerp(n.root.rotation.y, targetYaw, dt * 3.5);
+    if (inOverworld) {
+      // Animate Great Tree expressive blinking eyelids, eyebrows, player-tracking pupils, speaking jaw, beard & spores
+      if (this.heartTreeRig) {
+        const rig = this.heartTreeRig;
+        this.blinkTimer -= dt;
+        let lidClose = this.treeSpeaking ? -0.34 + Math.sin(this.elapsed * 3.1) * 0.08 : -0.52;
+        if (this.blinkTimer <= 0) {
+          const b = Math.max(0, -this.blinkTimer / 0.24);
+          lidClose = b < 0.5 ? THREE.MathUtils.lerp(-0.52, 0.38, b * 2) : THREE.MathUtils.lerp(0.38, -0.52, (b - 0.5) * 2);
+          if (this.blinkTimer < -0.24) {
+            this.blinkTimer = this.treeSpeaking ? 2.1 + Math.random() * 1.8 : 3.4 + Math.random() * 2.8;
+          }
+        }
+        rig.eyelidL.rotation.x = lidClose;
+        rig.eyelidR.rotation.x = lidClose;
+
+        const browLift = this.treeSpeaking ? 0.14 + Math.sin(this.elapsed * 5.2) * 0.09 : Math.sin(this.elapsed * 1.1) * 0.04;
+        const browTilt = this.treeSpeaking ? 0.10 * Math.sin(this.elapsed * 2.7) : 0.03;
+        rig.browL.position.y = 8.05 + browLift;
+        rig.browR.position.y = 8.05 + browLift;
+        rig.browL.rotation.z = -browTilt;
+        rig.browR.rotation.z = browTilt;
+
+        const pdx = this.px;
+        const pdz = this.pz + 24;
+        const pdist = Math.hypot(pdx, pdz);
+        const trackAmt = pdist < 42 ? Math.max(-1, Math.min(1, pdx / 18)) : Math.sin(this.elapsed * 0.45) * 0.35;
+        rig.pupilL.position.x = -1.38 + trackAmt * 0.14;
+        rig.pupilR.position.x = 1.38 + trackAmt * 0.14;
+        const trackY = pdist < 42 ? Math.max(-0.08, Math.min(0.08, (this.py - 6.8) * 0.015)) : 0;
+        rig.pupilL.position.y = 6.82 + trackY;
+        rig.pupilR.position.y = 6.82 + trackY;
+
+        const speakWave = this.treeSpeaking
+          ? Math.abs(Math.sin(this.elapsed * 8.6)) * 0.34 + Math.sin(this.elapsed * 15.2) * 0.06
+          : Math.sin(this.elapsed * 1.25) * 0.05;
+        rig.mouthPivot.position.y = 3.25 + speakWave;
+        rig.mouthPivot.rotation.x = this.treeSpeaking ? -speakWave * 0.42 : 0;
+        rig.beardGroup.position.y = Math.sin(this.elapsed * (this.treeSpeaking ? 4.4 : 1.15)) * (this.treeSpeaking ? 0.08 : 0.03);
+        rig.faceGroup.position.y = Math.sin(this.elapsed * 0.95) * 0.05;
+
+        const unlocked = Boolean(this.state.altarUnlocked || this.state.inventory.llave_arbol_ancestral);
+        const eyePulse = this.treeSpeaking ? 1.85 + Math.sin(this.elapsed * 6.5) * 0.45 : 1.25 + Math.sin(this.elapsed * 1.8) * 0.25;
+        rig.irisMat.emissiveIntensity = eyePulse;
+        rig.eyeLight.intensity = this.treeSpeaking ? 4.8 + Math.sin(this.elapsed * 6.2) * 0.9 : 3.4 + Math.sin(this.elapsed * 1.6) * 0.45;
+        const bMat = rig.sealBarrier.material as THREE.MeshBasicMaterial;
+        bMat.opacity = THREE.MathUtils.damp(bMat.opacity, unlocked ? 0.08 : 0.44 + Math.sin(this.elapsed * 2.2) * 0.08, 4, dt);
+        bMat.color.setHex(unlocked ? 0x6ee7b7 : 0xf59e0b);
+        rig.mouthGlowMat.emissiveIntensity = unlocked ? 1.65 + (this.treeSpeaking ? Math.abs(Math.sin(this.elapsed * 7)) * 0.45 : 0) : (this.treeSpeaking ? 0.72 + Math.abs(Math.sin(this.elapsed * 7)) * 0.32 : 0.35);
+
+        for (let i = 0; i < rig.spores.length; i++) {
+          const sp = rig.spores[i];
+          const a = sp.angle + this.elapsed * sp.speed;
+          sp.mesh.position.set(
+            Math.cos(a) * sp.radius,
+            sp.y + Math.sin(this.elapsed * 1.3 + i) * 0.65,
+            Math.sin(a) * sp.radius + 3.0,
+          );
+        }
       }
-      n.head.rotation.y = Math.sin(this.elapsed * 0.9 + n.def.x) * 0.09;
+
+      // Animate Altar of the Three Seals orbs, key crystal & ritual beam
+      if (this.altarRig) {
+        const hasRaices = Boolean(this.state.inventory.reliquia_raices);
+        const hasAguas = Boolean(this.state.inventory.reliquia_aguas);
+        const hasNiebla = Boolean(this.state.inventory.reliquia_niebla);
+        const seals = (hasRaices ? 1 : 0) + (hasAguas ? 1 : 0) + (hasNiebla ? 1 : 0);
+        const altarDone = Boolean(this.state.altarUnlocked || this.state.inventory.llave_arbol_ancestral);
+
+        const updateOrb = (mesh: THREE.Mesh, active: boolean) => {
+          mesh.rotation.y += dt * (active ? 2.4 : 0.6);
+          mesh.position.y = 3.2 + Math.sin(this.elapsed * 2.4) * (active ? 0.16 : 0.05);
+          (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = active ? 1.7 : 0.16;
+        };
+        updateOrb(this.altarRig.sealOrbs.raices, hasRaices);
+        updateOrb(this.altarRig.sealOrbs.aguas, hasAguas);
+        updateOrb(this.altarRig.sealOrbs.niebla, hasNiebla);
+
+        this.altarRig.keyCrystal.visible = !altarDone;
+        this.altarRig.keyCrystal.rotation.y += dt * (seals >= 3 ? 3.2 : 1.0);
+        this.altarRig.keyCrystal.position.y = 3.1 + Math.sin(this.elapsed * 2.2) * 0.14;
+        if (this.altarCinematicTimer <= 0) {
+          const targetBeam = !altarDone && seals >= 3 ? 0.24 + Math.sin(this.elapsed * 3) * 0.08 : 0.0;
+          (this.altarRig.beamMesh.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.damp(
+            (this.altarRig.beamMesh.material as THREE.MeshBasicMaterial).opacity,
+            targetBeam,
+            3.5,
+            dt,
+          );
+        }
+      }
+
+      if (this.grassInst) {
+        this.grassInst.position.x = Math.sin(this.elapsed * 1.35) * 0.08;
+      }
+
+      for (const n of this.npcs) {
+        if (n.def.isTree) continue;
+        const dist = Math.hypot(this.px - n.def.x, this.pz - n.def.z);
+        if (dist < 10) {
+          const targetYaw = Math.atan2(this.px - n.def.x, this.pz - n.def.z);
+          n.root.rotation.y = THREE.MathUtils.lerp(n.root.rotation.y, targetYaw, dt * 3.5);
+        }
+        if (dist < 28) {
+          n.head.rotation.y = Math.sin(this.elapsed * 0.9 + n.def.x) * 0.09;
+        }
+      }
+
+      if (this.puzzleBridge) {
+        const targetY = this.state.solvedPuzzles.includes('sw_bridge') ? 0.35 : -2.6;
+        if (Math.abs(this.puzzleBridge.position.y - targetY) > 0.01) {
+          this.puzzleBridge.position.y = THREE.MathUtils.damp(this.puzzleBridge.position.y, targetY, 3.5, dt);
+        }
+      }
+
+      if (this.waterfallMesh) {
+        const wfMat = this.waterfallMesh.material as THREE.MeshBasicMaterial;
+        if (wfMat.map) wfMat.map.offset.y -= dt * 1.35;
+        wfMat.opacity = 0.66 + Math.sin(this.elapsed * 5) * 0.07;
+      }
+      for (let i = 0; i < this.waterfallMistSprites.length; i++) {
+        const sp = this.waterfallMistSprites[i];
+        sp.position.y = 0.9 + ((this.elapsed * 0.8 + i * 0.6) % 2.4);
+        sp.scale.setScalar(4.8 + Math.sin(this.elapsed * 1.4 + i) * 0.8);
+      }
+      for (const wp of this.waterPonds) {
+        const wm = wp.material as THREE.MeshPhysicalMaterial;
+        if (wm.map) {
+          wm.map.offset.x += dt * 0.04;
+          wm.map.offset.y += dt * 0.03;
+        }
+      }
+      for (let i = 0; i < this.butterflies.length; i++) {
+        const bf = this.butterflies[i];
+        const t = this.elapsed * 1.15 + bf.phase;
+        bf.group.position.set(bf.cx + Math.cos(t) * bf.radius, bf.cy + Math.sin(t * 2.2) * 0.45, bf.cz + Math.sin(t * 0.9) * bf.radius);
+        bf.group.rotation.y = -t;
+        const flap = Math.sin(this.elapsed * 22 + bf.phase) * 0.95;
+        bf.wingL.rotation.y = flap;
+        bf.wingR.rotation.y = -flap;
+      }
+      for (let i = 0; i < this.sunbeams.length; i++) {
+        const bm = this.sunbeams[i].material as THREE.MeshBasicMaterial;
+        bm.opacity = 0.052 + Math.sin(this.elapsed * 0.55 + i) * 0.018;
+      }
+
+      for (const d of this.wildlifeDeer) {
+        const dist = Math.hypot(d.x - this.px, d.z - this.pz);
+        if (dist < 11) d.fleeTimer = 3.4;
+        const isFleeing = d.fleeTimer > 0;
+        if (isFleeing) {
+          d.fleeTimer -= dt;
+          const a = Math.atan2(d.x - this.px, d.z - this.pz);
+          d.yaw = a;
+          d.x += Math.sin(a) * 7.2 * dt;
+          d.z += Math.cos(a) * 7.2 * dt;
+          d.x = Math.max(-88, Math.min(88, d.x));
+          d.z = Math.max(-88, Math.min(88, d.z));
+          d.gaitPhase += dt * 13;
+          d.headPivot.rotation.x = 0.0;
+        } else {
+          d.gaitPhase = THREE.MathUtils.damp(d.gaitPhase, 0, 5, dt);
+          d.headPivot.rotation.x = Math.max(0, Math.sin(this.elapsed * 0.8 + d.homeX)) * 0.42;
+        }
+        d.legs.forEach((lg, idx) => {
+          lg.rotation.x = isFleeing ? Math.sin(d.gaitPhase + (idx % 2 === 0 ? 0 : Math.PI) + (idx >= 2 ? 0.6 : 0)) * 0.58 : 0;
+        });
+        d.group.position.set(d.x, forestTerrainHeight(d.x, d.z), d.z);
+        d.group.rotation.y = d.yaw;
+      }
+
+      for (const b of this.birds) {
+        if (!b.flying && Math.hypot(b.x - this.px, b.z - this.pz) < 7.5) {
+          b.flying = true;
+          b.vx = (Math.random() - 0.5) * 9;
+          b.vz = (Math.random() - 0.5) * 9;
+        }
+        if (b.flying) {
+          b.x += b.vx * dt;
+          b.z += b.vz * dt;
+          b.y += 4.5 * dt;
+          b.group.position.set(b.x, b.y, b.z);
+          const flap = Math.sin(this.elapsed * 18) * 0.7;
+          b.wingL.rotation.z = flap;
+          b.wingR.rotation.z = -flap;
+          if (b.y > 45) b.group.visible = false;
+        }
+      }
+
+      if (this.spiritDeer) {
+        const canShow = this.stillSeconds > 4.0;
+        if (canShow && !this.spiritDeer.group.visible) {
+          this.spiritDeer.group.visible = true;
+          const sx = this.px - Math.sin(this.yaw) * 11;
+          const sz = this.pz - Math.cos(this.yaw) * 11;
+          this.spiritDeer.group.position.set(sx, forestTerrainHeight(sx, sz), sz);
+          this.spiritDeer.group.lookAt(this.px, forestTerrainHeight(sx, sz), this.pz);
+          if (!this.state.spiritDeerSeen) {
+            this.state.spiritDeerSeen = true;
+            this.audio.sfxRelic();
+            this.callbacks.onSpiritDeerEncounter();
+          }
+        } else if (!canShow && this.spiritDeer.group.visible && this.stillSeconds < 0.2) {
+          this.spiritDeer.group.visible = false;
+        }
+        if (this.spiritDeer.group.visible) {
+          this.spiritDeer.headPivot.rotation.x = Math.sin(this.elapsed * 1.3) * 0.08;
+        }
+      }
+    } else {
+      if (this.spiritDeer?.group.visible) this.spiritDeer.group.visible = false;
+      if (this.templeWaterMesh && this.currentRegion === 'dungeon_aguas') {
+        const solved = this.state.solvedPuzzles.includes('door_aguas');
+        this.templeWaterMesh.position.y = THREE.MathUtils.damp(this.templeWaterMesh.position.y, solved ? -0.45 : 0.35, 2.5, dt);
+      }
+      for (const [k, door] of Object.entries(this.sealedDoors)) {
+        const open = this.state.solvedPuzzles.includes(`door_${k}`);
+        door.position.y = THREE.MathUtils.damp(door.position.y, open ? -6.8 : 4, 3.4, dt);
+        door.visible = door.position.y > -5.5;
+      }
+      if (this.illusionWall && this.currentRegion === 'dungeon_niebla') {
+        const illSolved = this.state.solvedPuzzles.includes('illusion_niebla');
+        this.illusionWall.position.y = THREE.MathUtils.damp(this.illusionWall.position.y, illSolved ? -6.5 : 4, 4.0, dt);
+        this.illusionWall.visible = this.illusionWall.position.y > -5.5;
+      }
     }
 
     // Bob magical collectibles (keep forest mushrooms naturally planted on soil!)
@@ -2425,57 +2646,9 @@ export class LostForestEngine {
       }
     }
 
-    // Animate puzzle switches & doors & bridge
+    // Animate puzzle switches
     for (const s of this.switches) {
       s.mesh.rotation.y += dt * (s.activated ? 2.6 : 0.8);
-    }
-    if (this.puzzleBridge) {
-      const targetY = this.state.solvedPuzzles.includes('sw_bridge') ? 0.35 : -2.6;
-      this.puzzleBridge.position.y = THREE.MathUtils.damp(this.puzzleBridge.position.y, targetY, 3.5, dt);
-    }
-    if (this.templeWaterMesh) {
-      const solved = this.state.solvedPuzzles.includes('door_aguas');
-      this.templeWaterMesh.position.y = THREE.MathUtils.damp(this.templeWaterMesh.position.y, solved ? -0.45 : 0.35, 2.5, dt);
-    }
-    for (const [k, door] of Object.entries(this.sealedDoors)) {
-      const open = this.state.solvedPuzzles.includes(`door_${k}`);
-      door.position.y = THREE.MathUtils.damp(door.position.y, open ? -6.8 : 4, 3.4, dt);
-      door.visible = door.position.y > -5.5;
-    }
-    if (this.illusionWall) {
-      const illSolved = this.state.solvedPuzzles.includes('illusion_niebla');
-      this.illusionWall.position.y = THREE.MathUtils.damp(this.illusionWall.position.y, illSolved ? -6.5 : 4, 4.0, dt);
-      this.illusionWall.visible = this.illusionWall.position.y > -5.5;
-    }
-    if (this.waterfallMesh) {
-      const wfMat = this.waterfallMesh.material as THREE.MeshBasicMaterial;
-      if (wfMat.map) wfMat.map.offset.y -= dt * 1.35;
-      wfMat.opacity = 0.66 + Math.sin(this.elapsed * 5) * 0.07;
-    }
-    for (let i = 0; i < this.waterfallMistSprites.length; i++) {
-      const sp = this.waterfallMistSprites[i];
-      sp.position.y = 0.9 + ((this.elapsed * 0.8 + i * 0.6) % 2.4);
-      sp.scale.setScalar(4.8 + Math.sin(this.elapsed * 1.4 + i) * 0.8);
-    }
-    for (const wp of this.waterPonds) {
-      const wm = wp.material as THREE.MeshPhysicalMaterial;
-      if (wm.map) {
-        wm.map.offset.x += dt * 0.04;
-        wm.map.offset.y += dt * 0.03;
-      }
-    }
-    for (let i = 0; i < this.butterflies.length; i++) {
-      const bf = this.butterflies[i];
-      const t = this.elapsed * 1.15 + bf.phase;
-      bf.group.position.set(bf.cx + Math.cos(t) * bf.radius, bf.cy + Math.sin(t * 2.2) * 0.45, bf.cz + Math.sin(t * 0.9) * bf.radius);
-      bf.group.rotation.y = -t;
-      const flap = Math.sin(this.elapsed * 22 + bf.phase) * 0.95;
-      bf.wingL.rotation.y = flap;
-      bf.wingR.rotation.y = -flap;
-    }
-    for (let i = 0; i < this.sunbeams.length; i++) {
-      const bm = this.sunbeams[i].material as THREE.MeshBasicMaterial;
-      bm.opacity = 0.052 + Math.sin(this.elapsed * 0.55 + i) * 0.018;
     }
 
     // Relic pulse wave
@@ -2487,74 +2660,7 @@ export class LostForestEngine {
       (this.relicPulseMesh.material as THREE.MeshBasicMaterial).opacity = (1 - u) * 0.72;
     }
 
-    // Wildlife deer fleeing smoothly with articulated leg gait & grazing idle head bob!
-    for (const d of this.wildlifeDeer) {
-      const dist = Math.hypot(d.x - this.px, d.z - this.pz);
-      if (dist < 11) d.fleeTimer = 3.4;
-      const isFleeing = d.fleeTimer > 0;
-      if (isFleeing) {
-        d.fleeTimer -= dt;
-        const a = Math.atan2(d.x - this.px, d.z - this.pz);
-        d.yaw = a;
-        d.x += Math.sin(a) * 7.2 * dt;
-        d.z += Math.cos(a) * 7.2 * dt;
-        d.x = Math.max(-88, Math.min(88, d.x));
-        d.z = Math.max(-88, Math.min(88, d.z));
-        d.gaitPhase += dt * 13;
-        d.headPivot.rotation.x = 0.0;
-      } else {
-        d.gaitPhase = THREE.MathUtils.damp(d.gaitPhase, 0, 5, dt);
-        d.headPivot.rotation.x = Math.max(0, Math.sin(this.elapsed * 0.8 + d.homeX)) * 0.42;
-      }
-      d.legs.forEach((lg, idx) => {
-        lg.rotation.x = isFleeing ? Math.sin(d.gaitPhase + (idx % 2 === 0 ? 0 : Math.PI) + (idx >= 2 ? 0.6 : 0)) * 0.58 : 0;
-      });
-      d.group.position.set(d.x, forestTerrainHeight(d.x, d.z), d.z);
-      d.group.rotation.y = d.yaw;
-    }
-
-    // Birds taking flight when approached
-    for (const b of this.birds) {
-      if (!b.flying && Math.hypot(b.x - this.px, b.z - this.pz) < 7.5) {
-        b.flying = true;
-        b.vx = (Math.random() - 0.5) * 9;
-        b.vz = (Math.random() - 0.5) * 9;
-      }
-      if (b.flying) {
-        b.x += b.vx * dt;
-        b.z += b.vz * dt;
-        b.y += 4.5 * dt;
-        b.group.position.set(b.x, b.y, b.z);
-        const flap = Math.sin(this.elapsed * 18) * 0.7;
-        b.wingL.rotation.z = flap;
-        b.wingR.rotation.z = -flap;
-        if (b.y > 45) b.group.visible = false;
-      }
-    }
-
-    // Rare Secret: Spectral Deer manifests if player stands still for 4+ seconds in overworld!
-    if (this.spiritDeer) {
-      const canShow = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final' && this.stillSeconds > 4.0;
-      if (canShow && !this.spiritDeer.group.visible) {
-        this.spiritDeer.group.visible = true;
-        const sx = this.px - Math.sin(this.yaw) * 11;
-        const sz = this.pz - Math.cos(this.yaw) * 11;
-        this.spiritDeer.group.position.set(sx, forestTerrainHeight(sx, sz), sz);
-        this.spiritDeer.group.lookAt(this.px, forestTerrainHeight(sx, sz), this.pz);
-        if (!this.state.spiritDeerSeen) {
-          this.state.spiritDeerSeen = true;
-          this.audio.sfxRelic();
-          this.callbacks.onSpiritDeerEncounter();
-        }
-      } else if (!canShow && this.spiritDeer.group.visible && this.stillSeconds < 0.2) {
-        this.spiritDeer.group.visible = false;
-      }
-      if (this.spiritDeer.group.visible) {
-        this.spiritDeer.headPivot.rotation.x = Math.sin(this.elapsed * 1.3) * 0.08;
-      }
-    }
-
-    // Floating particles update
+    // Pooled floating particles update (zero runtime mesh/material allocation)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -2565,7 +2671,8 @@ export class LostForestEngine {
       const sc = Math.max(0.01, p.life / p.maxLife);
       p.mesh.scale.setScalar(sc);
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
+        p.mesh.visible = false;
+        this.particlePool.push(p.mesh);
         this.particles.splice(i, 1);
       }
     }
@@ -2971,6 +3078,28 @@ export class LostForestEngine {
 
   private loop = () => {
     if (this.disposed) return;
+    const nowMs = performance.now();
+    const rawFrameMs = Math.min(80, Math.max(4, nowMs - this.lastLoopPerfMs));
+    this.lastLoopPerfMs = nowMs;
+    this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawFrameMs * 0.08;
+    this.frameCounter++;
+
+
+
+    if (!this.isSoftwareGl && this.elapsed > 2.5 && this.frameCounter % 45 === 0 && getGraphicsQualityMode() === 'auto') {
+      const nativeDpr = window.devicePixelRatio || 1;
+      const crispFloor = Math.min(nativeDpr, 1.5);
+      if (this.smoothFrameMs > 34 && this.currentPixelRatio > crispFloor) {
+        this.currentPixelRatio = Math.max(crispFloor, +(this.currentPixelRatio - 0.15).toFixed(2));
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.onResize();
+      } else if (this.smoothFrameMs < 21 && this.currentPixelRatio < this.targetMaxPixelRatio) {
+        this.currentPixelRatio = Math.min(this.targetMaxPixelRatio, +(this.currentPixelRatio + 0.15).toFixed(2));
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.onResize();
+      }
+    }
+
     const dt = Math.min(0.05, this.clock.getDelta());
     this.tick(dt);
     this.renderer.render(this.scene, this.camera);
@@ -2985,6 +3114,7 @@ export class LostForestEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    this.unsubscribeGraphics?.();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
@@ -3000,6 +3130,9 @@ export class LostForestEngine {
     this.textures.dispose();
     this.particleGeo.dispose();
     this.arrowGeo.dispose();
+    this.arrowMat.dispose();
+    this.particleMatCache.forEach((m) => m.dispose());
+    this.particleMatCache.clear();
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;

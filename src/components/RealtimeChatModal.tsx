@@ -41,7 +41,7 @@ export const RealtimeChatModal: React.FC<RealtimeChatModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 select-none animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-4 select-none animate-fadeIn"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           sfx.tap();

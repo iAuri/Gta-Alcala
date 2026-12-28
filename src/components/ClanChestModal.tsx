@@ -100,7 +100,7 @@ export const ClanChestModal: React.FC<Props> = ({
   const totalIncome = cosmetics.reduce((s, c) => s + c.quantity * c.incomePerHour, 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-3 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
       <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-[#1A1625] text-white border border-purple-500/35 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 flex items-center justify-between border-b border-white/10 shrink-0">

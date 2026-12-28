@@ -38,7 +38,7 @@ export const OnboardingModal: React.FC<Props> = ({ profile, clans, onSave }) => 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <form
         onSubmit={(e) => void handleSubmit(e)}
         className="w-full max-w-lg rounded-3xl bg-white border border-[#E7E0D3] p-6 sm:p-7 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto"

@@ -123,7 +123,7 @@ export const ChurchModal: React.FC<Props> = ({
   const pctToday = status ? Math.min(100, Math.round((status.donatedToday / status.dailyCap) * 100)) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/68 p-3 sm:p-5">
       <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#FAF7F0] border border-[#E7E0D3] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 bg-gradient-to-r from-[#5C2D16] via-[#7A3F1A] to-[#9A631A] text-white flex items-center justify-between gap-3">

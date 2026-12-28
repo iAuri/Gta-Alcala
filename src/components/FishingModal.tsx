@@ -533,7 +533,7 @@ export function FishingModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020A0E]/82 backdrop-blur-sm p-3 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020A0E]/88 p-3 select-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

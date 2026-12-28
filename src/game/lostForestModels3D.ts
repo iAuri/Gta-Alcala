@@ -1050,6 +1050,7 @@ export function buildForestChest3D(
   rarity: 'normal' | 'especial' | 'secreto' | 'jefe',
   woodMat: THREE.Material,
   alreadyOpen: boolean,
+  withPointLight = false,
 ): { group: THREE.Group; lidPivot: THREE.Group; glowLight: THREE.PointLight | null } {
   const group = new THREE.Group();
   const trimHex =
@@ -1108,7 +1109,7 @@ export function buildForestChest3D(
   group.add(lidPivot);
 
   let glowLight: THREE.PointLight | null = null;
-  if (rarity !== 'normal') {
+  if (withPointLight && rarity !== 'normal') {
     glowLight = new THREE.PointLight(trimHex, alreadyOpen ? 0.35 : 1.9, 8.5, 1.8);
     glowLight.position.set(0, 1.2, 0);
     group.add(glowLight);
@@ -2751,7 +2752,11 @@ export function buildInscriptionStele3D(stoneMat: THREE.Material, runeMat: THREE
 }
 
 /** Monumental carved stone archway portal with glowing arcane veil & stepped base */
-export function buildStonePortal3D(stoneMat: THREE.Material, colorHex: string | number): THREE.Group {
+export function buildStonePortal3D(
+  stoneMat: THREE.Material,
+  colorHex: string | number,
+  withPointLight = false,
+): THREE.Group {
   const g = new THREE.Group();
   const col = new THREE.Color(colorHex);
 
@@ -2794,9 +2799,11 @@ export function buildStonePortal3D(stoneMat: THREE.Material, colorHex: string | 
   veil.position.y = 2.45;
   g.add(veil);
 
-  const pl = new THREE.PointLight(col, 2.2, 12, 1.6);
-  pl.position.set(0, 2.5, 0.6);
-  g.add(pl);
+  if (withPointLight) {
+    const pl = new THREE.PointLight(col, 2.2, 12, 1.6);
+    pl.position.set(0, 2.5, 0.6);
+    g.add(pl);
+  }
   return g;
 }
 

@@ -87,7 +87,7 @@ export const ChestOpenModal: React.FC<Props> = ({ chest, onClose, onOpenChest })
   const respawnText = isHourly ? 'tras 1 hora' : 'mañana a las 10:00 h';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4">
       <div className="w-full max-w-md rounded-2xl bg-[#1C1917] text-white border border-[#44403C] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 flex items-center justify-between border-b border-white/10">

@@ -11,7 +11,7 @@ export const IOSInstallGuideModal: React.FC<{ open: boolean; onClose: () => void
 }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/68 p-4">
       <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-[#E7E0D3] text-[#241E1A]">
         <div className="flex items-start justify-between gap-3">
           <h3 className="font-display text-lg font-bold text-[#241E1A]">Instalar en iPhone / iPad</h3>
@@ -121,7 +121,7 @@ export const AutoPWAInstallBanner: React.FC = () => {
 
   return (
     <>
-      <div className="fixed bottom-[72px] lg:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[360px] z-[60] rounded-2xl bg-[#241E1A]/95 text-white border border-amber-300/25 shadow-2xl px-3.5 py-3 flex items-center gap-3 backdrop-blur-md">
+      <div className="fixed bottom-[72px] lg:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[360px] z-[60] rounded-2xl bg-[#241E1A] text-white border border-amber-300/25 shadow-2xl px-3.5 py-3 flex items-center gap-3">
         <div className="w-9 h-9 rounded-xl bg-[#C2522C] flex items-center justify-center shrink-0">
           <Smartphone className="w-4 h-4 text-white" />
         </div>

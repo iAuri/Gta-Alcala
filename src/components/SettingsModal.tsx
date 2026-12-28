@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Monitor,
   Music,
   Settings,
   Smartphone,
@@ -18,6 +19,12 @@ import {
   sfx,
   subscribeAudioSettings,
 } from '../lib/audio.ts';
+import {
+  getGraphicsQualityMode,
+  setGraphicsQualityMode,
+  subscribeGraphicsSettings,
+  type GraphicsQualityMode,
+} from '../lib/graphics.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { IOSInstallGuideModal } from './PWAInstallButton.tsx';
 import { LATEST_PATCH_VERSION } from './PatchNotesModal.tsx';
@@ -31,6 +38,7 @@ interface Props {
 export const SettingsModal: React.FC<Props> = ({ open, onClose, onOpenPatchNotes }) => {
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
   const [musicOn, setMusicOn] = useState(() => isMusicEnabled());
+  const [graphicsMode, setGraphicsMode] = useState<GraphicsQualityMode>(() => getGraphicsQualityMode());
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [installing, setInstalling] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -39,10 +47,18 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onOpenPatchNotes
     if (!open) return;
     setSoundOn(isSoundEnabled());
     setMusicOn(isMusicEnabled());
-    return subscribeAudioSettings(() => {
+    setGraphicsMode(getGraphicsQualityMode());
+    const unsubAudio = subscribeAudioSettings(() => {
       setSoundOn(isSoundEnabled());
       setMusicOn(isMusicEnabled());
     });
+    const unsubGfx = subscribeGraphicsSettings(() => {
+      setGraphicsMode(getGraphicsQualityMode());
+    });
+    return () => {
+      unsubAudio();
+      unsubGfx();
+    };
   }, [open]);
 
   if (!open) return null;
@@ -78,7 +94,7 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onOpenPatchNotes
   return (
     <>
       <div
-        className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        className="fixed inset-0 z-[80] flex items-center justify-center bg-black/68 p-4"
         onClick={onClose}
       >
         <div
@@ -95,7 +111,7 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onOpenPatchNotes
                 <h2 className="font-display text-lg font-bold leading-tight text-[#241E1A]">
                   Ajustes
                 </h2>
-                <p className="text-xs text-[#6B5B45]">Audio e instalación en tu dispositivo</p>
+                <p className="text-xs text-[#6B5B45]">Audio, nitidez gráfica e instalación</p>
               </div>
             </div>
             <button
@@ -188,6 +204,53 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onOpenPatchNotes
                     }`}
                   />
                 </button>
+              </div>
+            </div>
+
+            {/* Graphics & Sharpness Mode */}
+            <div className="rounded-2xl bg-white border border-[#E7E0D3] p-4 space-y-2.5">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] border border-[#C7DAFF] flex items-center justify-center text-[#1E4E79] shrink-0">
+                  <Monitor className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-[#241E1A]">Nitidez y rendimiento 3D</div>
+                  <p className="text-xs text-[#6B5B45] leading-snug mt-0.5">
+                    Ajusta la resolución interna al instante sin perder detalle visual.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Automático', sub: 'Nitidez + FPS' },
+                    { id: 'sharp', label: 'Ultra Nítido', sub: 'Máxima resol.' },
+                    { id: 'performance', label: 'Fluido 60 FPS', sub: 'Ahorro GPU' },
+                  ] as const
+                ).map((opt) => {
+                  const active = graphicsMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        sfx.tap();
+                        setGraphicsQualityMode(opt.id);
+                        setGraphicsMode(opt.id);
+                      }}
+                      className={`px-2 py-2 rounded-xl border text-center transition ${
+                        active
+                          ? 'bg-[#1E4E79] border-[#1E4E79] text-white shadow-xs'
+                          : 'bg-[#FBF8F3] border-[#E7E0D3] text-[#241E1A] hover:bg-[#F3ECE0]'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
+                      <div className={`text-[10px] mt-0.5 ${active ? 'text-sky-100' : 'text-[#7A6B58]'}`}>
+                        {opt.sub}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

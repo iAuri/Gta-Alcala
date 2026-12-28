@@ -558,7 +558,7 @@ export function HuntingModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040906]/82 backdrop-blur-sm p-3 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040906]/88 p-3 select-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -888,7 +888,7 @@ export function HuntingModal({
 
                 {/* Mythic Event Top Caption */}
                 {isActiveMythic && activeSpecies.eventTitle && (
-                  <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-lg bg-black/65 border border-fuchsia-300/45 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200 backdrop-blur-sm">
+                  <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-lg bg-black/80 border border-fuchsia-300/45 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200">
                     <Sparkles className="h-3 w-3 text-fuchsia-300" />
                     {activeSpecies.eventTitle}
                   </div>

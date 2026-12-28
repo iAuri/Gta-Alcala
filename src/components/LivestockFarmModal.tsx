@@ -339,7 +339,7 @@ export const LivestockFarmModal: React.FC<Props> = ({
   if (!expanded) {
     return (
       <div className="fixed top-2 inset-x-2 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[540px] z-30 pointer-events-auto">
-        <div className="bg-[#1B241B]/95 backdrop-blur-md text-white border border-emerald-400/35 rounded-xl shadow-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+        <div className="bg-[#1B241B]/95 text-white border border-emerald-400/35 rounded-xl shadow-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <Sprout className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
