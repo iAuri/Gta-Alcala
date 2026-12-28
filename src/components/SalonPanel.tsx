@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, Coins, Dices, History, Sparkles, Ticket, Trophy } from 'lucide-react';
+import { ChevronDown, Coins, Dices, History, Music, Sparkles, Ticket, Trophy } from 'lucide-react';
 import { GAME_ASSETS } from '../lib/assets.ts';
 import { authFetch } from '../lib/firebase.ts';
+import { RhythmBeatModal } from './RhythmBeatModal.tsx';
 import type {
   GameConfig,
   GameHistoryEntry,
@@ -49,6 +50,7 @@ export const SalonPanel: React.FC<Props> = ({
   const [section, setSection] = useState<'juegos' | 'predicciones' | 'historial'>('juegos');
   const [activeGame, setActiveGame] = useState<GameType>('ruleta');
   const [mobileOpenGame, setMobileOpenGame] = useState<GameType | null>(null);
+  const [rhythmOpen, setRhythmOpen] = useState(false);
   const [betInput, setBetInput] = useState<string>('100');
   const [choice, setChoice] = useState<string>('rojo');
   const [playing, setPlaying] = useState(false);
@@ -170,33 +172,49 @@ export const SalonPanel: React.FC<Props> = ({
       </div>
 
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1 p-1 bg-[#EDE6D8] rounded-xl w-fit">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 p-1 bg-[#EDE6D8] rounded-xl w-fit">
+          <button
+            onClick={() => setSection('juegos')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
+              section === 'juegos' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
+            }`}
+          >
+            <Dices className="w-4 h-4" />
+            <span>Minijuegos</span>
+          </button>
+          <button
+            onClick={() => setSection('predicciones')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
+              section === 'predicciones' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
+            }`}
+          >
+            <Trophy className="w-4 h-4" />
+            <span>Predicciones</span>
+          </button>
+          <button
+            onClick={() => setSection('historial')}
+            className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
+              section === 'historial' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            <span>Historial</span>
+          </button>
+        </div>
+
         <button
-          onClick={() => setSection('juegos')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
-            section === 'juegos' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
-          }`}
+          type="button"
+          disabled
+          aria-disabled="true"
+          title="Próximamente"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-200 border border-slate-300 text-slate-500 text-sm font-bold cursor-not-allowed opacity-85 whitespace-nowrap"
         >
-          <Dices className="w-4 h-4" />
-          <span>Minijuegos</span>
-        </button>
-        <button
-          onClick={() => setSection('predicciones')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
-            section === 'predicciones' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
-          }`}
-        >
-          <Trophy className="w-4 h-4" />
-          <span>Predicciones</span>
-        </button>
-        <button
-          onClick={() => setSection('historial')}
-          className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-lg transition whitespace-nowrap ${
-            section === 'historial' ? 'bg-white text-[#241E1A] shadow-xs' : 'text-[#6B5B45]'
-          }`}
-        >
-          <History className="w-4 h-4" />
-          <span>Historial</span>
+          <Music className="w-4 h-4 shrink-0" />
+          <span>Pasos al Ritmo</span>
+          <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md bg-slate-300/80 text-slate-600">
+            Próximamente
+          </span>
         </button>
       </div>
 
@@ -595,6 +613,8 @@ export const SalonPanel: React.FC<Props> = ({
           )}
         </div>
       )}
+
+      {rhythmOpen && <RhythmBeatModal onClose={() => setRhythmOpen(false)} />}
     </div>
   );
 };

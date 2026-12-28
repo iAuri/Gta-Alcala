@@ -136,14 +136,26 @@ export function propertyIncomeAtLevel(baseIncome: number, level: number): number
   return Math.round(baseIncome * mult);
 }
 
-export function balancedPropertyIncomeForPrice(basePrice: number): number {
-  return Math.max(1, Math.round(Math.max(1, basePrice) * 0.0008));
+export const PASSIVE_INCOME_MULTIPLIER = 2;
+export const BASE_PROPERTY_INCOME_RATE = 0.0008;
+export const PROPERTY_INCOME_RATE = BASE_PROPERTY_INCOME_RATE * PASSIVE_INCOME_MULTIPLIER;
+export const BOUTIQUE_ITEM_INCOME_PER_HOUR = 1 * PASSIVE_INCOME_MULTIPLIER;
+
+export function balancedPropertyIncomeForPrice(
+  basePrice: number,
+  multiplier: number = PASSIVE_INCOME_MULTIPLIER,
+): number {
+  return Math.max(1, Math.round(Math.max(1, basePrice) * BASE_PROPERTY_INCOME_RATE * multiplier));
 }
 
-export function balancedBaseIncomeForSpent(totalSpent: number, level: number): number {
+export function balancedBaseIncomeForSpent(
+  totalSpent: number,
+  level: number,
+  multiplier: number = PASSIVE_INCOME_MULTIPLIER,
+): number {
   const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
   const mult = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, level - 1))] ?? 1;
-  return Math.max(1, Math.round(balancedPropertyIncomeForPrice(totalSpent) / mult));
+  return Math.max(1, Math.round(balancedPropertyIncomeForPrice(totalSpent, multiplier) / mult));
 }
 
 export function effectivePropertyIncome(prop: {
@@ -2199,7 +2211,10 @@ export const SEED_PASSIVE_ITEMS = [
     iconName: 'award',
     unlockLevel: 4,
   },
-];
+].map((item) => ({
+  ...item,
+  incomePerHour: item.incomePerHour * PASSIVE_INCOME_MULTIPLIER,
+}));
 
 export const SEED_SHOP_ITEMS = [
   {
@@ -2984,7 +2999,7 @@ export const LANDMARKS = [
   { id: 'playa-sur', name: 'Playa del Sur & Club Surf', zone: 'zona-natural' as ZoneId, x: -165, y: 1280, humor: 'Arena dorada, chiringuito y rompiente del sur para coger olas en tabla de surf, moto de agua o embarcación propia.' },
   { id: 'pinar-profundo', name: 'Gran Pinar del Sur', zone: 'zona-natural' as ZoneId, x: 690, y: 1850, humor: 'Bosque profundo de pinos piñoneros, senderos naturales, puentes de madera y aire fresco al sur de Alcalá.' },
   { id: 'supermercado-mercadona', name: 'Supermercado Mercadona', zone: 'el-prado' as ZoneId, x: 935, y: 925, humor: 'Atiende la caja cada vez más rápido entre frutas, verduras y procesados, y atrapa a los ladrones antes de que salgan. Hasta 2.500 GZC al día.' },
-  { id: 'boutique-cristal', name: 'Boutique Cristal · Moda Alcalá', zone: 'el-prado' as ZoneId, x: 1095, y: 925, humor: 'Grandes cristaleras llenas de maniquíes, conjuntos, sombreros, gafas y prendas exclusivas para personalizar tu personaje (+1 GZC/h simbólico).' },
+  { id: 'boutique-cristal', name: 'Boutique Cristal · Moda Alcalá', zone: 'el-prado' as ZoneId, x: 1095, y: 925, humor: 'Grandes cristaleras llenas de maniquíes, conjuntos, sombreros, gafas y prendas exclusivas para personalizar tu personaje (+2 GZC/h simbólico).' },
   { id: 'playa-oeste', name: 'Playa Oeste', zone: 'zona-natural' as ZoneId, x: -910, y: 970, humor: 'Nueva orilla dorada al otro lado del mar. Llega conduciendo por el Túnel Submarino A-375.' },
   { id: 'llanura-oeste', name: 'Llanura Verde del Oeste', zone: 'zona-natural' as ZoneId, x: -1620, y: 970, humor: 'Gran expansión verde reservada para futuras ciudades, avenidas y barrios al otro lado de la bahía.' },
   { id: 'mercadona-agro', name: 'Mercadona Agro · Centro Logístico', zone: 'ganaderia' as ZoneId, x: MERCADONA_AGRO_DOCK.x, y: MERCADONA_AGRO_DOCK.y, humor: 'Muelle refrigerado del Paseo Ganadero donde vender leche, huevos, carne, lana, queso y abono de tus parcelas.' },
@@ -3193,17 +3208,20 @@ export const CHURCH_CURVE_HALF_K = 15000;
 export function computeChurchBasePerHour(totalDonated: number): number {
   if (!Number.isFinite(totalDonated) || totalDonated <= 0) return 0;
   return Number(
-    ((CHURCH_CURVE_MAX_PER_HOUR * totalDonated) / (totalDonated + CHURCH_CURVE_HALF_K)).toFixed(2),
+    (
+      ((CHURCH_CURVE_MAX_PER_HOUR * totalDonated) / (totalDonated + CHURCH_CURVE_HALF_K)) *
+      PASSIVE_INCOME_MULTIPLIER
+    ).toFixed(2),
   );
 }
 
 export function computeChurchRankBonusPerHour(rank: number | null, totalDonated: number): number {
   if (rank === null || rank <= 0 || totalDonated < CHURCH_RANK_MIN_DONATION) return 0;
-  if (rank === 1) return 12;
-  if (rank === 2) return 8;
-  if (rank === 3) return 5;
-  if (rank <= 5) return 3;
-  if (rank <= 10) return 1;
+  if (rank === 1) return 12 * PASSIVE_INCOME_MULTIPLIER;
+  if (rank === 2) return 8 * PASSIVE_INCOME_MULTIPLIER;
+  if (rank === 3) return 5 * PASSIVE_INCOME_MULTIPLIER;
+  if (rank <= 5) return 3 * PASSIVE_INCOME_MULTIPLIER;
+  if (rank <= 10) return 1 * PASSIVE_INCOME_MULTIPLIER;
   return 0;
 }
 
@@ -3255,7 +3273,7 @@ export interface ClanCosmeticTier {
 }
 
 // Total weight = 10,000 (100.00% exact). 2 distinctive collectibles per clan = 14 total.
-export const CLAN_COSMETICS_TABLE: ClanCosmeticTier[] = [
+const RAW_CLAN_COSMETICS_TABLE: ClanCosmeticTier[] = [
   // Clan Lagarti
   {
     slug: 'lagarti-tiza-safa',
@@ -3460,6 +3478,11 @@ export const CLAN_COSMETICS_TABLE: ClanCosmeticTier[] = [
     description: 'Con este micro se llena la Alameda entera en cinco minutos.',
   },
 ];
+
+export const CLAN_COSMETICS_TABLE: ClanCosmeticTier[] = RAW_CLAN_COSMETICS_TABLE.map((item) => ({
+  ...item,
+  incomePerHour: item.incomePerHour * PASSIVE_INCOME_MULTIPLIER,
+}));
 
 export const CHEST_SPAWN_SPOTS: { x: number; y: number; zone: ZoneId }[] = [
   // Plaza Alta

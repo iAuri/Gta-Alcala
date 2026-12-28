@@ -86,6 +86,7 @@ import {
   getNpcPollenUnitPrice,
   getPropertyMaxLevel,
   isHourlyChestSlot,
+  BOUTIQUE_ITEM_INCOME_PER_HOUR,
   balancedBaseIncomeForSpent,
   balancedPropertyIncomeForPrice,
   propertyIncomeAtLevel,
@@ -314,8 +315,8 @@ function createInitialDemoState(): DemoState {
     category: p.category,
     basePrice: p.basePrice,
     effectivePrice: p.basePrice,
-    baseIncomePerHour: p.baseIncomePerHour,
-    currentIncomePerHour: p.baseIncomePerHour,
+    baseIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
+    currentIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
     upgradeCost: propertyUpgradeCost(p.basePrice, 1),
     prestigeReward: p.prestigeReward,
     unlockLevel: p.unlockLevel,
@@ -709,9 +710,9 @@ function computeWallet(): WalletInfo {
   const propertiesIncomePerHour = demoState.properties
     .filter((p) => p.ownerUserId === 1)
     .reduce((sum, p) => sum + p.currentIncomePerHour, 0);
-  const boutiqueIncomePerHour = demoState.shopItems.filter(
-    (item) => item.category === 'boutique' && item.owned,
-  ).length;
+  const boutiqueIncomePerHour =
+    demoState.shopItems.filter((item) => item.category === 'boutique' && item.owned).length *
+    BOUTIQUE_ITEM_INCOME_PER_HOUR;
   const passiveItemsIncomePerHour =
     demoState.passiveItems.reduce(
       (sum, item) => sum + item.incomePerHour * item.ownedQty,

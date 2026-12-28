@@ -60,6 +60,7 @@ import {
   computeEconomyAudit,
   computeJerezChurchDevotion,
   computeWalletInfo,
+  rebalanceAuriTo170Once,
   reconcileOwnedPropertiesByActualSpend,
   ensureJerezChurchTable,
   fetchEnrichedClans,
@@ -164,6 +165,7 @@ import {
   isAuriAdminEmail,
   isHourlyChestSlot,
   isPointInOceanWater,
+  BOUTIQUE_ITEM_INCOME_PER_HOUR,
   balancedBaseIncomeForSpent,
   balancedPropertyIncomeForPrice,
   effectivePropertyIncome,
@@ -7667,7 +7669,8 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       );
 
       const propertiesBasePerHour = propsList.reduce((s, p) => s + p.incomePerHour, 0);
-      const boutiqueIncomePerHour = userBoutiqueMap.get(row.profile.userId) ?? 0;
+      const boutiqueIncomePerHour =
+        (userBoutiqueMap.get(row.profile.userId) ?? 0) * BOUTIQUE_ITEM_INCOME_PER_HOUR;
       const passiveItemsBasePerHour =
         passivesList.reduce((s, p) => s + p.incomePerHour, 0) + boutiqueIncomePerHour;
       const clanCosmeticsBasePerHour = cosmeticsList.reduce((s, p) => s + p.incomePerHour, 0);
@@ -10629,6 +10632,7 @@ async function startServer() {
   if (process.env['SQL_HOST']) {
     await ensureSeedData();
     await reconcileOwnedPropertiesByActualSpend();
+    await rebalanceAuriTo170Once();
     await ensureSeaTables();
   }
 

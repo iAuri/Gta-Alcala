@@ -108,6 +108,7 @@ import {
 } from './LivestockFarmModal.tsx';
 import { BoutiqueModal } from './BoutiqueModal.tsx';
 import { ActivitiesMenuPanel } from './ActivitiesMenuPanel.tsx';
+import { RhythmBeatModal } from './RhythmBeatModal.tsx';
 
 const LIVESTOCK_SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSector> = {
   vaca: 'vacas',
@@ -240,6 +241,7 @@ interface InvestigarDropdownProps {
   onOpenUpdates?: () => void;
   cars?: PlayerCarInfo[];
   platformerProgress: PlatformerLevelProgressInfo[];
+  onOpenRhythm?: () => void;
 }
 
 const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
@@ -248,6 +250,7 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
   onOpenUpdates,
   cars = [],
   platformerProgress,
+  onOpenRhythm,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [zonesOpen, setZonesOpen] = useState(false);
@@ -458,6 +461,15 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
                 setActivitiesOpen(false);
                 setMenuOpen(false);
               }}
+              onOpenRhythm={
+                onOpenRhythm
+                  ? () => {
+                      setActivitiesOpen(false);
+                      setMenuOpen(false);
+                      onOpenRhythm();
+                    }
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -581,6 +593,7 @@ export const MapWorkspace: React.FC<Props> = ({
   livestockPropIdRef.current = livestockPropId;
   const [boutiqueOpen, setBoutiqueOpen] = useState(false);
   const [pineTempleOpen, setPineTempleOpen] = useState(false);
+  const [rhythmOpen, setRhythmOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
   const [chatOpen, setChatOpen] = useState(false);
   const [nearLake, setNearLake] = useState(false);
@@ -1548,6 +1561,7 @@ export const MapWorkspace: React.FC<Props> = ({
               onOpenUpdates={onOpenUpdates}
               cars={cars}
               platformerProgress={platformerProgress}
+              onOpenRhythm={() => setRhythmOpen(true)}
             />
           </div>
         </div>
@@ -2724,6 +2738,8 @@ export const MapWorkspace: React.FC<Props> = ({
           }}
         />
       )}
+
+      {rhythmOpen && <RhythmBeatModal onClose={() => setRhythmOpen(false)} />}
     </div>
   );
 };

@@ -322,7 +322,7 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
               Auditoría y balance retroactivo de negocios
             </h3>
             <p className="text-xs text-[#6B5B45]">
-              Recalcula la renta de cada propiedad según lo realmente gastado en compras y mejoras (80 GZC/h por cada 100.000 GZC).
+              Recalcula la renta de cada propiedad según lo realmente gastado en compras y mejoras (160 GZC/h por cada 100.000 GZC · x2 activo).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

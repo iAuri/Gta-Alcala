@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Music } from 'lucide-react';
 import {
   CAR_MODELS,
   CONCESIONARIO_SPOT,
@@ -22,6 +22,7 @@ interface ActivitiesMenuPanelProps {
   cars: PlayerCarInfo[];
   platformerProgress: PlatformerLevelProgressInfo[];
   onFocusCoords: (x: number, y: number) => void;
+  onOpenRhythm?: () => void;
 }
 
 interface CapProgress {
@@ -60,6 +61,7 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
   cars,
   platformerProgress,
   onFocusCoords,
+  onOpenRhythm,
 }) => {
   const [caps, setCaps] = useState<LiveActivityCaps>({});
   const [loading, setLoading] = useState(false);
@@ -291,6 +293,27 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
 
   return (
     <div className="mt-1.5 pl-1 space-y-1.5">
+      {onOpenRhythm && (
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          className="w-full text-left px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-100/85 opacity-75 cursor-not-allowed space-y-0.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5 min-w-0">
+              <Music className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="truncate">Pasos al Ritmo</span>
+            </span>
+            <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wide shrink-0">
+              Próximamente
+            </span>
+          </div>
+          <div className="text-[10px] text-slate-500 font-medium leading-tight">
+            Desactivado temporalmente
+          </div>
+        </button>
+      )}
       {entries.map((act) => {
         const hasNumbers =
           typeof act.current === 'number' && typeof act.target === 'number' && act.target > 0;

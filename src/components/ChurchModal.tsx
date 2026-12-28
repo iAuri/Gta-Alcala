@@ -16,11 +16,11 @@ interface Props {
 const PRESETS = [5, 25, 100, 250, 500];
 
 const RANK_BONUS_TIERS = [
-  { label: '#1 Papa', bonus: '+12 GZC/h', weekly: '+2.016/sem' },
-  { label: '#2 Primer Hermano', bonus: '+8 GZC/h', weekly: '+1.344/sem' },
-  { label: '#3 Segundo Hermano', bonus: '+5 GZC/h', weekly: '+840/sem' },
-  { label: '#4–#5 Mayordomo', bonus: '+3 GZC/h', weekly: '+504/sem' },
-  { label: '#6–#10 Cofrade Mayor', bonus: '+1 GZC/h', weekly: '+168/sem' },
+  { label: '#1 Papa', bonus: '+24 GZC/h', weekly: '+4.032/sem' },
+  { label: '#2 Primer Hermano', bonus: '+16 GZC/h', weekly: '+2.688/sem' },
+  { label: '#3 Segundo Hermano', bonus: '+10 GZC/h', weekly: '+1.680/sem' },
+  { label: '#4–#5 Mayordomo', bonus: '+6 GZC/h', weekly: '+1.008/sem' },
+  { label: '#6–#10 Cofrade Mayor', bonus: '+2 GZC/h', weekly: '+336/sem' },
 ];
 
 export const ChurchModal: React.FC<Props> = ({

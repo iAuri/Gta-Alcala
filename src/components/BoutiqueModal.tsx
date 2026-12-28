@@ -145,7 +145,7 @@ export const BoutiqueModal: React.FC<BoutiqueModalProps> = ({
                   Boutique Cristal · Moda Alcalá
                 </h2>
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] px-2 py-0.5 rounded-md">
-                  +1 GZC/h por prenda · Cosmético
+                  +2 GZC/h por prenda · Cosmético
                 </span>
               </div>
               <p className="text-xs text-[#6B5B45] truncate">
@@ -323,7 +323,7 @@ export const BoutiqueModal: React.FC<BoutiqueModalProps> = ({
                         </div>
                         {item.category === 'boutique' && (
                           <div className="font-mono-num text-[10px] font-semibold text-[#6B5B45]">
-                            +1 GZC/h simbólico
+                            +2 GZC/h simbólico
                           </div>
                         )}
                       </div>

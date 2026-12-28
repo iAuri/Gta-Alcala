@@ -18,6 +18,7 @@ import {
   SEED_PREDICTIONS,
   SEED_PROPERTIES,
   SEED_SHOP_ITEMS,
+  balancedPropertyIncomeForPrice,
 } from '../shared/constants.ts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
@@ -87,7 +88,7 @@ export async function ensureSeedData(): Promise<void> {
             humorTag: p.humorTag,
             category: p.category,
             basePrice: p.basePrice,
-            baseIncomePerHour: p.baseIncomePerHour,
+            baseIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
             prestigeReward: p.prestigeReward,
             unlockLevel: p.unlockLevel,
             mapX: p.mapX,
@@ -102,7 +103,7 @@ export async function ensureSeedData(): Promise<void> {
           .update(properties)
           .set({
             basePrice: p.basePrice,
-            baseIncomePerHour: p.baseIncomePerHour,
+            baseIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
             ...(NEW_SOUTH_SLUGS.has(p.slug)
               ? {
                   prestigeReward: p.prestigeReward,
@@ -140,6 +141,11 @@ export async function ensureSeedData(): Promise<void> {
             unlockLevel: item.unlockLevel,
           })
           .onConflictDoNothing({ target: passiveItems.slug });
+
+        await db
+          .update(passiveItems)
+          .set({ incomePerHour: item.incomePerHour })
+          .where(eq(passiveItems.slug, item.slug));
       }
 
       for (const s of SEED_SHOP_ITEMS) {

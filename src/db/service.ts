@@ -80,6 +80,7 @@ import {
   getDailyResetWindow,
   getWeeklyResetWindow,
   getEffectiveFishingTier,
+  BOUTIQUE_ITEM_INCOME_PER_HOUR,
   PROPERTY_LEVEL_MULTIPLIERS,
   balancedBaseIncomeForSpent,
   balancedPropertyIncomeForPrice,
@@ -582,7 +583,7 @@ export async function computeWalletInfo(
     .from(inventory)
     .innerJoin(shopItems, eq(inventory.shopItemId, shopItems.id))
     .where(and(eq(inventory.userId, userId), eq(shopItems.category, 'boutique')));
-  const boutiqueIncomePerHour = ownedBoutiqueRows.length;
+  const boutiqueIncomePerHour = ownedBoutiqueRows.length * BOUTIQUE_ITEM_INCOME_PER_HOUR;
 
   const passiveItemsIncomePerHour =
     ownedPassives.reduce((sum, row) => sum + row.qty * row.incomePerHour, 0) +
@@ -1950,7 +1951,7 @@ export async function computeEconomyAudit(): Promise<EconomyAuditReport> {
           .where(
             and(
               inArray(transactions.userId, ownerIds),
-              inArray(transactions.type, ['property_buy', 'property_upgrade']),
+              inArray(transactions.type, ['property_buy', 'property_upgrade', 'property_downgrade']),
               isNotNull(transactions.refId),
             ),
           )
@@ -1995,7 +1996,9 @@ export async function computeEconomyAudit(): Promise<EconomyAuditReport> {
       const absAmount = Math.abs(Number(t.amount));
       if (t.type === 'property_buy') txBuySpent += absAmount;
       else if (t.type === 'property_upgrade') txUpgradeSpent += absAmount;
+      else if (t.type === 'property_downgrade') txUpgradeSpent -= absAmount;
     }
+    txUpgradeSpent = Math.max(0, txUpgradeSpent);
     const txTotalSpent = txBuySpent + txUpgradeSpent;
     const storedTotalInvested = Math.max(0, Number(prop.totalInvested));
 
@@ -2144,5 +2147,202 @@ export async function reconcileOwnedPropertiesByActualSpend(): Promise<EconomyAu
   }
 
   return report;
+}
+
+export const AURI_DOWNGRADE_170_KEY = 'auri_downgrade_to_170_v1';
+
+export async function rebalanceAuriTo170Once(): Promise<void> {
+  const [alreadyDone] = await db
+    .select({ key: gameConfig.key })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, AURI_DOWNGRADE_170_KEY))
+    .limit(1);
+  if (alreadyDone) return;
+
+  const targetPreX2 = 170;
+
+  // Locate Auri by admin email first, then fallback to nickname match.
+  const allUsers = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      nickname: profiles.nickname,
+    })
+    .from(users)
+    .leftJoin(profiles, eq(profiles.userId, users.id));
+
+  const auri =
+    allUsers.find((u) => isAuriAdminEmail(u.email)) ??
+    allUsers.find((u) => (u.nickname ?? '').trim().toLowerCase() === 'auri');
+
+  if (!auri) {
+    return;
+  }
+
+  const ownedProps = await db
+    .select()
+    .from(properties)
+    .where(eq(properties.ownerUserId, auri.userId));
+
+  if (ownedProps.length === 0) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_170_KEY,
+        value: JSON.stringify({ skipped: true, reason: 'no_owned_properties', at: new Date().toISOString() }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+    return;
+  }
+
+  const working = ownedProps.map((p) => ({
+    prop: p,
+    startLevel: p.level,
+    level: p.level,
+    startInvested: Math.max(0, Number(p.totalInvested)),
+    invested: Math.max(0, Number(p.totalInvested)),
+  }));
+
+  const preX2Of = (invested: number, prop: typeof properties.$inferSelect, level: number) =>
+    invested > 0
+      ? balancedPropertyIncomeForPrice(invested, 1)
+      : Math.max(1, Math.round(propertyIncomeAtLevel(prop.baseIncomePerHour, level) / 2));
+
+  const totalPreX2 = () => working.reduce((s, w) => s + preX2Of(w.invested, w.prop, w.level), 0);
+
+  const initialTotalPreX2 = totalPreX2();
+  if (initialTotalPreX2 <= targetPreX2) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_170_KEY,
+        value: JSON.stringify({
+          skipped: true,
+          reason: 'already_at_or_below_target',
+          initialTotalPreX2,
+          targetPreX2,
+          at: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+    return;
+  }
+
+  // Greedily remove single upgrade levels (never dropping below Lv.1 or deleting any property)
+  // picking at each step the downgrade that brings Auri's pre-x2 base closest to 170 GZC/h.
+  const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
+  while (true) {
+    const currTotal = totalPreX2();
+    const currErr = Math.abs(currTotal - targetPreX2);
+    let bestIdx = -1;
+    let bestErr = currErr;
+    let bestNextInvested = 0;
+
+    for (let i = 0; i < working.length; i++) {
+      const w = working[i];
+      if (w.level <= 1 || w.invested <= 0) continue;
+      const mCurr = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, w.level - 1))] ?? 1;
+      const mPrev = PROPERTY_LEVEL_MULTIPLIERS[Math.max(0, Math.min(maxIdx, w.level - 2))] ?? 1;
+      const nextInvested = Math.max(1, Math.round(w.invested * (mPrev / mCurr)));
+      const oldInc = preX2Of(w.invested, w.prop, w.level);
+      const newInc = preX2Of(nextInvested, w.prop, w.level - 1);
+      const candidateTotal = currTotal - oldInc + newInc;
+      const candidateErr = Math.abs(candidateTotal - targetPreX2);
+
+      if (candidateErr < bestErr) {
+        bestErr = candidateErr;
+        bestIdx = i;
+        bestNextInvested = nextInvested;
+      }
+    }
+
+    if (bestIdx < 0) break;
+    working[bestIdx].level -= 1;
+    working[bestIdx].invested = bestNextInvested;
+  }
+
+  const finalTotalPreX2 = totalPreX2();
+  const changes: {
+    slug: string;
+    name: string;
+    oldLevel: number;
+    newLevel: number;
+    oldInvested: number;
+    newInvested: number;
+    removedInvested: number;
+    oldPreX2: number;
+    newPreX2: number;
+  }[] = [];
+
+  await db.transaction(async (tx) => {
+    const [wallet] = await tx
+      .select({ balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.userId, auri.userId))
+      .limit(1);
+    const balanceNow = wallet?.balance ?? 0;
+
+    for (const w of working) {
+      if (w.level === w.startLevel) continue;
+      const removedInvested = Math.max(0, w.startInvested - w.invested);
+      const nextBaseIncome = balancedBaseIncomeForSpent(w.invested, w.level);
+      await tx
+        .update(properties)
+        .set({
+          level: w.level,
+          totalInvested: w.invested,
+          baseIncomePerHour: nextBaseIncome,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, w.prop.id));
+
+      if (removedInvested > 0) {
+        await tx.insert(transactions).values({
+          userId: auri.userId,
+          type: 'property_downgrade',
+          amount: removedInvested,
+          balanceAfter: balanceNow,
+          description: `Ajuste de equilibrio: ${w.prop.name} Nv.${w.startLevel} → Nv.${w.level}`,
+          refId: w.prop.slug,
+        });
+      }
+
+      changes.push({
+        slug: w.prop.slug,
+        name: w.prop.name,
+        oldLevel: w.startLevel,
+        newLevel: w.level,
+        oldInvested: w.startInvested,
+        newInvested: w.invested,
+        removedInvested,
+        oldPreX2: preX2Of(w.startInvested, w.prop, w.startLevel),
+        newPreX2: preX2Of(w.invested, w.prop, w.level),
+      });
+    }
+
+    await tx
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_170_KEY,
+        value: JSON.stringify({
+          userId: auri.userId,
+          nickname: auri.nickname,
+          targetPreX2,
+          initialTotalPreX2,
+          finalTotalPreX2,
+          finalTotalWithX2: finalTotalPreX2 * 2,
+          changes,
+          executedAt: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+  });
+
+  console.info(
+    `[auri-rebalance-170] ${auri.nickname ?? auri.email}: pre-x2 ${initialTotalPreX2} -> ${finalTotalPreX2} GZC/h (con x2: ${finalTotalPreX2 * 2} GZC/h). Cambios: ${changes.map((c) => `${c.slug} Nv.${c.oldLevel}->${c.newLevel}`).join(', ') || 'ninguno'}`,
+  );
 }
 
