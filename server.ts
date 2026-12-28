@@ -61,6 +61,7 @@ import {
   computeJerezChurchDevotion,
   computeWalletInfo,
   rebalanceAuriTo170Once,
+  rebalanceAuriTo360Once,
   reconcileOwnedPropertiesByActualSpend,
   ensureJerezChurchTable,
   fetchEnrichedClans,
@@ -10633,6 +10634,7 @@ async function startServer() {
     await ensureSeedData();
     await reconcileOwnedPropertiesByActualSpend();
     await rebalanceAuriTo170Once();
+    await rebalanceAuriTo360Once();
     await ensureSeaTables();
   }
 

@@ -2346,3 +2346,390 @@ export async function rebalanceAuriTo170Once(): Promise<void> {
   );
 }
 
+export const AURI_DOWNGRADE_360_KEY = 'auri_downgrade_to_360_v1';
+
+export async function rebalanceAuriTo360Once(): Promise<void> {
+  const [alreadyDone] = await db
+    .select({ key: gameConfig.key })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, AURI_DOWNGRADE_360_KEY))
+    .limit(1);
+  if (alreadyDone) return;
+
+  const targetTotalGzcPerHour = 360;
+
+  // Locate Auri by admin email first, then fallback to nickname match.
+  const allUsers = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      nickname: profiles.nickname,
+    })
+    .from(users)
+    .leftJoin(profiles, eq(profiles.userId, users.id));
+
+  const auri =
+    allUsers.find((u) => isAuriAdminEmail(u.email)) ??
+    allUsers.find((u) => (u.nickname ?? '').trim().toLowerCase() === 'auri');
+
+  if (!auri) {
+    return;
+  }
+
+  const ownedProps = await db
+    .select()
+    .from(properties)
+    .where(eq(properties.ownerUserId, auri.userId));
+
+  if (ownedProps.length === 0) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_360_KEY,
+        value: JSON.stringify({ skipped: true, reason: 'no_owned_properties', at: new Date().toISOString() }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+    return;
+  }
+
+  const [profile] = await db
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, auri.userId))
+    .limit(1);
+  const allClans = await fetchEnrichedClans();
+  const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
+  const walletBefore = await computeWalletInfo(auri.userId, userClan);
+
+  if (walletBefore.effectiveTotalIncomePerHour <= targetTotalGzcPerHour) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_360_KEY,
+        value: JSON.stringify({
+          skipped: true,
+          reason: 'already_at_or_below_target',
+          initialTotalGzcPerHour: walletBefore.effectiveTotalIncomePerHour,
+          targetTotalGzcPerHour,
+          at: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+    return;
+  }
+
+  const multFactor =
+    Math.max(1, walletBefore.incomeMultiplierPct + walletBefore.clanIncomeBonusPct) / 100;
+  const fixedNonPropPerHour = Math.max(
+    0,
+    Number(
+      (
+        walletBefore.effectiveTotalIncomePerHour -
+        walletBefore.propertiesIncomePerHour * multFactor
+      ).toFixed(4),
+    ),
+  );
+
+  // Track original purchase prices per slug so a Lv.1 downgrade never drops below purchase spend.
+  const buyTxRows = await db
+    .select({
+      refId: transactions.refId,
+      amount: transactions.amount,
+    })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, auri.userId),
+        eq(transactions.type, 'property_buy'),
+        isNotNull(transactions.refId),
+      ),
+    )
+    .orderBy(asc(transactions.id));
+  const lastBuyPriceBySlug = new Map<string, number>();
+  for (const row of buyTxRows) {
+    if (row.refId) {
+      lastBuyPriceBySlug.set(row.refId, Math.abs(Number(row.amount)));
+    }
+  }
+
+  const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
+  let fixedLv1PropIncome = 0;
+
+  interface DowngradeOption {
+    level: number;
+    invested: number;
+    income: number;
+    removedLevels: number;
+    penalty: number;
+  }
+
+  const sortedByRecency = [...ownedProps].sort(
+    (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime(),
+  );
+  const recencyRankById = new Map<number, number>();
+  sortedByRecency.forEach((p, idx) => recencyRankById.set(p.id, idx));
+
+  const downgradeables: {
+    prop: typeof properties.$inferSelect;
+    startLevel: number;
+    startInvested: number;
+    startIncome: number;
+    options: DowngradeOption[];
+  }[] = [];
+
+  for (const prop of ownedProps) {
+    const startInvested = Math.max(0, Number(prop.totalInvested));
+    const startIncome = effectivePropertyIncome(prop);
+    if (prop.level <= 1 || startInvested <= 0) {
+      fixedLv1PropIncome += startIncome;
+      continue;
+    }
+
+    const buyPrice = lastBuyPriceBySlug.get(prop.slug) ?? 0;
+    const minInvestedFloor =
+      buyPrice > 0 && buyPrice < startInvested ? buyPrice : 1;
+    const mCurr = PROPERTY_LEVEL_MULTIPLIERS[Math.min(maxIdx, prop.level - 1)] ?? 1;
+    const isHouse = prop.category.trim().toLowerCase() === 'vivienda';
+    const recencyRank = recencyRankById.get(prop.id) ?? 0;
+
+    const options: DowngradeOption[] = [];
+    for (let lvl = prop.level; lvl >= 1; lvl--) {
+      const mLvl = PROPERTY_LEVEL_MULTIPLIERS[Math.min(maxIdx, lvl - 1)] ?? 1;
+      const invested =
+        lvl === prop.level
+          ? startInvested
+          : Math.max(
+              minInvestedFloor,
+              Math.min(startInvested - 1, Math.round(startInvested * (mLvl / mCurr))),
+            );
+      const income = balancedPropertyIncomeForPrice(invested);
+      const removedLevels = prop.level - lvl;
+      const penalty =
+        removedLevels === 0
+          ? 0
+          : removedLevels * (100 + (isHouse ? 0 : 45) + recencyRank * 2);
+
+      options.push({
+        level: lvl,
+        invested,
+        income,
+        removedLevels,
+        penalty,
+      });
+    }
+
+    downgradeables.push({
+      prop,
+      startLevel: prop.level,
+      startInvested,
+      startIncome,
+      options,
+    });
+  }
+
+  // Exact sparse subset DP across downgradeable properties to hit 360 GZC/h as closely as possible,
+  // preferring Vivienda houses & recently updated properties with the fewest total level drops.
+  let chosenOptions = downgradeables.map((d) => d.options[0]); // defaults to no change
+
+  if (downgradeables.length > 0) {
+    type DpState = { penalty: number };
+    type BackPtr = { prevSum: number; optionIdx: number };
+
+    let states = new Map<number, DpState>([[fixedLv1PropIncome, { penalty: 0 }]]);
+    const backLayers: Map<number, BackPtr>[] = [];
+    let dpAborted = false;
+
+    for (let i = 0; i < downgradeables.length; i++) {
+      const opts = downgradeables[i].options;
+      const nextStates = new Map<number, DpState>();
+      const backMap = new Map<number, BackPtr>();
+
+      for (const [sum, st] of states.entries()) {
+        for (let oi = 0; oi < opts.length; oi++) {
+          const opt = opts[oi];
+          const ns = sum + opt.income;
+          const np = st.penalty + opt.penalty;
+          const existing = nextStates.get(ns);
+          if (!existing || np < existing.penalty) {
+            nextStates.set(ns, { penalty: np });
+            backMap.set(ns, { prevSum: sum, optionIdx: oi });
+          }
+        }
+      }
+
+      if (nextStates.size > 20000) {
+        dpAborted = true;
+        break;
+      }
+
+      states = nextStates;
+      backLayers.push(backMap);
+    }
+
+    if (!dpAborted && states.size > 0) {
+      let bestSum = -1;
+      let bestErr = Infinity;
+      let bestOverPenalty = 1;
+      let bestPenalty = Infinity;
+
+      for (const [propSum, st] of states.entries()) {
+        const candTotal = Number((propSum * multFactor + fixedNonPropPerHour).toFixed(2));
+        const err = Math.abs(candTotal - targetTotalGzcPerHour);
+        const over = candTotal > targetTotalGzcPerHour ? 1 : 0;
+
+        if (
+          err < bestErr - 0.001 ||
+          (Math.abs(err - bestErr) <= 0.001 &&
+            (over < bestOverPenalty || (over === bestOverPenalty && st.penalty < bestPenalty)))
+        ) {
+          bestErr = err;
+          bestOverPenalty = over;
+          bestPenalty = st.penalty;
+          bestSum = propSum;
+        }
+      }
+
+      if (bestSum >= 0) {
+        let traceSum = bestSum;
+        for (let i = downgradeables.length - 1; i >= 0; i--) {
+          const ptr = backLayers[i].get(traceSum);
+          if (!ptr) break;
+          chosenOptions[i] = downgradeables[i].options[ptr.optionIdx];
+          traceSum = ptr.prevSum;
+        }
+      }
+    } else {
+      // Greedy fallback if state space is unexpectedly huge
+      const workingIdx = downgradeables.map(() => 0);
+      while (true) {
+        const propSum =
+          fixedLv1PropIncome +
+          workingIdx.reduce((s, oi, i) => s + downgradeables[i].options[oi].income, 0);
+        const currTotal = Number((propSum * multFactor + fixedNonPropPerHour).toFixed(2));
+        const currErr = Math.abs(currTotal - targetTotalGzcPerHour);
+        if (currErr <= 0.5) break;
+
+        let bestI = -1;
+        let bestErr = currErr;
+        for (let i = 0; i < downgradeables.length; i++) {
+          const nextOi = workingIdx[i] + 1;
+          if (nextOi >= downgradeables[i].options.length) continue;
+          const delta =
+            downgradeables[i].options[nextOi].income -
+            downgradeables[i].options[workingIdx[i]].income;
+          const candTotal = Number(
+            ((propSum + delta) * multFactor + fixedNonPropPerHour).toFixed(2),
+          );
+          const candErr = Math.abs(candTotal - targetTotalGzcPerHour);
+          if (candErr < bestErr) {
+            bestErr = candErr;
+            bestI = i;
+          }
+        }
+        if (bestI < 0) break;
+        workingIdx[bestI] += 1;
+      }
+      chosenOptions = workingIdx.map((oi, i) => downgradeables[i].options[oi]);
+    }
+  }
+
+  const finalPropSum =
+    fixedLv1PropIncome + chosenOptions.reduce((s, opt) => s + opt.income, 0);
+  const finalTotalGzcPerHour = Number(
+    (finalPropSum * multFactor + fixedNonPropPerHour).toFixed(2),
+  );
+
+  const changes: {
+    slug: string;
+    name: string;
+    category: string;
+    oldLevel: number;
+    newLevel: number;
+    oldInvested: number;
+    newInvested: number;
+    removedInvested: number;
+    oldIncome: number;
+    newIncome: number;
+  }[] = [];
+
+  await db.transaction(async (tx) => {
+    const [wallet] = await tx
+      .select({ balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.userId, auri.userId))
+      .limit(1);
+    const balanceNow = wallet?.balance ?? 0;
+
+    for (let i = 0; i < downgradeables.length; i++) {
+      const item = downgradeables[i];
+      const opt = chosenOptions[i];
+      if (opt.level === item.startLevel) continue;
+
+      const removedInvested = Math.max(0, item.startInvested - opt.invested);
+      const nextBaseIncome = balancedBaseIncomeForSpent(opt.invested, opt.level);
+
+      await tx
+        .update(properties)
+        .set({
+          level: opt.level,
+          totalInvested: opt.invested,
+          baseIncomePerHour: nextBaseIncome,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, item.prop.id));
+
+      if (removedInvested > 0) {
+        await tx.insert(transactions).values({
+          userId: auri.userId,
+          type: 'property_downgrade',
+          amount: removedInvested,
+          balanceAfter: balanceNow,
+          description: `Ajuste de equilibrio (360 GZC/h): ${item.prop.name} Nv.${item.startLevel} → Nv.${opt.level}`,
+          refId: item.prop.slug,
+        });
+      }
+
+      changes.push({
+        slug: item.prop.slug,
+        name: item.prop.name,
+        category: item.prop.category,
+        oldLevel: item.startLevel,
+        newLevel: opt.level,
+        oldInvested: item.startInvested,
+        newInvested: opt.invested,
+        removedInvested,
+        oldIncome: item.startIncome,
+        newIncome: opt.income,
+      });
+    }
+
+    await tx
+      .insert(gameConfig)
+      .values({
+        key: AURI_DOWNGRADE_360_KEY,
+        value: JSON.stringify({
+          userId: auri.userId,
+          nickname: auri.nickname,
+          targetTotalGzcPerHour,
+          initialTotalGzcPerHour: walletBefore.effectiveTotalIncomePerHour,
+          finalTotalGzcPerHour,
+          initialPropertiesIncomePerHour: walletBefore.propertiesIncomePerHour,
+          finalPropertiesIncomePerHour: finalPropSum,
+          fixedNonPropPerHour,
+          multFactor,
+          changes,
+          executedAt: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+  });
+
+  console.info(
+    `[auri-rebalance-360] ${auri.nickname ?? auri.email}: total ${walletBefore.effectiveTotalIncomePerHour} -> ${finalTotalGzcPerHour} GZC/h (propiedades ${walletBefore.propertiesIncomePerHour} -> ${finalPropSum} GZC/h). Cambios: ${changes.map((c) => `${c.slug} Nv.${c.oldLevel}->${c.newLevel}`).join(', ') || 'ninguno'}`,
+  );
+}
+
+
