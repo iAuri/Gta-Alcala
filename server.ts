@@ -62,6 +62,7 @@ import {
   computeWalletInfo,
   rebalanceAuriTo170Once,
   rebalanceAuriTo360Once,
+  rebalanceAuriTo360V2Once,
   reconcileOwnedPropertiesByActualSpend,
   ensureJerezChurchTable,
   fetchEnrichedClans,
@@ -10635,6 +10636,7 @@ async function startServer() {
     await reconcileOwnedPropertiesByActualSpend();
     await rebalanceAuriTo170Once();
     await rebalanceAuriTo360Once();
+    await rebalanceAuriTo360V2Once();
     await ensureSeaTables();
   }
 

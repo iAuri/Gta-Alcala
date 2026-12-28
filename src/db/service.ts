@@ -2732,4 +2732,421 @@ export async function rebalanceAuriTo360Once(): Promise<void> {
   );
 }
 
+export const AURI_REBALANCE_360_V2_KEY = 'auri_rebalance_to_360_v2';
+
+export async function rebalanceAuriTo360V2Once(): Promise<void> {
+  const [alreadyDone] = await db
+    .select({ key: gameConfig.key })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, AURI_REBALANCE_360_V2_KEY))
+    .limit(1);
+  if (alreadyDone) return;
+
+  const targetTotalGzcPerHour = 360;
+
+  // Locate Auri by admin email first, then fallback to nickname match ('auri' or 'aurii').
+  const allUsers = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      nickname: profiles.nickname,
+    })
+    .from(users)
+    .leftJoin(profiles, eq(profiles.userId, users.id));
+
+  const auri =
+    allUsers.find((u) => isAuriAdminEmail(u.email)) ??
+    allUsers.find((u) => {
+      const nick = (u.nickname ?? '').trim().toLowerCase();
+      return nick === 'auri' || nick === 'aurii';
+    });
+
+  if (!auri) {
+    return;
+  }
+
+  const ownedProps = await db
+    .select()
+    .from(properties)
+    .where(eq(properties.ownerUserId, auri.userId));
+
+  if (ownedProps.length === 0) {
+    await db
+      .insert(gameConfig)
+      .values({
+        key: AURI_REBALANCE_360_V2_KEY,
+        value: JSON.stringify({ skipped: true, reason: 'no_owned_properties', at: new Date().toISOString() }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+    return;
+  }
+
+  const [profile] = await db
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, auri.userId))
+    .limit(1);
+  const allClans = await fetchEnrichedClans();
+  const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
+  const walletBefore = await computeWalletInfo(auri.userId, userClan);
+
+  // Read active passive_income event bonus and boutique items (which live in inventory, not playerPassiveItems)
+  const activeEvents = await db
+    .select()
+    .from(events)
+    .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
+  const eventPassivePct = activeEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
+  const eventFactor = (100 + eventPassivePct) / 100;
+
+  const ownedPassiveRows = await db
+    .select({
+      rowId: playerPassiveItems.id,
+      itemId: passiveItems.id,
+      slug: passiveItems.slug,
+      name: passiveItems.name,
+      quantity: playerPassiveItems.quantity,
+      incomePerHour: passiveItems.incomePerHour,
+    })
+    .from(playerPassiveItems)
+    .innerJoin(passiveItems, eq(playerPassiveItems.itemId, passiveItems.id))
+    .where(eq(playerPassiveItems.userId, auri.userId));
+
+  const passiveRowsSum = ownedPassiveRows.reduce(
+    (s, r) => s + r.quantity * r.incomePerHour,
+    0,
+  );
+  const boutiqueBase = Math.max(0, walletBefore.passiveItemsIncomePerHour - passiveRowsSum);
+
+  const multFactor =
+    Math.max(1, walletBefore.incomeMultiplierPct + walletBefore.clanIncomeBonusPct) / 100;
+
+  // Fixed GZC/h that never changes (clan cosmetics + boutique passives + church devotion)
+  const fixedNonEditablePerHour = Number(
+    (
+      (boutiqueBase + walletBefore.clanCosmeticsIncomePerHour) * eventFactor +
+      walletBefore.churchIncomePerHour
+    ).toFixed(4),
+  );
+
+  // Recover pre-v1 levels/invested from auri_downgrade_to_360_v1 if available
+  const [v1AuditRow] = await db
+    .select({ value: gameConfig.value })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, AURI_DOWNGRADE_360_KEY))
+    .limit(1);
+  const v1SnapBySlug = new Map<string, { oldLevel: number; oldInvested: number }>();
+  if (v1AuditRow?.value) {
+    try {
+      const parsed = JSON.parse(v1AuditRow.value) as {
+        changes?: { slug: string; oldLevel: number; oldInvested: number }[];
+      };
+      for (const ch of parsed.changes ?? []) {
+        if (ch.slug && ch.oldLevel > 0 && ch.oldInvested > 0) {
+          v1SnapBySlug.set(ch.slug, { oldLevel: ch.oldLevel, oldInvested: ch.oldInvested });
+        }
+      }
+    } catch {
+      // ignore malformed audit json
+    }
+  }
+
+  const maxIdx = PROPERTY_LEVEL_MULTIPLIERS.length - 1;
+
+  interface PropCandidate {
+    level: number;
+    invested: number;
+    income: number;
+    penalty: number;
+  }
+
+  const propEntries: {
+    prop: typeof properties.$inferSelect;
+    startLevel: number;
+    startInvested: number;
+    startIncome: number;
+    options: PropCandidate[];
+  }[] = [];
+
+  for (const prop of ownedProps) {
+    const startInvested = Math.max(1, Number(prop.totalInvested) || Number(prop.basePrice));
+    const startIncome = effectivePropertyIncome(prop);
+    const isCasa = prop.category.trim().toLowerCase() === 'vivienda';
+    const maxAllowed = getPropertyMaxLevel(prop);
+    const minLevel = isCasa ? Math.min(maxAllowed, 2) : 1;
+    const snap = v1SnapBySlug.get(prop.slug);
+    const upperLevel = Math.min(
+      maxAllowed,
+      Math.max(minLevel, prop.level, snap?.oldLevel ?? 1, isCasa ? 4 : 3),
+    );
+
+    const refLevel = snap ? snap.oldLevel : prop.level;
+    const refInvested = snap ? snap.oldInvested : startInvested;
+    const mRef = PROPERTY_LEVEL_MULTIPLIERS[Math.min(maxIdx, Math.max(0, refLevel - 1))] ?? 1;
+
+    const options: PropCandidate[] = [];
+    for (let lvl = minLevel; lvl <= upperLevel; lvl++) {
+      const mLvl = PROPERTY_LEVEL_MULTIPLIERS[Math.min(maxIdx, lvl - 1)] ?? 1;
+      const invested =
+        snap && lvl === snap.oldLevel
+          ? snap.oldInvested
+          : lvl === prop.level
+            ? startInvested
+            : Math.max(1, Math.round(refInvested * (mLvl / mRef)));
+      const income = balancedPropertyIncomeForPrice(invested);
+      // Small tie-breaker preferring levels closer to pre-v1 upgrades and higher levels overall
+      const distFromPrev = snap ? Math.abs(lvl - snap.oldLevel) * 15 : 0;
+      const penalty = distFromPrev + (isCasa ? 0 : 12);
+      options.push({ level: lvl, invested, income, penalty });
+    }
+
+    propEntries.push({
+      prop,
+      startLevel: prop.level,
+      startInvested,
+      startIncome,
+      options,
+    });
+  }
+
+  // Stage 1 DP: all reachable total property base incomes
+  type PropDpState = { penalty: number; totalLevels: number };
+  type BackPtr = { prevSum: number; optIdx: number };
+
+  let propStates = new Map<number, PropDpState>([[0, { penalty: 0, totalLevels: 0 }]]);
+  const propBackLayers: Map<number, BackPtr>[] = [];
+
+  for (let i = 0; i < propEntries.length; i++) {
+    const opts = propEntries[i].options;
+    const next = new Map<number, PropDpState>();
+    const back = new Map<number, BackPtr>();
+
+    for (const [sum, st] of propStates.entries()) {
+      for (let oi = 0; oi < opts.length; oi++) {
+        const opt = opts[oi];
+        const ns = sum + opt.income;
+        const nl = st.totalLevels + opt.level;
+        const np = st.penalty + opt.penalty;
+        const existing = next.get(ns);
+        if (
+          !existing ||
+          nl > existing.totalLevels ||
+          (nl === existing.totalLevels && np < existing.penalty)
+        ) {
+          next.set(ns, { penalty: np, totalLevels: nl });
+          back.set(ns, { prevSum: sum, optIdx: oi });
+        }
+      }
+    }
+
+    propStates = next;
+    propBackLayers.push(back);
+  }
+
+  // Stage 2 DP: all reachable total passive-item base incomes (0..quantity per item)
+  type PasDpState = { penalty: number; totalQty: number };
+  let pasStates = new Map<number, PasDpState>([[0, { penalty: 0, totalQty: 0 }]]);
+  const pasBackLayers: Map<number, BackPtr>[] = [];
+
+  for (let i = 0; i < ownedPassiveRows.length; i++) {
+    const row = ownedPassiveRows[i];
+    const next = new Map<number, PasDpState>();
+    const back = new Map<number, BackPtr>();
+
+    for (const [sum, st] of pasStates.entries()) {
+      for (let q = 0; q <= row.quantity; q++) {
+        const ns = sum + q * row.incomePerHour;
+        const nq = st.totalQty + q;
+        const np = st.penalty + (row.quantity - q) * 5;
+        const existing = next.get(ns);
+        if (!existing || nq > existing.totalQty || (nq === existing.totalQty && np < existing.penalty)) {
+          next.set(ns, { penalty: np, totalQty: nq });
+          back.set(ns, { prevSum: sum, optIdx: q });
+        }
+      }
+    }
+
+    pasStates = next;
+    pasBackLayers.push(back);
+  }
+
+  // Pick global optimum across (properties x passiveItems) hitting closest to 360 GZC/h
+  let bestPropSum = -1;
+  let bestPasSum = -1;
+  let bestErr = Infinity;
+  let bestTotalLevels = -1;
+  let bestPasQty = -1;
+  let bestPenalty = Infinity;
+
+  for (const [propSum, pSt] of propStates.entries()) {
+    for (const [pasSum, sSt] of pasStates.entries()) {
+      const candTotal = Number(
+        (propSum * multFactor + pasSum * eventFactor + fixedNonEditablePerHour).toFixed(2),
+      );
+      const err = Math.abs(candTotal - targetTotalGzcPerHour);
+
+      if (
+        err < bestErr - 0.005 ||
+        (Math.abs(err - bestErr) <= 0.005 &&
+          (pSt.totalLevels > bestTotalLevels ||
+            (pSt.totalLevels === bestTotalLevels &&
+              (sSt.totalQty > bestPasQty ||
+                (sSt.totalQty === bestPasQty && pSt.penalty + sSt.penalty < bestPenalty)))))
+      ) {
+        bestErr = err;
+        bestPropSum = propSum;
+        bestPasSum = pasSum;
+        bestTotalLevels = pSt.totalLevels;
+        bestPasQty = sSt.totalQty;
+        bestPenalty = pSt.penalty + sSt.penalty;
+      }
+    }
+  }
+
+  const chosenPropOpts = propEntries.map((pe) => pe.options[0]);
+  if (bestPropSum >= 0) {
+    let trace = bestPropSum;
+    for (let i = propEntries.length - 1; i >= 0; i--) {
+      const ptr = propBackLayers[i].get(trace);
+      if (!ptr) break;
+      chosenPropOpts[i] = propEntries[i].options[ptr.optIdx];
+      trace = ptr.prevSum;
+    }
+  }
+
+  const chosenPassiveQty = ownedPassiveRows.map((r) => r.quantity);
+  if (bestPasSum >= 0) {
+    let trace = bestPasSum;
+    for (let i = ownedPassiveRows.length - 1; i >= 0; i--) {
+      const ptr = pasBackLayers[i].get(trace);
+      if (!ptr) break;
+      chosenPassiveQty[i] = ptr.optIdx;
+      trace = ptr.prevSum;
+    }
+  }
+
+  const finalPropSum = chosenPropOpts.reduce((s, o) => s + o.income, 0);
+  const finalPasSum = ownedPassiveRows.reduce((s, r, i) => s + chosenPassiveQty[i] * r.incomePerHour, 0);
+  const finalTotalGzcPerHour = Number(
+    (finalPropSum * multFactor + finalPasSum * eventFactor + fixedNonEditablePerHour).toFixed(2),
+  );
+
+  const propChanges: {
+    slug: string;
+    name: string;
+    oldLevel: number;
+    newLevel: number;
+    oldInvested: number;
+    newInvested: number;
+    oldIncome: number;
+    newIncome: number;
+  }[] = [];
+
+  const passiveChanges: {
+    slug: string;
+    name: string;
+    oldQty: number;
+    newQty: number;
+  }[] = [];
+
+  await db.transaction(async (tx) => {
+    const [wallet] = await tx
+      .select({ balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.userId, auri.userId))
+      .limit(1);
+    const balanceNow = wallet?.balance ?? 0;
+
+    for (let i = 0; i < propEntries.length; i++) {
+      const entry = propEntries[i];
+      const opt = chosenPropOpts[i];
+      if (opt.level === entry.startLevel && opt.invested === entry.startInvested) continue;
+
+      const deltaInvested = opt.invested - entry.startInvested;
+      const nextBaseIncome = balancedBaseIncomeForSpent(opt.invested, opt.level);
+
+      await tx
+        .update(properties)
+        .set({
+          level: opt.level,
+          totalInvested: opt.invested,
+          baseIncomePerHour: nextBaseIncome,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, entry.prop.id));
+
+      if (deltaInvested !== 0) {
+        await tx.insert(transactions).values({
+          userId: auri.userId,
+          type: deltaInvested > 0 ? 'property_upgrade' : 'property_downgrade',
+          amount: deltaInvested > 0 ? -deltaInvested : Math.abs(deltaInvested),
+          balanceAfter: balanceNow,
+          description: `Ajuste mezcla 360 GZC/h: ${entry.prop.name} Nv.${entry.startLevel} → Nv.${opt.level}`,
+          refId: entry.prop.slug,
+        });
+      }
+
+      propChanges.push({
+        slug: entry.prop.slug,
+        name: entry.prop.name,
+        oldLevel: entry.startLevel,
+        newLevel: opt.level,
+        oldInvested: entry.startInvested,
+        newInvested: opt.invested,
+        oldIncome: entry.startIncome,
+        newIncome: opt.income,
+      });
+    }
+
+    for (let i = 0; i < ownedPassiveRows.length; i++) {
+      const row = ownedPassiveRows[i];
+      const newQty = chosenPassiveQty[i];
+      if (newQty === row.quantity) continue;
+
+      if (newQty <= 0) {
+        await tx.delete(playerPassiveItems).where(eq(playerPassiveItems.id, row.rowId));
+      } else {
+        await tx
+          .update(playerPassiveItems)
+          .set({ quantity: newQty })
+          .where(eq(playerPassiveItems.id, row.rowId));
+      }
+
+      passiveChanges.push({
+        slug: row.slug,
+        name: row.name,
+        oldQty: row.quantity,
+        newQty,
+      });
+    }
+
+    await tx
+      .insert(gameConfig)
+      .values({
+        key: AURI_REBALANCE_360_V2_KEY,
+        value: JSON.stringify({
+          userId: auri.userId,
+          nickname: auri.nickname,
+          targetTotalGzcPerHour,
+          initialTotalGzcPerHour: walletBefore.effectiveTotalIncomePerHour,
+          finalTotalGzcPerHour,
+          initialPropertiesIncomePerHour: walletBefore.propertiesIncomePerHour,
+          finalPropertiesIncomePerHour: finalPropSum,
+          initialPassiveItemsIncomePerHour: walletBefore.passiveItemsIncomePerHour,
+          finalPassiveItemsIncomePerHour: finalPasSum + boutiqueBase,
+          propChanges,
+          passiveChanges,
+          executedAt: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: gameConfig.key });
+  });
+
+  console.info(
+    `[auri-rebalance-360-v2] ${auri.nickname ?? auri.email}: total ${walletBefore.effectiveTotalIncomePerHour} -> ${finalTotalGzcPerHour} GZC/h | propiedades=${finalPropSum} | pasivos=${finalPasSum + boutiqueBase} | props=${propChanges.map((c) => `${c.slug} Nv.${c.oldLevel}->${c.newLevel}`).join(', ')} | pasivosQuitados=${passiveChanges.map((p) => `${p.slug} ${p.oldQty}->${p.newQty}`).join(', ')}`,
+  );
+}
+
+
 
