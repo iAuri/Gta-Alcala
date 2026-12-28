@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Pause, Play, Plus, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { Clock, Coins, Lock, Play, RotateCcw, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import {
+  RHYTHM_DAILY_REWARD_GZC,
   RHYTHM_DIFFICULTY_CONFIG,
   RHYTHM_TRACKS,
   getBiomeAtTime,
+  getDailyRhythmTrack,
   getHighwayCurveOffset,
   projectHighwayDepth,
   type RhythmBiome,
@@ -13,8 +15,11 @@ import {
   type RhythmNote,
   type RhythmTrackDefinition,
 } from '../shared/rhythmBeat.ts';
+import { getDailyResetWindow } from '../shared/constants.ts';
+import type { BootstrapResponse } from '../shared/types.ts';
+import { authFetch } from '../lib/firebase.ts';
 
-type GamePhase = 'TITLE' | 'PLAYING' | 'PAUSED' | 'RESULTS';
+type GamePhase = 'TITLE' | 'PLAYING' | 'FAILED' | 'RESULTS';
 type Judgement = 'PERFECT' | 'GOOD' | 'MISS';
 
 interface Particle {
@@ -59,6 +64,31 @@ interface ResultsSummary {
   isNewBest: boolean;
   bestScore: number;
 }
+
+interface FailSummary {
+  stepsHit: number;
+  totalSteps: number;
+  score: number;
+  maxCombo: number;
+  perfect: number;
+  good: number;
+}
+
+interface DailyRhythmStatus {
+  dayKey: string;
+  nextResetAt: string;
+  dailyTrackId: string;
+  dailyTrackTitle: string;
+  rewardGzc: number;
+  claimedToday: boolean;
+}
+
+type RewardClaimState =
+  | { status: 'idle' }
+  | { status: 'pending' }
+  | { status: 'rewarded'; amount: number }
+  | { status: 'already_claimed' }
+  | { status: 'error'; message: string };
 
 const CANVAS_W = 360;
 const CANVAS_H = 640;
@@ -936,9 +966,9 @@ function drawGoldenHourScene(
 }
 
 /**
- * Track 3 ('LO SÉ') stage renderer:
- * - 0s..18.505s: Dark obsidian urban night, gold hallway light shafts & crimson-violet tension mist
- * - 18.505s+ ("Lo sé, lo supe desde el inicio"): Club spotlight lasers, live EQ skyline,
+ * Track 3 ('NEBLINA') stage renderer:
+ * - 0s..18.484s: Dark obsidian urban night, gold hallway light shafts & crimson-violet tension mist
+ * - 18.484s+ ("Lo sé, lo supe desde el inicio"): Club spotlight lasers, live EQ skyline,
  *   rotating neon cyber-prism, shockwave rings & electrified curving dembow highway
  * - 26.95s+ ("Me diste alas..."): Neon cyber-wings fanning from the horizon
  */
@@ -948,7 +978,7 @@ function drawNoirVicioScene(
   t: number,
   beatPulse: number,
 ) {
-  const dropAt = track.dropAtSec ?? 18.505;
+  const dropAt = track.dropAtSec ?? 18.484;
   const afterDrop = t >= dropAt;
   const dropElapsed = afterDrop ? t - dropAt : -1;
   const climaxBoost = t >= 26.95 ? Math.min(1, (t - 26.95) / 1.8) : 0;
@@ -1243,6 +1273,724 @@ function drawNoirVicioScene(
 }
 
 /**
+ * Elastic snap-whip beat oscillator with real overshoot inertia:
+ * Snaps HARD to +1 (RIGHT) -> BUM! -> -1 (LEFT) -> BUM! on every single beat,
+ * with a punchy spring overshoot instead of gentle wind sine waves.
+ */
+function tropicalBeatWhip(beatFloat: number): number {
+  const idx = Math.floor(beatFloat);
+  const f = beatFloat - idx;
+  const target = idx % 2 === 0 ? 1 : -1;
+  const prev = -target;
+  // Crisp fast overshoot: surges past 1.0 around f=0.18, rings back slightly with inertia
+  const spring = 1 - Math.exp(-8.2 * f) * Math.cos(f * 14.2);
+  return prev + (target - prev) * spring;
+}
+
+/**
+ * Rich multi-layered tropical palm tree with ringed curved trunk, coconuts,
+ * and 9 feathery fronds exhibiting delayed crown whip inertia.
+ */
+function drawTropicalPalm(
+  ctx: CanvasRenderingContext2D,
+  baseX: number,
+  baseY: number,
+  height: number,
+  leanDir: number,
+  trunkWhip: number,
+  crownWhip: number,
+  silColor: string,
+  rimColor: string,
+  withCoconuts = true,
+) {
+  ctx.save();
+  ctx.translate(baseX, baseY);
+
+  const bendX = trunkWhip * height * 0.42;
+  const tipX = leanDir * height * 0.24 + bendX;
+  const tipY = -height * (0.98 - Math.min(0.16, Math.abs(trunkWhip) * 0.08));
+  const ctrlX = leanDir * height * 0.06 + bendX * 0.38;
+  const ctrlY = -height * 0.52;
+
+  // Rim-lit sunset highlight edge along trunk
+  ctx.beginPath();
+  ctx.moveTo(leanDir * 2.5, 0);
+  ctx.quadraticCurveTo(ctrlX + leanDir * 2.5, ctrlY, tipX + leanDir * 1.8, tipY);
+  ctx.lineWidth = Math.max(4.5, height * 0.078);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = rimColor;
+  ctx.stroke();
+
+  // Solid dark curved trunk
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
+  ctx.lineWidth = Math.max(4, height * 0.068);
+  ctx.strokeStyle = silColor;
+  ctx.stroke();
+
+  // Ringed bark notches along trunk for crisp silhouette texture
+  ctx.strokeStyle = rimColor;
+  ctx.lineWidth = 1;
+  ctx.globalAlpha = 0.38;
+  for (let s = 1; s <= 6; s++) {
+    const u = s / 7;
+    const inv = 1 - u;
+    const nx = inv * inv * 0 + 2 * inv * u * ctrlX + u * u * tipX;
+    const ny = inv * inv * 0 + 2 * inv * u * ctrlY + u * u * tipY;
+    const w = Math.max(2.5, height * 0.032);
+    ctx.beginPath();
+    ctx.moveTo(nx - w, ny);
+    ctx.lineTo(nx + w, ny - 1);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Crown rotates with delayed whip inertia (heavier snappy lag!)
+  ctx.translate(tipX, tipY);
+  ctx.rotate(crownWhip * 0.58);
+
+  if (withCoconuts) {
+    ctx.fillStyle = silColor;
+    for (const [cx, cy] of [[-4, 5], [4, 5], [0, 8]]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(2.8, height * 0.032), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 9 full feathery palm fronds radiating & arching powerfully
+  const frondAngles = [-2.75, -2.35, -1.92, -1.52, -1.08, -0.62, -0.18, 0.28, 0.72];
+  const frondLen = height * 0.5;
+  for (let i = 0; i < frondAngles.length; i++) {
+    const a = frondAngles[i];
+    const len = frondLen * (i % 3 === 0 ? 0.86 : i % 2 === 0 ? 1.08 : 0.96);
+    const fx = Math.cos(a) * len;
+    const fy = Math.sin(a) * len + len * 0.28;
+    const mx = fx * 0.52;
+    const my = Math.sin(a) * len * 0.68 - len * 0.16;
+
+    // Main curved frond blade
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(mx, my, fx, fy);
+    ctx.quadraticCurveTo(mx + (i < 4 ? -3 : 3), my + 8.5, 0, 2);
+    ctx.closePath();
+    ctx.fillStyle = silColor;
+    ctx.fill();
+
+    // Rim highlight spine catching the neon sunset
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(mx, my, fx, fy);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = rimColor;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Animated party dancer silhouette with head, torso, bouncing legs,
+ * whip-waving arms, optional ponytail & glowing neon wristband glow!
+ */
+function drawDancingPerson(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  footY: number,
+  scale: number,
+  whip: number,
+  beatBounce: number,
+  phase: number,
+  style: number,
+  bodyColor: string,
+  neonColor: string,
+  afterDrop: boolean,
+) {
+  ctx.save();
+  const hop = afterDrop ? Math.abs(Math.sin(beatBounce + phase)) * 7.5 * scale : Math.abs(Math.sin(beatBounce * 0.5 + phase)) * 2 * scale;
+  const lean = afterDrop ? whip * 0.22 * (style % 2 === 0 ? 1 : -1) : whip * 0.06;
+  const hipX = x + (afterDrop ? whip * 4.5 * scale : 0);
+  ctx.translate(hipX, footY - hop);
+  ctx.rotate(lean);
+
+  const legH = 14 * scale;
+  const torsoH = 15 * scale;
+  const headR = 4.6 * scale;
+  const kneeSpread = 4.2 * scale + (afterDrop ? Math.abs(whip) * 2.5 * scale : 0);
+
+  ctx.strokeStyle = bodyColor;
+  ctx.fillStyle = bodyColor;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Legs (grooving bend)
+  ctx.lineWidth = Math.max(2.2, 3.2 * scale);
+  ctx.beginPath();
+  ctx.moveTo(-2.2 * scale, -legH);
+  ctx.lineTo(-kneeSpread, -legH * 0.45);
+  ctx.lineTo(-3.2 * scale, 0);
+  ctx.moveTo(2.2 * scale, -legH);
+  ctx.lineTo(kneeSpread, -legH * 0.45);
+  ctx.lineTo(3.2 * scale, 0);
+  ctx.stroke();
+
+  // Torso
+  ctx.beginPath();
+  ctx.roundRect(-4.8 * scale, -legH - torsoH, 9.6 * scale, torsoH + 2 * scale, 3 * scale);
+  ctx.fill();
+
+  // Head
+  const headY = -legH - torsoH - headR - 1 * scale;
+  ctx.beginPath();
+  ctx.arc(0, headY, headR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dynamic ponytail / hair whip on every second dancer
+  if (style % 2 === 1) {
+    ctx.beginPath();
+    ctx.moveTo(0, headY - 1 * scale);
+    ctx.quadraticCurveTo(
+      (-whip * 8 - 4) * scale,
+      headY + 2 * scale,
+      (-whip * 11 - 2) * scale,
+      headY + 8 * scale,
+    );
+    ctx.lineWidth = Math.max(1.8, 2.4 * scale);
+    ctx.stroke();
+  }
+
+  // Arms waving HIGH left <-> right with the beat!
+  const shY = -legH - torsoH + 2.5 * scale;
+  const armWave = afterDrop ? whip * 8 * scale : Math.sin(beatBounce + phase) * 3 * scale;
+  const lHandX = (-9 + (style % 3 === 0 ? -1 : 1)) * scale + armWave;
+  const lHandY = shY - (afterDrop ? 13 : 6) * scale + Math.sin(phase) * 3 * scale;
+  const rHandX = (9 + (style % 3 === 1 ? 1 : -1)) * scale + armWave;
+  const rHandY = shY - (afterDrop ? 13 : 6) * scale - Math.sin(phase) * 3 * scale;
+
+  ctx.lineWidth = Math.max(2, 2.7 * scale);
+  ctx.beginPath();
+  ctx.moveTo(-4.4 * scale, shY);
+  ctx.lineTo(lHandX, lHandY);
+  ctx.moveTo(4.4 * scale, shY);
+  ctx.lineTo(rHandX, rHandY);
+  ctx.stroke();
+
+  // Glowing neon wristbands / glowsticks waving in the air after drop!
+  if (afterDrop) {
+    ctx.fillStyle = neonColor;
+    ctx.shadowColor = neonColor;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(lHandX, lHandY, Math.max(1.8, 2.2 * scale), 0, Math.PI * 2);
+    ctx.arc(rHandX, rHandY, Math.max(1.8, 2.2 * scale), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Tiny cool glowing shades visor on foreground dancers
+    if (scale >= 0.85) {
+      ctx.fillRect(-headR * 0.68, headY - 1 * scale, headR * 1.36, Math.max(1.4, 2 * scale));
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Festive firework burst exploding cleanly in the sunset sky on major drops & downbeats
+ */
+function drawFestivalFirework(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  progress: number,
+  radius: number,
+  colorA: string,
+  colorB: string,
+) {
+  if (progress <= 0 || progress >= 1) return;
+  const ease = 1 - Math.pow(1 - progress, 3);
+  const fade = Math.pow(1 - progress, 1.5);
+  const rays = 14;
+  ctx.save();
+  ctx.globalAlpha = fade * 0.92;
+  for (let i = 0; i < rays; i++) {
+    const a = (i / rays) * Math.PI * 2;
+    const r0 = radius * ease * 0.25;
+    const r1 = radius * ease;
+    ctx.strokeStyle = i % 2 === 0 ? colorA : colorB;
+    ctx.lineWidth = Math.max(1, 2.8 * fade);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1, Math.max(0.9, 2.1 * fade), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Track 4 ('COSMÉTICOS' — Myke Towers) festival beach club renderer:
+ * - 14 layered tropical palms swaying HARD LEFT <-> RIGHT with snap-whip inertia
+ * - Animated crowd of dancing people + DJ booth with pumping twin bass subwoofers
+ * - Swaying festoon string lights, sunset fireworks, crisscrossing lasers,
+ *   micro-tilt bass camera punch, neon highway chevrons & flying festival confetti
+ */
+function drawTropicalCosmeticosScene(
+  ctx: CanvasRenderingContext2D,
+  track: RhythmTrackDefinition,
+  t: number,
+  beatPulse: number,
+) {
+  const dropAt = track.dropAtSec ?? 10.184;
+  const afterDrop = t >= dropAt;
+  const dropElapsed = afterDrop ? t - dropAt : 0;
+  const climaxBoost = t >= 30.85 ? Math.min(1, (t - 30.85) / 1.5) : 0;
+  const beatSec = 60 / 89.9;
+  const beatFloat = afterDrop ? dropElapsed / beatSec : 0;
+  const beatIdx = Math.floor(beatFloat);
+  const beatFrac = beatFloat - beatIdx;
+
+  // HARD elastic whip alternating RIGHT (+1) -> LEFT (-1) on every beat!
+  const trunkWhip = afterDrop
+    ? tropicalBeatWhip(beatFloat) * (0.46 + climaxBoost * 0.1)
+    : Math.sin(t * 1.1) * 0.08;
+  // Heavy palm crowns lag ~0.14 beat behind trunk for juicy whip inertia!
+  const crownWhip = afterDrop
+    ? tropicalBeatWhip(beatFloat - 0.14) * (0.62 + climaxBoost * 0.14)
+    : Math.sin(t * 1.1 - 0.4) * 0.1;
+  const crowdWhip = afterDrop ? tropicalBeatWhip(beatFloat) : Math.sin(t * 1.2) * 0.18;
+
+  // Subtle camera bass punch + dutch-angle micro-tilt strictly on the scenery (pads stay locked!)
+  ctx.save();
+  if (afterDrop) {
+    const zoom = 1 + beatPulse * 0.028 + climaxBoost * 0.015;
+    const tilt = crowdWhip * (0.018 + climaxBoost * 0.008);
+    ctx.translate(CANVAS_W / 2, HORIZON_Y);
+    ctx.rotate(tilt);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-CANVAS_W / 2, -HORIZON_Y);
+  }
+
+  // 1. Over-the-top vibrant sunset sky gradient (deep violet -> electric magenta -> mango -> gold)
+  const sky = ctx.createLinearGradient(0, -24, 0, HORIZON_Y + 12);
+  sky.addColorStop(0, afterDrop ? '#14042E' : '#1B0E36');
+  sky.addColorStop(0.28, afterDrop ? '#5E1159' : '#4C1B57');
+  sky.addColorStop(0.56, afterDrop ? '#E12D6A' : '#B93E62');
+  sky.addColorStop(0.8, '#FF7D45');
+  sky.addColorStop(1, '#FFE066');
+  ctx.fillStyle = sky;
+  ctx.fillRect(-30, -30, CANVAS_W + 60, HORIZON_Y + 45);
+
+  // Twinkling twilight stars
+  for (let i = 0; i < 30; i++) {
+    const sx = ((i * 73 + 19) % (CANVAS_W - 12)) + 6;
+    const sy = 10 + ((i * 37) % 105);
+    const tw = 0.2 + 0.8 * Math.abs(Math.sin(t * 2.8 + i * 1.3));
+    ctx.fillStyle = `rgba(255,248,214,${(tw * (afterDrop ? 0.88 : 0.45)).toFixed(2)})`;
+    ctx.fillRect(sx, sy, i % 4 === 0 ? 2.5 : 1.5, i % 4 === 0 ? 2.5 : 1.5);
+  }
+
+  const sunX = CANVAS_W / 2 + (afterDrop ? crowdWhip * 8 : 0);
+  const sunY = HORIZON_Y - 14;
+
+  // 2. Crisp concert laser beams crisscrossing & snapping HARD left/right on every beat
+  if (afterDrop) {
+    const laserColors = [
+      'rgba(45,212,191,0.34)',
+      'rgba(250,204,21,0.30)',
+      'rgba(251,113,133,0.34)',
+      'rgba(232,121,249,0.28)',
+    ];
+    for (let i = 0; i < 6; i++) {
+      const originX = i < 3 ? -8 + i * 44 : CANVAS_W + 8 - (i - 3) * 44;
+      const side = i < 3 ? 1 : -1;
+      const angle =
+        side * (0.42 + (i % 3) * 0.22) +
+        crowdWhip * (0.34 + (i % 2) * 0.14) * (i % 2 === 0 ? 1 : -1);
+      ctx.save();
+      ctx.translate(originX, HORIZON_Y + 4);
+      ctx.rotate(angle - Math.PI / 2);
+      const lg = ctx.createLinearGradient(0, 0, 290, 0);
+      lg.addColorStop(0, laserColors[i % laserColors.length]);
+      lg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.moveTo(0, -4);
+      ctx.lineTo(290, -24 - beatPulse * 10);
+      ctx.lineTo(290, 24 + beatPulse * 10);
+      ctx.lineTo(0, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 3. Giant striped retro-tropical sunset sun with pulsing shockwave halo
+  const sunR = 72 + beatPulse * (afterDrop ? 10 : 3);
+  const sunHalo = ctx.createRadialGradient(sunX, sunY, sunR * 0.55, sunX, sunY, sunR * 2.3);
+  sunHalo.addColorStop(0, `rgba(254,224,102,${(0.45 + beatPulse * 0.3).toFixed(2)})`);
+  sunHalo.addColorStop(0.5, 'rgba(255,95,120,0.2)');
+  sunHalo.addColorStop(1, 'rgba(255,95,120,0)');
+  ctx.fillStyle = sunHalo;
+  ctx.fillRect(-20, -20, CANVAS_W + 40, HORIZON_Y + 35);
+
+  // Expanding beat shockwave ring erupting from the sun!
+  if (afterDrop) {
+    const ringR = sunR + beatFrac * 92;
+    ctx.strokeStyle = `rgba(254,240,138,${((1 - beatFrac) * 0.45).toFixed(2)})`;
+    ctx.lineWidth = Math.max(1, 3.5 * (1 - beatFrac));
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, ringR, Math.PI, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+  ctx.clip();
+  const sunGrad = ctx.createLinearGradient(sunX, sunY - sunR, sunX, sunY + sunR * 0.65);
+  sunGrad.addColorStop(0, '#FFFBEB');
+  sunGrad.addColorStop(0.38, '#FACC15');
+  sunGrad.addColorStop(0.75, '#FB7185');
+  sunGrad.addColorStop(1, '#BE185D');
+  ctx.fillStyle = sunGrad;
+  ctx.fillRect(sunX - sunR, sunY - sunR, sunR * 2, sunR * 2);
+
+  if (afterDrop) {
+    ctx.fillStyle = '#5E1159';
+    for (let s = 0; s < 5; s++) {
+      const sy = sunY - 28 + s * 9.5;
+      ctx.fillRect(sunX - sunR, sy, sunR * 2, 1.5 + s * 1.15);
+    }
+  }
+  ctx.restore();
+
+  // 4. Festival Fireworks exploding on major hooks ("BABY JAMÁS", "MAMI JAMÁS", "CRIMINAL" & every 4 beats!)
+  if (afterDrop) {
+    const barIdx = Math.floor(beatFloat / 4);
+    const barFrac = (beatFloat % 4) / 4;
+    if (barFrac < 0.72) {
+      const fp = barFrac / 0.72;
+      const fx = barIdx % 2 === 0 ? 78 : CANVAS_W - 78;
+      const fy = 68 + (barIdx % 3) * 18;
+      drawFestivalFirework(ctx, fx, fy, fp, 48 + climaxBoost * 16, '#FACC15', '#FB7185');
+    }
+    const secFrac = ((beatFloat + 2) % 4) / 4;
+    if (secFrac < 0.65 && (barIdx >= 1 || climaxBoost > 0)) {
+      const fp = secFrac / 0.65;
+      const fx = barIdx % 2 === 0 ? CANVAS_W - 92 : 92;
+      const fy = 56 + ((barIdx + 1) % 3) * 20;
+      drawFestivalFirework(ctx, fx, fy, fp, 42, '#2DD4BF', '#FEF08A');
+    }
+    // Triple boom right at "BABY JAMÁS" (10.184s)!
+    if (dropElapsed < 1.1) {
+      const bp = dropElapsed / 1.1;
+      drawFestivalFirework(ctx, CANVAS_W / 2, 82, bp, 92, '#FACC15', '#FFFFFF');
+      drawFestivalFirework(ctx, 64, 108, Math.max(0, bp - 0.1), 62, '#FB7185', '#FACC15');
+      drawFestivalFirework(ctx, CANVAS_W - 64, 108, Math.max(0, bp - 0.1), 62, '#2DD4BF', '#FACC15');
+    }
+  }
+
+  // 5. Shimmering Caribbean ocean & distant coastal hills
+  ctx.fillStyle = '#240B38';
+  ctx.beginPath();
+  ctx.moveTo(-20, HORIZON_Y + 4);
+  ctx.quadraticCurveTo(50, HORIZON_Y - 22, 125, HORIZON_Y + 2);
+  ctx.quadraticCurveTo(CANVAS_W - 95, HORIZON_Y - 26, CANVAS_W + 20, HORIZON_Y + 4);
+  ctx.closePath();
+  ctx.fill();
+
+  const sea = ctx.createLinearGradient(0, HORIZON_Y, 0, CANVAS_H + 20);
+  sea.addColorStop(0, afterDrop ? '#0E607E' : '#163D5B');
+  sea.addColorStop(0.24, '#0B2840');
+  sea.addColorStop(0.65, '#130924');
+  sea.addColorStop(1, '#07040F');
+  ctx.fillStyle = sea;
+  ctx.fillRect(-30, HORIZON_Y, CANVAS_W + 60, CANVAS_H - HORIZON_Y + 40);
+
+  // Dancing golden/coral/turquoise water shimmer bands
+  for (let i = 0; i < 16; i++) {
+    const wy = HORIZON_Y + 6 + i * 11;
+    const width = Math.max(26, 165 - i * 7 + Math.sin(t * 5.2 + i) * 20 + beatPulse * 18);
+    const rx = sunX + Math.sin(t * 3.4 + i * 0.7) * 10 + crowdWhip * (i * 0.7);
+    ctx.fillStyle =
+      i % 3 === 0
+        ? `rgba(253,224,71,${(0.38 - i * 0.017).toFixed(2)})`
+        : i % 3 === 1
+          ? `rgba(251,113,133,${(0.3 - i * 0.013).toFixed(2)})`
+          : `rgba(45,212,191,${(0.26 - i * 0.012).toFixed(2)})`;
+    ctx.fillRect(Math.round(rx - width / 2), wy, Math.round(width), 2);
+  }
+
+  // 6. Beach Club Horizon Boardwalk, DJ Booth & Twin Thumping Bass Subwoofers!
+  const deckY = HORIZON_Y + 2;
+  ctx.fillStyle = '#0F071E';
+  ctx.fillRect(-20, deckY - 3, CANVAS_W + 40, 12);
+  ctx.fillStyle = afterDrop
+    ? `rgba(250,204,21,${(0.7 + beatPulse * 0.3).toFixed(2)})`
+    : 'rgba(255,209,102,0.45)';
+  ctx.fillRect(-20, deckY - 3, CANVAS_W + 40, 2);
+
+  // Backline EQ skyscrapers flanking the DJ booth
+  if (afterDrop) {
+    for (let i = 0; i < 18; i++) {
+      const side = i < 9 ? -1 : 1;
+      const idx = i % 9;
+      const barH = 8 + Math.abs(Math.sin(dropElapsed * 6.5 + idx * 0.8)) * (26 + beatPulse * 20);
+      const bx = side < 0 ? 4 + idx * 12 : CANVAS_W - 12 - idx * 12;
+      ctx.fillStyle = idx % 3 === 0 ? 'rgba(45,212,191,0.72)' : idx % 3 === 1 ? 'rgba(251,113,133,0.72)' : 'rgba(250,204,21,0.72)';
+      ctx.fillRect(bx, deckY - 3 - barH, 8, barH);
+    }
+  }
+
+  // Center DJ Booth + pumping twin bass speakers
+  const djBounce = afterDrop ? beatPulse * 5 : 0;
+  // Left & Right Subwoofer stacks
+  for (const sx of [CANVAS_W / 2 - 58, CANVAS_W / 2 + 34]) {
+    ctx.fillStyle = '#0A0514';
+    ctx.fillRect(sx, deckY - 34, 24, 34);
+    ctx.strokeStyle = afterDrop ? '#2DD4BF' : '#64748B';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx, deckY - 34, 24, 34);
+    for (const wy of [deckY - 25, deckY - 11]) {
+      const wr = 6.2 + (afterDrop ? beatPulse * 2.8 : 0);
+      ctx.fillStyle = afterDrop ? '#FB7185' : '#334155';
+      ctx.beginPath();
+      ctx.arc(sx + 12, wy, wr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#090512';
+      ctx.beginPath();
+      ctx.arc(sx + 12, wy, wr * 0.48, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // DJ silhouette throwing hands up behind glowing turntable booth
+  drawDancingPerson(ctx, CANVAS_W / 2, deckY - 12, 0.72, crowdWhip, beatFloat * Math.PI, 0, 2, '#0B0617', '#FACC15', afterDrop);
+  ctx.fillStyle = '#120826';
+  ctx.fillRect(CANVAS_W / 2 - 30, deckY - 18 - djBounce * 0.25, 60, 18);
+  ctx.fillStyle = afterDrop ? (Math.floor(beatFloat) % 2 === 0 ? '#2DD4BF' : '#FB7185') : '#FACC15';
+  ctx.fillRect(CANVAS_W / 2 - 28, deckY - 14 - djBounce * 0.25, 56, 3);
+
+  // 7. Far & Midground Palm Forest (8 palms across horizon ridge!)
+  const silFar = '#1E0A33';
+  const silMid = '#140724';
+  const silFore = '#0B0415';
+  const rimGold = afterDrop ? 'rgba(253,224,71,0.82)' : 'rgba(255,180,107,0.48)';
+  const rimCoral = afterDrop ? 'rgba(251,113,133,0.78)' : 'rgba(255,127,138,0.45)';
+  const rimTeal = afterDrop ? 'rgba(45,212,191,0.72)' : 'rgba(45,212,191,0.35)';
+
+  // Layer A: Distant horizon island palms (4)
+  drawTropicalPalm(ctx, 88, deckY + 2, 72, 0.55, trunkWhip * 0.9, crownWhip * 1.1, silFar, rimCoral, false);
+  drawTropicalPalm(ctx, 118, deckY + 4, 58, 0.35, trunkWhip * 0.85, crownWhip * 1.05, silFar, rimGold, false);
+  drawTropicalPalm(ctx, CANVAS_W - 88, deckY + 2, 72, -0.55, trunkWhip * 0.9, crownWhip * 1.1, silFar, rimCoral, false);
+  drawTropicalPalm(ctx, CANVAS_W - 118, deckY + 4, 58, -0.35, trunkWhip * 0.85, crownWhip * 1.05, silFar, rimGold, false);
+
+  // Layer B: Midground lush palm grove framing the festival crowd (4)
+  drawTropicalPalm(ctx, 42, HORIZON_Y + 38, 108, 0.82, trunkWhip * 1.02, crownWhip * 1.12, silMid, rimGold);
+  drawTropicalPalm(ctx, 68, HORIZON_Y + 62, 92, 0.58, trunkWhip * 0.95, crownWhip * 1.06, silMid, rimTeal);
+  drawTropicalPalm(ctx, CANVAS_W - 42, HORIZON_Y + 38, 108, -0.82, trunkWhip * 1.02, crownWhip * 1.12, silMid, rimGold);
+  drawTropicalPalm(ctx, CANVAS_W - 68, HORIZON_Y + 62, 92, -0.58, trunkWhip * 0.95, crownWhip * 1.06, silMid, rimTeal);
+
+  // 8. Swaying Festival String Lights (Festoon bulbs) strung across both sides
+  const bulbColors = ['#FACC15', '#FB7185', '#2DD4BF', '#FEF08A'];
+  for (const side of [-1, 1]) {
+    const x0 = side < 0 ? -4 : CANVAS_W + 4;
+    const x1 = side < 0 ? 115 : CANVAS_W - 115;
+    const y0 = HORIZON_Y - 12 + trunkWhip * 14;
+    const y1 = HORIZON_Y + 42 + trunkWhip * 8;
+    const cx = (x0 + x1) * 0.5 + crowdWhip * 8;
+    const cy = Math.max(y0, y1) + 18 + Math.abs(crowdWhip) * 6;
+    ctx.strokeStyle = 'rgba(20,10,30,0.75)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cx, cy, x1, y1);
+    ctx.stroke();
+
+    for (let b = 1; b <= 6; b++) {
+      const u = b / 7;
+      const inv = 1 - u;
+      const bx = inv * inv * x0 + 2 * inv * u * cx + u * u * x1;
+      const by = inv * inv * y0 + 2 * inv * u * cy + u * u * y1;
+      ctx.fillStyle = bulbColors[(b + (afterDrop ? beatIdx : 0)) % bulbColors.length];
+      ctx.beginPath();
+      ctx.arc(bx, by + 2, afterDrop ? 2.5 + beatPulse * 1.1 : 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 9. Horizon & Mid-Boardwalk Animated DANCING CROWD ("personicas bailando"!)
+  const crowdRow1: [number, number, number][] = [
+    [26, 0.56, 0], [46, 0.6, 1], [68, 0.58, 2], [92, 0.55, 3], [116, 0.56, 0],
+    [CANVAS_W - 116, 0.56, 1], [CANVAS_W - 92, 0.55, 2], [CANVAS_W - 68, 0.58, 3],
+    [CANVAS_W - 46, 0.6, 0], [CANVAS_W - 26, 0.56, 1],
+  ];
+  const dancerNeons = ['#FACC15', '#2DD4BF', '#FB7185', '#E879F9'];
+  for (const [dx, sc, st] of crowdRow1) {
+    drawDancingPerson(
+      ctx,
+      dx,
+      deckY + 12,
+      sc,
+      crowdWhip,
+      beatFloat * Math.PI,
+      dx * 0.05,
+      st,
+      '#0E061B',
+      dancerNeons[st % dancerNeons.length],
+      afterDrop,
+    );
+  }
+
+  // 10. Highway deck with glowing coral & turquoise rails + animated moving beat chevrons
+  const segs = 12;
+  for (let s = 0; s < segs; s++) {
+    const d0 = s / segs;
+    const d1 = (s + 1) / segs;
+    const y0 = projectY(d0);
+    const y1 = projectY(d1);
+    const c0 = getHighwayCurveOffset(track, d0, t);
+    const c1 = getHighwayCurveOffset(track, d1, t);
+    const l0 = laneCenterX('left', d0, c0) - laneHalfWidth(d0) - 5;
+    const r0 = laneCenterX('right', d0, c0) + laneHalfWidth(d0) + 5;
+    const l1 = laneCenterX('left', d1, c1) - laneHalfWidth(d1) - 5;
+    const r1 = laneCenterX('right', d1, c1) + laneHalfWidth(d1) + 5;
+
+    ctx.fillStyle = s % 2 === 0 ? 'rgba(16,8,34,0.84)' : 'rgba(26,11,48,0.84)';
+    ctx.beginPath();
+    ctx.moveTo(l0, y0);
+    ctx.lineTo(r0, y0);
+    ctx.lineTo(r1, y1);
+    ctx.lineTo(l1, y1);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing coral-left & turquoise-right edge rails
+    ctx.strokeStyle = afterDrop
+      ? `rgba(251,113,133,${(0.65 + beatPulse * 0.35).toFixed(2)})`
+      : 'rgba(251,146,60,0.45)';
+    ctx.lineWidth = afterDrop ? 2.6 : 2;
+    ctx.beginPath();
+    ctx.moveTo(l0, y0);
+    ctx.lineTo(l1, y1);
+    ctx.stroke();
+
+    ctx.strokeStyle = afterDrop
+      ? `rgba(45,212,191,${(0.65 + beatPulse * 0.35).toFixed(2)})`
+      : 'rgba(45,212,191,0.4)';
+    ctx.beginPath();
+    ctx.moveTo(r0, y0);
+    ctx.lineTo(r1, y1);
+    ctx.stroke();
+
+    // Center dashed golden highway divider
+    if (s % 2 === 0) {
+      ctx.strokeStyle = afterDrop ? 'rgba(250,204,21,0.62)' : 'rgba(254,240,138,0.28)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(CANVAS_W / 2 + c0, y0);
+      ctx.lineTo(CANVAS_W / 2 + c1, y1);
+      ctx.stroke();
+    }
+  }
+
+  // Animated glowing speed chevrons marching along highway margins after drop
+  if (afterDrop) {
+    for (let k = 0; k < 5; k++) {
+      const d = ((beatFloat * 0.5 + k * 0.2) % 1);
+      const y = projectY(d);
+      const c = getHighwayCurveOffset(track, d, t);
+      const l = laneCenterX('left', d, c) - laneHalfWidth(d) - 10 - d * 8;
+      const r = laneCenterX('right', d, c) + laneHalfWidth(d) + 10 + d * 8;
+      const sz = 4 + d * 7;
+      ctx.strokeStyle = `rgba(250,204,21,${(0.2 + d * 0.65).toFixed(2)})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(l - sz, y - sz * 0.45);
+      ctx.lineTo(l, y);
+      ctx.lineTo(l - sz, y + sz * 0.45);
+      ctx.moveTo(r + sz, y - sz * 0.45);
+      ctx.lineTo(r, y);
+      ctx.lineTo(r + sz, y + sz * 0.45);
+      ctx.stroke();
+    }
+  }
+
+  // 11. Foreground Side Dancing People (bouncing right next to the player on BOTH flanks!)
+  const crowdSide: [number, number, number, number][] = [
+    [24, HORIZON_Y + 128, 0.88, 0],
+    [54, HORIZON_Y + 102, 0.72, 1],
+    [32, HORIZON_Y + 195, 1.05, 2],
+    [CANVAS_W - 24, HORIZON_Y + 128, 0.88, 3],
+    [CANVAS_W - 54, HORIZON_Y + 102, 0.72, 0],
+    [CANVAS_W - 32, HORIZON_Y + 195, 1.05, 1],
+  ];
+  for (const [dx, dy, sc, st] of crowdSide) {
+    drawDancingPerson(
+      ctx,
+      dx,
+      dy,
+      sc,
+      crowdWhip,
+      beatFloat * Math.PI,
+      st * 1.15,
+      st,
+      silFore,
+      dancerNeons[st % dancerNeons.length],
+      afterDrop,
+    );
+  }
+
+  // 12. Tall Hero Foreground Palm Forest (6 dramatic palms whipping HARD LEFT <-> RIGHT!)
+  drawTropicalPalm(ctx, 14, HORIZON_Y + 135, 168, 0.92, trunkWhip, crownWhip, silFore, rimGold);
+  drawTropicalPalm(ctx, -4, HORIZON_Y + 235, 195, 1.05, trunkWhip * 1.08, crownWhip * 1.16, silFore, rimCoral);
+  drawTropicalPalm(ctx, 20, CANVAS_H - 58, 125, 0.88, trunkWhip * 0.94, crownWhip * 1.08, silFore, rimTeal);
+
+  drawTropicalPalm(ctx, CANVAS_W - 14, HORIZON_Y + 135, 168, -0.92, trunkWhip, crownWhip, silFore, rimGold);
+  drawTropicalPalm(ctx, CANVAS_W + 4, HORIZON_Y + 235, 195, -1.05, trunkWhip * 1.08, crownWhip * 1.16, silFore, rimCoral);
+  drawTropicalPalm(ctx, CANVAS_W - 20, CANVAS_H - 58, 125, -0.88, trunkWhip * 0.94, crownWhip * 1.08, silFore, rimTeal);
+
+  // 13. Colorful Festival Confetti & Tropical Sparkles surging left/right with the beat!
+  if (afterDrop) {
+    const confColors = ['#FACC15', '#FB7185', '#2DD4BF', '#FFFFFF', '#E879F9', '#FB923C'];
+    for (let i = 0; i < 28; i++) {
+      const px =
+        (i * 47 + Math.sin(t * 2.2 + i) * 28 + crowdWhip * (18 + (i % 4) * 6) + CANVAS_W * 2) %
+        CANVAS_W;
+      const py = (t * (42 + (i % 5) * 14) + i * 53) % CANVAS_H;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(t * 3 + i);
+      ctx.fillStyle = confColors[i % confColors.length];
+      ctx.globalAlpha = 0.72;
+      if (i % 3 === 0) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(-3.5, -1.6, 7, 3.2);
+      }
+      ctx.restore();
+    }
+  }
+
+  ctx.restore(); // End micro-tilt & zoom bass punch transform
+
+  // Full-screen warm flash pulse right on the "BABY JAMÁS" drop slam!
+  if (afterDrop && dropElapsed < 0.48) {
+    const flash = Math.pow(1 - dropElapsed / 0.48, 2);
+    ctx.fillStyle = `rgba(254,240,138,${(flash * 0.48).toFixed(2)})`;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+}
+
+/**
  * Progressive, multi-animation synced lyric renderer placed cleanly
  * in the upper stage band (y = 148..194) above the horizon.
  */
@@ -1296,12 +2044,55 @@ function drawAnimatedLyrics(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Subtle dark stage strip behind lyric for effortless readability against lasers
-  const boxH = lines.length > 1 ? 56 : 34;
-  ctx.fillStyle = 'rgba(8,6,14,0.52)';
-  ctx.fillRect(18, centerY - (lines.length > 1 ? 18 : 17), CANVAS_W - 36, boxH);
+  // Subtle dark stage strip behind lyric for effortless readability against lasers (skipped on boomSlam)
+  if (active.anim !== 'boomSlam') {
+    const boxH = lines.length > 1 ? 56 : 34;
+    ctx.fillStyle = 'rgba(8,6,14,0.52)';
+    ctx.fillRect(18, centerY - (lines.length > 1 ? 18 : 17), CANVAS_W - 36, boxH);
+  }
 
-  if (active.anim === 'typewriter') {
+  if (active.anim === 'boomSlam') {
+    // Super-punchy impact lyric ("BABY JAMÁS" / "MAMI JAMÁS"):
+    // Explodes MASSIVE on the beat, then smoothly shrinks down to compact size!
+    const punchT = Math.min(1, elapsed / 0.55);
+    const holdBig = elapsed < 0.2 ? 1 - (elapsed / 0.2) * 0.08 : 0.92 * Math.pow(1 - Math.min(1, (elapsed - 0.2) / 0.55), 2.1);
+    const scale = 0.72 + holdBig * 1.48 + beatPulse * 0.08;
+    const shakeX = elapsed < 0.24 ? Math.sin(t * 95) * 3.5 * (1 - elapsed / 0.24) : 0;
+    const shakeY = elapsed < 0.24 ? Math.cos(t * 82) * 2.5 * (1 - elapsed / 0.24) : 0;
+
+    // Expanding golden shockwave ring behind the huge impact text
+    if (elapsed < 0.65) {
+      const ringP = elapsed / 0.65;
+      ctx.save();
+      ctx.globalAlpha = baseAlpha * (1 - ringP) * 0.75;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = Math.max(1, 5 * (1 - ringP));
+      ctx.beginPath();
+      ctx.ellipse(CANVAS_W / 2, centerY, 34 + ringP * 145, 16 + ringP * 54, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(CANVAS_W / 2 + shakeX, centerY + shakeY);
+    ctx.scale(scale, scale);
+    ctx.font = '900 22px system-ui, -apple-system, sans-serif';
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = Math.max(0, 18 * (1 - punchT * 0.65));
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#09070F';
+    for (let li = 0; li < lines.length; li++) {
+      const ly = (li - (lines.length - 1) / 2) * 24;
+      ctx.strokeText(lines[li], 0, ly);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(lines[li], 0, ly);
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = baseAlpha * (0.4 + 0.6 * (1 - punchT * 0.5));
+      ctx.fillText(lines[li], 0, ly);
+      ctx.globalAlpha = baseAlpha;
+    }
+    ctx.restore();
+  } else if (active.anim === 'typewriter') {
     const totalChars = active.text.length;
     const shownChars = Math.max(1, Math.ceil(totalChars * Math.min(1, progress * 1.15)));
     let remaining = shownChars;
@@ -1416,25 +2207,25 @@ function drawAnimatedLyrics(
   ctx.restore();
 }
 
-const OFFSET_STORAGE_KEY = 'gta_alcala_rhythm_offset_ms';
-
-function readOffsetMs(): number {
-  try {
-    const raw = window.localStorage.getItem(OFFSET_STORAGE_KEY);
-    const val = Number(raw);
-    if (Number.isFinite(val)) return Math.max(-150, Math.min(150, Math.round(val)));
-  } catch {
-    // ignore storage errors
-  }
-  return 0;
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function saveOffsetMs(ms: number): void {
-  try {
-    window.localStorage.setItem(OFFSET_STORAGE_KEY, String(ms));
-  } catch {
-    // ignore storage errors
-  }
+function getFallbackDailyStatus(): DailyRhythmStatus {
+  const { dayKey, nextReset } = getDailyResetWindow();
+  const track = getDailyRhythmTrack(dayKey);
+  return {
+    dayKey,
+    nextResetAt: nextReset.toISOString(),
+    dailyTrackId: track.id,
+    dailyTrackTitle: track.title,
+    rewardGzc: RHYTHM_DAILY_REWARD_GZC,
+    claimedToday: false,
+  };
 }
 
 function playHitClick(
@@ -1467,9 +2258,15 @@ function playHitClick(
 
 interface RhythmBeatModalProps {
   onClose: () => void;
+  onApplyState?: (state: BootstrapResponse) => void;
+  onNotify?: (text: string) => void;
 }
 
-export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => {
+export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({
+  onClose,
+  onApplyState,
+  onNotify,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number>(0);
   const lastFrameRef = useRef<number>(0);
@@ -1481,19 +2278,28 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   // AudioContext timestamp corresponding to songTime === 0.000s
   const songZeroCtxTimeRef = useRef<number>(0);
-  const pausedSongTimeRef = useRef<number>(0);
 
+  const [dailyStatus, setDailyStatus] = useState<DailyRhythmStatus>(() => getFallbackDailyStatus());
+  const [countdownText, setCountdownText] = useState<string>(() => {
+    const fb = getFallbackDailyStatus();
+    return formatCountdown(new Date(fb.nextResetAt).getTime() - Date.now());
+  });
+  const [statusLoading, setStatusLoading] = useState<boolean>(true);
   const [phase, setPhase] = useState<GamePhase>('TITLE');
-  const [activeTrackId, setActiveTrackId] = useState<string>(RHYTHM_TRACKS[0].id);
   const [audioStatus, setAudioStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [muted, setMuted] = useState(false);
-  const [offsetMs, setOffsetMs] = useState<number>(() => readOffsetMs());
-  const [bestScore, setBestScore] = useState<number>(() => readBestScore(RHYTHM_TRACKS[0].id));
+  const [bestScore, setBestScore] = useState<number>(() =>
+    readBestScore(getFallbackDailyStatus().dailyTrackId),
+  );
   const [results, setResults] = useState<ResultsSummary | null>(null);
+  const [failSummary, setFailSummary] = useState<FailSummary | null>(null);
+  const [rewardState, setRewardState] = useState<RewardClaimState>({ status: 'idle' });
 
   const activeTrack = useMemo<RhythmTrackDefinition>(
-    () => RHYTHM_TRACKS.find((t) => t.id === activeTrackId) ?? RHYTHM_TRACKS[0],
-    [activeTrackId],
+    () =>
+      RHYTHM_TRACKS.find((t) => t.id === dailyStatus.dailyTrackId) ??
+      getDailyRhythmTrack(dailyStatus.dayKey),
+    [dailyStatus.dailyTrackId, dailyStatus.dayKey],
   );
   const activeTrackRef = useRef<RhythmTrackDefinition>(activeTrack);
 
@@ -1501,7 +2307,6 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
   const phaseRef = useRef<GamePhase>('TITLE');
   const diffRef = useRef<RhythmDifficulty>(LOCKED_DIFFICULTY);
   const mutedRef = useRef<boolean>(false);
-  const offsetSecRef = useRef<number>(offsetMs / 1000);
   const clockRef = useRef<number>(-activeTrack.leadInSec);
   const scoreRef = useRef<number>(0);
   const comboRef = useRef<number>(0);
@@ -1521,6 +2326,49 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
 
   const totalSteps = activeTrack.notes.length;
 
+  const fetchDailyStatus = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/rhythm/status', { method: 'GET' });
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<DailyRhythmStatus>;
+      if (data.dayKey && data.dailyTrackId && data.nextResetAt) {
+        setDailyStatus({
+          dayKey: data.dayKey,
+          nextResetAt: data.nextResetAt,
+          dailyTrackId: data.dailyTrackId,
+          dailyTrackTitle:
+            data.dailyTrackTitle ??
+            RHYTHM_TRACKS.find((t) => t.id === data.dailyTrackId)?.title ??
+            '',
+          rewardGzc: typeof data.rewardGzc === 'number' ? data.rewardGzc : RHYTHM_DAILY_REWARD_GZC,
+          claimedToday: Boolean(data.claimedToday),
+        });
+      }
+    } catch {
+      // keep fallback Madrid rotation if transient network error
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchDailyStatus();
+  }, [fetchDailyStatus]);
+
+  // Live countdown to the next 10:00 AM Europe/Madrid reset; automatically refreshes when crossing 10:00 AM
+  useEffect(() => {
+    const updateTimer = () => {
+      const remaining = new Date(dailyStatus.nextResetAt).getTime() - Date.now();
+      setCountdownText(formatCountdown(remaining));
+      if (remaining <= 0) {
+        void fetchDailyStatus();
+      }
+    };
+    updateTimer();
+    const id = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(id);
+  }, [dailyStatus.nextResetAt, fetchDailyStatus]);
+
   useEffect(() => {
     activeTrackRef.current = activeTrack;
     beatTimesRef.current = activeTrack.getBeatTimes();
@@ -1537,11 +2385,6 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
       masterGainRef.current.gain.setValueAtTime(muted ? 0 : 0.92, audioCtxRef.current.currentTime);
     }
   }, [muted]);
-
-  useEffect(() => {
-    offsetSecRef.current = offsetMs / 1000;
-    saveOffsetMs(offsetMs);
-  }, [offsetMs]);
 
   const stopActiveSource = useCallback(() => {
     const src = sourceRef.current;
@@ -1629,7 +2472,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
       }
     }
 
-    return ctx.currentTime - eventBackOffset - songZeroCtxTimeRef.current + offsetSecRef.current;
+    return ctx.currentTime - eventBackOffset - songZeroCtxTimeRef.current;
   }, []);
 
   const scheduleBufferFromSongTime = useCallback(
@@ -1695,6 +2538,26 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
     [],
   );
 
+  const triggerFail = useCallback(
+    (lane: RhythmLane, hint?: 'TEMPRANO' | 'TARDE') => {
+      if (phaseRef.current !== 'PLAYING') return;
+      phaseRef.current = 'FAILED';
+      stopActiveSource();
+      addJudgement(lane, 'MISS', hint);
+      setFailSummary({
+        stepsHit: perfectRef.current + goodRef.current,
+        totalSteps: notesRef.current.length,
+        score: scoreRef.current,
+        maxCombo: maxComboRef.current,
+        perfect: perfectRef.current,
+        good: goodRef.current,
+      });
+      setRewardState({ status: 'idle' });
+      setPhase('FAILED');
+    },
+    [addJudgement, stopActiveSource],
+  );
+
   const triggerLanePress = useCallback(
     (lane: RhythmLane, domEventTimeStamp?: number) => {
       pressedRef.current[lane] = true;
@@ -1732,22 +2595,25 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
         const tr = activeTrackRef.current;
         const isGoldenShine = tr.theme === 'golden' && t >= (tr.shineAtSec ?? Infinity);
         const isVicioDrop = tr.theme === 'vicio' && t >= (tr.dropAtSec ?? Infinity);
+        const isTropicalDrop = tr.theme === 'tropical' && t >= (tr.dropAtSec ?? Infinity);
         spawnBurst(
           lane,
           lane === 'left'
-            ? isGoldenShine || isVicioDrop
+            ? isGoldenShine || isVicioDrop || isTropicalDrop
               ? '#FB7185'
               : '#F472B6'
             : isGoldenShine
               ? '#FACC15'
               : isVicioDrop
                 ? '#22D3EE'
-                : '#38BDF8',
-          isGoldenShine || isVicioDrop ? 16 : 16,
+                : isTropicalDrop
+                  ? '#2DD4BF'
+                  : '#38BDF8',
+          16,
         );
         if (tr.theme === 'golden') {
           spawnBurst(lane, '#FEF08A', isGoldenShine ? 14 : 5);
-        } else if (isVicioDrop) {
+        } else if (isVicioDrop || isTropicalDrop) {
           spawnBurst(lane, '#FACC15', 10);
         }
         addJudgement(lane, 'PERFECT');
@@ -1766,7 +2632,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
         best.hitType = 'MISS';
         missRef.current += 1;
         comboRef.current = 0;
-        addJudgement(lane, 'MISS', bestSigned < 0 ? 'TEMPRANO' : 'TARDE');
+        triggerFail(lane, bestSigned < 0 ? 'TEMPRANO' : 'TARDE');
         return;
       }
 
@@ -1778,7 +2644,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
         best.holding = true;
       }
     },
-    [addJudgement, getAccurateSongTime, spawnBurst],
+    [addJudgement, getAccurateSongTime, spawnBurst, triggerFail],
   );
 
   const triggerLaneRelease = useCallback((lane: RhythmLane) => {
@@ -1793,7 +2659,6 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
   const resetGameState = useCallback(() => {
     const track = activeTrackRef.current;
     clockRef.current = -track.leadInSec;
-    pausedSongTimeRef.current = -track.leadInSec;
     scoreRef.current = 0;
     comboRef.current = 0;
     maxComboRef.current = 0;
@@ -1816,16 +2681,21 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
     happyTimerRef.current = { left: 0, right: 0 };
     pressedRef.current = { left: false, right: false };
     setResults(null);
+    setFailSummary(null);
+    setRewardState({ status: 'idle' });
   }, []);
 
   const finishSong = useCallback(() => {
-    if (phaseRef.current === 'RESULTS') return;
+    if (phaseRef.current !== 'PLAYING') return;
+    phaseRef.current = 'RESULTS';
     stopActiveSource();
     const trackId = activeTrackRef.current.id;
     const score = scoreRef.current;
     const perfect = perfectRef.current;
     const good = goodRef.current;
     const miss = missRef.current;
+    const stepsHit = perfect + good;
+    const totalStepsNow = notesRef.current.length;
     const total = Math.max(1, perfect + good + miss);
     const accuracy = Number((((perfect + good * 0.65) / total) * 100).toFixed(1));
     const samples = offsetSamplesRef.current;
@@ -1838,8 +2708,8 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
     setBestScore(nextBest);
     setResults({
       score,
-      stepsHit: perfect + good,
-      totalSteps: notesRef.current.length,
+      stepsHit,
+      totalSteps: totalStepsNow,
       perfect,
       good,
       miss,
@@ -1850,7 +2720,57 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
       bestScore: nextBest,
     });
     setPhase('RESULTS');
-  }, [stopActiveSource]);
+
+    if (miss === 0 && stepsHit === totalStepsNow) {
+      setRewardState({ status: 'pending' });
+      void (async () => {
+        try {
+          const res = await authFetch('/api/rhythm/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              trackId,
+              score: Math.max(1, score),
+              stepsHit,
+              totalSteps: totalStepsNow,
+              miss,
+            }),
+          });
+          const data = (await res.json()) as {
+            rewarded?: boolean;
+            alreadyClaimed?: boolean;
+            rewardGzc?: number;
+            error?: string;
+            state?: BootstrapResponse;
+          };
+          if (!res.ok) {
+            setRewardState({
+              status: 'error',
+              message: data.error ?? 'No se pudo validar la recompensa diaria.',
+            });
+            return;
+          }
+          if (data.state) {
+            onApplyState?.(data.state);
+          }
+          if (data.rewarded) {
+            const amount = data.rewardGzc ?? RHYTHM_DAILY_REWARD_GZC;
+            setDailyStatus((prev) => ({ ...prev, claimedToday: true }));
+            setRewardState({ status: 'rewarded', amount });
+            onNotify?.(`¡Perfecto! Has ganado +${amount.toLocaleString('es-ES')} GZC en Pasos al Ritmo.`);
+          } else if (data.alreadyClaimed) {
+            setDailyStatus((prev) => ({ ...prev, claimedToday: true }));
+            setRewardState({ status: 'already_claimed' });
+          }
+        } catch {
+          setRewardState({
+            status: 'error',
+            message: 'Error de conexión al validar la recompensa.',
+          });
+        }
+      })();
+    }
+  }, [onApplyState, onNotify, stopActiveSource]);
 
   const startGame = useCallback(async () => {
     resetGameState();
@@ -1865,34 +2785,15 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
     const leadIn = activeTrackRef.current.leadInSec;
     scheduleBufferFromSongTime(-leadIn, 0.04);
     lastFrameRef.current = performance.now();
+    phaseRef.current = 'PLAYING';
     setPhase('PLAYING');
   }, [ensureAudioContext, resetGameState, scheduleBufferFromSongTime]);
-
-  const togglePause = useCallback(async () => {
-    if (phaseRef.current === 'PLAYING') {
-      pausedSongTimeRef.current = getAccurateSongTime();
-      stopActiveSource();
-      setPhase('PAUSED');
-    } else if (phaseRef.current === 'PAUSED') {
-      const ctx = ensureAudioContext();
-      if (ctx.state === 'suspended') {
-        try {
-          await ctx.resume();
-        } catch {
-          // ignore
-        }
-      }
-      scheduleBufferFromSongTime(pausedSongTimeRef.current, 0.06);
-      lastFrameRef.current = performance.now();
-      setPhase('PLAYING');
-    }
-  }, [ensureAudioContext, getAccurateSongTime, scheduleBufferFromSongTime, stopActiveSource]);
 
   const toggleMute = useCallback(() => {
     setMuted((prev) => !prev);
   }, []);
 
-  // Keyboard bindings with exact DOM event timestamp forwarding
+  // Keyboard bindings (no pause allowed during active playback!)
   useEffect(() => {
     const mapKey = (code: string): RhythmLane | null => {
       if (code === 'ArrowLeft' || code === 'KeyA' || code === 'KeyF' || code === 'KeyZ') {
@@ -1906,16 +2807,13 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
-        if (phaseRef.current === 'PLAYING' || phaseRef.current === 'PAUSED') {
-          void togglePause();
-        } else {
+        if (phaseRef.current !== 'PLAYING') {
           onClose();
         }
         return;
       }
-      if (e.code === 'Space' && (phaseRef.current === 'PLAYING' || phaseRef.current === 'PAUSED')) {
+      if (e.code === 'Space' && phaseRef.current === 'PLAYING') {
         e.preventDefault();
-        void togglePause();
         return;
       }
       if (e.repeat) return;
@@ -1937,7 +2835,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [onClose, togglePause, triggerLanePress, triggerLaneRelease]);
+  }, [onClose, triggerLanePress, triggerLaneRelease]);
 
   // Multi-touch pointer handlers directly on canvas
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1994,7 +2892,8 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
             ns.hitType = 'MISS';
             missRef.current += 1;
             comboRef.current = 0;
-            addJudgement(ns.note.lane, 'MISS');
+            triggerFail(ns.note.lane);
+            break;
           }
           if (ns.holding) {
             if (pressedRef.current[ns.note.lane] && visualTime <= ns.note.endTime) {
@@ -2028,7 +2927,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
           }
         }
 
-        if (visualTime >= track.duration) {
+        if (phaseRef.current === 'PLAYING' && visualTime >= track.duration) {
           finishSong();
         }
       }
@@ -2054,25 +2953,29 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
 
       const isGolden = track.theme === 'golden';
       const isVicio = track.theme === 'vicio';
+      const isTropical = track.theme === 'tropical';
       const shineActive = isGolden && safeBiomeTime >= (track.shineAtSec ?? Infinity);
       const vicioDropActive = isVicio && safeBiomeTime >= (track.dropAtSec ?? Infinity);
+      const tropicalDropActive = isTropical && safeBiomeTime >= (track.dropAtSec ?? Infinity);
 
       ctx.imageSmoothingEnabled = false;
       if (isGolden) {
         drawGoldenHourScene(ctx, track, safeBiomeTime, beatPulse);
       } else if (isVicio) {
         drawNoirVicioScene(ctx, track, safeBiomeTime, beatPulse);
+      } else if (isTropical) {
+        drawTropicalCosmeticosScene(ctx, track, safeBiomeTime, beatPulse);
       } else {
         drawBackground(ctx, biomeInfo.biome, safeBiomeTime, beatPulse);
       }
 
       // Synced animated lyrics in upper stage sky (never colliding with HUD or notes)
-      if ((phaseNow === 'PLAYING' || phaseNow === 'PAUSED') && track.lyrics) {
+      if (phaseNow === 'PLAYING' && track.lyrics) {
         drawAnimatedLyrics(ctx, track.lyrics, safeBiomeTime, beatPulse);
       }
 
       // Draw crisp beat-grid horizon bars following the winding road curve
-      if (phaseNow === 'PLAYING' || phaseNow === 'PAUSED') {
+      if (phaseNow === 'PLAYING') {
         const approach = cfg.approachTime;
         for (let i = 0; i < beats.length; i++) {
           const timeToBeat = beats[i] - visualTime;
@@ -2087,7 +2990,9 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
             ? `rgba(254,240,138,${(0.24 + depth * 0.34).toFixed(3)})`
             : vicioDropActive
               ? `rgba(251,113,133,${(0.24 + depth * 0.34).toFixed(3)})`
-              : `rgba(255,255,255,${(0.14 + depth * 0.2).toFixed(3)})`;
+              : tropicalDropActive
+                ? `rgba(250,204,21,${(0.22 + depth * 0.34).toFixed(3)})`
+                : `rgba(255,255,255,${(0.14 + depth * 0.2).toFixed(3)})`;
           ctx.fillRect(Math.round(lx), Math.round(y), Math.round(rx - lx), depth > 0.7 ? 2 : 1);
         }
 
@@ -2098,12 +3003,14 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
           ? 'rgba(254,240,138,0.92)'
           : vicioDropActive
             ? 'rgba(34,211,238,0.92)'
-            : 'rgba(255,255,255,0.65)';
-        ctx.fillRect(Math.round(strikeLeft), HIT_Y - 1, Math.round(strikeRight - strikeLeft), shineActive || vicioDropActive ? 3 : 2);
+            : tropicalDropActive
+              ? 'rgba(253,224,71,0.95)'
+              : 'rgba(255,255,255,0.65)';
+        ctx.fillRect(Math.round(strikeLeft), HIT_Y - 1, Math.round(strikeRight - strikeLeft), shineActive || vicioDropActive || tropicalDropActive ? 3 : 2);
       }
 
       // Draw double-step connecting bars following the winding road curve
-      if (phaseNow === 'PLAYING' || phaseNow === 'PAUSED') {
+      if (phaseNow === 'PLAYING') {
         const approach = cfg.approachTime;
         const drawnDoubleTimes = new Set<number>();
         for (const ns of notesRef.current) {
@@ -2125,7 +3032,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
       }
 
       // Draw upcoming note tiles & hold beams using true perspective + curving highway
-      if (phaseNow === 'PLAYING' || phaseNow === 'PAUSED') {
+      if (phaseNow === 'PLAYING') {
         const approach = cfg.approachTime;
         for (const ns of notesRef.current) {
           const isHold = ns.note.kind === 'hold' && ns.note.endTime > ns.note.time;
@@ -2144,14 +3051,14 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
           const curveT = getHighwayCurveOffset(track, clampedTail, safeBiomeTime);
 
           const color = ns.note.lane === 'left'
-            ? shineActive || vicioDropActive ? '#FB7185' : isVicio ? '#F59E0B' : '#F472B6'
-            : shineActive ? '#FACC15' : isVicio ? '#22D3EE' : '#38BDF8';
+            ? shineActive || vicioDropActive || tropicalDropActive ? '#FB7185' : isVicio ? '#F59E0B' : isTropical ? '#FB923C' : '#F472B6'
+            : shineActive ? '#FACC15' : isVicio ? '#22D3EE' : isTropical ? '#2DD4BF' : '#38BDF8';
           const dark = ns.note.lane === 'left'
-            ? shineActive || vicioDropActive ? '#881337' : isVicio ? '#78350F' : '#9D174D'
-            : shineActive ? '#92400E' : isVicio ? '#155E75' : '#0369A1';
+            ? shineActive || vicioDropActive || tropicalDropActive ? '#881337' : isVicio ? '#78350F' : isTropical ? '#9A3412' : '#9D174D'
+            : shineActive ? '#92400E' : isVicio ? '#155E75' : isTropical ? '#115E59' : '#0369A1';
           const light = ns.note.lane === 'left'
-            ? shineActive || vicioDropActive ? '#FFE4E6' : isVicio ? '#FEF3C7' : '#FBCFE8'
-            : shineActive ? '#FEF9C3' : isVicio ? '#CFFAFE' : '#E0F2FE';
+            ? shineActive || vicioDropActive || tropicalDropActive ? '#FFE4E6' : isVicio ? '#FEF3C7' : isTropical ? '#FFEDD5' : '#FBCFE8'
+            : shineActive ? '#FEF9C3' : isVicio ? '#CFFAFE' : isTropical ? '#CCFBF1' : '#E0F2FE';
 
           if (isHold) {
             const xH = laneCenterX(ns.note.lane, clampedHead, curveH);
@@ -2404,7 +3311,11 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
               ? vicioDropActive
                 ? '#F43F5E'
                 : '#F59E0B'
-              : '#FB7185'
+              : isTropical
+                ? tropicalDropActive
+                  ? '#2DD4BF'
+                  : '#FB923C'
+                : '#FB7185'
           : 'rgba(148,163,184,0.45)';
         ctx.fillRect(
           Math.round(barStartX + i * barStep),
@@ -2430,7 +3341,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
         92,
       );
 
-      if (phaseNow === 'PLAYING' || phaseNow === 'PAUSED') {
+      if (phaseNow === 'PLAYING') {
         ctx.textAlign = 'left';
         ctx.font = 'bold 13px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = '#0F172A';
@@ -2456,11 +3367,7 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
     return () => {
       window.cancelAnimationFrame(rafRef.current);
     };
-  }, [addJudgement, finishSong, getAccurateSongTime, spawnBurst]);
-
-  const adjustOffset = (deltaMs: number) => {
-    setOffsetMs((prev) => Math.max(-150, Math.min(150, prev + deltaMs)));
-  };
+  }, [finishSong, getAccurateSongTime, spawnBurst, triggerFail]);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-2 sm:p-4 select-none">
@@ -2483,16 +3390,6 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
-            {(phase === 'PLAYING' || phase === 'PAUSED') && (
-              <button
-                type="button"
-                onClick={() => void togglePause()}
-                aria-label={phase === 'PAUSED' ? 'Reanudar' : 'Pausar'}
-                className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center transition"
-              >
-                {phase === 'PAUSED' ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}
@@ -2519,71 +3416,84 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
 
           {/* Title overlay */}
           {phase === 'TITLE' && (
-            <div className="absolute inset-0 bg-slate-950/68 flex flex-col items-center justify-center p-5 text-center gap-3.5">
+            <div className="absolute inset-0 bg-slate-950/76 flex flex-col items-center justify-center p-4 text-center gap-3">
               <div className="space-y-1">
                 <h2 className="text-2xl font-bold text-white tracking-tight">Pasos al Ritmo</h2>
-                <p className="text-xs text-slate-200 tabular-nums">
-                  {activeTrack.title} · {activeTrack.bpm} BPM · {totalSteps} pasos · Difícil
+                <p className="text-xs text-slate-100 leading-snug max-w-[275px]">
+                  Hoy ha tocado <strong className="text-amber-300">«{activeTrack.title}»</strong>,
+                  <br />
+                  <span className="text-sky-300 font-semibold">¿cuál será mañana?</span>
+                </p>
+                <p className="text-[11px] text-amber-300/95 font-semibold flex items-center justify-center gap-1.5 tabular-nums pt-0.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Nueva canción a las 10:00 h · {countdownText}</span>
                 </p>
               </div>
 
-              {RHYTHM_TRACKS.length > 1 && (
-                <div className="w-full max-w-[280px] space-y-1.5">
-                  {RHYTHM_TRACKS.map((tr) => {
-                    const selected = activeTrackId === tr.id;
-                    const activeClass =
-                      tr.theme === 'golden'
-                        ? 'bg-amber-400 text-slate-950'
-                        : tr.theme === 'vicio'
-                          ? 'bg-rose-500 text-white'
-                          : 'bg-sky-400 text-slate-950';
-                    return (
-                      <button
-                        key={tr.id}
-                        type="button"
-                        onClick={() => setActiveTrackId(tr.id)}
-                        className={`w-full px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between gap-2 transition ${
-                          selected
-                            ? activeClass
-                            : 'bg-slate-900/90 text-slate-200 border border-slate-700 hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="truncate">{tr.title}</span>
-                        <span className="text-[10px] opacity-80 shrink-0 tabular-nums">
-                          {Math.round(tr.duration)}s
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Audio sync offset calibration for Bluetooth/wired latency */}
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/85 border border-slate-700 text-xs text-slate-200">
-                <span className="text-[11px] text-slate-300">Sincronía</span>
-                <button
-                  type="button"
-                  onClick={() => adjustOffset(-10)}
-                  aria-label="Restar 10 ms"
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="w-12 text-center font-mono tabular-nums font-bold text-white">
-                  {offsetMs > 0 ? `+${offsetMs}` : offsetMs}ms
+              {/* Daily reward banner */}
+              <div
+                className={`w-full max-w-[290px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                  dailyStatus.claimedToday
+                    ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-200'
+                    : 'bg-amber-500/15 border-amber-400/60 text-amber-200'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0 truncate">
+                  {dailyStatus.claimedToday ? (
+                    <Trophy className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                  ) : (
+                    <Coins className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                  )}
+                  <span className="truncate">
+                    {dailyStatus.claimedToday
+                      ? 'Recompensa diaria reclamada'
+                      : '0 fallos = Recompensa diaria'}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => adjustOffset(10)}
-                  aria-label="Sumar 10 ms"
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
+                <span className="tabular-nums shrink-0 text-white">
+                  {dailyStatus.claimedToday
+                    ? 'Hecho'
+                    : `+${dailyStatus.rewardGzc.toLocaleString('es-ES')} GZC`}
+                </span>
               </div>
 
-              <p className="text-[11px] text-slate-200 leading-relaxed max-w-[260px]">
-                Izquierda: <strong>A / ← / F</strong> · Derecha: <strong>D / → / J</strong> o toca cada pie.
+              {/* Song rotation list (today's song highlighted; upcoming kept mysterious) */}
+              <div className="w-full max-w-[290px] space-y-1.5">
+                {RHYTHM_TRACKS.map((tr) => {
+                  const isToday = tr.id === activeTrack.id;
+                  const activeClass =
+                    tr.theme === 'golden'
+                      ? 'bg-amber-400 text-slate-950'
+                      : tr.theme === 'vicio'
+                        ? 'bg-rose-500 text-white'
+                        : tr.theme === 'tropical'
+                          ? 'bg-gradient-to-r from-orange-400 to-teal-400 text-slate-950'
+                          : 'bg-sky-400 text-slate-950';
+                  return (
+                    <div
+                      key={tr.id}
+                      className={`w-full px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between gap-2 ${
+                        isToday
+                          ? `${activeClass} shadow-md`
+                          : 'bg-slate-900/75 text-slate-500 border border-slate-800'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        {!isToday && <Lock className="w-3 h-3 shrink-0 opacity-80" />}
+                        <span className="truncate">{isToday ? tr.title : '¿¿¿ Sorpresa ???'}</span>
+                      </span>
+                      <span className="text-[10px] shrink-0 tabular-nums font-semibold">
+                        {isToday ? `HOY · ${tr.bpm} BPM` : 'Próximamente'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-slate-200 leading-snug max-w-[270px]">
+                Sin pausa · Si fallas <strong>1 sola nota</strong> pierdes al instante.
+                <br />
+                Controles: <strong>A / ← / F</strong> y <strong>D / → / J</strong> o toca cada pie.
               </p>
 
               {audioStatus === 'error' && (
@@ -2594,81 +3504,119 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
 
               <button
                 type="button"
-                disabled={audioStatus === 'loading'}
+                disabled={audioStatus !== 'ready' || statusLoading}
                 onClick={() => void startGame()}
                 className="px-7 py-3 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-sm font-bold transition min-h-[44px] flex items-center gap-2 disabled:opacity-55 whitespace-nowrap"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>{audioStatus === 'loading' ? 'Cargando audio…' : 'Empezar'}</span>
+                <span>
+                  {statusLoading || audioStatus === 'loading' ? 'Cargando canción…' : 'Empezar'}
+                </span>
               </button>
             </div>
           )}
 
-          {/* Pause overlay */}
-          {phase === 'PAUSED' && (
-            <div className="absolute inset-0 bg-slate-950/78 flex flex-col items-center justify-center p-6 gap-3">
-              <h3 className="text-xl font-bold text-white">En pausa</h3>
-
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
-                <span className="text-[11px] text-slate-300">Sincronía</span>
-                <button
-                  type="button"
-                  onClick={() => adjustOffset(-10)}
-                  aria-label="Restar 10 ms"
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="w-12 text-center font-mono tabular-nums font-bold text-white">
-                  {offsetMs > 0 ? `+${offsetMs}` : offsetMs}ms
-                </span>
-                <button
-                  type="button"
-                  onClick={() => adjustOffset(10)}
-                  aria-label="Sumar 10 ms"
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
+          {/* Failed overlay (1 miss = instant loss) */}
+          {phase === 'FAILED' && failSummary && (
+            <div className="absolute inset-0 bg-slate-950/88 flex flex-col items-center justify-center p-5 text-center gap-4">
+              <div className="space-y-1">
+                <h3 className="text-2xl font-extrabold text-rose-400 tracking-tight">
+                  Has perdido
+                </h3>
+                <p className="text-xs text-slate-200">
+                  Has fallado una nota · Sin recompensa
+                </p>
+                <p className="text-[11px] text-amber-300/90">
+                  Hoy ha tocado «{activeTrack.title}». ¿Cuál será mañana?
+                </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void togglePause()}
-                className="w-44 py-2.5 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-sm font-bold transition whitespace-nowrap"
-              >
-                Reanudar
-              </button>
-              <button
-                type="button"
-                onClick={() => void startGame()}
-                className="w-44 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold transition flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Reiniciar</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-44 py-2.5 px-4 rounded-xl border border-slate-600 text-slate-200 hover:bg-slate-800 text-sm font-semibold transition whitespace-nowrap"
-              >
-                Salir
-              </button>
+              <div className="w-full max-w-[260px] rounded-xl bg-slate-900/90 border border-rose-500/40 p-4 space-y-2 tabular-nums text-sm">
+                <div className="flex justify-between text-slate-300">
+                  <span>Progreso</span>
+                  <strong className="text-white">
+                    {failSummary.stepsHit} / {failSummary.totalSteps}
+                  </strong>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Puntuación</span>
+                  <strong className="text-yellow-300">
+                    {failSummary.score.toLocaleString('es-ES')}
+                  </strong>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Combo máx.</span>
+                  <strong className="text-sky-300">{failSummary.maxCombo}x</strong>
+                </div>
+                <div className="pt-2 border-t border-slate-700 flex justify-between text-xs text-slate-300">
+                  <span>Perfect: {failSummary.perfect}</span>
+                  <span>Good: {failSummary.good}</span>
+                  <span className="text-rose-400 font-bold">Fallos: 1</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void startGame()}
+                  className="px-5 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-sm font-bold transition flex items-center gap-2 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reintentar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold transition whitespace-nowrap"
+                >
+                  Salir
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Results overlay */}
+          {/* Results overlay (only reached with 0 misses!) */}
           {phase === 'RESULTS' && results && (
-            <div className="absolute inset-0 bg-slate-950/84 flex flex-col items-center justify-center p-5 text-center gap-4">
+            <div className="absolute inset-0 bg-slate-950/86 flex flex-col items-center justify-center p-5 text-center gap-3.5">
               <div className="space-y-1">
-                <h3 className="text-xl font-bold text-white">
-                  {results.stepsHit} / {results.totalSteps} pasos
+                <h3 className="text-2xl font-extrabold text-emerald-300 tracking-tight">
+                  ¡Canción perfecta!
                 </h3>
                 <p className="text-xs text-slate-300 tabular-nums">
+                  {results.stepsHit} / {results.totalSteps} pasos ·{' '}
                   {results.isNewBest
                     ? 'Nuevo récord personal'
                     : `Récord: ${results.bestScore.toLocaleString('es-ES')} pts`}
                 </p>
+                <p className="text-xs text-amber-200 pt-0.5 leading-snug max-w-[265px]">
+                  Hoy ha tocado <strong>«{activeTrack.title}»</strong>, ¿cuál será mañana?
+                  <span className="block text-[11px] text-sky-300 font-semibold tabular-nums">
+                    Vuelve a las 10:00 h · {countdownText}
+                  </span>
+                </p>
+              </div>
+
+              {/* Reward status card */}
+              <div
+                className={`w-full max-w-[260px] rounded-xl px-3.5 py-2.5 border text-xs font-bold flex items-center justify-center gap-2 ${
+                  rewardState.status === 'rewarded'
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : rewardState.status === 'error'
+                      ? 'bg-rose-950/70 border-rose-500/50 text-rose-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                }`}
+              >
+                {rewardState.status === 'pending' && <span>Validando recompensa diaria…</span>}
+                {rewardState.status === 'rewarded' && (
+                  <>
+                    <Coins className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>+{rewardState.amount.toLocaleString('es-ES')} GZC acreditados</span>
+                  </>
+                )}
+                {rewardState.status === 'already_claimed' && (
+                  <span>Ya cobraste los 3.000 GZC de hoy. Vuelve a las 10:00 h.</span>
+                )}
+                {rewardState.status === 'error' && <span>{rewardState.message}</span>}
               </div>
 
               <div className="w-full max-w-[260px] rounded-xl bg-slate-900/90 border border-slate-700 p-4 space-y-2 tabular-nums text-sm">
@@ -2684,16 +3632,10 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
                   <span>Combo máx.</span>
                   <strong className="text-sky-300">{results.maxCombo}x</strong>
                 </div>
-                <div className="flex justify-between text-slate-300">
-                  <span>Media de golpe</span>
-                  <strong className="text-slate-100">
-                    {results.avgOffsetMs > 0 ? `+${results.avgOffsetMs}` : results.avgOffsetMs} ms
-                  </strong>
-                </div>
                 <div className="pt-2 border-t border-slate-700 flex justify-between text-xs text-slate-300">
                   <span>Perfect: {results.perfect}</span>
                   <span>Good: {results.good}</span>
-                  <span>Miss: {results.miss}</span>
+                  <span className="text-emerald-300 font-bold">Fallos: 0</span>
                 </div>
               </div>
 
@@ -2701,9 +3643,9 @@ export const RhythmBeatModal: React.FC<RhythmBeatModalProps> = ({ onClose }) => 
                 <button
                   type="button"
                   onClick={() => void startGame()}
-                  className="px-5 py-2.5 rounded-xl bg-pink-500 hover:bg-pink-400 text-white text-sm font-bold transition whitespace-nowrap"
+                  className="px-5 py-2.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-sm font-bold transition whitespace-nowrap"
                 >
-                  Jugar de nuevo
+                  Practicar otra vez
                 </button>
                 <button
                   type="button"

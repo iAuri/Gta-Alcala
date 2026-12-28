@@ -79,13 +79,13 @@ export const JEREZ_LANDMARKS: Array<{
       'Gran complejo comercial de uso público con galerías acristaladas, tiendas, restauración y amplio aparcamiento.',
   },
   {
-    id: 'jerez-supermercado',
-    name: 'Supermercado de La Granja',
+    id: 'jerez-musica',
+    name: 'Pasos al Ritmo',
     zone: 'zona-natural',
     x: -1690,
-    y: 569,
+    y: 652,
     humor:
-      'Supermercado vecinal de uso público con panadería, alimentación y aparcamiento gratuito.',
+      'Sala musical moderna de La Granja. Acércate a su entrada iluminada para jugar a Pasos al Ritmo.',
   },
   {
     id: 'jerez-gasolinera',
@@ -3196,36 +3196,477 @@ export function createJerezCityGroup(
   addSpanishBuilding(-1750, 1655, 150, 120, 7, 'modern', 0);
   addSpanishBuilding(-1510, 1655, 125, 120, 6, 'historic', 2);
 
-  // SUPERMARKET (-1690, 600) with real 3D parked cars
+  // PASOS AL RITMO · SALA MUSICAL (-1690, 600) — replaces Supermercado de La Granja
   {
     const sx = -1690;
     const sy = 600;
-    const sg = new THREE.Group();
-    sg.position.set(to3DX(sx), baseY, to3DZ(sy));
-    const lot = new THREE.Mesh(new THREE.BoxGeometry(16.0, 0.08, 13.0), asphaltMat);
-    lot.position.set(0, 0.02, 0);
-    lot.receiveShadow = true;
-    sg.add(lot);
-    for (let lx = -5.5; lx <= 5.5; lx += 2.75) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 3.6), laneWhiteMat);
-      line.rotation.x = -Math.PI / 2;
-      line.position.set(lx, 0.072, 4.1);
-      sg.add(line);
+    const mg = new THREE.Group();
+    mg.position.set(to3DX(sx), baseY, to3DZ(sy));
+
+    // --- Procedural PBR textures for Pasos al Ritmo ---
+    const makeFlutedFacadeTextures = () => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d')!;
+      const b = document.createElement('canvas');
+      b.width = 512;
+      b.height = 512;
+      const bCtx = b.getContext('2d')!;
+
+      ctx.fillStyle = '#181A22';
+      ctx.fillRect(0, 0, 512, 512);
+      bCtx.fillStyle = '#505050';
+      bCtx.fillRect(0, 0, 512, 512);
+
+      // Vertical architectural acoustic fluting slats
+      for (let x = 0; x < 512; x += 16) {
+        const g = ctx.createLinearGradient(x, 0, x + 16, 0);
+        g.addColorStop(0, '#0F1117');
+        g.addColorStop(0.22, '#242733');
+        g.addColorStop(0.7, '#1B1E28');
+        g.addColorStop(1, '#0C0E14');
+        ctx.fillStyle = g;
+        ctx.fillRect(x, 0, 16, 512);
+
+        bCtx.fillStyle = '#1A1A1A';
+        bCtx.fillRect(x, 0, 3, 512);
+        bCtx.fillStyle = '#C8C8C8';
+        bCtx.fillRect(x + 3, 0, 10, 512);
+        bCtx.fillStyle = '#282828';
+        bCtx.fillRect(x + 13, 0, 3, 512);
+      }
+      // Subtle horizontal reveal seams
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      for (let y = 128; y < 512; y += 128) {
+        ctx.fillRect(0, y, 512, 2);
+      }
+
+      const map = new THREE.CanvasTexture(c);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.RepeatWrapping;
+      map.repeat.set(3, 1);
+      map.anisotropy = anisotropy;
+
+      const bumpMap = new THREE.CanvasTexture(b);
+      bumpMap.wrapS = THREE.RepeatWrapping;
+      bumpMap.wrapT = THREE.RepeatWrapping;
+      bumpMap.repeat.set(3, 1);
+      bumpMap.anisotropy = anisotropy;
+      return { map, bumpMap };
+    };
+
+    const makeGranitePlazaTexture = () => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#23262E';
+      ctx.fillRect(0, 0, 512, 512);
+      const step = 64;
+      for (let y = 0; y < 512; y += step) {
+        for (let x = 0; x < 512; x += step) {
+          const v = ((x / step) * 7 + (y / step) * 13) % 5;
+          const shade = 31 + v * 3;
+          ctx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 7})`;
+          ctx.fillRect(x + 2, y + 2, step - 4, step - 4);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(4, 3);
+      tex.anisotropy = anisotropy;
+      return tex;
+    };
+
+    const makeClubInteriorTexture = () => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 256;
+      const ctx = c.getContext('2d')!;
+      const bg = ctx.createLinearGradient(0, 0, 0, 256);
+      bg.addColorStop(0, '#090714');
+      bg.addColorStop(0.55, '#2A0C2E');
+      bg.addColorStop(1, '#120816');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 512, 256);
+
+      // Soft warm/neon spotlight cones inside the lobby
+      const spots: [number, string][] = [
+        [105, 'rgba(34,211,238,0.42)'],
+        [256, 'rgba(250,204,21,0.48)'],
+        [407, 'rgba(244,63,94,0.45)'],
+      ];
+      for (const [cx, col] of spots) {
+        const rg = ctx.createRadialGradient(cx, 55, 8, cx, 130, 145);
+        rg.addColorStop(0, col);
+        rg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(0, 0, 512, 256);
+      }
+      // Subtle truss & bar silhouette
+      ctx.fillStyle = 'rgba(10,10,15,0.85)';
+      ctx.fillRect(140, 178, 232, 78);
+      ctx.fillStyle = 'rgba(250,204,21,0.65)';
+      ctx.fillRect(148, 184, 216, 4);
+      // Warm amber back-bar shelf glow
+      ctx.fillStyle = 'rgba(251,191,36,0.45)';
+      ctx.fillRect(42, 138, 70, 5);
+      ctx.fillRect(400, 138, 70, 5);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = anisotropy;
+      return tex;
+    };
+
+    const makeMarqueeTexture = () => {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 224;
+      const ctx = c.getContext('2d')!;
+      const bg = ctx.createLinearGradient(0, 0, 1024, 224);
+      bg.addColorStop(0, '#090914');
+      bg.addColorStop(0.5, '#171026');
+      bg.addColorStop(1, '#0A0D18');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 1024, 224);
+
+      const border = ctx.createLinearGradient(0, 0, 1024, 0);
+      border.addColorStop(0, '#22D3EE');
+      border.addColorStop(0.5, '#FACC15');
+      border.addColorStop(1, '#F43F5E');
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 10;
+      ctx.strokeRect(10, 10, 1004, 204);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = 'rgba(250,204,21,0.55)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 84px system-ui, -apple-system, sans-serif';
+      ctx.fillText('PASOS AL RITMO', 512, 92);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '700 32px system-ui, -apple-system, sans-serif';
+      ctx.fillText('SALA MUSICAL  ·  LA GRANJA', 512, 168);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = anisotropy;
+      return tex;
+    };
+
+    const makeVerticalBladeTexture = () => {
+      const c = document.createElement('canvas');
+      c.width = 192;
+      c.height = 768;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#090912';
+      ctx.fillRect(0, 0, 192, 768);
+      ctx.strokeStyle = '#F43F5E';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(8, 8, 176, 752);
+      ctx.fillStyle = '#22D3EE';
+      ctx.fillRect(22, 22, 148, 8);
+      ctx.fillRect(22, 738, 148, 8);
+
+      const letters = ['R', 'I', 'T', 'M', 'O'];
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 86px system-ui, -apple-system, sans-serif';
+      ctx.shadowColor = 'rgba(244,63,94,0.8)';
+      ctx.shadowBlur = 14;
+      letters.forEach((ch, idx) => {
+        ctx.fillStyle = idx % 2 === 0 ? '#FFFFFF' : '#FDE047';
+        ctx.fillText(ch, 96, 152 + idx * 116);
+      });
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = anisotropy;
+      return tex;
+    };
+
+    const fluted = makeFlutedFacadeTextures();
+    const darkFlutedMat = new THREE.MeshStandardMaterial({
+      map: fluted.map,
+      bumpMap: fluted.bumpMap,
+      bumpScale: 0.08,
+      roughness: 0.68,
+      metalness: 0.22,
+    });
+    const brushedBrassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a448,
+      roughness: 0.28,
+      metalness: 0.85,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x161922,
+      roughness: 0.36,
+      metalness: 0.72,
+    });
+    const concretePlanterMat = new THREE.MeshStandardMaterial({
+      color: 0x3a3d46,
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    const carpetMat = new THREE.MeshStandardMaterial({
+      color: 0x8b1630,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    const tintedGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0b1220,
+      roughness: 0.08,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.48,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    const neonCyanMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+    const neonMagentaMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+    const neonGoldMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const warmGlowMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    const plazaMat = new THREE.MeshStandardMaterial({
+      map: makeGranitePlazaTexture(),
+      roughness: 0.62,
+      metalness: 0.14,
+    });
+
+    // 1. Dark granite entrance plaza flush with ground, framed with crisp light stone curb
+    const plaza = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.1, 12.6), plazaMat);
+    plaza.position.set(0, 0.03, 0);
+    plaza.receiveShadow = true;
+    mg.add(plaza);
+    addBox(mg, 16.4, 0.12, 0.28, 0, 0.0, 6.3, curbMat);
+    addBox(mg, 16.4, 0.12, 0.28, 0, 0.0, -6.3, curbMat);
+    addBox(mg, 0.28, 0.12, 12.6, -8.1, 0.0, 0, curbMat);
+    addBox(mg, 0.28, 0.12, 12.6, 8.1, 0.0, 0, curbMat);
+
+    // 2. Main architectural dark fluted club volume (north side of block, south-facing facade)
+    addBox(mg, 12.8, 5.2, 6.6, 0, 0.08, -2.55, darkFlutedMat, true);
+    // Raised center acoustic crown / penthouse volume
+    addBox(mg, 8.6, 1.35, 5.2, 0, 5.28, -2.75, darkSteelMat, true);
+    // Brushed gold cornice trim strips around parapet
+    addBox(mg, 13.05, 0.18, 6.85, 0, 5.18, -2.55, brushedBrassMat);
+    addBox(mg, 8.85, 0.16, 5.45, 0, 6.56, -2.75, brushedBrassMat);
+    // Subtle rooftop skylight glass strip & HVAC housing for aerial silhouette
+    const skylight = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 1.9), glassBlueMat);
+    skylight.position.set(0, 6.72, -2.75);
+    mg.add(skylight);
+    addBox(mg, 1.4, 0.65, 1.1, -3.1, 6.63, -4.1, concretePlanterMat);
+    addBox(mg, 1.2, 0.55, 1.0, 3.2, 6.63, -4.0, concretePlanterMat);
+
+    // Flanking brushed-brass architectural pilasters framing the glass atrium
+    for (const px of [-6.35, -3.05, 3.05, 6.35]) {
+      addBox(mg, 0.28, 5.15, 0.36, px, 0.08, 0.82, brushedBrassMat, true);
     }
-    addBox(sg, 12.2, 4.2, 6.8, 0, 0, -2.5, whiteStuccoMat, true);
-    addBox(sg, 12.4, 0.85, 7.0, 0, 3.85, -2.5, awningMats[1]);
-    addBox(sg, 4.2, 2.5, 0.35, 0, 0, 1.0, glassBlueMat);
-    const supTex = makeSignTexture('SUPERMERCADO', 'ALIMENTACIÓN · PANADERÍA · PARKING', '#14532D', '#FFFFFF', '#4ADE80', anisotropy);
-    const sBoard = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.3), new THREE.MeshBasicMaterial({ map: supTex }));
-    sBoard.position.set(0, 4.25, 1.08);
-    sg.add(sBoard);
-    group.add(sg);
-    boxColliders.push({ minX: sx - 78, maxX: sx + 78, minY: sy - 72, maxY: sy + 16 });
-    addHitProxy('jerez-supermercado', sx, sy - 31, 13, 5.5, 7.5);
-    addPublicLabel('Supermercado de La Granja', sx, sy - 31, 6.8);
+
+    // 3. Full-height glowing glass atrium curtain wall + visible club interior stage depth
+    const interiorBack = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.85, 3.65),
+      new THREE.MeshBasicMaterial({ map: makeClubInteriorTexture() }),
+    );
+    interiorBack.position.set(0, 1.95, 0.54);
+    mg.add(interiorBack);
+    // Slim dark glass front pane with vertical aluminum mullions
+    const glassPane = new THREE.Mesh(new THREE.BoxGeometry(5.88, 3.7, 0.12), tintedGlassMat);
+    glassPane.position.set(0, 1.93, 0.78);
+    mg.add(glassPane);
+    for (const mx of [-2.9, -1.45, 0, 1.45, 2.9]) {
+      addBox(mg, 0.1, 3.75, 0.18, mx, 0.08, 0.8, darkSteelMat);
+    }
+    // Horizontal door transom & brass double-door pull handles
+    addBox(mg, 5.95, 0.12, 0.2, 0, 2.52, 0.8, darkSteelMat);
+    addBox(mg, 0.08, 0.62, 0.14, -0.18, 0.92, 0.88, brushedBrassMat);
+    addBox(mg, 0.08, 0.62, 0.14, 0.18, 0.92, 0.88, brushedBrassMat);
+
+    // 4. Cantilevered entrance marquee canopy with warm underside glow & crisp backlit signage
+    addBox(mg, 7.6, 0.52, 2.8, 0, 3.45, 2.05, darkSteelMat, true);
+    addBox(mg, 7.72, 0.08, 2.92, 0, 3.42, 2.05, neonGoldMat);
+    addBox(mg, 7.72, 0.08, 2.92, 0, 3.94, 2.05, brushedBrassMat);
+    // Slim steel canopy support columns
+    for (const cx of [-3.35, 3.35]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.42, 12), darkSteelMat);
+      col.position.set(cx, 1.78, 3.12);
+      col.castShadow = true;
+      mg.add(col);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.12, 12), brushedBrassMat);
+      collar.position.set(cx, 0.14, 3.12);
+      mg.add(collar);
+    }
+    // Underside warm recessed downlight strips
+    const underLight = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 1.3), warmGlowMat);
+    underLight.rotation.x = Math.PI / 2;
+    underLight.position.set(0, 3.41, 2.05);
+    mg.add(underLight);
+    // Front illuminated marquee sign
+    const marqueeMat = new THREE.MeshBasicMaterial({ map: makeMarqueeTexture() });
+    const marqueeSign = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 1.35), marqueeMat);
+    marqueeSign.position.set(0, 4.48, 0.96);
+    mg.add(marqueeSign);
+    addBox(mg, 7.05, 1.52, 0.22, 0, 3.74, 0.84, darkSteelMat);
+    // Outer canopy lip neon strip (cyan left / magenta right)
+    const lipCyan = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.07, 0.08), neonCyanMat);
+    lipCyan.position.set(-1.88, 3.72, 3.46);
+    const lipMag = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.07, 0.08), neonMagentaMat);
+    lipMag.position.set(1.88, 3.72, 3.46);
+    mg.add(lipCyan, lipMag);
+
+    // 5. Sculptural rooftop emblem (glowing twin acoustic rings flanking center crown)
+    const pulseRings: THREE.Mesh[] = [];
+    for (const [rx, mat] of [
+      [-1.7, neonCyanMat],
+      [1.7, neonMagentaMat],
+    ] as [number, THREE.MeshBasicMaterial][]) {
+      const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.22, 24), darkSteelMat);
+      housing.rotation.x = Math.PI / 2;
+      housing.position.set(rx, 5.95, -0.05);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.06, 10, 28), mat);
+      ring.position.set(rx, 5.95, 0.08);
+      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.42, 0.14, 18), brushedBrassMat);
+      cone.rotation.x = Math.PI / 2;
+      cone.position.set(rx, 5.95, 0.06);
+      mg.add(housing, ring, cone);
+      pulseRings.push(ring);
+    }
+
+    // 6. Sculptural vertical blade landmark tower on west facade corner
+    addBox(mg, 0.56, 8.95, 0.56, -5.55, 0.08, 1.35, darkSteelMat, true);
+    const bladeTex = makeVerticalBladeTexture();
+    const bladeMat = new THREE.MeshBasicMaterial({ map: bladeTex });
+    const bladeFrame = new THREE.Mesh(new THREE.BoxGeometry(1.55, 6.2, 0.26), darkSteelMat);
+    bladeFrame.position.set(-5.55, 5.95, 2.02);
+    bladeFrame.castShadow = true;
+    const bladeFront = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 5.9), bladeMat);
+    bladeFront.position.set(-5.55, 5.95, 2.16);
+    const bladeBack = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 5.9), bladeMat);
+    bladeBack.position.set(-5.55, 5.95, 1.88);
+    bladeBack.rotation.y = Math.PI;
+    const bladeEdgeL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 6.25, 0.3), neonCyanMat);
+    bladeEdgeL.position.set(-6.34, 5.95, 2.02);
+    const bladeEdgeR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 6.25, 0.3), neonMagentaMat);
+    bladeEdgeR.position.set(-4.76, 5.95, 2.02);
+    mg.add(bladeFrame, bladeFront, bladeBack, bladeEdgeL, bladeEdgeR);
+
+    // 7. Animated 3D facade equalizer LED fins on left & right wings (pulsed at 95 BPM!)
+    const eqBars: { mesh: THREE.Mesh; phase: number; baseH: number }[] = [];
+    const eqColors = [0x22d3ee, 0x38bdf8, 0xfacc15, 0xf43f5e, 0xfb7185, 0xfacc15];
+    const wingXs = [-5.8, -5.28, -4.76, -4.24, -3.72, -3.35, 3.35, 3.72, 4.24, 4.76, 5.28, 5.8];
+    wingXs.forEach((wx, idx) => {
+      const colHex = eqColors[idx % eqColors.length];
+      const barMat = new THREE.MeshBasicMaterial({ color: colHex });
+      const baseH = 1.65;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.26, baseH, 0.14), barMat);
+      bar.position.set(wx, 1.2 + baseH * 0.5, 0.88);
+      mg.add(bar);
+      eqBars.push({ mesh: bar, phase: idx * 0.72, baseH });
+
+      // Dark recessed vertical backing groove
+      addBox(mg, 0.34, 3.55, 0.06, wx, 0.7, 0.78, darkSteelMat);
+    });
+
+    // 8. VIP red carpet runner + inset LED guide strips + polished brass stanchions & velvet ropes
+    const carpet = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.04, 4.8), carpetMat);
+    carpet.position.set(0, 0.095, 3.25);
+    carpet.receiveShadow = true;
+    mg.add(carpet);
+    for (const lx of [-1.42, 1.42]) {
+      const ledStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.045, 4.8),
+        lx < 0 ? neonCyanMat : neonMagentaMat,
+      );
+      ledStrip.position.set(lx, 0.095, 3.25);
+      mg.add(ledStrip);
+    }
+    const postMat = brushedBrassMat;
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0x5f0f24, roughness: 0.78, metalness: 0.1 });
+    for (const side of [-1, 1]) {
+      const px = side * 1.62;
+      const zStops = [1.55, 3.1, 4.65];
+      for (const pz of zStops) {
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.06, 12), postMat);
+        base.position.set(px, 0.11, pz);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.76, 8), postMat);
+        stem.position.set(px, 0.52, pz);
+        const finial = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), postMat);
+        finial.position.set(px, 0.92, pz);
+        mg.add(base, stem, finial);
+      }
+      for (let i = 0; i < zStops.length - 1; i++) {
+        const zMid = (zStops[i] + zStops[i + 1]) * 0.5;
+        const rope = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.025, 0.025, zStops[i + 1] - zStops[i] - 0.1, 8),
+          ropeMat,
+        );
+        rope.rotation.x = Math.PI / 2;
+        rope.position.set(px, 0.78, zMid);
+        mg.add(rope);
+      }
+    }
+
+    // 9. Twin architectural concrete planters with lush foliage clusters + uplights
+    const foliageDark = new THREE.MeshStandardMaterial({ color: 0x1e4d32, roughness: 0.88 });
+    const foliageLight = new THREE.MeshStandardMaterial({ color: 0x2f754a, roughness: 0.85 });
+    for (const px of [-3.35, 3.35]) {
+      addBox(mg, 1.55, 0.62, 1.25, px, 0.08, 1.85, concretePlanterMat, true);
+      addBox(mg, 1.61, 0.06, 1.31, px, 0.68, 1.85, brushedBrassMat);
+      for (const [ox, oz, r, m] of [
+        [-0.36, 0.08, 0.42, foliageDark],
+        [0.34, -0.1, 0.38, foliageLight],
+        [0.02, 0.14, 0.46, foliageLight],
+        [0.0, -0.18, 0.34, foliageDark],
+      ] as [number, number, number, THREE.MeshStandardMaterial][]) {
+        const shrub = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), m);
+        shrub.position.set(px + ox, 0.96 + r * 0.25, 1.85 + oz);
+        shrub.castShadow = true;
+        mg.add(shrub);
+      }
+    }
+
+    // 10. Sleek illuminated entrance plaza bollards along front sidewalk edge
+    for (const bx of [-7.2, -3.9, -2.15, 2.15, 3.9, 7.2]) {
+      const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.78, 10), darkSteelMat);
+      bBody.position.set(bx, 0.47, 5.75);
+      const bLight = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.16, 10), warmGlowMat);
+      bLight.position.set(bx, 0.74, 5.75);
+      const bCap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.125, 0.06, 10), darkSteelMat);
+      bCap.position.set(bx, 0.86, 5.75);
+      mg.add(bBody, bLight, bCap);
+    }
+
+    // Register smooth 95 BPM music-club animation into existing Jerez animate loop
+    fountainAnimators.push((elapsed: number) => {
+      const beatPhase = elapsed * ((95 / 60) * Math.PI * 2);
+      const pulse = Math.pow(Math.max(0, Math.sin(beatPhase * 0.5)), 2);
+      for (let i = 0; i < eqBars.length; i++) {
+        const b = eqBars[i];
+        const wave = 0.42 + 0.58 * Math.abs(Math.sin(beatPhase * 0.5 + b.phase));
+        const scaleY = 0.48 + wave * 1.12;
+        b.mesh.scale.y = scaleY;
+        b.mesh.position.y = 1.05 + (b.baseH * scaleY) * 0.5;
+      }
+      const ringScale = 1 + pulse * 0.075;
+      for (let i = 0; i < pulseRings.length; i++) {
+        pulseRings[i].scale.setScalar(ringScale);
+      }
+    });
+
+    group.add(mg);
+    boxColliders.push({ minX: sx - 82, maxX: sx + 82, minY: sy - 76, maxY: sy + 14 });
+    addHitProxy('jerez-musica', sx, sy - 31, 13.8, 6.2, 7.6);
+    addPublicLabel('Pasos al Ritmo', sx, sy - 31, 7.8);
+
+    // Two sleek valet cars parked parallel on outer wings (central VIP entrance wide open)
     parkedCarSpecs.push(
-      { px: sx - 45, py: sy + 52, yaw: -Math.PI / 2, color: '#E5E7EB', style: 'hatch' },
-      { px: sx + 38, py: sy + 52, yaw: -Math.PI / 2, color: '#2563EB', style: 'sedan' },
+      { px: sx - 72, py: sy + 56, yaw: 0, color: '#111827', style: 'coupe' },
+      { px: sx + 72, py: sy + 56, yaw: Math.PI, color: '#CBD5E1', style: 'sedan' },
     );
   }
 

@@ -2,6 +2,7 @@ export type MusicScene =
   | 'map'
   | 'map-nature'
   | 'map-beach'
+  | 'map-ranch'
   | 'map-feria'
   | 'church'
   | 'lounge'
@@ -17,7 +18,8 @@ export type MusicScene =
   | 'highway'
   | 'platformer'
   | 'pine-temple'
-  | 'safehouse';
+  | 'safehouse'
+  | 'silent';
 
 let audioCtx: AudioContext | null = null;
 let soundEnabled = true;
@@ -1149,6 +1151,95 @@ const BEACH_BARS: SimpleBar[] = [
   { bass: 43, chord: [55, 59, 62, 67], melody: [71, null, 74, null, 79, null, 76, null] },
 ];
 
+// 3b) "Atardecer en el Cortijo" — Slow, chill acoustic ranchera de campo in G Major (16 bars)
+interface RanchBar {
+  bass: number;
+  bassAlt: number;
+  chord: number[];
+  /** 6 slow eighth-note slots in 3/4 time: [1, 1&, 2, 2&, 3, 3&] with lots of breathing room */
+  melody: (number | null)[];
+  harmony: (number | null)[];
+}
+
+const RANCH_BARS: RanchBar[] = [
+  // A Section: Mañana tranquila en el establo
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [71, null, null, 74, null, null], harmony: [67, null, null, 71, null, null] },
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [null, null, 76, null, 74, null], harmony: [null, null, 72, null, 71, null] },
+  { bass: 38, bassAlt: 45, chord: [54, 57, 60], melody: [72, null, null, 74, null, null], harmony: [69, null, null, 71, null, null] },
+  { bass: 38, bassAlt: 45, chord: [54, 57, 60], melody: [76, null, null, null, 72, null], harmony: [72, null, null, null, 69, null] },
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [74, null, null, 71, null, null], harmony: [71, null, null, 67, null, null] },
+  { bass: 43, bassAlt: 41, chord: [55, 59, 65], melody: [71, null, 74, null, null, null], harmony: [67, null, 71, null, null, null] },
+  { bass: 36, bassAlt: 43, chord: [55, 60, 64], melody: [76, null, null, 74, null, null], harmony: [72, null, null, 71, null, null] },
+  { bass: 38, bassAlt: 43, chord: [54, 57, 62], melody: [74, null, null, null, 71, null], harmony: [71, null, null, null, 67, null] },
+  // B Section: Brisa lenta por las parcelas
+  { bass: 36, bassAlt: 43, chord: [55, 60, 64], melody: [76, null, null, 79, null, null], harmony: [72, null, null, 76, null, null] },
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [74, null, null, null, 71, null], harmony: [71, null, null, null, 67, null] },
+  { bass: 38, bassAlt: 45, chord: [54, 57, 60], melody: [78, null, null, 76, null, 72], harmony: [74, null, null, 72, null, 69] },
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [74, null, null, null, null, null], harmony: [71, null, null, null, null, null] },
+  { bass: 40, bassAlt: 47, chord: [55, 59, 64], melody: [76, null, null, 74, null, null], harmony: [72, null, null, 71, null, null] },
+  { bass: 45, bassAlt: 40, chord: [57, 60, 64], melody: [72, null, 74, null, null, null], harmony: [69, null, 71, null, null, null] },
+  { bass: 38, bassAlt: 45, chord: [54, 57, 60], melody: [74, null, null, 72, null, null], harmony: [71, null, null, 69, null, null] },
+  { bass: 43, bassAlt: 38, chord: [55, 59, 62], melody: [71, null, null, null, null, null], harmony: [67, null, null, null, null, null] },
+];
+
+/** Soft, mellow countryside bandoneón / warm harmonica whisper with gentle vibrato */
+function voiceRanchReed(
+  ctx: AudioContext,
+  dest: AudioNode,
+  midi: number,
+  t: number,
+  dur: number,
+  gain: number,
+  track?: NodeTracker,
+) {
+  const f = mtof(midi);
+  const oscA = ctx.createOscillator();
+  const oscB = ctx.createOscillator();
+  const lfo = ctx.createOscillator();
+  const lfoGain = ctx.createGain();
+  const lp = ctx.createBiquadFilter();
+  const env = ctx.createGain();
+
+  oscA.type = 'triangle';
+  oscB.type = 'sine';
+  oscA.frequency.setValueAtTime(f, t);
+  oscB.frequency.setValueAtTime(f, t);
+  oscA.detune.setValueAtTime(-3, t);
+  oscB.detune.setValueAtTime(3, t);
+
+  lfo.type = 'sine';
+  lfo.frequency.setValueAtTime(4.2, t);
+  lfoGain.gain.setValueAtTime(1.4, t);
+  lfo.connect(lfoGain);
+  lfoGain.connect(oscA.frequency);
+  lfoGain.connect(oscB.frequency);
+
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(760, t);
+  lp.frequency.linearRampToValueAtTime(520, t + Math.max(0.2, dur));
+  lp.Q.setValueAtTime(0.7, t);
+
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(gain, t + Math.min(0.11, dur * 0.25));
+  env.gain.setValueAtTime(gain * 0.72, t + dur * 0.52);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  oscA.connect(lp);
+  oscB.connect(lp);
+  lp.connect(env);
+  env.connect(dest);
+
+  regNode(track, oscA);
+  regNode(track, oscB);
+  regNode(track, lfo);
+  oscA.start(t);
+  oscB.start(t);
+  lfo.start(t);
+  oscA.stop(t + dur + 0.06);
+  oscB.stop(t + dur + 0.06);
+  lfo.stop(t + dur + 0.06);
+}
+
 // 4) "Claustro y Campanas" — Iglesias (12 bars modal sacro)
 const CHURCH_BARS: { bass: number; chord: number[]; bells: (number | null)[] }[] = [
   { bass: 38, chord: [50, 57, 64, 65], bells: [77, null, 81, null, null, 76, null, null] },
@@ -1489,6 +1580,47 @@ function scheduleBar(
             scene === 'map-beach',
             track,
           );
+        }
+      }
+    });
+    return barDur;
+  }
+
+  if (scene === 'map-ranch') {
+    // "Atardecer en el Cortijo" — Relaxed, chill sunset ranchera waltz (~61 BPM, gentle & cozy)
+    const barDur = 2.94;
+    const beat = barDur / 3;
+    const eighth = barDur / 6;
+    const data = RANCH_BARS[barIndex % RANCH_BARS.length];
+
+    // Deep, unhurried guitarrón bass gliding on beat 1
+    const bassNote = barIndex % 2 === 0 ? data.bass : data.bassAlt;
+    voiceWarmBass(ctx, dest, bassNote, startTime, beat * 2.1, 0.048, 215, track);
+
+    // Whisper-soft percussion: muted cajón thumb on 1, faint brush on 3
+    voiceSoftKick(ctx, dest, startTime, 0.02, 86, 38, track);
+    voiceSoftBrush(ctx, dest, startTime + beat * 2, 0.009, 2000, 0.085, track);
+
+    // Lazy nylon acoustic guitar arpeggio + gentle rolled strum
+    voiceGuitarPluck(ctx, dest, data.chord[0], startTime + beat * 0.5, beat * 1.6, 0.014, 980, track);
+    voiceGuitarPluck(ctx, dest, data.chord[1], startTime + beat, beat * 1.5, 0.013, 1020, track);
+    voiceGuitarPluck(ctx, dest, data.chord[2], startTime + beat * 1.5, beat * 1.4, 0.012, 1040, track);
+    data.chord.forEach((n, idx) => {
+      voiceGuitarPluck(ctx, dest, n, startTime + beat * 2 + idx * 0.028, beat * 1.05, 0.01, 920, track);
+    });
+
+    // Soft, singing slow ranchera melody (gentle thirds only on B section / alternating cycles)
+    const playHarmony = cycle % 2 === 1 || barIndex % 16 >= 8;
+    data.melody.forEach((note, sIdx) => {
+      if (note !== null) {
+        const t = startTime + sIdx * eighth;
+        const nextIdx = data.melody.findIndex((m, idx) => idx > sIdx && m !== null);
+        const span = nextIdx >= 0 ? (nextIdx - sIdx) * eighth : (6 - sIdx) * eighth;
+        const noteDur = Math.max(beat * 0.85, Math.min(beat * 2.1, span * 0.92));
+        voiceRanchReed(ctx, dest, note, t, noteDur, 0.02, track);
+        const harm = data.harmony[sIdx];
+        if (playHarmony && harm !== null) {
+          voiceRanchReed(ctx, dest, harm, t + 0.014, noteDur, 0.013, track);
         }
       }
     });
@@ -2004,12 +2136,25 @@ function tickScheduler() {
   if (!soundEnabled || (typeof document !== 'undefined' && document.hidden)) return;
   const target = getEffectiveScene();
   const ctx = audioCtx;
-  if (!target) {
-    retireChannel(activeChannel, ctx, false);
+  if (!target || target === 'silent') {
+    if (ctx && musicMasterGain) {
+      const now = ctx.currentTime;
+      musicMasterGain.gain.cancelScheduledValues(now);
+      musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
+      musicMasterGain.gain.linearRampToValueAtTime(0, now + 0.08);
+    }
+    retireAllChannels(ctx, true);
+    stopScheduler();
     return;
   }
   if (!ctx || ctx.state !== 'running') return;
   const dryIn = ensureMusicBus(ctx);
+  if (musicMasterGain && soundEnabled && musicMasterGain.gain.value < 0.51) {
+    const now = ctx.currentTime;
+    musicMasterGain.gain.cancelScheduledValues(now);
+    musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
+    musicMasterGain.gain.linearRampToValueAtTime(0.52, now + 0.18);
+  }
 
   if (!activeChannel || activeChannel.scene !== target) {
     const hadPrevious = Boolean(activeChannel);
@@ -2039,12 +2184,14 @@ function tickScheduler() {
 
 function ensureSchedulerRunning() {
   if (typeof window === 'undefined') return;
-  if (!soundEnabled || !getEffectiveScene()) return;
+  const eff = getEffectiveScene();
+  if (!soundEnabled || !eff || eff === 'silent') return;
 
   if (!unlockBound) {
     unlockBound = true;
     const handleUnlock = () => {
-      if (!soundEnabled) return;
+      const curr = getEffectiveScene();
+      if (!soundEnabled || !curr || curr === 'silent') return;
       const ctx = ensureAudioContext();
       if (!ctx) return;
       if (ctx.state === 'suspended') {
@@ -2058,9 +2205,12 @@ function ensureSchedulerRunning() {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         retireAllChannels(audioCtx, true);
-      } else if (soundEnabled && audioCtx?.state === 'running') {
-        nextBarTime = audioCtx.currentTime + 0.12;
-        tickScheduler();
+      } else {
+        const curr = getEffectiveScene();
+        if (soundEnabled && curr && curr !== 'silent' && audioCtx?.state === 'running') {
+          nextBarTime = audioCtx.currentTime + 0.12;
+          tickScheduler();
+        }
       }
     });
   }
@@ -2092,6 +2242,10 @@ export function pushMusicOverride(key: string, scene: MusicScene, priority = 10)
   if (existing && existing.scene === scene && existing.priority === priority) return;
   overrideSeq += 1;
   sceneOverrides.set(key, { scene, priority, seq: overrideSeq });
+  if (getEffectiveScene() === 'silent') {
+    tickScheduler();
+    return;
+  }
   ensureSchedulerRunning();
   tickScheduler();
 }
@@ -2099,10 +2253,12 @@ export function pushMusicOverride(key: string, scene: MusicScene, priority = 10)
 export function popMusicOverride(key: string) {
   if (!sceneOverrides.has(key)) return;
   sceneOverrides.delete(key);
-  if (getEffectiveScene()) {
+  const eff = getEffectiveScene();
+  if (eff && eff !== 'silent') {
+    ensureSchedulerRunning();
     tickScheduler();
   } else {
-    retireChannel(activeChannel, audioCtx, false);
+    retireAllChannels(audioCtx, true);
     stopScheduler();
   }
 }
@@ -2119,14 +2275,17 @@ export function setSoundEnabled(next: boolean) {
     // ignore storage errors
   }
 
+  const eff = getEffectiveScene();
+  const shouldPlay = next && eff !== 'silent';
+
   if (audioCtx && musicMasterGain) {
     const now = audioCtx.currentTime;
     musicMasterGain.gain.cancelScheduledValues(now);
     musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
-    musicMasterGain.gain.linearRampToValueAtTime(next ? 0.52 : 0, now + 0.22);
+    musicMasterGain.gain.linearRampToValueAtTime(shouldPlay ? 0.52 : 0, now + 0.22);
   }
 
-  if (next) {
+  if (shouldPlay) {
     const ctx = ensureAudioContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume().then(() => {

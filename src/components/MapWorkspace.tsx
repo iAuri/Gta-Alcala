@@ -18,6 +18,7 @@ import {
   LogOut,
   MessageSquare,
   Minus,
+  Music,
   Plus,
   RotateCw,
   Search,
@@ -46,6 +47,7 @@ import {
   PROPERTY_LEVEL_NAMES,
   SOUTH_BEACH_CLUB_SPOT,
   SOUTH_PINE_SPOT,
+  SUPERMARKET_SPOT,
   ZONES,
   getNpcPollenUnitPrice,
   getOceanShoreX,
@@ -56,6 +58,7 @@ import {
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import {
+  LIVESTOCK_ZONE_BOUNDS,
   MERCADONA_AGRO_DOCK,
   type LivestockParcelSummary,
   type LivestockSpeciesId,
@@ -118,10 +121,14 @@ const LIVESTOCK_SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSect
   cabra: 'cabras',
 };
 
-type MapAudioBiome = 'town' | 'nature' | 'beach' | 'feria';
+type MapAudioBiome = 'town' | 'nature' | 'beach' | 'feria' | 'ranch';
 
 function detectMapAudioBiome(x: number, y: number, zone?: ZoneId): MapAudioBiome {
-  if (x < -1040) return 'nature';
+  // Western expansion: Jerez de la Frontera plays the beach theme; from the bottom edge
+  // of Jerez southwards into the livestock parcels zone (y >= LIVESTOCK_ZONE_BOUNDS.minY), play ranchera.
+  if (x < -1040) {
+    return y >= LIVESTOCK_ZONE_BOUNDS.minY ? 'ranch' : 'beach';
+  }
   if (x < 50 && y > 350) return 'beach';
   if (zone === 'feria' || (zone === undefined && x >= 1520 && y >= 420 && y < 860)) return 'feria';
   const isPineForest =
@@ -241,7 +248,6 @@ interface InvestigarDropdownProps {
   onOpenUpdates?: () => void;
   cars?: PlayerCarInfo[];
   platformerProgress: PlatformerLevelProgressInfo[];
-  onOpenRhythm?: () => void;
 }
 
 const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
@@ -250,7 +256,6 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
   onOpenUpdates,
   cars = [],
   platformerProgress,
-  onOpenRhythm,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [zonesOpen, setZonesOpen] = useState(false);
@@ -461,15 +466,6 @@ const InvestigarDropdown: React.FC<InvestigarDropdownProps> = ({
                 setActivitiesOpen(false);
                 setMenuOpen(false);
               }}
-              onOpenRhythm={
-                onOpenRhythm
-                  ? () => {
-                      setActivitiesOpen(false);
-                      setMenuOpen(false);
-                      onOpenRhythm();
-                    }
-                  : undefined
-              }
             />
           </div>
         </div>
@@ -602,6 +598,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [nearHighway, setNearHighway] = useState(false);
   const [nearSeaPort, setNearSeaPort] = useState(false);
   const [nearBoutique, setNearBoutique] = useState(false);
+  const [nearMusicVenue, setNearMusicVenue] = useState(false);
   const [mapBiome, setMapBiome] = useState<MapAudioBiome>(() =>
     detectMapAudioBiome(profile.posX, profile.posY),
   );
@@ -630,6 +627,31 @@ export const MapWorkspace: React.FC<Props> = ({
   vehicleHudRef.current = vehicleHud;
   const nearHighwayRef = useRef(nearHighway);
   nearHighwayRef.current = nearHighway;
+  const nearForestRef = useRef(nearForest);
+  nearForestRef.current = nearForest;
+  const nearPineTempleRef = useRef(nearPineTemple);
+  nearPineTempleRef.current = nearPineTemple;
+  const nearSeaPortRef = useRef(nearSeaPort);
+  nearSeaPortRef.current = nearSeaPort;
+  const nearBoutiqueRef = useRef(nearBoutique);
+  nearBoutiqueRef.current = nearBoutique;
+  const playerPosRef = useRef({ x: profile.posX, y: profile.posY });
+
+  const isNearSpot = (x: number, y: number, radius: number) =>
+    Math.hypot(playerPosRef.current.x - x, playerPosRef.current.y - y) <= radius;
+
+  const isNearParcel = (
+    p: { mapX: number; mapY: number; width: number; height: number },
+    margin = 95,
+  ) => {
+    const { x, y } = playerPosRef.current;
+    return (
+      x >= p.mapX - p.width / 2 - margin &&
+      x <= p.mapX + p.width / 2 + margin &&
+      y >= p.mapY - p.height / 2 - margin &&
+      y <= p.mapY + p.height / 2 + margin
+    );
+  };
 
   const tryEnterHighway = () => {
     const driving = vehicleHudRef.current.drivingCar;
@@ -847,11 +869,14 @@ export const MapWorkspace: React.FC<Props> = ({
     let next: MusicScene = 'map';
     let priority = 10;
 
-    if (pineTempleOpen) {
+    if (rhythmOpen) {
+      next = 'silent';
+      priority = 30;
+    } else if (pineTempleOpen) {
       next = 'pine-temple';
       priority = 20;
     } else if (livestockOpen) {
-      next = livestockTab === 'mercadona' ? 'mercadona' : 'map-nature';
+      next = livestockTab === 'mercadona' ? 'mercadona' : 'map-ranch';
       priority = 20;
     } else if (supermarketOpen) {
       next = 'mercadona';
@@ -886,6 +911,9 @@ export const MapWorkspace: React.FC<Props> = ({
     } else if (seaHud.ridingVesselSlug || nearSeaPort || mapBiome === 'beach') {
       next = 'map-beach';
       priority = 10;
+    } else if (mapBiome === 'ranch') {
+      next = 'map-ranch';
+      priority = 10;
     } else if (mapBiome === 'feria') {
       next = 'map-feria';
       priority = 10;
@@ -897,6 +925,7 @@ export const MapWorkspace: React.FC<Props> = ({
     pushMusicOverride('map-workspace', next, priority);
   }, [
     isActive,
+    rhythmOpen,
     pineTempleOpen,
     livestockOpen,
     livestockTab,
@@ -991,6 +1020,8 @@ export const MapWorkspace: React.FC<Props> = ({
           setSeaPortOpen(true);
         } else if (nearBoutique) {
           setBoutiqueOpen(true);
+        } else if (nearMusicVenue) {
+          setRhythmOpen(true);
         } else if (nearNpc && pollenCount > 0) {
           setSellingNpc({ id: nearNpc.id, name: nearNpc.name });
         } else if (nearHighway) {
@@ -1022,6 +1053,7 @@ export const MapWorkspace: React.FC<Props> = ({
     nearHighway,
     nearSeaPort,
     nearBoutique,
+    nearMusicVenue,
     nearNpc,
     pollenCount,
     platformerOpen,
@@ -1087,6 +1119,10 @@ export const MapWorkspace: React.FC<Props> = ({
         if (p.slug.startsWith('ganaderia-parcela-')) {
           setSelectedProp(null);
           sfx.tap();
+          if (!isNearParcel(p)) {
+            onNotify?.(`Acércate a la entrada de ${p.name} para entrar y gestionarla`);
+            return;
+          }
           const switchingParcel =
             !livestockOpenRef.current || livestockPropIdRef.current !== p.id;
           if (switchingParcel) {
@@ -1105,6 +1141,10 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         sfx.tap();
+        if (!isNearParcel(prop)) {
+          onNotify?.(`Acércate a ${prop.name} para gestionar sus instalaciones`);
+          return;
+        }
         setLivestockPropId(prop.id);
         setLivestockTab('resumen');
         setLivestockSector(sector);
@@ -1116,6 +1156,10 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         sfx.tap();
+        if (!isNearParcel(prop)) {
+          onNotify?.(`Acércate a ${prop.name} para gestionar tu ganado`);
+          return;
+        }
         const sector = LIVESTOCK_SPECIES_TO_SECTOR[speciesId];
         setLivestockPropId(prop.id);
         setLivestockTab('ganado');
@@ -1128,6 +1172,11 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         sfx.tap();
+        if (!isNearParcel(prop)) {
+          engineRef.current?.focusCoordinates(prop.mapX, prop.mapY);
+          onNotify?.(`Acércate a ${prop.name} para entrar dentro y gestionarla`);
+          return;
+        }
         engineRef.current?.enterLivestockParcel(prop, true);
         setLivestockPropId(prop.id);
         setLivestockTab('resumen');
@@ -1138,6 +1187,12 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedProp(null);
         setSelectedChest(null);
         if (lm.id === 'iglesia-victoria' || lm.id === 'iglesia-san-jorge') {
+          if (!isNearSpot(lm.x, lm.y, 150)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.(`Acércate a la entrada de ${lm.name} para entrar`);
+            return;
+          }
           setSelectedLandmark(null);
           setActiveChurchName(lm.name);
           setActiveChurchKey('alcala');
@@ -1145,6 +1200,12 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         if (lm.id === 'jerez-catedral') {
+          if (!isNearSpot(lm.x, lm.y, 175)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la entrada de la Catedral de Jerez para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           setActiveChurchName('Catedral de Jerez');
           setActiveChurchKey('jerez');
@@ -1152,17 +1213,35 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         if (lm.id === 'la-coracha') {
+          if (!isNearSpot(lm.x, lm.y, 150)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a La Coracha para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           setLaCorachaDefaultTab('fish');
           setLaCorachaOpen(true);
           return;
         }
         if (lm.id === 'cabana-caza') {
+          if (!nearForestRef.current && !isNearSpot(HUNTING_CABIN_SPOT.x, HUNTING_CABIN_SPOT.y, 150)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la Cabaña del Pinar para cazar');
+            return;
+          }
           setSelectedLandmark(null);
           setHuntingOpen(true);
           return;
         }
         if (lm.id === 'concesionario') {
+          if (!isNearSpot(CONCESIONARIO_SPOT.x, CONCESIONARIO_SPOT.y, 160)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la entrada del Concesionario para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           setDealershipOpen(true);
           return;
@@ -1173,12 +1252,28 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         if (lm.id === 'mina-sierra') {
+          if (!isNearSpot(MINE_SPOT.x, MINE_SPOT.y, 150)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la entrada de la Mina de la Sierra para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           setMineOpen(true);
           return;
         }
         if (lm.id === 'muelle-alta-mar' || lm.id === 'playa-sur') {
+          if (
+            !nearSeaPortRef.current &&
+            !isNearSpot(OCEAN_PIER_TIP.x, OCEAN_PIER_TIP.y, 210) &&
+            !isNearSpot(lm.x, lm.y, 180)
+          ) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate al muelle o a la playa para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           setSeaPortTitle(lm.name);
@@ -1186,12 +1281,24 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         if (lm.id === 'supermercado-mercadona') {
+          if (!isNearSpot(SUPERMARKET_SPOT.x, SUPERMARKET_SPOT.y, 150)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la entrada del Supermercado Mercadona para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           setSupermarketOpen(true);
           return;
         }
         if (lm.id === 'mercadona-agro') {
+          if (!isNearSpot(MERCADONA_AGRO_DOCK.x, MERCADONA_AGRO_DOCK.y, 180)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate al muelle de Mercadona Agro para entregar mercancía');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           engineRef.current?.focusCoordinates(MERCADONA_AGRO_DOCK.x, MERCADONA_AGRO_DOCK.y);
@@ -1201,19 +1308,42 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         if (lm.id === 'boutique-cristal') {
+          if (!nearBoutiqueRef.current && !isNearSpot(lm.x, lm.y, 145)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a la entrada de la Boutique Cristal para entrar');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           setBoutiqueOpen(true);
           return;
         }
         if (lm.id === 'pinar-profundo') {
+          if (!nearPineTempleRef.current && !isNearSpot(SOUTH_PINE_SPOT.x, SOUTH_PINE_SPOT.y, 175)) {
+            setSelectedLandmark(lm);
+            sfx.tap();
+            onNotify?.('Acércate a las ruinas del Gran Pinar para entrar en El Sendero del Ídolo');
+            return;
+          }
           setSelectedLandmark(null);
           sfx.tap();
           setPineTempleOpen(true);
           return;
         }
+        if (lm.id === 'jerez-musica') {
+          setSelectedLandmark(lm);
+          sfx.tap();
+          onNotify?.('Acércate a la entrada de Pasos al Ritmo en La Granja para jugar');
+          return;
+        }
         setSelectedLandmark(lm);
         if (lm.id === 'salon-juegos') {
+          if (!isNearSpot(lm.x, lm.y, 150)) {
+            sfx.tap();
+            onNotify?.('Acércate a la entrada del Salón de Juegos para entrar');
+            return;
+          }
           onOpenSalon();
         }
       },
@@ -1234,6 +1364,11 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         setClanChestModalMode(null);
+        if (!isNearSpot(PLATFORMER_PORTAL.x, PLATFORMER_PORTAL.y, 150)) {
+          sfx.tap();
+          onNotify?.('Acércate al portal de Mundo Saltarín para entrar');
+          return;
+        }
         setFairgroundOpen(false);
         setPlatformerOpen(true);
       },
@@ -1242,6 +1377,11 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         setClanChestModalMode(null);
+        if (!isNearSpot(FAIRGROUND_SPOT.x, FAIRGROUND_SPOT.y, 220)) {
+          sfx.tap();
+          onNotify?.('Acércate al parque de Atracciones para entrar');
+          return;
+        }
         setPlatformerOpen(false);
         setFairgroundOpen(true);
       },
@@ -1290,6 +1430,11 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         setClanChestModalMode(null);
+        if (!nearPineTempleRef.current && !isNearSpot(SOUTH_PINE_SPOT.x, SOUTH_PINE_SPOT.y, 175)) {
+          sfx.tap();
+          onNotify?.('Acércate a las ruinas del Gran Pinar para entrar en El Sendero del Ídolo');
+          return;
+        }
         sfx.tap();
         setPineTempleOpen(true);
       },
@@ -1301,6 +1446,11 @@ export const MapWorkspace: React.FC<Props> = ({
         setSelectedLandmark(null);
         setSelectedChest(null);
         setClanChestModalMode(null);
+        if (!nearSeaPortRef.current && !isNearSpot(OCEAN_PIER_TIP.x, OCEAN_PIER_TIP.y, 210)) {
+          sfx.tap();
+          onNotify?.('Acércate al muelle o a la playa para entrar');
+          return;
+        }
         setSeaPortTitle('Playa del Sur & Muelle de Alta Mar');
         setSeaPortOpen(true);
       },
@@ -1310,6 +1460,21 @@ export const MapWorkspace: React.FC<Props> = ({
       onBoutiqueProximityChange: (near) => {
         setNearBoutique(near);
       },
+      onOpenMusicVenue: (near) => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (!near) {
+          sfx.tap();
+          onNotify?.('Acércate a la entrada de Pasos al Ritmo en La Granja para jugar');
+          return;
+        }
+        setRhythmOpen(true);
+      },
+      onMusicVenueProximityChange: (near) => {
+        setNearMusicVenue(near);
+      },
       onSeaStateChange: (state) => {
         setSeaHud(state);
       },
@@ -1317,6 +1482,7 @@ export const MapWorkspace: React.FC<Props> = ({
         setNearNpc(npc);
       },
       onPlayerMove: (x, y, zone, extras) => {
+        playerPosRef.current = { x, y };
         const nextBiome = detectMapAudioBiome(x, y, zone);
         setMapBiome((prev) => (prev === nextBiome ? prev : nextBiome));
         onMoveEmitRef.current(x, y, zone, extras);
@@ -1513,11 +1679,16 @@ export const MapWorkspace: React.FC<Props> = ({
       engineRef.current.refreshSize();
       if (focusProperty.slug.startsWith('ganaderia-parcela-')) {
         setSelectedProp(null);
-        engineRef.current.enterLivestockParcel(focusProperty, false);
-        setLivestockPropId(focusProperty.id);
-        setLivestockTab('resumen');
-        setLivestockSector('general');
-        setLivestockOpen(true);
+        if (isNearParcel(focusProperty)) {
+          engineRef.current.enterLivestockParcel(focusProperty, false);
+          setLivestockPropId(focusProperty.id);
+          setLivestockTab('resumen');
+          setLivestockSector('general');
+          setLivestockOpen(true);
+        } else {
+          engineRef.current.focusCoordinates(focusProperty.mapX, focusProperty.mapY);
+          onNotify?.(`Acércate a ${focusProperty.name} para entrar y gestionarla`);
+        }
       } else {
         engineRef.current.focusZone(focusProperty.zone as ZoneId);
         setSelectedProp(focusProperty);
@@ -1561,7 +1732,6 @@ export const MapWorkspace: React.FC<Props> = ({
               onOpenUpdates={onOpenUpdates}
               cars={cars}
               platformerProgress={platformerProgress}
-              onOpenRhythm={() => setRhythmOpen(true)}
             />
           </div>
         </div>
@@ -1767,10 +1937,10 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-4 sm:bottom-5 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !nearBoutique && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
           {seaHud.ridingVesselSlug ? (
@@ -1947,6 +2117,22 @@ export const MapWorkspace: React.FC<Props> = ({
             >
               <ShoppingBag className="w-4 h-4 shrink-0 text-amber-300" />
               <span>Entrar en Boutique Cristal</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-white/15 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearMusicVenue ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setRhythmOpen(true);
+              }}
+              className="pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-[#0D0A1A] hover:bg-[#1A1230] active:scale-95 text-white text-xs font-bold shadow-xl border border-amber-400/70 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar en Pasos al Ritmo (tecla E)"
+            >
+              <Music className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Pasos al Ritmo</span>
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-white/15 text-[10px] font-mono-num">
                 [E]
               </span>
@@ -2739,7 +2925,13 @@ export const MapWorkspace: React.FC<Props> = ({
         />
       )}
 
-      {rhythmOpen && <RhythmBeatModal onClose={() => setRhythmOpen(false)} />}
+      {rhythmOpen && (
+        <RhythmBeatModal
+          onClose={() => setRhythmOpen(false)}
+          onApplyState={onApplyState}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

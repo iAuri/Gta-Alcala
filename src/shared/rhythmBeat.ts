@@ -1,6 +1,6 @@
 export type RhythmLane = 'left' | 'right';
 export type RhythmDifficulty = 'hard';
-export type RhythmTheme = 'classic' | 'golden' | 'vicio';
+export type RhythmTheme = 'classic' | 'golden' | 'vicio' | 'tropical';
 export type RhythmBiome =
   | 'meadow'
   | 'aurora'
@@ -16,12 +16,17 @@ export type RhythmBiome =
   | 'noir_intro'
   | 'noir_tension'
   | 'noir_drop'
-  | 'noir_climax';
+  | 'noir_climax'
+  | 'trop_sunset'
+  | 'trop_drop'
+  | 'trop_sway'
+  | 'trop_climax';
 
 export type RhythmLyricAnimation =
   | 'typewriter'
   | 'slideUp'
   | 'slam'
+  | 'boomSlam'
   | 'splitNeon'
   | 'wave'
   | 'glitch';
@@ -323,13 +328,13 @@ function getGoldenHourBeatLines(): number[] {
 }
 
 // =============================================================================
-// TRACK 3: LO SÉ (95.00 BPM exact — trimmed at 37.02s before TikTok outro)
-// FX & stage drop erupt at 18.505s ("Lo sé, lo supe desde el inicio")
+// TRACK 3: NEBLINA (95.00 BPM exact — anchored at 18.484s drop kick)
+// Full verse on measured 95 BPM beats + authentic 3-3-2 reggaeton dembow drop
 // =============================================================================
 export const LO_SE_SRC = '/assets/rhythm/lo_se.mp3';
-export const LO_SE_DURATION = 37.25;
+export const LO_SE_DURATION = 37.02;
 export const LO_SE_BPM = 95;
-export const LO_SE_DROP_SEC = 18.505;
+export const LO_SE_DROP_SEC = 18.484;
 const LO_SE_BEAT = 60 / LO_SE_BPM; // 0.631579s
 
 function loBeat(beatIndex: number): number {
@@ -337,8 +342,8 @@ function loBeat(beatIndex: number): number {
 }
 
 export const LO_SE_BIOMES: RhythmBiomeSegment[] = [
-  { biome: 'noir_intro', label: 'Peligro Nocturno', start: 0, end: 10.25 },
-  { biome: 'noir_tension', label: 'Veneno & Tensión', start: 10.25, end: LO_SE_DROP_SEC },
+  { biome: 'noir_intro', label: 'Peligro Nocturno', start: 0, end: 10.274 },
+  { biome: 'noir_tension', label: 'Veneno & Tensión', start: 10.274, end: LO_SE_DROP_SEC },
   { biome: 'noir_drop', label: 'Lo Supe Desde El Inicio', start: LO_SE_DROP_SEC, end: 26.95 },
   { biome: 'noir_climax', label: 'Sin Sacrificio', start: 26.95, end: LO_SE_DURATION },
 ];
@@ -370,62 +375,236 @@ export const LO_SE_LYRICS: RhythmLyricLine[] = [
 ];
 
 function buildLoSeHard(): RhythmNote[] {
-  const t: ChartTuple[] = [
-    // Melodic verse & vocal transients (0.0s .. 18.5s)
-    [0.560, 'L'],
-    [1.080, 'R'],
-    [1.720, 'B'],
-    [2.290, 'L'],
-    [2.720, 'R'],
-    [3.750, 'L'],
-    [4.000, 'R'],
-    [5.020, 'B', 0.85], // "La botella..." smooth hold
-    [6.430, 'L'],       // "peligro"
-    [6.930, 'R'],       // "Pero igual"
-    [7.330, 'L'],       // "la"
-    [7.880, 'R'],       // "bebo"
-    [8.370, 'L'],
-    [9.010, 'B', 0.90], // smooth bass hold
-    [10.270, 'B'],      // "La comida"
-    [10.880, 'L'],      // "tiene"
-    [11.480, 'R'],      // "veneno"
-    [12.180, 'L'],      // "Pero igual"
-    [12.770, 'R'],      // "la"
-    [13.120, 'B'],      // "pruebo"
-    [13.790, 'L'],
-    [14.620, 'R'],      // "La..."
-    [15.340, 'B', 0.50], // "pruebo"
-    [16.450, 'B', 1.30], // "Que me iba a enredar" long hold releasing before the drop
-  ];
-
-  // 18.505s+: 95.00 BPM exact reggaeton dembow kick pattern + clean phrase snares
-  const accentDoubles = new Set([0, 2, 4, 8, 12, 16, 20, 24, 28, 29]);
-  const phraseSnares = new Set([4, 10, 12, 20, 27]);
+  const t: ChartTuple[] = [];
   let side: 'L' | 'R' = 'L';
+  const nextSide = (): 'L' | 'R' => {
+    const cur = side;
+    side = side === 'L' ? 'R' : 'L';
+    return cur;
+  };
 
-  for (let b = 0; b <= 29; b++) {
-    const bt = loBeat(b);
-    if (accentDoubles.has(b)) {
-      t.push([bt, 'B']);
+  // Verse (0.484s .. 18.484s): locked to the exact 95.00 BPM grid & measured kick/vocal peaks
+  const verseDoubles = new Set([-26, -21, -13, -5]);
+  const verseOffbeats = new Set([
+    -28.5, // 0.484s strong opening hit ("Toy haciendo")
+    -27.5, // 1.116s vocal accent
+    -25.5, // 2.379s kick+vocal peak
+    -23.5, // 3.642s low+mid pickup
+    -22.5, // 4.274s kick+vocal
+    -21.5, // 4.905s strong pre-phrase vocal hit
+    -19.5, // 6.168s kick+vocal ("peligro")
+    -17.5, // 7.432s kick+vocal
+    -15.5, // 8.695s heavy low+mid hit into breath
+    -12.5, // 10.589s sharp vocal+snare pickup
+    -11.5, // 11.221s heavy low kick
+    -10.5, // 11.853s vocal+kick
+    -9.5,  // 12.484s mid vocal peak
+    -8.5,  // 13.116s strong low kick ("pruebo")
+    -5.5,  // 15.011s strong vocal peak ("La pruebo")
+    -2.5,  // 16.905s pre-hold tension hit
+  ]);
+
+  // Opening transient ("Toy haciendo")
+  t.push([loBeat(-28.5), nextSide()]);
+
+  for (let b = -28; b <= -1; b++) {
+    // Bass breath at beat -15 (9.011s) holds cleanly across the drop-out at -14 (9.642s)
+    if (b === -15) {
+      t.push([loBeat(-15), 'B', Number((LO_SE_BEAT * 1.45).toFixed(3))]);
+      continue;
+    }
+    if (b === -14) continue;
+
+    // Pre-drop rising hold at beat -2 (17.221s) releasing sharply before the 18.484s slam
+    if (b === -2) {
+      t.push([loBeat(-2), 'B', Number((LO_SE_BEAT * 1.55).toFixed(3))]);
+      continue;
+    }
+    if (b === -1) continue;
+
+    if (verseDoubles.has(b)) {
+      t.push([loBeat(b), 'B']);
     } else {
-      t.push([bt, side]);
-      side = side === 'L' ? 'R' : 'L';
+      t.push([loBeat(b), nextSide()]);
     }
 
-    if (phraseSnares.has(b)) {
-      t.push([loBeat(b + 0.5), side]);
-      side = side === 'L' ? 'R' : 'L';
+    const half = b + 0.5;
+    if (verseOffbeats.has(half)) {
+      t.push([loBeat(half), nextSide()]);
     }
   }
+
+  // Drop (18.484s .. 36.168s): exact 95.00 BPM 3-3-2 reggaeton dembow
+  // Even beats: Kick (+0.00) + Snare (+0.75) | Odd beats: Kick (+0.00) + Snare (+0.50)
+  const dropDownbeats = new Set([0, 4, 8, 12, 16, 20, 24]);
+  for (let b = 0; b <= 27; b++) {
+    const bt = loBeat(b);
+    if (dropDownbeats.has(b)) {
+      t.push([bt, 'B']);
+      side = 'L';
+    } else {
+      t.push([bt, nextSide()]);
+    }
+
+    // Authentic dembow snare/clap placement matching high-freq peaks in the audio
+    const snareOffset = b % 2 === 0 ? 0.75 : 0.5;
+    t.push([loBeat(b + snareOffset), nextSide()]);
+  }
+
+  // Closing climax hold riding through the final phrase ("sacrificio")
+  t.push([loBeat(28), 'B', Number((LO_SE_BEAT * 0.98).toFixed(3))]);
 
   return compileChart(t);
 }
 
 function getLoSeBeatLines(): number[] {
   const lines: number[] = [];
-  for (let b = -28; b <= 29; b++) {
+  for (let b = -29; b <= 29; b++) {
     const bt = loBeat(b);
-    if (bt >= 0.25 && bt <= LO_SE_DURATION) {
+    if (bt >= 0.15 && bt <= LO_SE_DURATION) {
+      lines.push(bt);
+    }
+  }
+  return lines;
+}
+
+// =============================================================================
+// TRACK 4: COSMÉTICOS — Myke Towers (89.90 BPM exact — trimmed cleanly at 42.35s)
+// Drop erupts at 10.184s ("BABY JAMÁS") with swaying left-right palms & boomSlam
+// =============================================================================
+export const COSMETICOS_SRC = '/assets/rhythm/cosmeticos.mp3';
+export const COSMETICOS_DURATION = 42.35;
+export const COSMETICOS_BPM = 90;
+export const COSMETICOS_DROP_SEC = 10.184;
+const COSMETICOS_EXACT_BPM = 89.9;
+const COSMETICOS_BEAT = 60 / COSMETICOS_EXACT_BPM; // 0.667408s
+
+function cosBeat(beatIndex: number): number {
+  return Number((COSMETICOS_DROP_SEC + beatIndex * COSMETICOS_BEAT).toFixed(3));
+}
+
+export const COSMETICOS_BIOMES: RhythmBiomeSegment[] = [
+  { biome: 'trop_sunset', label: 'Atardecer Tropical', start: 0, end: COSMETICOS_DROP_SEC },
+  { biome: 'trop_drop', label: 'Baby Jamás', start: COSMETICOS_DROP_SEC, end: 21.35 },
+  { biome: 'trop_sway', label: 'Mami Jamás', start: 21.35, end: 30.85 },
+  { biome: 'trop_climax', label: 'Criminal', start: 30.85, end: COSMETICOS_DURATION },
+];
+
+export const COSMETICOS_WAVEFORM = [
+  21, 19, 19, 19, 19, 18, 19, 18, 20, 25, 23, 23, 22, 22, 23, 23, 25, 24,
+  24, 22, 19, 22, 22, 23, 23, 25, 24, 24, 23, 24, 24, 24, 22, 23, 23, 22,
+];
+
+export const COSMETICOS_LYRICS: RhythmLyricLine[] = [
+  { start: 0.15, end: 2.35, text: 'no somos na pero le pago el que la toque', anim: 'slideUp', accentColor: '#FDE047' },
+  { start: 2.35, end: 5.20, text: 'la llevo al penthouse, yo la subo hasta el tope', anim: 'wave', accentColor: '#FB923C' },
+  { start: 5.20, end: 6.60, text: 'pa que se equivoquen', anim: 'glitch', accentColor: '#F472B6' },
+  { start: 6.60, end: 10.12, text: 'sortija en el dedo y anda conmigo en un bote', anim: 'slideUp', accentColor: '#2DD4BF' },
+  { start: 10.18, end: 11.75, text: 'BABY JAMÁS', anim: 'boomSlam', accentColor: '#FACC15' },
+  { start: 11.75, end: 13.75, text: 'dudes en llamar cuando quieras más', anim: 'slideUp', accentColor: '#2DD4BF' },
+  { start: 13.75, end: 16.50, text: 'yo contigo no voy a fantasmear', anim: 'splitNeon', accentColor: '#FB7185' },
+  { start: 16.50, end: 20.25, text: 'quiere chingar rico, no quiere amar', anim: 'wave', accentColor: '#FDE047' },
+  { start: 20.25, end: 21.35, text: 'yo estoy pa lo mismo así que', anim: 'typewriter', accentColor: '#FB923C' },
+  { start: 21.35, end: 22.85, text: 'MAMI JAMÁS', anim: 'boomSlam', accentColor: '#FB7185' },
+  { start: 22.85, end: 24.45, text: 'dudes en llamar cuando quieras más', anim: 'slideUp', accentColor: '#2DD4BF' },
+  { start: 24.45, end: 27.10, text: 'yo contigo no voy a fantasmear', anim: 'splitNeon', accentColor: '#FACC15' },
+  { start: 27.10, end: 30.80, text: 'quiere chingar rico, no quiere amar', anim: 'wave', accentColor: '#FB923C' },
+  { start: 30.85, end: 33.45, text: 'EN LA CAMA ES CRIMINAL', anim: 'boomSlam', accentColor: '#22D3EE' },
+  { start: 33.45, end: 35.40, text: 'si empieza no para', anim: 'slideUp', accentColor: '#FDE047' },
+  { start: 35.40, end: 37.35, text: 'en su celular grabamo una saga', anim: 'glitch', accentColor: '#FB7185' },
+  { start: 37.35, end: 39.75, text: 'nos damos de todo y no somos nada', anim: 'wave', accentColor: '#2DD4BF' },
+  { start: 39.75, end: 42.20, text: 'tiene un control, en su cora está clara', anim: 'slam', accentColor: '#FACC15' },
+];
+
+function buildCosmeticosHard(): RhythmNote[] {
+  const t: ChartTuple[] = [];
+  let side: 'L' | 'R' = 'L';
+  const nextSide = (): 'L' | 'R' => {
+    const cur = side;
+    side = side === 'L' ? 'R' : 'L';
+    return cur;
+  };
+
+  // Verse (-15 .. -1, 0.172s .. 9.516s): smooth 89.9 BPM beats & vocal pickups
+  const verseDoubles = new Set([-15, -10, -5]);
+  const verseOffbeats = new Set([-13.5, -10.5, -7.5, -6.5, -3.5]);
+  for (let b = -15; b <= -1; b++) {
+    if (verseDoubles.has(b)) {
+      t.push([cosBeat(b), 'B']);
+    } else {
+      t.push([cosBeat(b), nextSide()]);
+    }
+    const half = b + 0.5;
+    if (verseOffbeats.has(half)) {
+      t.push([cosBeat(half), nextSide()]);
+    }
+  }
+
+  // Drop impact at b=0 (10.184s "BABY JAMÁS") -> buildup pickup -> slam at b=1 (10.851s)
+  t.push([cosBeat(0), 'B']);
+  t.push([cosBeat(0.5), 'R']);
+  t.push([cosBeat(1), 'B']);
+  side = 'L';
+
+  // Chorus 1 (b=2..20): heavy kick on every beat + crisp mid-snare offbeat on even beats
+  const chorusDoubles = new Set([4, 8, 12, 16, 20]);
+  for (let b = 2; b <= 20; b++) {
+    if (b === 20) {
+      // Smooth hold across the breath drop-out at b=21 (24.199s)
+      t.push([cosBeat(20), 'B', Number((COSMETICOS_BEAT * 1.18).toFixed(3))]);
+      continue;
+    }
+    if (chorusDoubles.has(b)) {
+      t.push([cosBeat(b), 'B']);
+      side = 'L';
+    } else {
+      t.push([cosBeat(b), nextSide()]);
+    }
+    if (b % 2 === 0) {
+      t.push([cosBeat(b + 0.5), nextSide()]);
+    }
+  }
+
+  // Climax Dembow (b=22..32): even beats hit +0.50 hi-hat/snare, odd beats hit +0.75 crisp clap
+  const climaxDoubles = new Set([24]);
+  for (let b = 22; b <= 32; b++) {
+    if (climaxDoubles.has(b)) {
+      t.push([cosBeat(b), 'B']);
+      side = 'L';
+    } else {
+      t.push([cosBeat(b), nextSide()]);
+    }
+    if (b >= 24 && b <= 31) {
+      const offset = b % 2 === 0 ? 0.5 : 0.75;
+      t.push([cosBeat(b + offset), nextSide()]);
+    }
+  }
+
+  // Final Verse (b=33..46): solid kicks + strong +0.75 offbeat groove on even beats
+  const outroDoubles = new Set([36, 40, 44]);
+  for (let b = 33; b <= 46; b++) {
+    if (outroDoubles.has(b)) {
+      t.push([cosBeat(b), 'B']);
+      side = 'L';
+    } else {
+      t.push([cosBeat(b), nextSide()]);
+    }
+    if (b === 34 || b === 36 || b === 38 || b === 40 || b === 44) {
+      t.push([cosBeat(b + 0.75), nextSide()]);
+    }
+  }
+
+  // Final slam hold riding out the song cleanly right before 42.28s
+  t.push([cosBeat(47), 'B', Number((COSMETICOS_BEAT * 0.9).toFixed(3))]);
+
+  return compileChart(t);
+}
+
+function getCosmeticosBeatLines(): number[] {
+  const lines: number[] = [];
+  for (let b = -15; b <= 48; b++) {
+    const bt = cosBeat(b);
+    if (bt >= 0.1 && bt <= COSMETICOS_DURATION) {
       lines.push(bt);
     }
   }
@@ -435,6 +614,7 @@ function getLoSeBeatLines(): number[] {
 const FALLING_IN_LOVE_HARD_CHART = buildFallingInLoveHard();
 const GOLDEN_HOUR_HARD_CHART = buildGoldenHourHard();
 const LO_SE_HARD_CHART = buildLoSeHard();
+const COSMETICOS_HARD_CHART = buildCosmeticosHard();
 
 export const RHYTHM_TOTAL_NOTES = FALLING_IN_LOVE_HARD_CHART.length;
 
@@ -471,7 +651,7 @@ export const RHYTHM_TRACKS: RhythmTrackDefinition[] = [
   },
   {
     id: 'lo-se',
-    title: 'LO SÉ',
+    title: 'NEBLINA',
     artist: 'Anuel AA · Difícil',
     src: LO_SE_SRC,
     duration: LO_SE_DURATION,
@@ -486,5 +666,44 @@ export const RHYTHM_TRACKS: RhythmTrackDefinition[] = [
     notes: LO_SE_HARD_CHART,
     getBeatTimes: getLoSeBeatLines,
   },
+  {
+    id: 'cosmeticos',
+    title: 'COSMÉTICOS',
+    artist: 'Myke Towers · Difícil',
+    src: COSMETICOS_SRC,
+    duration: COSMETICOS_DURATION,
+    bpm: COSMETICOS_BPM,
+    leadInSec: 1.8,
+    theme: 'tropical',
+    dropAtSec: COSMETICOS_DROP_SEC,
+    curveAmplitude: 20,
+    lyrics: COSMETICOS_LYRICS,
+    waveformBars: COSMETICOS_WAVEFORM,
+    biomes: COSMETICOS_BIOMES,
+    notes: COSMETICOS_HARD_CHART,
+    getBeatTimes: getCosmeticosBeatLines,
+  },
 ];
+
+export const RHYTHM_DAILY_REWARD_GZC = 3000;
+
+/**
+ * Deterministic daily rotation based on Europe/Madrid dayKey ('YYYY-MM-DD' from getDailyResetWindow).
+ * Uses UTC midnight of that calendar date so DST transitions never repeat or skip a song.
+ */
+export function getDailyRhythmTrackIndex(dayKey: string): number {
+  const parts = dayKey.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return 0;
+  }
+  const [year, month, day] = parts;
+  const dayNumber = Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+  const count = RHYTHM_TRACKS.length;
+  return ((dayNumber % count) + count) % count;
+}
+
+export function getDailyRhythmTrack(dayKey: string): RhythmTrackDefinition {
+  return RHYTHM_TRACKS[getDailyRhythmTrackIndex(dayKey)];
+}
+
 

@@ -211,6 +211,10 @@ import {
   computeThiefCatchRewardGzc,
 } from './src/shared/supermarket.ts';
 import {
+  RHYTHM_DAILY_REWARD_GZC,
+  getDailyRhythmTrack,
+} from './src/shared/rhythmBeat.ts';
+import {
   PINE_TEMPLE_DAILY_CAP,
   PINE_TEMPLE_MIN_ELAPSED_MS,
   PINE_TEMPLE_SESSION_TTL_MS,
@@ -9730,6 +9734,153 @@ app.post('/api/livestock/parcels/:propertyId/sell-mercadona', requireAuth, async
     });
   } catch (error) {
     handleError(res, error, 'No se pudo completar la venta a Mercadona.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Pasos al Ritmo: Daily rotating song (10:00 AM Europe/Madrid) + 3,000 GZC
+// server-verified once-per-cycle reward for 0-miss completion.
+// ---------------------------------------------------------------------------
+app.get('/api/rhythm/status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const { start, nextReset, dayKey } = getDailyResetWindow();
+    const dailyTrack = getDailyRhythmTrack(dayKey);
+    const refId = `rhythm:${dayKey}`;
+
+    const [existing] = await db
+      .select({ id: transactions.id, amount: transactions.amount })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, user.id),
+          eq(transactions.type, 'rhythm_daily'),
+          eq(transactions.refId, refId),
+        ),
+      )
+      .limit(1);
+
+    res.json({
+      dayKey,
+      dailyStartAt: start.toISOString(),
+      nextResetAt: nextReset.toISOString(),
+      dailyTrackId: dailyTrack.id,
+      dailyTrackTitle: dailyTrack.title,
+      rewardGzc: RHYTHM_DAILY_REWARD_GZC,
+      claimedToday: Boolean(existing),
+      claimedAmount: existing ? existing.amount : 0,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar el estado de Pasos al Ritmo.');
+  }
+});
+
+app.post('/api/rhythm/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        trackId: z.string().min(1).max(64),
+        score: z.number().int().min(1).max(5_000_000),
+        stepsHit: z.number().int().min(0).max(5000),
+        totalSteps: z.number().int().min(1).max(5000),
+        miss: z.number().int().min(0).max(5000),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Resultado no válido.' });
+      return;
+    }
+
+    const { trackId, stepsHit, totalSteps, miss } = parsed.data;
+    const user = await loadAccount(req);
+    const { start, nextReset, dayKey } = getDailyResetWindow();
+    const dailyTrack = getDailyRhythmTrack(dayKey);
+
+    if (trackId !== dailyTrack.id) {
+      res.status(400).json({
+        error: `Hoy solo está disponible la canción del día: ${dailyTrack.title}.`,
+        dailyTrackId: dailyTrack.id,
+      });
+      return;
+    }
+
+    if (miss !== 0 || stepsHit !== totalSteps || totalSteps !== dailyTrack.notes.length) {
+      res.status(400).json({
+        error: 'Para ganar los 3.000 GZC debes completar la canción del día sin fallar ninguna nota.',
+      });
+      return;
+    }
+
+    const refId = `rhythm:${dayKey}`;
+    const rewardGzc = RHYTHM_DAILY_REWARD_GZC;
+
+    const outcome = await db.transaction(async (tx) => {
+      // Lock the user's wallet row so concurrent completion calls cannot double-claim.
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+
+      const [existing] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'rhythm_daily'),
+            eq(transactions.refId, refId),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        return { rewarded: false, alreadyClaimed: true };
+      }
+
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${rewardGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      if (!updatedWallet) {
+        throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'rhythm_daily',
+        amount: rewardGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Pasos al Ritmo · Perfecto diario (${dailyTrack.title})`,
+        refId,
+      });
+
+      return { rewarded: true, alreadyClaimed: false };
+    });
+
+    if (outcome.rewarded) {
+      await addXpAndPrestige(user.id, 35, 12);
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      ok: true,
+      rewarded: outcome.rewarded,
+      alreadyClaimed: outcome.alreadyClaimed,
+      rewardGzc: outcome.rewarded ? rewardGzc : 0,
+      dayKey,
+      dailyStartAt: start.toISOString(),
+      nextResetAt: nextReset.toISOString(),
+      dailyTrackId: dailyTrack.id,
+      dailyTrackTitle: dailyTrack.title,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo validar la recompensa diaria de Pasos al Ritmo.');
   }
 });
 

@@ -26,6 +26,8 @@ import {
   LAKE_CENTER,
   LANDMARKS,
   MINE_SPOT,
+  MUSIC_VENUE_RADIUS,
+  MUSIC_VENUE_SPOT,
   OCEAN_PIER_LAND,
   OCEAN_PIER_TIP,
   SHARK_HOME_POS,
@@ -565,6 +567,8 @@ export interface MapCallbacks {
   onOpenSeaPort?: (nearCoast: boolean) => void;
   onSeaProximityChange?: (near: boolean) => void;
   onBoutiqueProximityChange?: (near: boolean) => void;
+  onOpenMusicVenue?: (near: boolean) => void;
+  onMusicVenueProximityChange?: (near: boolean) => void;
   onSeaStateChange?: (state: SeaHudState) => void;
   onNpcProximityChange?: (npc: { id: number; name: string } | null) => void;
   onPlayerMove: (
@@ -776,6 +780,7 @@ export class AlcalaMapEngine {
   private lastPineTempleNear = false;
   private lastHighwayNear = false;
   private lastBoutiqueNear = false;
+  private lastMusicVenueNear = false;
   private palmCrowns: THREE.Group[] = [];
   private shopItems: ShopItemInfo[] = [];
   private oceanAnimator: ((elapsed: number) => void) | null = null;
@@ -3863,7 +3868,14 @@ export class AlcalaMapEngine {
     } else if (data.kind === 'property' && data.property) {
       this.callbacks.onSelectProperty(data.property);
     } else if (data.kind === 'landmark' && data.landmark) {
-      this.callbacks.onSelectLandmark(data.landmark);
+      if (data.landmark.id === 'jerez-musica') {
+        const near =
+          this.drivenCarId === null &&
+          Math.hypot(this.playerX - MUSIC_VENUE_SPOT.x, this.playerY - MUSIC_VENUE_SPOT.y) <= MUSIC_VENUE_RADIUS;
+        this.callbacks.onOpenMusicVenue?.(near);
+      } else {
+        this.callbacks.onSelectLandmark(data.landmark);
+      }
     }
   }
 
@@ -4484,6 +4496,14 @@ export class AlcalaMapEngine {
     if (nearBoutique !== this.lastBoutiqueNear) {
       this.lastBoutiqueNear = nearBoutique;
       this.callbacks.onBoutiqueProximityChange?.(nearBoutique);
+    }
+
+    const nearMusicVenue =
+      this.drivenCarId === null &&
+      Math.hypot(this.playerX - MUSIC_VENUE_SPOT.x, this.playerY - MUSIC_VENUE_SPOT.y) <= MUSIC_VENUE_RADIUS;
+    if (nearMusicVenue !== this.lastMusicVenueNear) {
+      this.lastMusicVenueNear = nearMusicVenue;
+      this.callbacks.onMusicVenueProximityChange?.(nearMusicVenue);
     }
 
     // Detect physically walking into one of the player's own livestock parcels

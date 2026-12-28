@@ -71,6 +71,7 @@ export async function ensureSeedData(): Promise<void> {
             inArray(properties.slug, [
               'jerez-area-sur',
               'jerez-supermercado',
+              'jerez-musica',
               'jerez-gasolinera',
             ]),
             isNull(properties.ownerUserId),

@@ -3016,6 +3016,8 @@ export const SHARK_HOME_POS = { x: -465, y: 520 } as const;
 export const SOUTH_PINE_SPOT = { x: 690, y: 1850 } as const;
 export const SUPERMARKET_SPOT = { x: 935, y: 925 } as const;
 export const BOUTIQUE_SPOT = { x: 1095, y: 925 } as const;
+export const MUSIC_VENUE_SPOT = { x: -1690, y: 652 } as const;
+export const MUSIC_VENUE_RADIUS = 100;
 
 export const PURCHASABLE_CABIN_SPOTS: {
   slug: string;
