@@ -24,7 +24,7 @@ export interface ShotgunRig {
   muzzleLight: THREE.PointLight;
   setTier: (tier: 1 | 2 | 3 | 4) => void;
   setAimDownSights: (ads: boolean) => void;
-  triggerFire: () => void;
+  triggerFire: (ndcX?: number, ndcY?: number) => void;
   triggerFastReload: (shellCount: number, durationOverrideSec?: number) => void;
   triggerPanicFumble: (shellCount?: number) => void;
   setHorrorTremor: (amount: number) => void;
@@ -278,6 +278,8 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary, maxAnisotr
 
   let recoilPosZ = 0;
   let recoilPitch = 0;
+  let shotAimYaw = 0;
+  let shotAimPitch = 0;
   let triggerPull = 0;
   let flashTimer = 0;
 
@@ -426,9 +428,11 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary, maxAnisotr
     setAimDownSights: (ads) => {
       adsActive = ads;
     },
-    triggerFire: () => {
+    triggerFire: (ndcX = 0, ndcY = 0) => {
       recoilPosZ = 0.145;
       recoilPitch = 0.21;
+      shotAimYaw = THREE.MathUtils.clamp(-ndcX * 0.42, -0.45, 0.45);
+      shotAimPitch = THREE.MathUtils.clamp(ndcY * 0.34, -0.32, 0.36);
       triggerPull = 1.0;
       flashTimer = 0.075;
       pumpTimer = 0.36;
@@ -517,11 +521,14 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary, maxAnisotr
         }
       }
 
-      // Crisp Recoil Spring Recovery
+      // Crisp Recoil & Directional Snap Spring Recovery
       recoilPosZ = THREE.MathUtils.damp(recoilPosZ, 0, 16, dt);
       recoilPitch = THREE.MathUtils.damp(recoilPitch, 0, 14, dt);
+      shotAimYaw = THREE.MathUtils.damp(shotAimYaw, 0, 9, dt);
+      shotAimPitch = THREE.MathUtils.damp(shotAimPitch, 0, 9, dt);
       pz += recoilPosZ;
-      rx += recoilPitch;
+      rx += recoilPitch + shotAimPitch;
+      ry += shotAimYaw;
       py += recoilPitch * 0.06;
 
       // Muzzle Flash & Dynamic Light Burst

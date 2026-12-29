@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Coins,
   Crosshair,
-  Eye,
   Hand,
   RotateCcw,
   ShoppingBag,
@@ -104,6 +103,22 @@ interface BurstParticle {
   maxLife: number;
 }
 
+interface ShotTracer {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+}
+
+interface TouchTrack {
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  moved: boolean;
+  firedOnDown: boolean;
+}
+
 interface HuntingModalProps {
   open: boolean;
   nearCabin: boolean;
@@ -171,9 +186,7 @@ export function HuntingModal({
   const [huntStatusLoaded, setHuntStatusLoaded] = useState(false);
   const [loadedAmmoUi, setLoadedAmmoUi] = useState(HUNT_MAX_SHOTS);
   const [shotsLeftUi, setShotsLeftUi] = useState(HUNT_MAX_SHOTS);
-  const [hitmarkerUi, setHitmarkerUi] = useState<'none' | 'hit' | 'miss'>('none');
   const [lastShotLabel, setLastShotLabel] = useState<string | null>(null);
-  const [adsUi, setAdsUi] = useState(false);
   const [webglError, setWebglError] = useState(false);
   const [horrorStageUi, setHorrorStageUi] = useState<'none' | 'panic_drop' | 'reloading' | 'ready'>('none');
   const [horrorReloadPctUi, setHorrorReloadPctUi] = useState(0);
@@ -186,13 +199,10 @@ export function HuntingModal({
 
   // Isolated Three.js container (zero React children inside!)
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const reticleRef = useRef<HTMLDivElement | null>(null);
 
   // Refs synced into the 3D render loop (zero React re-renders per frame)
   const phaseRef = useRef<HuntPhase>('idle');
   phaseRef.current = phase;
-  const adsRef = useRef(false);
-  adsRef.current = adsUi;
   const activeTokenRef = useRef<string | null>(null);
   const rolledRef = useRef<RolledHuntResponse | null>(null);
   const loadedAmmoRef = useRef(HUNT_MAX_SHOTS);
@@ -200,7 +210,6 @@ export function HuntingModal({
   const shotsFiredRef = useRef(0);
   const resolvingRef = useRef(false);
   const spotTimerRef = useRef<number | null>(null);
-  const hitmarkerTimerRef = useRef<number | null>(null);
   const onHuntGearSyncRef = useRef(onHuntGearSync);
   onHuntGearSyncRef.current = onHuntGearSync;
   const shotgunCapacityRef = useRef(equippedShotgunDef.capacity);
@@ -217,16 +226,18 @@ export function HuntingModal({
   const animalRef = useRef<HuntAnimalRig | null>(null);
   const effectsGroupRef = useRef<THREE.Group | null>(null);
   const burstsRef = useRef<BurstParticle[]>([]);
+  const tracersRef = useRef<ShotTracer[]>([]);
   const fovKickRef = useRef(0);
 
-  // Camera look / sway state
+  // Camera look / multi-touch state
   const targetYawRef = useRef(0);
   const targetPitchRef = useRef(0.02);
   const curYawRef = useRef(0);
   const curPitchRef = useRef(0.02);
   const swayXRef = useRef(0);
   const swayYRef = useRef(0);
-  const pointerDownPosRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const touchesRef = useRef<Map<number, TouchTrack>>(new Map());
+  const cameraPointerIdRef = useRef<number | null>(null);
 
   // Live 3D animal kinematics inside the sunlit forest clearing
   const animalPosRef = useRef(new THREE.Vector3(0, 0, -24));
@@ -265,10 +276,6 @@ export function HuntingModal({
     if (spotTimerRef.current !== null) {
       window.clearTimeout(spotTimerRef.current);
       spotTimerRef.current = null;
-    }
-    if (hitmarkerTimerRef.current !== null) {
-      window.clearTimeout(hitmarkerTimerRef.current);
-      hitmarkerTimerRef.current = null;
     }
   }, []);
 
@@ -372,15 +379,35 @@ export function HuntingModal({
     animalSpeedRef.current = speed;
   }, []);
 
+  const spawnShotTracer = useCallback(
+    (fromPos: THREE.Vector3, toPos: THREE.Vector3, isHit: boolean) => {
+      const parent = effectsGroupRef.current;
+      if (!parent) return;
+      const dist = Math.max(0.6, fromPos.distanceTo(toPos));
+      const geo = new THREE.CylinderGeometry(0.014, 0.036, dist, 6, 1, true);
+      geo.translate(0, dist * 0.5, 0);
+      geo.rotateX(Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: isHit ? 0xfef08a : 0xfde68a,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(fromPos);
+      mesh.lookAt(toPos);
+      parent.add(mesh);
+      tracersRef.current.push({ mesh, mat, life: 0, maxLife: 0.16 });
+    },
+    [],
+  );
+
   // Update shotgun tier live if player switches shotguns in La Coracha
   useEffect(() => {
     shotgunRef.current?.setTier(getShotgunTier(equippedShotgunDef.slug));
   }, [equippedShotgunDef.slug]);
-
-  // Sync ADS state into shotgun rig
-  useEffect(() => {
-    shotgunRef.current?.setAimDownSights(adsUi);
-  }, [adsUi]);
 
   // Fetch daily hunting sell status & reset when closed
   useEffect(() => {
@@ -431,13 +458,13 @@ export function HuntingModal({
       setRolled(null);
       rolledRef.current = null;
       resolvingRef.current = false;
-      setAdsUi(false);
-      setHitmarkerUi('none');
       setLastShotLabel(null);
       setLoadedAmmoUi(shotgunCapacityRef.current);
       setShotsLeftUi(shotgunCapacityRef.current);
       shotsFiredRef.current = 0;
       atmosphereModeRef.current = 'day';
+      touchesRef.current.clear();
+      cameraPointerIdRef.current = null;
     }
     return () => {
       cancelled = true;
@@ -478,7 +505,6 @@ export function HuntingModal({
       const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
       return {
         baseFov: THREE.MathUtils.lerp(56, 84, portraitT),
-        adsFov: THREE.MathUtils.lerp(34, 54, portraitT),
         camY: THREE.MathUtils.lerp(4.18, 4.24, portraitT),
         camZ: THREE.MathUtils.lerp(-0.78, -0.34, portraitT),
       };
@@ -551,7 +577,7 @@ export function HuntingModal({
       // Smooth damped camera look from hunting blind + nervous horror tremor during Blood Moon
       curYawRef.current = THREE.MathUtils.damp(curYawRef.current, targetYawRef.current, 10, dt);
       curPitchRef.current = THREE.MathUtils.damp(curPitchRef.current, targetPitchRef.current, 10, dt);
-      const breathPitch = Math.sin(elapsed * 1.15) * (adsRef.current ? 0.0012 : 0.0038);
+      const breathPitch = Math.sin(elapsed * 1.15) * 0.0038;
       const girlActive = horrorGirlRef.current && horrorStageRef.current !== 'none';
       const fearCam = girlActive
         ? THREE.MathUtils.clamp((horrorGirlRef.current!.group.position.z - horrorStartZRef.current) / Math.max(1, -6.0 - horrorStartZRef.current), 0.25, 1.0)
@@ -561,9 +587,9 @@ export function HuntingModal({
       camera.rotation.y = curYawRef.current + shakeYaw;
       camera.rotation.x = curPitchRef.current + breathPitch + shakePitch;
 
-      // Smooth ADS zoom FOV + crisp gunshot recoil punch (preserves wider portrait view on mobile)
+      // Crisp gunshot recoil FOV punch (preserves wider portrait view on mobile)
       fovKickRef.current = THREE.MathUtils.damp(fovKickRef.current, 0, 14, dt);
-      const targetFov = (adsRef.current ? viewTuning.adsFov : viewTuning.baseFov) + fovKickRef.current;
+      const targetFov = viewTuning.baseFov + fovKickRef.current;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 13, dt);
         camera.updateProjectionMatrix();
@@ -805,6 +831,20 @@ export function HuntingModal({
         }
       }
 
+      // Simulate glowing directional shot tracer beams
+      for (let i = tracersRef.current.length - 1; i >= 0; i--) {
+        const tr = tracersRef.current[i];
+        tr.life += dt;
+        const frac = tr.life / tr.maxLife;
+        tr.mat.opacity = Math.max(0, (1 - frac) * 0.85);
+        if (tr.life >= tr.maxLife) {
+          tr.mesh.parent?.remove(tr.mesh);
+          tr.mesh.geometry.dispose();
+          tr.mat.dispose();
+          tracersRef.current.splice(i, 1);
+        }
+      }
+
       renderer.render(scene, camera);
 
       if (isSoftwareGl) {
@@ -834,6 +874,12 @@ export function HuntingModal({
         (b.mesh.material as THREE.SpriteMaterial).dispose();
       });
       burstsRef.current = [];
+      tracersRef.current.forEach((tr) => {
+        tr.mesh.parent?.remove(tr.mesh);
+        tr.mesh.geometry.dispose();
+        tr.mat.dispose();
+      });
+      tracersRef.current = [];
       shotgun.dispose();
       forest.dispose();
       mats.dispose();
@@ -851,11 +897,10 @@ export function HuntingModal({
     };
   }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity, spawnGhostBurst]);
 
-  // Keyboard shortcuts: Shift = hold ADS, R = preview fast reload in idle, Esc = close
+  // Keyboard shortcuts: R = preview fast reload in idle, Esc = close
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setAdsUi(true);
       if (e.key === 'r' || e.key === 'R') {
         if (phaseRef.current === 'idle') {
           shotgunRef.current?.triggerFastReload(
@@ -865,14 +910,9 @@ export function HuntingModal({
       }
       if (e.key === 'Escape') onClose();
     };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setAdsUi(false);
-    };
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
     };
   }, [open, onClose, huntGear.ammo]);
 
@@ -885,7 +925,6 @@ export function HuntingModal({
       resolvingRef.current = false;
       sfx.fishEscape();
       setMissReason(reason);
-      setAdsUi(false);
       setPhase('escaped');
       if (token) {
         void postJson<{ ok: boolean; huntingGear?: PlayerHuntingGearState }>('/api/hunting/miss', {
@@ -909,7 +948,6 @@ export function HuntingModal({
     if (!token || !currentRolled) return;
 
     setSubmitting(true);
-    setAdsUi(false);
     try {
       const res = await postJson<{
         caught: { species: HuntSpeciesDef; weightGrams: number; valueGzc: number };
@@ -991,7 +1029,6 @@ export function HuntingModal({
 
       setLoadedAmmoUi(loaded);
       setShotsLeftUi(loaded);
-      setHitmarkerUi('none');
       setLastShotLabel(null);
 
       // Flagship Blood Moon horror girl encounter!
@@ -1075,7 +1112,7 @@ export function HuntingModal({
   );
 
   const handleFireShot = useCallback(
-    (clientX: number, clientY: number, rect: DOMRect) => {
+    (clientX: number, clientY: number, rect: DOMRect, pointerType = 'mouse') => {
       const currentRolled = rolledRef.current;
       if (
         phaseRef.current !== 'aiming' ||
@@ -1100,7 +1137,8 @@ export function HuntingModal({
 
       const activeProxy = girl ? girl.hitProxy : animal!.hitProxy;
 
-      // In desktop/touch click-to-shoot, fire straight down the reticle where the user clicked/centered
+      // Fire directly toward whichever screen coordinate the user tapped/clicked,
+      // regardless of where the weapon barrel or camera was resting
       const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
       const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
 
@@ -1112,16 +1150,21 @@ export function HuntingModal({
       let isHit = hits.length > 0;
       let hitPoint = isHit ? hits[0].point.clone() : new THREE.Vector3();
 
-      // Tightened optical buckshot spread tolerance so rare/mythic events feel rewarding & challenging
+      // Pixel-consistent buckshot spread tolerance across desktop & mobile portrait viewports
       if (!isHit && !(girl && horrorTeleportTimerRef.current > 0)) {
         const proxyWorld = new THREE.Vector3();
         activeProxy.getWorldPosition(proxyWorld);
         const projected = proxyWorld.clone().project(camera);
         if (projected.z < 1) {
-          const distNdc = Math.hypot(projected.x - ndcX, (projected.y - ndcY) * (rect.height / rect.width));
+          const targetPxX = ((projected.x + 1) * 0.5) * rect.width;
+          const targetPxY = ((-projected.y + 1) * 0.5) * rect.height;
+          const tapPxX = clientX - rect.left;
+          const tapPxY = clientY - rect.top;
+          const distPx = Math.hypot(targetPxX - tapPxX, targetPxY - tapPxY);
           const params = getHuntTargetParams(currentRolled.species);
-          const spreadTol = girl ? 0.095 : Math.max(0.068, Math.min(0.145, params.hitRadiusPct * 0.0125));
-          if (distNdc <= spreadTol) {
+          const basePx = girl ? 44 : Math.max(28, Math.min(58, params.hitRadiusPct * 3.8));
+          const touchPadPx = pointerType === 'touch' ? 12 : 0;
+          if (distPx <= basePx + touchPadPx) {
             isHit = true;
             hitPoint.copy(proxyWorld);
           }
@@ -1133,13 +1176,14 @@ export function HuntingModal({
       shotsFiredRef.current += 1;
       setShotsLeftUi(nextShots);
 
-      // Fire the 3D PBR shotgun! Recoil + muzzle flash + light burst + smoke + shell ejection + pump rack!
-      shotgun.triggerFire();
-      fovKickRef.current = adsRef.current ? 1.8 : 3.1;
-      targetPitchRef.current = Math.min(0.4, targetPitchRef.current + 0.032);
+      // Fire the 3D PBR shotgun snapping toward the tapped screen coordinates!
+      shotgun.triggerFire(ndcX, ndcY);
+      fovKickRef.current = 2.6;
+      targetPitchRef.current = Math.min(0.42, targetPitchRef.current + 0.024);
       sfx.gunshot();
 
-      if (hitmarkerTimerRef.current !== null) window.clearTimeout(hitmarkerTimerRef.current);
+      const muzzleWorld = new THREE.Vector3();
+      shotgun.muzzlePoint.getWorldPosition(muzzleWorld);
 
       if (isHit && girl) {
         horrorHitsDoneRef.current += 1;
@@ -1149,6 +1193,7 @@ export function HuntingModal({
 
         if (done < needed) {
           // First shot phases through her like a ghost and blinks her to another flank!
+          spawnShotTracer(muzzleWorld, hitPoint, true);
           spawnImpactBurst(hitPoint, true);
           spawnGhostBurst(hitPoint);
           sfx.ghostHitPhased();
@@ -1187,9 +1232,7 @@ export function HuntingModal({
           }
           horrorTeleportTargetRef.current = { x: bestX, z: bestZ };
 
-          setHitmarkerUi('hit');
           setLastShotLabel('¡FANTASMA! ¡OTRA VEZ!');
-          hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 300);
 
           if (nextShots <= 0) {
             resolvingRef.current = true;
@@ -1205,31 +1248,29 @@ export function HuntingModal({
 
       if (isHit) {
         resolvingRef.current = true;
+        spawnShotTracer(muzzleWorld, hitPoint, true);
         spawnImpactBurst(hitPoint, true);
         if (girl) {
           spawnGhostBurst(hitPoint);
           horrorPhaseFlashRef.current = 1.0;
         }
         sfx.huntHit();
-        setHitmarkerUi('hit');
         setLastShotLabel('¡IMPACTO CERTERO!');
-        hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 320);
         spotTimerRef.current = window.setTimeout(() => {
           void finishCaught();
         }, 420);
         return;
       }
 
-      // Miss! Spawn dirt/foliage burst along shot direction & spook the animal!
+      // Miss! Spawn tracer + dirt/foliage burst along shot direction & spook the animal!
       const missPos = new THREE.Vector3();
       raycaster.ray.at(26, missPos);
       const gy = huntingGroundHeightAt(missPos.x, missPos.z);
       if (missPos.y < gy + 0.3) missPos.y = gy + 0.35;
+      spawnShotTracer(muzzleWorld, missPos, false);
       spawnImpactBurst(missPos, false);
 
       sfx.huntMiss();
-      setHitmarkerUi('miss');
-      hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 220);
 
       spookTimerRef.current = 0.85;
       if (animal) {
@@ -1290,7 +1331,6 @@ export function HuntingModal({
     resolvingRef.current = false;
     shotsFiredRef.current = 0;
     setLastShotLabel(null);
-    setHitmarkerUi('none');
     atmosphereModeRef.current = 'day';
     sfx.tap();
 
@@ -1405,69 +1445,121 @@ export function HuntingModal({
     onNotify,
   ]);
 
-  // Pointer handlers on the 3D blind canvas: look smoothly + left-click/tap shoots + right-click ADS
+  // Multi-touch & pointer handlers:
+  // - Touch Finger 1 drags freely to rotate the camera
+  // - Touch Finger 2 (while Finger 1 is moving the camera) or a quick single tap fires immediately at ANY tapped screen spot!
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (e.pointerType === 'touch') {
-      if (pointerDownPosRef.current) {
-        const dx = (e.clientX - pointerDownPosRef.current.x) / rect.width;
-        const dy = (e.clientY - pointerDownPosRef.current.y) / rect.height;
-        if (Math.hypot(dx, dy) > 0.015) pointerDownPosRef.current.moved = true;
-        targetYawRef.current = THREE.MathUtils.clamp(targetYawRef.current - dx * 1.15, -0.58, 0.58);
-        targetPitchRef.current = THREE.MathUtils.clamp(targetPitchRef.current - dy * 0.72, -0.22, 0.36);
-        pointerDownPosRef.current.x = e.clientX;
-        pointerDownPosRef.current.y = e.clientY;
-        swayXRef.current = dx * 24;
-        swayYRef.current = dy * 24;
+      const t = touchesRef.current.get(e.pointerId);
+      if (!t || cameraPointerIdRef.current !== e.pointerId) return;
+      const dxPx = e.clientX - t.lastX;
+      const dyPx = e.clientY - t.lastY;
+      if (Math.hypot(e.clientX - t.startX, e.clientY - t.startY) > 12) {
+        t.moved = true;
       }
+      const dx = dxPx / Math.max(1, rect.width);
+      const dy = dyPx / Math.max(1, rect.height);
+      targetYawRef.current = THREE.MathUtils.clamp(targetYawRef.current - dx * 1.65, -0.78, 0.78);
+      targetPitchRef.current = THREE.MathUtils.clamp(targetPitchRef.current - dy * 1.05, -0.28, 0.42);
+      t.lastX = e.clientX;
+      t.lastY = e.clientY;
+      swayXRef.current = dx * 24;
+      swayYRef.current = dy * 24;
       return;
     }
 
-    // Desktop: smooth mouse parallax look over the wide pine valley + exact live reticle tracking
+    // Desktop: smooth mouse parallax look over the wide pine valley
     const relX = e.clientX - rect.left;
     const relY = e.clientY - rect.top;
-    if (reticleRef.current) {
-      reticleRef.current.style.left = `${relX}px`;
-      reticleRef.current.style.top = `${relY}px`;
-    }
-    const nx = (relX / rect.width) * 2 - 1;
-    const ny = (relY / rect.height) * 2 - 1;
-    targetYawRef.current = THREE.MathUtils.clamp(-nx * 0.44, -0.58, 0.58);
-    targetPitchRef.current = THREE.MathUtils.clamp(-ny * 0.24 + 0.02, -0.22, 0.36);
+    const nx = (relX / Math.max(1, rect.width)) * 2 - 1;
+    const ny = (relY / Math.max(1, rect.height)) * 2 - 1;
+    targetYawRef.current = THREE.MathUtils.clamp(-nx * 0.56, -0.72, 0.72);
+    targetPitchRef.current = THREE.MathUtils.clamp(-ny * 0.28 + 0.02, -0.26, 0.4);
     swayXRef.current = nx * 1.1;
     swayYRef.current = ny * 1.1;
   }, []);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button === 2) {
-        e.preventDefault();
-        setAdsUi(true);
+      if (e.pointerType !== 'touch') {
+        if (e.button === 0 && phaseRef.current === 'aiming') {
+          handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect(), e.pointerType);
+        }
         return;
       }
-      pointerDownPosRef.current = { x: e.clientX, y: e.clientY, moved: false };
-      if (e.pointerType !== 'touch' && phaseRef.current === 'aiming') {
-        handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer capture failure
+      }
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const hasOtherTouch = touchesRef.current.size > 0;
+
+      if (!hasOtherTouch) {
+        cameraPointerIdRef.current = e.pointerId;
+        touchesRef.current.set(e.pointerId, {
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: false,
+          firedOnDown: false,
+        });
+      } else {
+        // Finger 1 is holding/steering the camera: mark it as moved so lifting it never shoots,
+        // and fire immediately at Finger 2's exact tapped screen coordinates!
+        if (cameraPointerIdRef.current !== null) {
+          const camTouch = touchesRef.current.get(cameraPointerIdRef.current);
+          if (camTouch) camTouch.moved = true;
+        }
+        if (phaseRef.current === 'aiming') {
+          handleFireShot(e.clientX, e.clientY, rect, 'touch');
+        }
+        touchesRef.current.set(e.pointerId, {
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: true,
+          firedOnDown: true,
+        });
       }
     },
     [handleFireShot],
   );
 
-  const handlePointerUp = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button === 2) {
-        setAdsUi(false);
-        return;
+  const handlePointerUpOrCancel = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, isCancel: boolean) => {
+      if (e.pointerType !== 'touch') return;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
       }
-      if (
-        e.pointerType === 'touch' &&
-        pointerDownPosRef.current &&
-        !pointerDownPosRef.current.moved &&
-        phaseRef.current === 'aiming'
-      ) {
-        handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+
+      const t = touchesRef.current.get(e.pointerId);
+      touchesRef.current.delete(e.pointerId);
+
+      if (!isCancel && t && !t.firedOnDown && !t.moved && phaseRef.current === 'aiming') {
+        handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect(), 'touch');
       }
-      pointerDownPosRef.current = null;
+
+      if (cameraPointerIdRef.current === e.pointerId) {
+        cameraPointerIdRef.current = null;
+        for (const [remId, remTouch] of touchesRef.current.entries()) {
+          if (!remTouch.firedOnDown) {
+            cameraPointerIdRef.current = remId;
+            remTouch.lastX = remTouch.startX;
+            remTouch.lastY = remTouch.startY;
+            break;
+          }
+        }
+      }
     },
     [handleFireShot],
   );
@@ -1523,15 +1615,12 @@ export function HuntingModal({
       <div
         ref={mountRef}
         className={`absolute inset-0 h-full w-full touch-none ${
-          phase === 'aiming' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+          phase === 'aiming' ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         }`}
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={() => {
-          pointerDownPosRef.current = null;
-          setAdsUi(false);
-        }}
+        onPointerUp={(e) => handlePointerUpOrCancel(e, false)}
+        onPointerCancel={(e) => handlePointerUpOrCancel(e, true)}
       />
 
       {webglError && (
@@ -1554,11 +1643,9 @@ export function HuntingModal({
             ? 'radial-gradient(circle at 50% 50%, rgba(185,28,28,0.58) 0%, rgba(90,6,12,0.92) 100%)'
             : activeSpecies?.slug === 'nina-luna-sangre'
               ? 'radial-gradient(circle at 50% 48%, transparent 34%, rgba(110,12,24,0.72) 100%)'
-              : adsUi
-                ? 'radial-gradient(circle at 50% 50%, transparent 32%, rgba(4,9,6,0.72) 100%)'
-                : isActiveMythic
-                  ? 'radial-gradient(circle at 50% 48%, transparent 45%, rgba(28,6,36,0.62) 100%)'
-                  : 'radial-gradient(circle at 50% 48%, transparent 56%, rgba(4,10,6,0.44) 100%)',
+              : isActiveMythic
+                ? 'radial-gradient(circle at 50% 48%, transparent 45%, rgba(28,6,36,0.62) 100%)'
+                : 'radial-gradient(circle at 50% 48%, transparent 56%, rgba(4,10,6,0.44) 100%)',
         }}
       />
 
@@ -1664,58 +1751,6 @@ export function HuntingModal({
           <p className="rounded-lg bg-[#08120c]/60 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-50/90 drop-shadow">
             Desliza para mover la cámara
           </p>
-        </div>
-      )}
-
-      {/* Unobstructed Optical Mildot Reticle (tracks exact cursor on desktop for zero bullet-crosshair mismatch!) */}
-      {phase === 'aiming' && (horrorStageUi === 'none' || horrorStageUi === 'ready') && (
-        <div
-          ref={reticleRef}
-          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
-          style={{ left: '50%', top: '50%' }}
-        >
-          <svg
-            width={adsUi ? 68 : 48}
-            height={adsUi ? 68 : 48}
-            viewBox="0 0 64 64"
-            fill="none"
-            className="transition-all duration-150"
-          >
-            <circle
-              cx="32"
-              cy="32"
-              r={adsUi ? 27 : 20}
-              stroke={
-                hitmarkerUi === 'hit'
-                  ? '#FCD34D'
-                  : hitmarkerUi === 'miss'
-                    ? '#F87171'
-                    : 'rgba(255,255,255,0.72)'
-              }
-              strokeWidth={adsUi ? '1.3' : '1.1'}
-            />
-            <path
-              d="M4 32 H25 M39 32 H60 M32 4 V25 M32 39 V60"
-              stroke={hitmarkerUi === 'hit' ? '#FCD34D' : 'rgba(255,255,255,0.85)'}
-              strokeWidth="1.2"
-            />
-            <circle
-              cx="32"
-              cy="32"
-              r="2.4"
-              fill={hitmarkerUi === 'hit' ? '#F59E0B' : '#EF4444'}
-              stroke="#FFFFFF"
-              strokeWidth="0.6"
-            />
-            {hitmarkerUi === 'hit' && (
-              <path
-                d="M20 20 L27 27 M44 20 L37 27 M20 44 L27 37 M44 44 L37 37"
-                stroke="#FCD34D"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-              />
-            )}
-          </svg>
         </div>
       )}
 
@@ -1861,21 +1896,12 @@ export function HuntingModal({
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline text-[11px] text-slate-300">
-                  Clic/toca para disparar · Botón derecho: mira
+                <span className="sm:hidden text-[11px] font-medium text-emerald-100/90">
+                  Mueve cámara · Toca donde quieras
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setAdsUi((v) => !v)}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
-                    adsUi
-                      ? 'border-amber-300/70 bg-amber-500/25 text-amber-200'
-                      : 'border-white/15 bg-white/8 text-slate-100 hover:bg-white/14'
-                  }`}
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  Mira
-                </button>
+                <span className="hidden sm:inline text-[11px] text-slate-300">
+                  Haz clic en cualquier punto de la pantalla para disparar allí
+                </span>
               </div>
             )}
           </div>
@@ -2011,7 +2037,6 @@ export function HuntingModal({
                     setRolled(null);
                     resolvingRef.current = false;
                     setLastShotLabel(null);
-                    setHitmarkerUi('none');
                     atmosphereModeRef.current = 'day';
                     setShowSwipeHint(shouldShowHuntSwipeHint(readHuntSwipeCount()));
                     setPhase('idle');
@@ -2077,7 +2102,6 @@ export function HuntingModal({
                   setRolled(null);
                   resolvingRef.current = false;
                   setLastShotLabel(null);
-                  setHitmarkerUi('none');
                   atmosphereModeRef.current = 'day';
                   setShowSwipeHint(shouldShowHuntSwipeHint(readHuntSwipeCount()));
                   setPhase('idle');

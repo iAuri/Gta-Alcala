@@ -370,26 +370,11 @@ let playerActivityWritesSincePrune = 0;
 async function ensurePlayerActivityTable() {
   if (playerActivityTableReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS player_activity_logs (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL,
-        nickname text NOT NULL,
-        event_type text NOT NULL,
-        label text NOT NULL,
-        amount_gzc bigint,
-        created_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    await db.execute(sql`
-      CREATE INDEX IF NOT EXISTS idx_player_activity_logs_created_at
-      ON player_activity_logs (created_at DESC)
-    `);
-    await db.execute(sql`
-      CREATE INDEX IF NOT EXISTS idx_player_activity_logs_user_created
-      ON player_activity_logs (user_id, created_at DESC)
-    `);
-    playerActivityTableReady = true;
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.player_activity_logs') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    playerActivityTableReady = Boolean(rows && rows[0]?.tbl);
   } catch (err) {
     console.warn('[AdminActivity] ensurePlayerActivityTable error:', err);
     playerActivityTableReady = false;
@@ -6496,37 +6481,13 @@ const memoryVoyageRecordsStore = new Map<number, MemoryVoyageRecord>();
 async function ensureSeaTables() {
   if (seaTablesReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS player_sea_vessels (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL REFERENCES users(id),
-        model_slug text NOT NULL,
-        paint_color text NOT NULL,
-        is_active boolean NOT NULL DEFAULT true,
-        purchased_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    await db.execute(sql`
-      CREATE UNIQUE INDEX IF NOT EXISTS player_sea_vessels_user_model_idx
-      ON player_sea_vessels (user_id, model_slug)
-    `);
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS sea_voyage_records (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL REFERENCES users(id),
-        best_score integer NOT NULL DEFAULT 0,
-        best_distance_meters integer NOT NULL DEFAULT 0,
-        total_voyages integer NOT NULL DEFAULT 0,
-        vessel_slug text NOT NULL DEFAULT 'tabla-surf',
-        best_at timestamp NOT NULL DEFAULT now(),
-        updated_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    await db.execute(sql`
-      CREATE UNIQUE INDEX IF NOT EXISTS sea_voyage_records_user_idx
-      ON sea_voyage_records (user_id)
-    `);
-    seaTablesReady = true;
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.player_sea_vessels') AS v_tbl, to_regclass('public.sea_voyage_records') AS r_tbl`,
+    );
+    const rows = (
+      checkRes as unknown as { rows?: Array<{ v_tbl?: string | null; r_tbl?: string | null }> }
+    ).rows;
+    seaTablesReady = Boolean(rows && rows[0]?.v_tbl && rows[0]?.r_tbl);
   } catch {
     seaTablesReady = false;
   }
@@ -11029,25 +10990,13 @@ app.post('/api/rhythm/complete', requireAuth, async (req: AuthRequest, res) => {
 // ---------------------------------------------------------------------------
 let lostForestTableReady = false;
 async function ensureLostForestTable() {
-  if (lostForestTableReady) return;
+  if (lostForestTableReady || !process.env['SQL_HOST']) return;
   try {
     const checkRes = await db.execute(
       sql`SELECT to_regclass('public.lost_forest_saves') AS tbl`,
     );
     const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
-    if (rows && rows[0]?.tbl) {
-      lostForestTableReady = true;
-      return;
-    }
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS lost_forest_saves (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL UNIQUE REFERENCES users(id),
-        state_json text NOT NULL,
-        updated_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    lostForestTableReady = true;
+    lostForestTableReady = Boolean(rows && rows[0]?.tbl);
   } catch (err) {
     console.warn('[LostForest] ensureLostForestTable error:', err);
     lostForestTableReady = false;
@@ -11471,17 +11420,13 @@ app.post('/api/lost-forest/buy-item', requireAuth, async (req: AuthRequest, res)
 // ---------------------------------------------------------------------------
 let areaSurTableReady = false;
 async function ensureAreaSurTable() {
-  if (areaSurTableReady) return;
+  if (areaSurTableReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS area_sur_saves (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL UNIQUE REFERENCES users(id),
-        state_json text NOT NULL,
-        updated_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    areaSurTableReady = true;
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.area_sur_saves') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    areaSurTableReady = Boolean(rows && rows[0]?.tbl);
   } catch (err) {
     console.warn('[AreaSur] ensureAreaSurTable error:', err);
     areaSurTableReady = false;

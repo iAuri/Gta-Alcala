@@ -1,6 +1,7 @@
 import {
   bigint,
   boolean,
+  index,
   integer,
   pgTable,
   serial,
@@ -677,3 +678,21 @@ export const areaSurSaves = pgTable('area_sur_saves', {
   stateJson: text('state_json').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+// Admin player activity timeline logs
+export const playerActivityLogs = pgTable(
+  'player_activity_logs',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').notNull(),
+    nickname: text('nickname').notNull(),
+    eventType: text('event_type').notNull(),
+    label: text('label').notNull(),
+    amountGzc: bigint('amount_gzc', { mode: 'number' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_player_activity_logs_created_at').on(table.createdAt),
+    index('idx_player_activity_logs_user_created').on(table.userId, table.createdAt),
+  ],
+);

@@ -460,19 +460,13 @@ export async function computeAllChurchDevotion(): Promise<{
 
 let jerezChurchTableReady = false;
 export async function ensureJerezChurchTable(): Promise<void> {
-  if (jerezChurchTableReady) return;
+  if (jerezChurchTableReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS jerez_church_donations (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL UNIQUE REFERENCES users(id),
-        total_donated bigint NOT NULL DEFAULT 0,
-        donations_count integer NOT NULL DEFAULT 0,
-        last_donated_at timestamp NOT NULL DEFAULT now(),
-        updated_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    jerezChurchTableReady = true;
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.jerez_church_donations') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    jerezChurchTableReady = Boolean(rows && rows[0]?.tbl);
   } catch {
     // Allow retry on transient errors
     jerezChurchTableReady = false;
@@ -1711,21 +1705,13 @@ export async function sanitizeClampPosition(posX: number, posY: number) {
 
 let livestockTableReady = false;
 export async function ensureLivestockFarmsTable(): Promise<void> {
-  if (livestockTableReady) return;
+  if (livestockTableReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS livestock_farms (
-        id serial PRIMARY KEY,
-        property_id integer NOT NULL UNIQUE REFERENCES properties(id),
-        owner_user_id integer REFERENCES users(id),
-        state_json text NOT NULL,
-        total_revenue_gzc integer NOT NULL DEFAULT 0,
-        total_expenses_gzc integer NOT NULL DEFAULT 0,
-        last_tick_at timestamp NOT NULL DEFAULT now(),
-        updated_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
-    livestockTableReady = true;
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.livestock_farms') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    livestockTableReady = Boolean(rows && rows[0]?.tbl);
   } catch {
     livestockTableReady = false;
   }
