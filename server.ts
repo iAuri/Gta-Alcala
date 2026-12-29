@@ -1515,39 +1515,147 @@ async function getMineWeeklyRanking(
   };
 }
 
-// Health endpoint
-app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    databaseConfigured: Boolean(process.env['SQL_HOST']),
-    demoMode: isDevDemoMode,
-  });
+const DEMO_ROOM_CODE = 'demo-isolated';
+const PREVIEW_HOST_REGEX = /^ais-dev-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/;
+const PUBLISHED_PRE_HOST_REGEX = /^ais-pre-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/;
+
+function extractCleanHostname(raw: string | string[] | undefined): string | null {
+  if (!raw) return null;
+  const first = (Array.isArray(raw) ? raw[0] : raw).split(',')[0]?.trim().toLowerCase() ?? '';
+  if (!first) return null;
+  try {
+    if (first.includes('://')) {
+      return new URL(first).hostname.toLowerCase();
+    }
+    return new URL(`http://${first}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isLocalhostName(host: string): boolean {
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function isPreviewDemoAllowedForRequest(req: {
+  headers: Record<string, string | string[] | undefined>;
+}): boolean {
+  const appUrlHost = extractCleanHostname(process.env['APP_URL']);
+  if (appUrlHost && PUBLISHED_PRE_HOST_REGEX.test(appUrlHost)) {
+    return false;
+  }
+  if (appUrlHost && !PREVIEW_HOST_REGEX.test(appUrlHost) && !isLocalhostName(appUrlHost)) {
+    return false;
+  }
+
+  const host = extractCleanHostname(req.headers['host']);
+  const fwdHost = extractCleanHostname(req.headers['x-forwarded-host']);
+  const originHost = extractCleanHostname(req.headers['origin']);
+
+  const hosts = [host, fwdHost, originHost].filter((h): h is string => Boolean(h));
+  for (const h of hosts) {
+    if (PUBLISHED_PRE_HOST_REGEX.test(h)) return false;
+    if (!PREVIEW_HOST_REGEX.test(h) && !isLocalhostName(h)) return false;
+  }
+
+  if (hosts.some((h) => PREVIEW_HOST_REGEX.test(h))) {
+    return true;
+  }
+
+  // If running strictly on the AI Studio preview container (APP_URL=ais-dev-*.run.app)
+  // and reverse-proxied from localhost without X-Forwarded-Host, allow demo.
+  if (appUrlHost && PREVIEW_HOST_REGEX.test(appUrlHost)) {
+    return true;
+  }
+
+  return isDevDemoMode;
+}
+
+const previewDemoRouter = createDevDemoRouter({
+  getWorldTime: () => worldTimeControl,
+  applyWorldTimeAction: async (payload) => {
+    if (isDevDemoMode) {
+      return handleWorldTimeAction(payload);
+    }
+    return {
+      ok: false,
+      error: 'El modo demo no modifica el reloj global de los jugadores reales.',
+    };
+  },
+  getWorldWeather: () => worldWeatherControl,
+  applyWorldWeatherAction: async (payload) => {
+    if (isDevDemoMode) {
+      return handleWorldWeatherAction(payload);
+    }
+    return {
+      ok: false,
+      error: 'El modo demo no modifica el clima global de los jugadores reales.',
+    };
+  },
+  getPlayerActivity: (params) => {
+    if (isDevDemoMode) {
+      return buildLiveDemoPlayerActivity(params);
+    }
+    return {
+      ok: true,
+      hours: params.hours,
+      generatedAt: new Date().toISOString(),
+      onlineNow: [
+        {
+          userId: 1,
+          nickname: getDemoOnlinePlayer().nickname,
+          activity: 'Modo demo aislado',
+          roomCode: DEMO_ROOM_CODE,
+        },
+      ],
+      sessions: [],
+    };
+  },
 });
 
 if (isDevDemoMode) {
   console.warn('[AI Studio] SQL_HOST not set in dev — local demo mode enabled.');
-  app.use(
-    '/api',
-    createDevDemoRouter({
-      getWorldTime: () => worldTimeControl,
-      applyWorldTimeAction: handleWorldTimeAction,
-      getWorldWeather: () => worldWeatherControl,
-      applyWorldWeatherAction: handleWorldWeatherAction,
-      getPlayerActivity: buildLiveDemoPlayerActivity,
-    }),
-  );
-} else {
-  app.use('/api', (_req, res, next) => {
-    if (!process.env['SQL_HOST']) {
-      res.status(503).json({
-        error:
-          'Base de datos PostgreSQL no conectada. Provisiona Cloud SQL desde el menú de integraciones para jugar y guardar progreso.',
+}
+
+// Health endpoint
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    databaseConfigured: Boolean(process.env['SQL_HOST']),
+    demoMode: isPreviewDemoAllowedForRequest(req),
+  });
+});
+
+app.use('/api', (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  const isDemoBearer =
+    typeof authHeader === 'string' && authHeader.trim() === `Bearer ${DEMO_TOKEN}`;
+
+  if (isDemoBearer) {
+    if (!isPreviewDemoAllowedForRequest(req)) {
+      res.status(403).json({
+        error: 'El modo demo solo está disponible en la URL de pruebas.',
       });
       return;
     }
-    next();
-  });
-}
+    previewDemoRouter(req, res, next);
+    return;
+  }
+
+  if (isDevDemoMode) {
+    previewDemoRouter(req, res, next);
+    return;
+  }
+
+  if (!process.env['SQL_HOST']) {
+    res.status(503).json({
+      error:
+        'Base de datos PostgreSQL no conectada. Provisiona Cloud SQL desde el menú de integraciones para jugar y guardar progreso.',
+    });
+    return;
+  }
+  next();
+});
 
 // Middleware to ensure DB account exists and is not suspended
 async function loadAccount(req: AuthRequest) {
@@ -11709,7 +11817,8 @@ server.on('upgrade', (request, socket, head) => {
   socket.destroy();
 });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, request) => {
+  const allowDemoForSocket = isPreviewDemoAllowedForRequest(request);
   let authedUid: string | null = null;
   let lastDbSaveAt = 0;
   let lastShotAt = 0;
@@ -11720,30 +11829,42 @@ wss.on('connection', (ws) => {
       const msg = JSON.parse(String(raw)) as Record<string, unknown>;
 
       if (msg.type === 'auth' && typeof msg.token === 'string') {
-        if (isDevDemoMode && msg.token === DEMO_TOKEN) {
+        if (msg.token === DEMO_TOKEN) {
+          if (!allowDemoForSocket) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: 'El modo demo solo está disponible en la URL de pruebas.',
+              }),
+            );
+            ws.close();
+            return;
+          }
           authedUid = DEMO_UID;
-          const player = getDemoOnlinePlayer();
+          const player: OnlinePlayer = {
+            ...getDemoOnlinePlayer(),
+            roomCode: DEMO_ROOM_CODE,
+          };
           liveClients.set(DEMO_UID, { ws, player, deadUntil: 0 });
-          recordPlayerActivity({
-            userId: player.userId,
-            nickname: player.nickname,
-            eventType: 'join',
-            label: 'entró al mundo',
-          });
-          const roomPlayers = [...liveClients.values()]
-            .filter((c) => c.player.roomCode === player.roomCode)
-            .map((c) => c.player);
+          if (isDevDemoMode) {
+            recordPlayerActivity({
+              userId: player.userId,
+              nickname: player.nickname,
+              eventType: 'join',
+              label: 'entró al mundo',
+            });
+          }
           ws.send(
             JSON.stringify({
               type: 'presence:init',
-              players: roomPlayers,
+              players: [player],
               shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
               serverTimeMs: Date.now(),
               worldTime: worldTimeControl,
               worldWeather: worldWeatherControl,
             }),
           );
-          ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
+          ws.send(JSON.stringify({ type: 'coop:rooms', rooms: [] }));
           return;
         }
         const decoded = await adminAuth.verifyIdToken(msg.token);
@@ -11866,7 +11987,7 @@ wss.on('connection', (ws) => {
 
         const now = Date.now();
         const saveNow = msg.saveNow === true;
-        if (saveNow || now - lastDbSaveAt > 4000) {
+        if (authedUid !== DEMO_UID && (saveNow || now - lastDbSaveAt > 4000)) {
           lastDbSaveAt = now;
           const clamped = await sanitizeClampPosition(liveX, liveY);
           void db
@@ -11883,7 +12004,7 @@ wss.on('connection', (ws) => {
         const nextActivity = rawActivity.length > 0 ? rawActivity.slice(0, 32) : null;
         if (client.player.activity !== nextActivity) {
           client.player.activity = nextActivity;
-          if (nextActivity) {
+          if (nextActivity && (authedUid !== DEMO_UID || isDevDemoMode)) {
             recordPlayerActivity({
               userId: client.player.userId,
               nickname: client.player.nickname,
@@ -12014,10 +12135,12 @@ wss.on('connection', (ws) => {
           });
 
           const killMethod = weaponType === 'car' ? 'car' : 'weapon';
-          if (isDevDemoMode && authedUid === DEMO_UID) {
-            const nextBal = creditDemoCombatKill(killMethod);
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'wallet:update', balance: nextBal }));
+          if (authedUid === DEMO_UID) {
+            if (allowDemoForSocket) {
+              const nextBal = creditDemoCombatKill(killMethod);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'wallet:update', balance: nextBal }));
+              }
             }
           } else {
             const killerUserId = client.player.userId;
@@ -12066,6 +12189,7 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'coop:create' && typeof msg.levelId === 'number') {
+        if (authedUid === DEMO_UID) return;
         const lvl = getPlatformerLevel(msg.levelId);
         if (!lvl) return;
         cleanupPlayerCoopRooms(authedUid);
@@ -12092,6 +12216,7 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'coop:join' && typeof msg.roomId === 'string') {
+        if (authedUid === DEMO_UID) return;
         const room = coopRooms.get(msg.roomId);
         if (!room || room.status !== 'waiting' || room.hostUid === authedUid) {
           ws.send(JSON.stringify({ type: 'coop:error', message: 'Esa sala ya no está disponible.' }));
@@ -12204,6 +12329,7 @@ wss.on('connection', (ws) => {
 
       // Live shared mine presence & movement sync
       if (msg.type === 'mine:enter') {
+        if (authedUid === DEMO_UID) return;
         const pickSlug =
           typeof msg.pickaxeSlug === 'string' && MINE_PICKAXES_BY_SLUG.has(msg.pickaxeSlug as MinePickaxeSlug)
             ? msg.pickaxeSlug
@@ -12263,6 +12389,7 @@ wss.on('connection', (ws) => {
 
       // Live shared Centro Comercial Área Sur presence & movement sync
       if (msg.type === 'areasur:enter') {
+        if (authedUid === DEMO_UID) return;
         let profileAccessory = 'ninguno';
         try {
           const [prof] = await db
@@ -12361,12 +12488,14 @@ wss.on('connection', (ws) => {
       const existing = liveClients.get(authedUid);
       if (existing) {
         liveClients.delete(authedUid);
-        recordPlayerActivity({
-          userId: existing.player.userId,
-          nickname: existing.player.nickname,
-          eventType: 'leave',
-          label: 'se desconectó',
-        });
+        if (authedUid !== DEMO_UID || isDevDemoMode) {
+          recordPlayerActivity({
+            userId: existing.player.userId,
+            nickname: existing.player.nickname,
+            eventType: 'leave',
+            label: 'se desconectó',
+          });
+        }
         broadcastToRoom(existing.player.roomCode, { type: 'player:left', uid: authedUid });
       }
     }

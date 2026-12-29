@@ -63,6 +63,7 @@ import {
   stepFishingFight,
   type FishBehavior,
 } from '../game/fishingFightRules.ts';
+import { SceneLoadingScreen } from './SceneLoadingScreen.tsx';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
   const res = await authFetch(url, {
@@ -146,6 +147,9 @@ export function FishingModal({
   const [fishCapReady, setFishCapReady] = useState(false);
   const [showHint, setShowHint] = useState(true);
   const [showGearDrawer, setShowGearDrawer] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [loadingProgress, setLoadingProgress] = useState(14);
+  const [loadingStage, setLoadingStage] = useState('Preparando el embarcadero…');
 
   // Synced 60fps->~18fps HUD readouts for Power Cast & Multi-Round Fatigue Reel Fight
   const [powerUi, setPowerUi] = useState(0);
@@ -677,14 +681,28 @@ export function FishingModal({
 
   // Mount & run full 360° Ray-Traced-Look Three.js Pine Lake scene!
   useEffect(() => {
-    if (!open || !nearPier) return;
+    if (!open || !nearPier) {
+      setSceneReady(false);
+      return;
+    }
     const mount = mountRef.current;
     if (!mount) return;
 
-    const studio = createStudioRenderer(mount);
-    const { renderer, isSoftwareGl, envMap, maxAnisotropy } = studio;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    setSceneReady(false);
+    setLoadingProgress(18);
+    setLoadingStage('Preparando el agua y la luz del lago…');
+
+    let destroyed = false;
+    let bootRafId: number | null = null;
+    let bootTimerId: number | null = null;
+    let sceneCleanup: (() => void) | null = null;
+
+    const initScene = () => {
+      if (destroyed) return;
+      const studio = createStudioRenderer(mount);
+      const { renderer, isSoftwareGl, envMap, maxAnisotropy } = studio;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xcde2ec);
@@ -858,7 +876,6 @@ export function FishingModal({
     const _dayFog = new THREE.Color(0xcde2ec);
     const _bossFog = new THREE.Color(0x281014);
     const _focusTarget = new THREE.Vector3();
-    let destroyed = false;
     let rafId: number | null = null;
     let swTimerId: number | null = null;
     let elapsed = 0;
@@ -1254,32 +1271,56 @@ export function FishingModal({
       }
     };
 
-    if (isSoftwareGl) {
-      studio.afterDraw(tick, (id) => { swTimerId = id; });
-    } else {
-      rafId = requestAnimationFrame(tick);
-    }
+      // Mark scene ready after the very first painted lake frame
+      if (isSoftwareGl) {
+        studio.afterDraw(tick, (id) => { swTimerId = id; });
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+
+      sceneCleanup = () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        if (swTimerId !== null) clearTimeout(swTimerId);
+        renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerEnd);
+        window.removeEventListener('pointercancel', onPointerEnd);
+        window.removeEventListener('resize', onResize);
+        clearSpecialFish();
+        rig.dispose();
+        ambientFish.dispose();
+        splashes.dispose();
+        lake.dispose();
+        targetRingGeo.dispose();
+        targetRingMat.dispose();
+        if (composer) composer.dispose();
+        envMap.dispose();
+        renderer.dispose();
+        if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      };
+
+      setLoadingProgress(100);
+      setLoadingStage('¡Listo para lanzar!');
+      bootRafId = requestAnimationFrame(() => {
+        if (!destroyed) setSceneReady(true);
+      });
+    };
+
+    // Defer heavy WebGL scene creation so the loading screen paints immediately
+    bootRafId = requestAnimationFrame(() => {
+      bootTimerId = window.setTimeout(() => {
+        if (destroyed) return;
+        setLoadingProgress(62);
+        setLoadingStage('Construyendo el lago, el barco y la caña…');
+        bootTimerId = window.setTimeout(initScene, 16);
+      }, 16);
+    });
 
     return () => {
       destroyed = true;
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      if (swTimerId !== null) clearTimeout(swTimerId);
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerEnd);
-      window.removeEventListener('pointercancel', onPointerEnd);
-      window.removeEventListener('resize', onResize);
-      clearSpecialFish();
-      rig.dispose();
-      ambientFish.dispose();
-      splashes.dispose();
-      lake.dispose();
-      targetRingGeo.dispose();
-      targetRingMat.dispose();
-      if (composer) composer.dispose();
-      envMap.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      if (bootRafId !== null) cancelAnimationFrame(bootRafId);
+      if (bootTimerId !== null) window.clearTimeout(bootTimerId);
+      sceneCleanup?.();
     };
   }, [open, nearPier]);
 
@@ -1315,6 +1356,14 @@ export function FishingModal({
         <>
           {/* Full-screen 360° Ray-Traced-Look Lake WebGL Canvas */}
           <div ref={mountRef} className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing" />
+
+          <SceneLoadingScreen
+            theme="fishing"
+            visible={!sceneReady}
+            progress={loadingProgress}
+            stageLabel={loadingStage}
+            onCancel={onClose}
+          />
 
           {/* Clean Solid Top Bar (NO backdrop-blur over WebGL, NO pulsating dots!) */}
           <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2">

@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { createStudioRenderer } from '../game/threeShared.ts';
+import { SceneLoadingScreen } from './SceneLoadingScreen.tsx';
 import {
   buildStonePineMesh,
   createCanyonEagle3D,
@@ -264,6 +265,9 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
   const [summary, setSummary] = useState<PineTempleRunSummary | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [loadingProgress, setLoadingProgress] = useState(14);
+  const [loadingStage, setLoadingStage] = useState('Entrando al sendero…');
 
   const statusRef = useRef<'starting' | 'running' | 'paused' | 'ended'>('starting');
   statusRef.current = runStatus;
@@ -293,7 +297,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     startedAtMsRef.current = Date.now();
     setSummary(null);
     setSubmitting(false);
-    setRunStatus('running');
+    setRunStatus('starting');
 
     void (async () => {
       try {
@@ -374,10 +378,21 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    const studio = createStudioRenderer(container);
-    const { renderer, isSoftwareGl, envMap, maxAnisotropy, afterDraw } = studio;
+    setSceneReady(false);
+    setLoadingProgress(18);
+    setLoadingStage('Preparando las ruinas y el cielo del pinar…');
 
-    const scene = new THREE.Scene();
+    let disposed = false;
+    let bootRafId = 0;
+    let bootTimerId = 0;
+    let sceneCleanup: (() => void) | null = null;
+
+    const initScene = () => {
+      if (disposed) return;
+      const studio = createStudioRenderer(container);
+      const { renderer, isSoftwareGl, envMap, maxAnisotropy, afterDraw } = studio;
+
+      const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x526b5e);
     scene.fog = new THREE.FogExp2(0x6e856d, 0.0115);
     scene.environment = envMap;
@@ -1614,7 +1629,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
     // Main loop
     let frameId = 0;
-    let disposed = false;
     const clock = new THREE.Clock();
     let elapsed = 0;
 
@@ -2244,41 +2258,69 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       }
     };
 
-    if (!isSoftwareGl) {
-      renderer.shadowMap.needsUpdate = true;
-      renderer.compile(scene, camera);
-    }
-    tick();
+      if (!isSoftwareGl) {
+        renderer.shadowMap.needsUpdate = true;
+        renderer.compile(scene, camera);
+      }
+      tick();
+
+      sceneCleanup = () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('resize', onResize);
+        container.removeEventListener('touchstart', onTouchStart);
+        container.removeEventListener('touchmove', onTouchMove);
+        container.removeEventListener('touchend', onTouchEnd);
+
+        segments.forEach((s) => disposeSegment(s));
+        caveTunnelGeos.forEach((g) => g.dispose());
+        caveRibGeo.dispose();
+        stalactiteGeo.dispose();
+        Object.values(sharedGeos).forEach((g) => g.dispose());
+        horizonFloorGeo.dispose();
+        horizonFloorMat.dispose();
+        treePool.dispose();
+        skyDome.dispose();
+        moteGeo.dispose();
+        moteMat.dispose();
+        runnerRig.dispose();
+        boulderRig.dispose();
+        mats.dispose();
+        envMap.dispose();
+        renderer.dispose();
+        if (domElem.parentElement === container) {
+          container.removeChild(domElem);
+        }
+      };
+
+      setLoadingProgress(100);
+      setLoadingStage('¡A correr!');
+      bootRafId = requestAnimationFrame(() => {
+        if (disposed) return;
+        startedAtMsRef.current = Date.now();
+        setSceneReady(true);
+        if (statusRef.current === 'starting') {
+          setRunStatus('running');
+        }
+      });
+    };
+
+    // Defer heavy WebGL scene creation so the loading screen paints immediately
+    bootRafId = requestAnimationFrame(() => {
+      bootTimerId = window.setTimeout(() => {
+        if (disposed) return;
+        setLoadingProgress(58);
+        setLoadingStage('Construyendo antorchas, pinos y trampas…');
+        bootTimerId = window.setTimeout(initScene, 16);
+      }, 16);
+    });
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', onResize);
-      container.removeEventListener('touchstart', onTouchStart);
-      container.removeEventListener('touchmove', onTouchMove);
-      container.removeEventListener('touchend', onTouchEnd);
-
-      segments.forEach((s) => disposeSegment(s));
-      caveTunnelGeos.forEach((g) => g.dispose());
-      caveRibGeo.dispose();
-      stalactiteGeo.dispose();
-      Object.values(sharedGeos).forEach((g) => g.dispose());
-      horizonFloorGeo.dispose();
-      horizonFloorMat.dispose();
-      treePool.dispose();
-      skyDome.dispose();
-      moteGeo.dispose();
-      moteMat.dispose();
-      runnerRig.dispose();
-      boulderRig.dispose();
-      mats.dispose();
-      envMap.dispose();
-      renderer.dispose();
-      if (domElem.parentElement === container) {
-        container.removeChild(domElem);
-      }
+      if (bootRafId) cancelAnimationFrame(bootRafId);
+      if (bootTimerId) window.clearTimeout(bootTimerId);
+      sceneCleanup?.();
     };
   }, [hatStyle, retryToken, shirtColor, submitRunResult]);
 
@@ -2307,6 +2349,14 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     <div className="fixed inset-0 z-[60] bg-[#0e150e] text-white select-none overflow-hidden flex flex-col touch-none">
       {/* Isolated WebGL Container (zero React children inside!) */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full touch-none" />
+
+      <SceneLoadingScreen
+        theme="temple"
+        visible={!sceneReady}
+        progress={loadingProgress}
+        stageLabel={loadingStage}
+        onCancel={onExit}
+      />
 
       {/* Minimal Top HUD Strip */}
       <div className="relative z-10 pointer-events-none px-3 sm:px-5 pt-3 flex items-start justify-between gap-3">

@@ -42,6 +42,7 @@ import {
 import { createHuntingShotgunRig, type ShotgunRig } from '../game/huntingShotgun3D.ts';
 import { createHuntAnimal3D, type HuntAnimalRig } from '../game/huntingAnimals3D.ts';
 import { createHorrorGirl3D, type HorrorGirlRig } from '../game/huntingHorrorGirl3D.ts';
+import { SceneLoadingScreen } from './SceneLoadingScreen.tsx';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
   const res = await authFetch(url, {
@@ -193,6 +194,9 @@ export function HuntingModal({
   const [horrorFlashUi, setHorrorFlashUi] = useState(false);
   const [horrorHitsUi, setHorrorHitsUi] = useState<{ done: number; needed: number }>({ done: 0, needed: 2 });
   const [showSwipeHint, setShowSwipeHint] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [loadingProgress, setLoadingProgress] = useState(14);
+  const [loadingStage, setLoadingStage] = useState('Entrando al puesto de caza…');
 
   const isCapDone = huntRemaining <= 0;
   const isPracticeMode = isCapDone || huntCapReady;
@@ -474,18 +478,34 @@ export function HuntingModal({
 
   // Mount full-screen Three.js 3D AAA Hunting Blind World once when open && nearCabin
   useEffect(() => {
-    if (!open || !nearCabin) return;
+    if (!open || !nearCabin) {
+      setSceneReady(false);
+      return;
+    }
     const container = mountRef.current;
     if (!container) return;
 
-    let bundle: ReturnType<typeof createStudioRenderer> | null = null;
-    try {
-      bundle = createStudioRenderer(container);
-    } catch {
-      setWebglError(true);
-      return;
-    }
+    setSceneReady(false);
     setWebglError(false);
+    setLoadingProgress(18);
+    setLoadingStage('Preparando el claro y la luz del pinar…');
+
+    let disposed = false;
+    let bootRafId = 0;
+    let bootTimerId = 0;
+    let sceneCleanup: (() => void) | null = null;
+
+    const initScene = () => {
+      if (disposed) return;
+      let bundle: ReturnType<typeof createStudioRenderer> | null = null;
+      try {
+        bundle = createStudioRenderer(container);
+      } catch {
+        setWebglError(true);
+        setSceneReady(true);
+        return;
+      }
+      setWebglError(false);
 
     const { renderer, isSoftwareGl, envMap, maxAnisotropy, afterDraw } = bundle;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -558,7 +578,6 @@ export function HuntingModal({
     };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
-    let disposed = false;
     let rafId = 0;
     let softTimerId = 0;
     let prevTs = performance.now();
@@ -856,44 +875,67 @@ export function HuntingModal({
       }
     };
 
-    if (isSoftwareGl) {
-      tick();
-    } else {
-      rafId = requestAnimationFrame(tick);
-    }
+      if (isSoftwareGl) {
+        tick();
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+
+      sceneCleanup = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        if (softTimerId) window.clearTimeout(softTimerId);
+        window.removeEventListener('resize', onResize);
+        renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+        disposeActiveAnimal();
+        burstsRef.current.forEach((b) => {
+          b.mesh.parent?.remove(b.mesh);
+          (b.mesh.material as THREE.SpriteMaterial).dispose();
+        });
+        burstsRef.current = [];
+        tracersRef.current.forEach((tr) => {
+          tr.mesh.parent?.remove(tr.mesh);
+          tr.mesh.geometry.dispose();
+          tr.mat.dispose();
+        });
+        tracersRef.current = [];
+        shotgun.dispose();
+        forest.dispose();
+        mats.dispose();
+        envMap.dispose();
+        renderer.dispose();
+        if (renderer.domElement.parentNode === container) {
+          container.removeChild(renderer.domElement);
+        }
+        sceneRef.current = null;
+        cameraRef.current = null;
+        matsRef.current = null;
+        forestRef.current = null;
+        shotgunRef.current = null;
+        effectsGroupRef.current = null;
+      };
+
+      setLoadingProgress(100);
+      setLoadingStage('¡Listo para cazar!');
+      bootRafId = requestAnimationFrame(() => {
+        if (!disposed) setSceneReady(true);
+      });
+    };
+
+    // Defer heavy WebGL scene creation so the loading screen paints immediately
+    bootRafId = requestAnimationFrame(() => {
+      bootTimerId = window.setTimeout(() => {
+        if (disposed) return;
+        setLoadingProgress(62);
+        setLoadingStage('Cargando árboles, sombras y escopeta…');
+        bootTimerId = window.setTimeout(initScene, 16);
+      }, 16);
+    });
 
     return () => {
       disposed = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      if (softTimerId) window.clearTimeout(softTimerId);
-      window.removeEventListener('resize', onResize);
-      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
-      disposeActiveAnimal();
-      burstsRef.current.forEach((b) => {
-        b.mesh.parent?.remove(b.mesh);
-        (b.mesh.material as THREE.SpriteMaterial).dispose();
-      });
-      burstsRef.current = [];
-      tracersRef.current.forEach((tr) => {
-        tr.mesh.parent?.remove(tr.mesh);
-        tr.mesh.geometry.dispose();
-        tr.mat.dispose();
-      });
-      tracersRef.current = [];
-      shotgun.dispose();
-      forest.dispose();
-      mats.dispose();
-      envMap.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
-      sceneRef.current = null;
-      cameraRef.current = null;
-      matsRef.current = null;
-      forestRef.current = null;
-      shotgunRef.current = null;
-      effectsGroupRef.current = null;
+      if (bootRafId) cancelAnimationFrame(bootRafId);
+      if (bootTimerId) window.clearTimeout(bootTimerId);
+      sceneCleanup?.();
     };
   }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity, spawnGhostBurst]);
 
@@ -1621,6 +1663,14 @@ export function HuntingModal({
         onPointerDown={handlePointerDown}
         onPointerUp={(e) => handlePointerUpOrCancel(e, false)}
         onPointerCancel={(e) => handlePointerUpOrCancel(e, true)}
+      />
+
+      <SceneLoadingScreen
+        theme="hunting"
+        visible={!sceneReady}
+        progress={loadingProgress}
+        stageLabel={loadingStage}
+        onCancel={onClose}
       />
 
       {webglError && (

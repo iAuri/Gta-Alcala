@@ -377,8 +377,8 @@ export default function App() {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { demoMode?: boolean } | null) => {
-        if (!cancelled && data?.demoMode === true) {
-          setDemoAvailable(true);
+        if (!cancelled) {
+          setDemoAvailable(data?.demoMode === true);
         }
       })
       .catch(() => {
