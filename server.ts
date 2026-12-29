@@ -1328,6 +1328,7 @@ interface RaceRoomServer {
   trafficSeed: number;
   startAtMs: number;
   createdAtMs: number;
+  initialPlayerCount: number;
   members: Map<string, RaceRoomMember>;
 }
 
@@ -1354,6 +1355,16 @@ function broadcastRaceRoom(room: RaceRoomServer, payload: Record<string, unknown
     if (excludeUid && uid === excludeUid) continue;
     const client = liveClients.get(uid);
     if (client && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+function broadcastRaceGlobal(payload: Record<string, unknown>) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (uid === DEMO_UID) continue;
+    if (client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(data);
     }
   }
@@ -1389,7 +1400,7 @@ function cleanupPlayerRaceRooms(uid: string) {
     room.members.delete(uid);
     if (room.members.size === 0) {
       raceRooms.delete(id);
-      broadcastGlobal({ type: 'race:room_closed', roomId: id });
+      broadcastRaceGlobal({ type: 'race:room_closed', roomId: id });
       continue;
     }
     if (room.hostUid === uid) {
@@ -1402,7 +1413,7 @@ function cleanupPlayerRaceRooms(uid: string) {
     }
     const snap = serializeRaceRoom(room);
     broadcastRaceRoom(room, { type: 'race:room_updated', room: snap });
-    broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+    broadcastRaceGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
   }
 }
 
@@ -6288,6 +6299,7 @@ const highwayRuns = new Map<
     modelSlug: string;
     paintColor: string;
     startedAt: number;
+    isMultiplayer: boolean;
     used: boolean;
   }
 >();
@@ -6423,6 +6435,7 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
     const parsed = z
       .object({
         carId: z.number().int().positive(),
+        roomId: z.string().min(4).max(40).optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) {
@@ -6467,6 +6480,31 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    const [earnedToday, carBonus] = await Promise.all([
+      getHighwayEarnedToday(user.id),
+      Promise.resolve(getCarHighwayBonus(ownedCar.modelSlug)),
+    ]);
+
+    const reqRoomId = parsed.data.roomId?.trim().toUpperCase();
+    const raceRoom = reqRoomId ? raceRooms.get(reqRoomId) : undefined;
+    const isValidRaceMember = Boolean(
+      raceRoom &&
+        raceRoom.members.has(user.uid) &&
+        (raceRoom.status === 'countdown' || raceRoom.status === 'racing'),
+    );
+    const isMultiplayerRace = Boolean(
+      isValidRaceMember &&
+        raceRoom &&
+        Math.max(raceRoom.members.size, raceRoom.initialPlayerCount) >= 2,
+    );
+
+    if (!isMultiplayerRace && earnedToday >= carBonus.dailyCap) {
+      res.status(403).json({
+        error: `Has alcanzado el límite diario de ${carBonus.dailyCap.toLocaleString('es-ES')} GZC en un jugador. Puedes seguir creando y jugando carreras multijugador (sin ganar monedas hasta mañana).`,
+      });
+      return;
+    }
+
     const lastStart = highwayLastStartByUser.get(user.id) ?? 0;
     const elapsedSec = (Date.now() - lastStart) / 1000;
     if (elapsedSec < HIGHWAY_COOLDOWN_SECONDS) {
@@ -6485,6 +6523,7 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       modelSlug: ownedCar.modelSlug,
       paintColor: ownedCar.paintColor,
       startedAt: Date.now(),
+      isMultiplayer: isMultiplayerRace,
       used: false,
     });
 
@@ -6495,10 +6534,6 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const [earnedToday, carBonus] = await Promise.all([
-      getHighwayEarnedToday(user.id),
-      Promise.resolve(getCarHighwayBonus(ownedCar.modelSlug)),
-    ]);
     res.json({
       runToken,
       carId: ownedCar.id,
@@ -6508,7 +6543,9 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       earnedToday,
       dailyCap: carBonus.dailyCap,
       rewardMultiplier: carBonus.multiplier,
-      maxRunReward: carBonus.maxRunReward,
+      isMultiplayer: isMultiplayerRace,
+      multiplayerMultiplier: isMultiplayerRace ? 2 : 1,
+      maxRunReward: isMultiplayerRace ? carBonus.maxRunReward * 2 : carBonus.maxRunReward,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la Carrera Online.');
@@ -6558,13 +6595,14 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
     const earnedToday = await getHighwayEarnedToday(user.id);
     const carBonus = getCarHighwayBonus(modelSlug);
     const remainingCap = Math.max(0, carBonus.dailyCap - earnedToday);
-    const rawReward = computeHighwayRewardGzc(
+    const rawBaseReward = computeHighwayRewardGzc(
       validatedDistance,
       validatedDodged,
       validatedNearMiss,
       modelSlug,
       serverElapsedSec,
     );
+    const rawReward = run.isMultiplayer ? rawBaseReward * 2 : rawBaseReward;
     const rewardGzc = Math.min(rawReward, remainingCap);
 
     const { wearLostPct, fuelLostPct } = computeHighwayWearAndFuel(validatedDistance);
@@ -6644,7 +6682,7 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
           type: 'highway_reward',
           amount: rewardGzc,
           balanceAfter: updatedWallet.balance,
-          description: `Carrera Online: ${validatedDistance.toLocaleString('es-ES')} m (${validatedTopSpeed} km/h)`,
+          description: `Carrera Online${run.isMultiplayer ? ' (x2 Multijugador)' : ''}: ${validatedDistance.toLocaleString('es-ES')} m (${validatedTopSpeed} km/h)`,
           refId: `highway-${modelSlug}`,
         });
       }
@@ -6680,6 +6718,8 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
       dailyCap: carBonus.dailyCap,
       dailyRemainingGzc: Math.max(0, remainingCap - rewardGzc),
       rewardMultiplier: carBonus.multiplier,
+      isMultiplayer: Boolean(run.isMultiplayer),
+      multiplayerMultiplier: run.isMultiplayer ? 2 : 1,
       carBonusPctLabel: carBonus.bonusPctLabel,
       carConditionPct: nextCond,
       carFuelPct: nextFuel,
@@ -12999,11 +13039,19 @@ wss.on('connection', (ws, request) => {
       // CARRERA ONLINE — Real-Time 4-Player Synchronized Highway Rooms
       // =========================================================================
       if (msg.type === 'race:list') {
+        if (authedUid === DEMO_UID) {
+          ws.send(JSON.stringify({ type: 'race:rooms_updated', rooms: [] }));
+          return;
+        }
         ws.send(JSON.stringify({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() }));
         return;
       }
 
       if (msg.type === 'race:create') {
+        if (authedUid === DEMO_UID) {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'El modo demo no puede crear salas online.' }));
+          return;
+        }
         cleanupPlayerRaceRooms(authedUid);
         const carRaw = (msg.car && typeof msg.car === 'object' ? msg.car : {}) as Record<string, unknown>;
         const roomId = `RACE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -13037,18 +13085,23 @@ wss.on('connection', (ws, request) => {
           trafficSeed: 1,
           startAtMs: 0,
           createdAtMs: Date.now(),
+          initialPlayerCount: 1,
           members: new Map([[authedUid, member]]),
         };
         raceRooms.set(roomId, room);
         const snap = serializeRaceRoom(room);
         ws.send(JSON.stringify({ type: 'race:joined', room: snap }));
-        // Notify ALL connected players on screen so anyone can click Unirse!
-        broadcastGlobal({ type: 'race:invite', room: snap });
-        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        // Notify ALL real connected players on screen so anyone can click Unirse!
+        broadcastRaceGlobal({ type: 'race:invite', room: snap });
+        broadcastRaceGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
         return;
       }
 
       if (msg.type === 'race:join') {
+        if (authedUid === DEMO_UID) {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'El modo demo no puede unirse a salas online.' }));
+          return;
+        }
         const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const room = raceRooms.get(roomId);
         if (!room) {
@@ -13094,17 +13147,19 @@ wss.on('connection', (ws, request) => {
         const snap = serializeRaceRoom(room);
         ws.send(JSON.stringify({ type: 'race:joined', room: snap }));
         broadcastRaceRoom(room, { type: 'race:room_updated', room: snap });
-        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        broadcastRaceGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
         return;
       }
 
       if (msg.type === 'race:leave') {
+        if (authedUid === DEMO_UID) return;
         cleanupPlayerRaceRooms(authedUid);
         ws.send(JSON.stringify({ type: 'race:left' }));
         return;
       }
 
       if (msg.type === 'race:ready') {
+        if (authedUid === DEMO_UID) return;
         const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const room = raceRooms.get(roomId);
         if (!room) return;
@@ -13117,6 +13172,7 @@ wss.on('connection', (ws, request) => {
       }
 
       if (msg.type === 'race:start') {
+        if (authedUid === DEMO_UID) return;
         const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const room = raceRooms.get(roomId);
         if (!room) return;
@@ -13128,6 +13184,7 @@ wss.on('connection', (ws, request) => {
         room.trafficSeed = Math.floor(Math.random() * 2147483000) + 1;
         room.startAtMs = Date.now() + RACE_COUNTDOWN_MS;
         room.status = 'countdown';
+        room.initialPlayerCount = room.members.size;
         for (const m of room.members.values()) {
           m.distanceM = 0;
           m.speedKmh = 0;
@@ -13137,11 +13194,12 @@ wss.on('connection', (ws, request) => {
         }
         const snap = serializeRaceRoom(room);
         broadcastRaceRoom(room, { type: 'race:started', room: snap, serverTimeMs: Date.now() });
-        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        broadcastRaceGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
         return;
       }
 
       if (msg.type === 'race:state') {
+        if (authedUid === DEMO_UID) return;
         const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
         const room = raceRooms.get(roomId);
         if (!room) return;

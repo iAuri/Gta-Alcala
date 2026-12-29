@@ -14,6 +14,7 @@ import {
   CloudRain,
   Coins,
   Crown,
+  Eye,
   Flame,
   Flag,
   Fuel,
@@ -198,8 +199,8 @@ function createRivalBadge(
   lastCrashed: boolean;
 } {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 84;
+  canvas.width = 384;
+  canvas.height = 112;
   const ctx = canvas.getContext('2d')!;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -208,7 +209,7 @@ function createRivalBadge(
   const draw = (subText: string, crashed: boolean) => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     // Pill card background
-    const r = 16;
+    const r = 20;
     const x = 10;
     const y = 8;
     const w = canvas.width - 20;
@@ -224,30 +225,31 @@ function createRivalBadge(
     ctx.lineTo(x, y + r);
     ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
-    ctx.fillStyle = crashed ? 'rgba(127,29,29,0.92)' : 'rgba(15,23,42,0.88)';
+    ctx.fillStyle = crashed ? 'rgba(127,29,29,0.94)' : 'rgba(15,23,42,0.92)';
     ctx.fill();
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 4;
     ctx.strokeStyle = crashed ? '#fb7185' : accentHex || '#38bdf8';
     ctx.stroke();
 
     // Accent dot
     ctx.fillStyle = crashed ? '#fb7185' : accentHex || '#38bdf8';
     ctx.beginPath();
-    ctx.arc(34, 32, 7, 0, Math.PI * 2);
+    ctx.arc(40, 42, 9, 0, Math.PI * 2);
     ctx.fill();
 
-    // Name line
+    // Driver Name line (always crisp & legible above car)
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+    ctx.font = '800 28px system-ui, -apple-system, sans-serif';
     ctx.textBaseline = 'middle';
-    const shortName = nickname.length > 13 ? `${nickname.slice(0, 12)}…` : nickname;
-    ctx.fillText(`P${slotIndex + 1} · ${shortName}`, 49, 32);
+    ctx.textAlign = 'left';
+    const shortName = nickname.length > 16 ? `${nickname.slice(0, 15)}…` : nickname;
+    ctx.fillText(`P${slotIndex + 1} · ${shortName}`, 59, 42);
 
     // Distance / status line
     ctx.fillStyle = crashed ? '#fecdd3' : '#fde047';
-    ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+    ctx.font = '700 22px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(subText, canvas.width / 2, 58);
+    ctx.fillText(subText, canvas.width / 2, 78);
     ctx.textAlign = 'left';
     tex.needsUpdate = true;
   };
@@ -388,6 +390,20 @@ export const HighwayModal: React.FC<Props> = ({
   const [mpError, setMpError] = useState<string | null>(null);
   const [mpBusy, setMpBusy] = useState(false);
   const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
+  const [spectateInfo, setSpectateInfo] = useState<{
+    uid: string;
+    nickname: string;
+    speedKmh: number;
+    distanceM: number;
+    aliveCount: number;
+    paintColor: string;
+    allDone: boolean;
+  } | null>(null);
+  const spectateTargetUidRef = useRef<string | null>(null);
+  const spectatingActiveRef = useRef(false);
+  const spectateCycleRef = useRef<(dir: -1 | 1) => void>(() => {});
+  const spectateExitRef = useRef<() => void>(() => {});
+  const spectateSavedRef = useRef(false);
   const mpRoomRef = useRef<RaceRoomSnapshot | null>(null);
   mpRoomRef.current = mpRoom;
   const mpServerOffsetMsRef = useRef<number>(0);
@@ -526,7 +542,7 @@ export const HighwayModal: React.FC<Props> = ({
   );
 
   const startRunInternal = useCallback(
-    async (isMultiplayer: boolean) => {
+    async (isMultiplayer: boolean, raceRoomId?: string) => {
       if (!activeOwnedCarRef.current) {
         onNotifyRef.current(
           'Solo puedes entrar a Carrera Online con un coche en propiedad (no robado).',
@@ -548,7 +564,10 @@ export const HighwayModal: React.FC<Props> = ({
         const res = await authFetch('/api/highway/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ carId: activeOwnedCarRef.current.id }),
+          body: JSON.stringify({
+            carId: activeOwnedCarRef.current.id,
+            ...(isMultiplayer && raceRoomId ? { roomId: raceRoomId } : {}),
+          }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           runToken?: string;
@@ -571,6 +590,10 @@ export const HighwayModal: React.FC<Props> = ({
           nearMissCount: 0,
         };
         laneRef.current = 1;
+        spectatingActiveRef.current = false;
+        spectateTargetUidRef.current = null;
+        spectateSavedRef.current = false;
+        setSpectateInfo(null);
         setHudLane(1);
         setHudSpeedKmh(isMultiplayer ? 0 : 165);
         setHudDistanceM(0);
@@ -641,6 +664,13 @@ export const HighwayModal: React.FC<Props> = ({
           setMpMembersLive(Array.from(mpLiveRivalsRef.current.values()));
         }
       } else if (t === 'race:left' || t === 'race:room_closed') {
+        if (
+          t === 'race:room_closed' &&
+          typeof msg.roomId === 'string' &&
+          mpRoomRef.current?.roomId !== msg.roomId
+        ) {
+          return;
+        }
         setMpBusy(false);
         if (phaseRef.current !== 'playing') {
           setMpRoom(null);
@@ -678,7 +708,12 @@ export const HighwayModal: React.FC<Props> = ({
           myUid: me?.uid ?? myUid,
         };
         setCountdownLabel('3');
-        void startRunInternalRef.current(true);
+        void startRunInternalRef.current(true, room.roomId).then((ok) => {
+          if (!ok) {
+            activeMpRunRef.current = null;
+            setCountdownLabel(null);
+          }
+        });
       } else if (t === 'race:player_updated' && msg.member && typeof msg.member === 'object') {
         const m = msg.member as RaceRoomMember;
         if (activeMpRunRef.current && msg.roomId === activeMpRunRef.current.roomId) {
@@ -810,39 +845,31 @@ export const HighwayModal: React.FC<Props> = ({
 
   const handleStartRun = useCallback(async () => {
     if (starting) return;
+    if (earnedToday >= dailyCap) {
+      onNotify(
+        `Has alcanzado el límite diario de ${dailyCap.toLocaleString('es-ES')} GZC en un jugador. Puedes seguir creando y jugando carreras multijugador (sin ganar monedas).`,
+      );
+      return;
+    }
     if (mpRoomRef.current && onSendWsRef.current) {
       onSendWsRef.current({ type: 'race:leave' });
       setMpRoom(null);
     }
     activeMpRunRef.current = null;
     await startRunInternal(false);
-  }, [startRunInternal, starting]);
+  }, [dailyCap, earnedToday, onNotify, startRunInternal, starting]);
 
-  const handleCrashFinish = useCallback(
+  const persistHighwayFinish = useCallback(
     async (stats: {
       distanceMeters: number;
       topSpeedKmh: number;
       dodgedCount: number;
       nearMissCount: number;
     }) => {
-      if (activeMpRunRef.current) {
-        const snap = Array.from(mpLiveRivalsRef.current.values()).sort(
-          (a, b) => b.distanceM - a.distanceM,
-        );
-        setMpStandingsFinal(snap);
-        activeMpRunRef.current = null;
-        if (onSendWsRef.current) {
-          onSendWsRef.current({ type: 'race:leave' });
-        }
-        setMpRoom(null);
-      }
-      setCountdownLabel(null);
-      setLastRunStats(stats);
-      setPhase('result');
       const token = runTokenRef.current;
       runTokenRef.current = null;
       if (!token) return;
-
+      spectateSavedRef.current = true;
       setFinishing(true);
       try {
         const res = await authFetch('/api/highway/finish', {
@@ -881,6 +908,41 @@ export const HighwayModal: React.FC<Props> = ({
     [activeCarBonus.dailyCap],
   );
 
+  const persistHighwayFinishRef = useRef(persistHighwayFinish);
+  persistHighwayFinishRef.current = persistHighwayFinish;
+
+  const handleCrashFinish = useCallback(
+    async (stats: {
+      distanceMeters: number;
+      topSpeedKmh: number;
+      dodgedCount: number;
+      nearMissCount: number;
+    }) => {
+      spectatingActiveRef.current = false;
+      spectateTargetUidRef.current = null;
+      setSpectateInfo(null);
+      if (activeMpRunRef.current) {
+        const snap = Array.from(mpLiveRivalsRef.current.values()).sort(
+          (a, b) => b.distanceM - a.distanceM,
+        );
+        setMpStandingsFinal(snap);
+        activeMpRunRef.current = null;
+        if (onSendWsRef.current) {
+          onSendWsRef.current({ type: 'race:leave' });
+        }
+        setMpRoom(null);
+      }
+      setCountdownLabel(null);
+      setLastRunStats(stats);
+      setPhase('result');
+      if (!spectateSavedRef.current && runTokenRef.current) {
+        await persistHighwayFinish(stats);
+      }
+      spectateSavedRef.current = false;
+    },
+    [persistHighwayFinish],
+  );
+
   const handleCrashFinishRef = useRef(handleCrashFinish);
   handleCrashFinishRef.current = handleCrashFinish;
 
@@ -893,6 +955,16 @@ export const HighwayModal: React.FC<Props> = ({
       }
       if (phase !== 'playing') return;
       if (e.repeat) return;
+      if (spectatingActiveRef.current) {
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+          e.preventDefault();
+          spectateCycleRef.current(-1);
+        } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+          e.preventDefault();
+          spectateCycleRef.current(1);
+        }
+        return;
+      }
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
         steerLeftHoldRef.current = true;
@@ -1552,8 +1624,8 @@ export const HighwayModal: React.FC<Props> = ({
         );
         const badge = createRivalBadge(member.slotIndex, member.nickname, member.paintColor);
         const sprite = new THREE.Sprite(badge.mat);
-        sprite.scale.set(3.2, 1.05, 1);
-        sprite.position.set(0, 2.35, 0);
+        sprite.scale.set(3.9, 1.18, 1);
+        sprite.position.set(0, 2.6, 0);
         sprite.renderOrder = 10;
         handles.group.add(sprite);
 
@@ -1598,6 +1670,59 @@ export const HighwayModal: React.FC<Props> = ({
     let prevOpenLanes: number[] = [0, 1, 2];
     let crashed = false;
     let crashTimer = 0;
+    let spectating = false;
+    let spectateExitRequested = false;
+    let spectateAllDoneTimer = 0;
+    let spectateHudAccum = 0;
+    let myCrashStats: {
+      distanceMeters: number;
+      topSpeedKmh: number;
+      dodgedCount: number;
+      nearMissCount: number;
+    } | null = null;
+
+    const getAliveRivalsSorted = (): RaceRoomMember[] => {
+      if (!mpRun) return [];
+      return Array.from(mpLiveRivalsRef.current.values())
+        .filter((m) => m.uid !== mpRun.myUid && !m.crashed)
+        .sort((a, b) => b.distanceM - a.distanceM);
+    };
+
+    const snapTrafficToWorldDist = (newDist: number) => {
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const tc = traffic[i];
+        tc.z = -(tc.worldZ - newDist);
+        tc.group.position.z = tc.z;
+        if (tc.z > 24 || tc.z < -260) {
+          trafficGroup.remove(tc.group);
+          traffic.splice(i, 1);
+        }
+      }
+      if (nextWaveWorldDist < newDist + 40 || nextWaveWorldDist > newDist + 240) {
+        nextWaveWorldDist = newDist + 56;
+      }
+    };
+
+    spectateCycleRef.current = (dir: -1 | 1) => {
+      const alive = getAliveRivalsSorted();
+      if (alive.length < 2) return;
+      const curIdx = alive.findIndex((m) => m.uid === spectateTargetUidRef.current);
+      const nextIdx =
+        curIdx === -1 ? 0 : (curIdx + dir + alive.length) % alive.length;
+      const next = alive[nextIdx];
+      spectateTargetUidRef.current = next.uid;
+      const rv = rivalObjs.get(next.uid);
+      if (rv) {
+        localWorldDist = rv.worldDistM;
+        snapTrafficToWorldDist(localWorldDist);
+      }
+      spectateHudAccum = 1;
+    };
+
+    spectateExitRef.current = () => {
+      spectateExitRequested = true;
+    };
+
     let nearMissBannerTimer = 0;
     let rebufoPulse = 0;
     let lightningFlash = 0;
@@ -2410,21 +2535,276 @@ export const HighwayModal: React.FC<Props> = ({
             isRain: weather.rainIntensity > 0.12 || weather.phase === 'rain' || weather.phase === 'storm',
           });
         }
+      } else if (spectating && mpRun) {
+        // Spectator mode: cinematic 3rd-person chase camera on another alive player's car
+        if (spectateExitRequested) {
+          disposed = true;
+          void handleCrashFinishRef.current(
+            myCrashStats ?? {
+              distanceMeters: Math.round(distanceMeters),
+              topSpeedKmh: Math.round(topSpeedKmh),
+              dodgedCount,
+              nearMissCount,
+            },
+          );
+          return;
+        }
+
+        // Keep updating all rival 3D positions & badges live
+        for (const [uid, rv] of rivalObjs.entries()) {
+          const live = mpLiveRivalsRef.current.get(uid);
+          if (!live) {
+            rv.group.visible = false;
+            continue;
+          }
+          const targetDist = Math.max(rv.worldDistM, live.distanceM);
+          const predictedDist = live.crashed
+            ? live.distanceM
+            : targetDist + (live.speedKmh / 3.6) * dt * 0.65;
+          rv.worldDistM += (predictedDist - rv.worldDistM) * Math.min(1, dt * 8);
+          rv.x += (live.x - rv.x) * Math.min(1, dt * 11);
+          rv.speedKmh = live.speedKmh;
+          rv.isBraking = live.isBraking;
+          rv.crashed = live.crashed;
+        }
+
+        const alive = getAliveRivalsSorted();
+        if (alive.length === 0) {
+          spectateAllDoneTimer += dt;
+          spectateHudAccum += dt;
+          if (spectateHudAccum >= 0.12) {
+            spectateHudAccum = 0;
+            setSpectateInfo((prev) => (prev ? { ...prev, aliveCount: 0, allDone: true } : null));
+            setMpMembersLive(
+              Array.from(mpLiveRivalsRef.current.values()).sort(
+                (a, b) => b.distanceM - a.distanceM,
+              ),
+            );
+          }
+          if (spectateAllDoneTimer >= 1.25) {
+            disposed = true;
+            void handleCrashFinishRef.current(
+              myCrashStats ?? {
+                distanceMeters: Math.round(distanceMeters),
+                topSpeedKmh: Math.round(topSpeedKmh),
+                dodgedCount,
+                nearMissCount,
+              },
+            );
+            return;
+          }
+        } else {
+          spectateAllDoneTimer = 0;
+          let targetMember = alive.find((m) => m.uid === spectateTargetUidRef.current);
+          if (!targetMember) {
+            targetMember = alive[0];
+            spectateTargetUidRef.current = targetMember.uid;
+            const switchRv = rivalObjs.get(targetMember.uid);
+            if (switchRv) {
+              localWorldDist = switchRv.worldDistM;
+              snapTrafficToWorldDist(localWorldDist);
+            }
+          }
+          const targetRv = rivalObjs.get(targetMember.uid);
+          if (targetRv) {
+            const prevWorldDist = localWorldDist;
+            localWorldDist += (targetRv.worldDistM - localWorldDist) * Math.min(1, dt * 12);
+            const dzWorld = Math.max(0, localWorldDist - prevWorldDist);
+            currentSpeedKmh = targetRv.speedKmh;
+
+            // Scroll PBR Asphalt, Ground & Armco Guardrail textures in sync with spectated car
+            texPack.asphalt.map.offset.y += dzWorld / ROAD_TILE_M;
+            texPack.asphalt.normalMap.offset.y = texPack.asphalt.map.offset.y;
+            texPack.asphalt.roughnessMap.offset.y = texPack.asphalt.map.offset.y;
+            texPack.ground.map.offset.y += dzWorld / GROUND_TILE_M;
+            texPack.ground.normalMap.offset.y = texPack.ground.map.offset.y;
+            texPack.ground.roughnessMap.offset.y = texPack.ground.map.offset.y;
+            texPack.guardrail.map.offset.x -= dzWorld / RAIL_TILE_M;
+            texPack.guardrail.normalMap.offset.x = texPack.guardrail.map.offset.x;
+            texPack.guardrail.roughnessMap.offset.x = texPack.guardrail.map.offset.x;
+            if (texPack.guardrail.metalnessMap) {
+              texPack.guardrail.metalnessMap.offset.x = texPack.guardrail.map.offset.x;
+            }
+
+            // Scroll environment instances
+            const dashSpan = dashCountPerLane * dashStep;
+            _quat.identity();
+            _scl.set(1, 1, 1);
+            for (let i = 0; i < dashTotal; i++) {
+              dashZ[i] += dzWorld;
+              if (dashZ[i] > 18) dashZ[i] -= dashSpan;
+              _m4.makeTranslation(dashX[i], 0.018, dashZ[i]);
+              dashInst.setMatrixAt(i, _m4);
+            }
+            dashInst.instanceMatrix.needsUpdate = true;
+
+            const catSpan = catCountPerLine * 11;
+            for (let i = 0; i < catTotal; i++) {
+              catZ[i] += dzWorld;
+              if (catZ[i] > 16) catZ[i] -= catSpan;
+              _m4.makeTranslation(catX[i], 0.024, catZ[i]);
+              catInst.setMatrixAt(i, _m4);
+            }
+            catInst.instanceMatrix.needsUpdate = true;
+
+            const postSpan = postRows * postStep;
+            for (let i = 0; i < postTotal; i++) {
+              postZ[i] += dzWorld;
+              if (postZ[i] > 16) postZ[i] -= postSpan;
+              _m4.makeTranslation(postX[i], 0.39, postZ[i]);
+              postInst.setMatrixAt(i, _m4);
+            }
+            postInst.instanceMatrix.needsUpdate = true;
+
+            for (let i = 0; i < q.treeCount; i++) {
+              treeZ[i] += dzWorld;
+              if (treeZ[i] > 20) treeZ[i] -= treeSpan;
+            }
+            updateTreeMatrices(q.treeCount);
+
+            for (let i = 0; i < q.hillCount; i++) {
+              hillZ[i] += dzWorld * 0.65;
+              if (hillZ[i] > 40) hillZ[i] -= hillSpan;
+            }
+            updateHillMatrices(q.hillCount);
+
+            for (let i = 0; i < q.lampCount; i++) {
+              lampZ[i] += dzWorld;
+              if (lampZ[i] > 20) lampZ[i] -= lampSpan;
+            }
+            updateLampMatrices(q.lampCount);
+
+            gantry.position.z += dzWorld;
+            if (gantry.position.z > 20) gantry.position.z = -255;
+
+            // Spawn & position deterministic MP traffic around spectated car
+            while (localWorldDist + 196 >= nextWaveWorldDist) {
+              spawnTrafficWave(200, undefined, nextWaveWorldDist);
+              const detGap = Math.max(29, 43 - waveIdx * 0.25);
+              nextWaveWorldDist += detGap + trafficRng() * 12;
+            }
+            for (let i = traffic.length - 1; i >= 0; i--) {
+              const tc = traffic[i];
+              tc.worldZ += (tc.speedKmh / 3.6) * dt;
+              tc.z = -(tc.worldZ - localWorldDist);
+              tc.group.position.z = tc.z;
+              const wheelSpin = ((tc.speedKmh / 3.6) / 0.35) * dt;
+              for (let w = 0; w < tc.handles.wheels.length; w++) {
+                tc.handles.wheels[w].rotation.x -= wheelSpin;
+              }
+              tc.handles.setLightingMood(lampFactor, wetness, tc.isBraking);
+              if (tc.z > 22 || tc.z < -265) {
+                trafficGroup.remove(tc.group);
+                traffic.splice(i, 1);
+              }
+            }
+
+            // Render all rival cars relative to spectated car, keeping driver names visible
+            for (const [uid, rv] of rivalObjs.entries()) {
+              const live = mpLiveRivalsRef.current.get(uid);
+              if (!live) {
+                rv.group.visible = false;
+                continue;
+              }
+              const relZ = -(rv.worldDistM - localWorldDist);
+              rv.group.position.set(rv.x, 0, relZ);
+              rv.group.visible = relZ > -265 && relZ < 24;
+              const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
+              for (let w = 0; w < rv.handles.wheels.length; w++) {
+                rv.handles.wheels[w].rotation.x -= wheelSpin;
+              }
+              rv.handles.setLightingMood(lampFactor, wetness, rv.isBraking || rv.crashed);
+
+              const sub = rv.crashed
+                ? 'CHOQUE'
+                : uid === targetMember.uid
+                  ? `${Math.round(rv.speedKmh)} km/h`
+                  : (() => {
+                      const d = Math.round(rv.worldDistM - localWorldDist);
+                      return d >= 0 ? `+${d} m` : `${d} m`;
+                    })();
+              if (sub !== rv.badge.lastSub || rv.crashed !== rv.badge.lastCrashed) {
+                rv.badge.lastSub = sub;
+                rv.badge.lastCrashed = rv.crashed;
+                rv.badge.redraw(sub, rv.crashed);
+              }
+            }
+
+            // Cinematic 3rd-person chase camera behind spectated car
+            const targetCamX = targetRv.x * 0.94;
+            camera.position.x += (targetCamX - camera.position.x) * Math.min(1, dt * 8);
+            camera.position.y += (2.85 - camera.position.y) * Math.min(1, dt * 8);
+            camera.position.z += (8.6 - camera.position.z) * Math.min(1, dt * 8);
+            camera.lookAt(targetRv.x, 1.15, -26);
+            camera.rotation.z = 0;
+            const targetFov = THREE.MathUtils.clamp(68 + (targetRv.speedKmh - 190) * 0.06, 68, 78);
+            if (Math.abs(camera.fov - targetFov) > 0.2) {
+              camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 4);
+              camera.updateProjectionMatrix();
+            }
+
+            spectateHudAccum += dt;
+            if (spectateHudAccum >= 0.1) {
+              spectateHudAccum = 0;
+              setSpectateInfo({
+                uid: targetMember.uid,
+                nickname: targetMember.nickname,
+                speedKmh: Math.round(targetRv.speedKmh),
+                distanceM: Math.round(targetRv.worldDistM),
+                aliveCount: alive.length,
+                paintColor: targetMember.paintColor,
+                allDone: false,
+              });
+              setMpMembersLive(
+                Array.from(mpLiveRivalsRef.current.values()).sort(
+                  (a, b) => b.distanceM - a.distanceM,
+                ),
+              );
+            }
+          }
+        }
       } else {
-        // Dramatic short impact shake before showing crash summary + ranking
+        // Dramatic short impact shake before spectating (MP) or showing crash summary
         crashTimer -= dt;
         camera.position.x = playerX + (Math.random() - 0.5) * 0.34;
         camera.position.y = 1.16 + (Math.random() - 0.5) * 0.24;
         playerCockpit.root.position.x = camera.position.x;
         if (crashTimer <= 0) {
-          disposed = true;
-          void handleCrashFinishRef.current({
+          myCrashStats = {
             distanceMeters: Math.round(distanceMeters),
             topSpeedKmh: Math.round(topSpeedKmh),
             dodgedCount,
             nearMissCount,
-          });
-          return;
+          };
+          const alive = mpRun ? getAliveRivalsSorted() : [];
+          if (mpRun && alive.length > 0) {
+            spectating = true;
+            spectatingActiveRef.current = true;
+            playerCockpit.root.visible = false;
+            const firstTarget = alive[0];
+            spectateTargetUidRef.current = firstTarget.uid;
+            const firstRv = rivalObjs.get(firstTarget.uid);
+            if (firstRv) {
+              localWorldDist = firstRv.worldDistM;
+              snapTrafficToWorldDist(localWorldDist);
+            }
+            setSpectateInfo({
+              uid: firstTarget.uid,
+              nickname: firstTarget.nickname,
+              speedKmh: Math.round(firstTarget.speedKmh),
+              distanceM: Math.round(firstTarget.distanceM),
+              aliveCount: alive.length,
+              paintColor: firstTarget.paintColor,
+              allDone: false,
+            });
+            setCountdownLabel(null);
+            setNearMissBanner(null);
+            void persistHighwayFinishRef.current(myCrashStats);
+          } else {
+            disposed = true;
+            void handleCrashFinishRef.current(myCrashStats);
+            return;
+          }
         }
       }
 
@@ -2679,7 +3059,7 @@ export const HighwayModal: React.FC<Props> = ({
                   </div>
                   {earnedToday >= dailyCap && (
                     <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 px-3 py-2 text-xs text-amber-200">
-                      Has alcanzado el límite diario de {dailyCap.toLocaleString('es-ES')} GZC con este coche. Puedes seguir batiendo tu récord de distancia o usar un coche de gama superior para ampliar el tope diario.
+                      Has alcanzado el límite diario de {dailyCap.toLocaleString('es-ES')} GZC. En un jugador no podrás volver a salir hasta mañana, pero puedes seguir creando y jugando carreras multijugador (sin ganar monedas).
                     </div>
                   )}
 
@@ -2824,6 +3204,9 @@ export const HighwayModal: React.FC<Props> = ({
                       <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-300">
                         <Users className="w-4 h-4" />
                         <span>Multijugador (hasta {RACE_MAX_PLAYERS} jugadores)</span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tracking-normal">
+                          x2 GZC
+                        </span>
                       </div>
                       {mpRoom && (
                         <span className="text-[11px] font-mono-num font-bold text-slate-300">
@@ -2936,11 +3319,21 @@ export const HighwayModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={handleStartMpRoom}
-                              disabled={mpBusy || !canDriveCar}
+                              disabled={
+                                mpBusy ||
+                                !canDriveCar ||
+                                (earnedToday >= dailyCap && mpRoom.members.length < 2)
+                              }
                               className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg transition disabled:opacity-50"
                             >
                               <Flag className="w-4 h-4" />
-                              <span>{mpBusy ? 'Arrancando...' : 'Listo y Jugar'}</span>
+                              <span>
+                                {mpBusy
+                                  ? 'Arrancando...'
+                                  : earnedToday >= dailyCap && mpRoom.members.length < 2
+                                    ? 'Esperando al menos 1 rival...'
+                                    : 'Listo y Jugar'}
+                              </span>
                             </button>
                           ) : (
                             <div className="flex-1 py-2 px-3 rounded-xl bg-slate-900 border border-slate-700 text-center text-[11px] font-bold text-amber-300">
@@ -2956,6 +3349,11 @@ export const HighwayModal: React.FC<Props> = ({
                             <span>Salir</span>
                           </button>
                         </div>
+                        {earnedToday >= dailyCap && mpRoom.members.length < 2 && (
+                          <div className="text-[11px] text-amber-200/90 text-center">
+                            Has llegado al límite diario: espera a que se una al menos 1 jugador para jugar en multijugador (sin monedas).
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2974,7 +3372,7 @@ export const HighwayModal: React.FC<Props> = ({
 
                   <button
                     onClick={handleStartRun}
-                    disabled={starting || !canDriveCar}
+                    disabled={starting || !canDriveCar || earnedToday >= dailyCap}
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Play className="w-5 h-5 fill-current" />
@@ -2982,7 +3380,9 @@ export const HighwayModal: React.FC<Props> = ({
                       ? 'Entrando al carril...'
                       : !canDriveCar
                         ? 'Repara y echa gasolina para conducir'
-                        : 'Jugar en Solitario (+200 km/h)'}
+                        : earnedToday >= dailyCap
+                          ? 'Límite diario alcanzado (solo multijugador)'
+                          : 'Jugar en Solitario (+200 km/h)'}
                   </button>
                 </div>
               )}
@@ -3278,102 +3678,158 @@ export const HighwayModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Bottom Touch & Ergonomic Controls */}
-          <div
-            className="absolute bottom-4 left-4 right-4 z-10 flex items-end justify-between pointer-events-none"
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchMove={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => e.stopPropagation()}
-          >
-            {/* Left Steer + Brake */}
-            <div className="flex items-end gap-2.5 pointer-events-auto">
-              <button
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  steerLeftHoldRef.current = true;
-                  shiftLane(-1);
-                }}
-                onPointerUp={() => {
-                  steerLeftHoldRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  steerLeftHoldRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  steerLeftHoldRef.current = false;
-                }}
-                className="w-16 h-16 sm:w-20 sm:h-16 rounded-2xl bg-slate-950/90 active:bg-blue-600 border-2 border-slate-600 text-white flex items-center justify-center shadow-xl touch-none"
-                aria-label="Carril izquierdo"
-              >
-                <ChevronLeft className="w-9 h-9" />
-              </button>
-              <button
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  brakeHoldRef.current = true;
-                }}
-                onPointerUp={() => {
-                  brakeHoldRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  brakeHoldRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  brakeHoldRef.current = false;
-                }}
-                className="h-12 px-3.5 rounded-xl bg-slate-950/90 active:bg-rose-600 border border-slate-600 text-xs font-extrabold text-rose-300 shadow-lg touch-none"
-              >
-                FRENO
-              </button>
+          {/* Bottom Touch Controls (driving) OR Spectator Mode Bar */}
+          {spectateInfo ? (
+            <div className="absolute bottom-4 left-3 right-3 z-20 flex flex-col items-center gap-2 pointer-events-none">
+              <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-slate-950/92 border border-sky-400/50 px-4 py-3 shadow-2xl backdrop-blur-sm space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-300 text-[10px] font-black uppercase tracking-wider shrink-0">
+                      <Eye className="w-3.5 h-3.5" />
+                      Espectador
+                    </span>
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                      style={{ backgroundColor: spectateInfo.paintColor }}
+                    />
+                    <span className="font-extrabold text-sm text-white truncate">
+                      {spectateInfo.allDone ? 'Todos han terminado' : spectateInfo.nickname}
+                    </span>
+                  </div>
+                  {!spectateInfo.allDone && (
+                    <span className="text-xs font-mono-num font-bold text-amber-300 shrink-0">
+                      {spectateInfo.speedKmh} km/h · {spectateInfo.distanceM.toLocaleString('es-ES')} m
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {spectateInfo.aliveCount > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => spectateCycleRef.current(-1)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        <span>Anterior</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => spectateCycleRef.current(1)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1"
+                      >
+                        <span>Siguiente</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => spectateExitRef.current()}
+                    className="ml-auto px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold"
+                  >
+                    Ver resultados
+                  </button>
+                </div>
+              </div>
             </div>
+          ) : (
+            <div
+              className="absolute bottom-4 left-4 right-4 z-10 flex items-end justify-between pointer-events-none"
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+            >
+              {/* Left Steer + Brake */}
+              <div className="flex items-end gap-2.5 pointer-events-auto">
+                <button
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    steerLeftHoldRef.current = true;
+                    shiftLane(-1);
+                  }}
+                  onPointerUp={() => {
+                    steerLeftHoldRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    steerLeftHoldRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    steerLeftHoldRef.current = false;
+                  }}
+                  className="w-16 h-16 sm:w-20 sm:h-16 rounded-2xl bg-slate-950/90 active:bg-blue-600 border-2 border-slate-600 text-white flex items-center justify-center shadow-xl touch-none"
+                  aria-label="Carril izquierdo"
+                >
+                  <ChevronLeft className="w-9 h-9" />
+                </button>
+                <button
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    brakeHoldRef.current = true;
+                  }}
+                  onPointerUp={() => {
+                    brakeHoldRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    brakeHoldRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    brakeHoldRef.current = false;
+                  }}
+                  className="h-12 px-3.5 rounded-xl bg-slate-950/90 active:bg-rose-600 border border-slate-600 text-xs font-extrabold text-rose-300 shadow-lg touch-none"
+                >
+                  FRENO
+                </button>
+              </div>
 
-            {/* Right Steer + Boost */}
-            <div className="flex items-end gap-2.5 pointer-events-auto">
-              <button
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  gasHoldRef.current = true;
-                }}
-                onPointerUp={() => {
-                  gasHoldRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  gasHoldRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  gasHoldRef.current = false;
-                }}
-                className="h-12 px-3.5 rounded-xl bg-slate-950/90 active:bg-emerald-600 border border-slate-600 text-xs font-extrabold text-emerald-300 flex items-center gap-1 shadow-lg touch-none"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                GAS+
-              </button>
-              <button
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  steerRightHoldRef.current = true;
-                  shiftLane(1);
-                }}
-                onPointerUp={() => {
-                  steerRightHoldRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  steerRightHoldRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  steerRightHoldRef.current = false;
-                }}
-                className="w-16 h-16 sm:w-20 sm:h-16 rounded-2xl bg-slate-950/90 active:bg-blue-600 border-2 border-slate-600 text-white flex items-center justify-center shadow-xl touch-none"
-                aria-label="Carril derecho"
-              >
-                <ChevronRight className="w-9 h-9" />
-              </button>
+              {/* Right Steer + Boost */}
+              <div className="flex items-end gap-2.5 pointer-events-auto">
+                <button
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    gasHoldRef.current = true;
+                  }}
+                  onPointerUp={() => {
+                    gasHoldRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    gasHoldRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    gasHoldRef.current = false;
+                  }}
+                  className="h-12 px-3.5 rounded-xl bg-slate-950/90 active:bg-emerald-600 border border-slate-600 text-xs font-extrabold text-emerald-300 flex items-center gap-1 shadow-lg touch-none"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  GAS+
+                </button>
+                <button
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    steerRightHoldRef.current = true;
+                    shiftLane(1);
+                  }}
+                  onPointerUp={() => {
+                    steerRightHoldRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    steerRightHoldRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    steerRightHoldRef.current = false;
+                  }}
+                  className="w-16 h-16 sm:w-20 sm:h-16 rounded-2xl bg-slate-950/90 active:bg-blue-600 border-2 border-slate-600 text-white flex items-center justify-center shadow-xl touch-none"
+                  aria-label="Carril derecho"
+                >
+                  <ChevronRight className="w-9 h-9" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -3434,12 +3890,20 @@ export const HighwayModal: React.FC<Props> = ({
                   <div className="text-xs text-slate-400 flex items-center gap-1">
                     <Coins className="w-3.5 h-3.5 text-emerald-400" />
                     Recompensa
+                    {finishResult?.isMultiplayer && (
+                      <span className="ml-auto px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black">
+                        x2
+                      </span>
+                    )}
                   </div>
                   <div className="text-xl font-extrabold text-emerald-400 tabular-nums mt-0.5">
                     {finishing
                       ? 'Calculando...'
                       : `+${(finishResult?.rewardGzc ?? 0).toLocaleString('es-ES')} GZC`}
                   </div>
+                  {!finishing && finishResult && finishResult.rewardGzc === 0 && finishResult.dailyRemainingGzc === 0 && (
+                    <div className="text-[10px] text-amber-300 mt-0.5">Límite diario alcanzado</div>
+                  )}
                 </div>
               </div>
 
@@ -3584,18 +4048,31 @@ export const HighwayModal: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="flex gap-2.5 pt-1">
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   onClick={handleStartRun}
-                  disabled={starting || finishing || !canDriveCar}
-                  className="flex-1 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 font-extrabold text-sm text-white flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  disabled={starting || finishing || !canDriveCar || earnedToday >= dailyCap}
+                  className="flex-1 min-w-[140px] py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 font-extrabold text-sm text-white flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RotateCcw className="w-4 h-4" />
                   {starting
                     ? 'Cargando...'
                     : !canDriveCar
                       ? 'Repara / Reposta primero'
-                      : 'Correr otra vez'}
+                      : earnedToday >= dailyCap
+                        ? 'Límite diario (solo MP)'
+                        : 'Correr otra vez'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendWs?.({ type: 'race:list' });
+                    setPhase('lobby');
+                  }}
+                  className="px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-extrabold text-sm text-white flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Users className="w-4 h-4" />
+                  <span>Multijugador</span>
                 </button>
                 <button
                   onClick={handleSafeClose}

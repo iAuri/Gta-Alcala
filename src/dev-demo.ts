@@ -3018,6 +3018,13 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       return;
     }
     const carBonus = getCarHighwayBonus(ownedCar.modelSlug);
+    const earnedToday = getDemoHighwayEarnedToday();
+    if (earnedToday >= carBonus.dailyCap) {
+      res.status(403).json({
+        error: `Has alcanzado el límite diario de ${carBonus.dailyCap.toLocaleString('es-ES')} GZC en un jugador. Puedes seguir creando y jugando carreras multijugador (sin ganar monedas hasta mañana).`,
+      });
+      return;
+    }
     const runToken = crypto.randomUUID();
     demoState.highwaySessions.set(runToken, {
       carId: ownedCar.id,
@@ -3031,9 +3038,11 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       modelSlug: ownedCar.modelSlug,
       conditionPct: curCond,
       fuelPct: curFuel,
-      earnedToday: getDemoHighwayEarnedToday(),
+      earnedToday,
       dailyCap: carBonus.dailyCap,
       rewardMultiplier: carBonus.multiplier,
+      isMultiplayer: false,
+      multiplayerMultiplier: 1,
       maxRunReward: carBonus.maxRunReward,
     });
   });

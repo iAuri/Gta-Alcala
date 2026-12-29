@@ -654,6 +654,8 @@ export interface HighwayFinishResult {
   dailyCap?: number;
   dailyRemainingGzc: number;
   rewardMultiplier?: number;
+  isMultiplayer?: boolean;
+  multiplayerMultiplier?: number;
   carBonusPctLabel?: string;
   carConditionPct?: number;
   carFuelPct?: number;
