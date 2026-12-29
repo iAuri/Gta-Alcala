@@ -24,6 +24,7 @@ import {
 import { createRoadRibbon, getTerrainHeight, to3DX, to3DZ, WORLD_SCALE } from './alcalaModels3D.ts';
 import { createLabelSprite, type ProceduralTextures } from './threeShared.ts';
 import { getRealismTextures, getStratifiedRockGeometry } from './alcalaRealism3D.ts';
+import { createRealisticMineEntrance3D } from './mineEntrance3D.ts';
 
 export interface BiomeColliderCircle {
   cx: number;
@@ -1706,187 +1707,34 @@ export function createNorthMountainsAndMineBiome(
   bushInst.computeBoundingSphere();
   group.add(bushInst);
 
-  // 4. MINA DE LA SIERRA — Detailed Cliffside Portal, Tracks, Gem Cart & "PRÓXIMAMENTE" Sign
+  // 4. MINA DE LA SIERRA — Realistic PBR Cliffside Portal, Arched Masonry, Rails & Hero Ore Cart
   const mineGroup = new THREE.Group();
   const mineBaseY = getTerrainHeight(MINE_SPOT.x, MINE_SPOT.y + 45);
   mineGroup.position.set(to3DX(MINE_SPOT.x), mineBaseY, to3DZ(MINE_SPOT.y));
 
-  const rockFaceMat = new THREE.MeshStandardMaterial({
-    color: 0x777168,
-    map: mountainRt.rockAlbedo,
-    bumpMap: mountainRt.rockBump,
-    roughnessMap: mountainRt.rockRough,
-    bumpScale: 0.32,
-    roughness: 0.95,
+  const minePortal = createRealisticMineEntrance3D({
+    mountainRt,
+    aniso: textures.townStone.anisotropy || 8,
+    isSoftwareGl,
   });
-  const timberMat = new THREE.MeshStandardMaterial({ color: 0x5d3d23, roughness: 0.88 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.78, roughness: 0.34 });
-
-  // Sculpted rugged stratified cliff massif behind the portal
-  const cliffCore = new THREE.Mesh(getStratifiedRockGeometry(0, 'cliff'), rockFaceMat);
-  cliffCore.scale.set(4.8, 3.8, 3.2);
-  cliffCore.position.set(0, 2.0, -2.6);
-  cliffCore.castShadow = !isSoftwareGl;
-  cliffCore.receiveShadow = true;
-
-  const cliffLeft = new THREE.Mesh(getStratifiedRockGeometry(1, 'cliff'), rockFaceMat);
-  cliffLeft.scale.set(2.5, 2.4, 2.1);
-  cliffLeft.position.set(-4.1, 1.25, -1.35);
-  cliffLeft.rotation.y = 0.45;
-  cliffLeft.castShadow = !isSoftwareGl;
-  cliffLeft.receiveShadow = true;
-
-  const cliffRight = new THREE.Mesh(getStratifiedRockGeometry(2, 'cliff'), rockFaceMat);
-  cliffRight.scale.set(2.65, 2.5, 2.2);
-  cliffRight.position.set(4.15, 1.35, -1.4);
-  cliffRight.rotation.y = -0.35;
-  cliffRight.castShadow = !isSoftwareGl;
-  cliffRight.receiveShadow = true;
-
-  // Dark deep tunnel mouth + timber shoring frame
-  const tunnelDark = new THREE.Mesh(
-    new THREE.BoxGeometry(2.9, 2.85, 1.8),
-    new THREE.MeshBasicMaterial({ color: 0x090807 }),
-  );
-  tunnelDark.position.set(0, 1.38, -0.8);
-
-  for (const px of [-1.52, 1.52]) {
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.05, 0.36), timberMat);
-    post.position.set(px, 1.48, 0.14);
-    post.castShadow = !isSoftwareGl;
-    mineGroup.add(post);
-
-    const outerPost = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.95, 0.32), timberMat);
-    outerPost.position.set(px * 0.98, 1.44, 0.96);
-    outerPost.castShadow = !isSoftwareGl;
-    mineGroup.add(outerPost);
-  }
-  const lintelFront = new THREE.Mesh(new THREE.BoxGeometry(3.65, 0.36, 0.42), timberMat);
-  lintelFront.position.set(0, 2.98, 0.96);
-  lintelFront.castShadow = !isSoftwareGl;
-  const lintelBack = lintelFront.clone();
-  lintelBack.position.z = 0.14;
-  mineGroup.add(cliffCore, cliffLeft, cliffRight, tunnelDark, lintelFront, lintelBack);
-
-  // Steel minecart rails & wooden sleepers extending onto forecourt
-  for (let i = 0; i < 8; i++) {
-    const sleeper = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.08, 0.2), timberMat);
-    sleeper.position.set(0, 0.05, -0.2 + i * 0.68);
-    mineGroup.add(sleeper);
-  }
-  for (const rx of [-0.48, 0.48]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.09, 5.4), ironMat);
-    rail.position.set(rx, 0.11, 2.15);
-    mineGroup.add(rail);
-  }
-
-  // Loaded Gem & Gold Ore Minecart on the tracks
-  const cartGroup = new THREE.Group();
-  cartGroup.position.set(0, 0.14, 2.55);
-  const cartTub = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.72, 1.58), ironMat);
-  cartTub.position.y = 0.56;
-  cartTub.castShadow = !isSoftwareGl;
-  cartGroup.add(cartTub);
-  for (const wx of [-0.52, 0.52]) {
-    for (const wz of [-0.52, 0.52]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 10), ironMat);
-      wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(wx, 0.18, wz);
-      cartGroup.add(wheel);
-    }
-  }
-
-  // Precious Sparkling Crystals & Gold Ore inside the cart + embedded in rock walls
-  const gemConfigs: { x: number; y: number; z: number; color: number; emissive: number; s: number }[] = [
-    { x: -0.24, y: 1.0, z: 0.28, color: 0x10b981, emissive: 0x059669, s: 0.26 },
-    { x: 0.24, y: 1.02, z: -0.18, color: 0xf43f5e, emissive: 0xe11d48, s: 0.24 },
-    { x: 0.02, y: 1.08, z: 0.04, color: 0xfbbf24, emissive: 0xd97706, s: 0.28 },
-    { x: -0.18, y: 0.98, z: -0.35, color: 0xa855f7, emissive: 0x7e22ce, s: 0.22 },
-    { x: 0.22, y: 0.96, z: 0.34, color: 0x38bdf8, emissive: 0x0284c7, s: 0.22 },
-  ];
-  for (const g of gemConfigs) {
-    const gem = new THREE.Mesh(
-      new THREE.OctahedronGeometry(g.s, 0),
-      new THREE.MeshStandardMaterial({
-        color: g.color,
-        emissive: g.emissive,
-        emissiveIntensity: 0.85,
-        metalness: 0.4,
-        roughness: 0.16,
-      }),
-    );
-    gem.position.set(g.x, g.y, g.z);
-    gem.rotation.set(0.4, g.x * 3, 0.2);
-    cartGroup.add(gem);
-  }
-  mineGroup.add(cartGroup);
-
-  // Embedded glowing ore veins on flanking rock walls + warm brass mine lanterns
-  const goldVeinMat = new THREE.MeshStandardMaterial({
-    color: 0xfbbf24,
-    emissive: 0xb45309,
-    emissiveIntensity: 0.75,
-    metalness: 0.85,
-    roughness: 0.22,
-  });
-  for (const [gx, gy, gz] of [
-    [-2.5, 1.4, -0.35],
-    [-2.2, 2.1, -0.5],
-    [2.55, 1.55, -0.35],
-    [2.15, 2.35, -0.65],
-  ]) {
-    const vein = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), goldVeinMat);
-    vein.position.set(gx, gy, gz);
-    mineGroup.add(vein);
-  }
-
-  const lanternGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xfef3c7,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 2.0,
-  });
-  for (const lx of [-1.52, 1.52]) {
-    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.34, 8), lanternGlowMat);
-    lamp.position.set(lx, 2.45, 1.18);
-    mineGroup.add(lamp);
-  }
-
-  // Framing Wooden Signboard ("ABIERTA · 3D · MINA DE LA SIERRA")
-  const mineSignTex = makeBoardSignTexture({
-    badge: 'ABIERTA · 3D',
-    badgeBg: '#10B981',
-    badgeText: '#052E16',
-    title: 'Mina de la Sierra',
-    lines: ['Cueva compartida en 1ª persona', 'Pica oro, diamantes y amatistas'],
-    bg: '#1E293B',
-    border: '#34D399',
-  });
-  const mPostL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 2.55, 8), timberMat);
-  mPostL.position.set(-4.35, 1.275, 4.35);
-  const mSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.6, 1.75),
-    new THREE.MeshBasicMaterial({ map: mineSignTex, side: THREE.DoubleSide }),
-  );
-  mSign.position.set(-4.35, 2.38, 4.42);
-  mSign.rotation.y = 0.22;
-  mineGroup.add(mPostL, mSign);
+  mineGroup.add(minePortal);
 
   const mineLandmark = LANDMARKS.find((l) => l.id === 'mina-sierra');
   if (mineLandmark) {
     const mLabel = createLabelSprite(mineLandmark.name, {
-      bg: 'rgba(120, 53, 15, 0.94)',
-      border: '#FBBF24',
+      bg: 'rgba(69, 32, 11, 0.94)',
+      border: '#F2CC72',
       color: '#FFFFFF',
       scale: 0.025,
     });
-    mLabel.position.set(0, 8.35, 1.5);
+    mLabel.position.set(0, 8.75, 1.5);
     mineGroup.add(mLabel);
 
     const mineHit = new THREE.Mesh(
-      new THREE.BoxGeometry(9.6, 5.4, 7.6),
+      new THREE.BoxGeometry(10.6, 5.8, 8.6),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    mineHit.position.set(0, 2.4, 0.8);
+    mineHit.position.set(0, 2.5, 1.1);
     mineHit.layers.set(1);
     mineHit.userData = { kind: 'landmark', landmark: mineLandmark };
     mineGroup.add(mineHit);

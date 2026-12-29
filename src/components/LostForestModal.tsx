@@ -881,7 +881,7 @@ export const LostForestModal: React.FC<LostForestModalProps> = ({
   return (
     <div className="fixed inset-0 z-[90] bg-[#0a120d] text-[#efe8d3] overflow-hidden select-none font-sans">
       {/* Isolated WebGL canvas mount */}
-      <div ref={mountRef} className="absolute inset-0" />
+      <div ref={mountRef} className="absolute inset-0 touch-none" />
 
       {/* Damage screen vignette */}
       {hud.damageFlash > 0.02 && (

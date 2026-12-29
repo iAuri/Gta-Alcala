@@ -153,7 +153,7 @@ export const PineTempleModal: React.FC<PineTempleModalProps> = ({
               <span>
                 {remainingCap > 0
                   ? `Disponible hoy: +${remainingCap.toLocaleString('es-ES')} GZC`
-                  : 'Límite diario de 3.000 GZC completado (reinicia a las 10:00 h)'}
+                  : `Límite diario de ${PINE_TEMPLE_DAILY_CAP.toLocaleString('es-ES')} GZC completado (reinicia a las 10:00 h)`}
               </span>
               <span>
                 Tu récord:{' '}

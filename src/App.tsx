@@ -36,6 +36,12 @@ import {
   type WorldDayPhase,
   type WorldTimeControlState,
 } from './shared/worldTime.ts';
+import {
+  applyWorldWeatherControl,
+  emitLightningStrikeEvent,
+  type LightningStrikeEvent,
+  type WorldWeatherControlState,
+} from './shared/worldWeather.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
@@ -452,6 +458,20 @@ export default function App() {
               );
               return;
             }
+            if (msg.type === 'weather:state' && msg.worldWeather && typeof msg.worldWeather === 'object') {
+              if (typeof msg.serverTimeMs === 'number') {
+                syncWorldClockOffset(msg.serverTimeMs);
+              }
+              applyWorldWeatherControl(msg.worldWeather as Partial<WorldWeatherControlState>);
+              return;
+            }
+            if (msg.type === 'weather:lightning' && msg.strike && typeof msg.strike === 'object') {
+              if (typeof msg.serverTimeMs === 'number') {
+                syncWorldClockOffset(msg.serverTimeMs);
+              }
+              emitLightningStrikeEvent(msg.strike as LightningStrikeEvent);
+              return;
+            }
             if (msg.type === 'presence:init' && Array.isArray(msg.players)) {
               if (msg.worldTime && typeof msg.worldTime === 'object') {
                 applyWorldTimeControl(
@@ -460,6 +480,9 @@ export default function App() {
                 );
               } else if (typeof msg.serverTimeMs === 'number') {
                 syncWorldClockOffset(msg.serverTimeMs);
+              }
+              if (msg.worldWeather && typeof msg.worldWeather === 'object') {
+                applyWorldWeatherControl(msg.worldWeather as Partial<WorldWeatherControlState>);
               }
               setOnlinePlayers(msg.players as OnlinePlayer[]);
               if (msg.shark && typeof msg.shark === 'object') {

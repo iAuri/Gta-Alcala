@@ -224,6 +224,64 @@ export const sfx = {
     playTone(987.77, 0.12, 'sine', 0.07, 0.05);
     playTone(1318.5, 0.22, 'sine', 0.075, 0.11);
   },
+  thunder: (delayMs = 180, intensity = 1.0) => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const clampedDelay = Math.max(0.02, Math.min(2.2, delayMs / 1000));
+    const amp = Math.max(0.25, Math.min(1.3, intensity));
+    const startAt = ctx.currentTime + clampedDelay;
+
+    // Generate 3.8s procedural brown/pink noise buffer once for authentic thunder rumble
+    const dur = 3.8;
+    const sampleRate = ctx.sampleRate;
+    const len = Math.floor(sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.032 * white) / 1.032;
+      data[i] = last * 3.1 + white * 0.22;
+    }
+
+    // 1. Sharp close electric crack / sky snap
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = buf;
+    const crackFilter = ctx.createBiquadFilter();
+    crackFilter.type = 'bandpass';
+    crackFilter.frequency.setValueAtTime(920, startAt);
+    crackFilter.frequency.exponentialRampToValueAtTime(190, startAt + 0.55);
+    crackFilter.Q.value = 0.7;
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(0.0001, startAt);
+    crackGain.gain.linearRampToValueAtTime(0.32 * amp, startAt + 0.018);
+    crackGain.gain.exponentialRampToValueAtTime(0.04 * amp, startAt + 0.18);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.95);
+    crackSrc.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(ctx.destination);
+    crackSrc.start(startAt);
+    crackSrc.stop(startAt + 1.05);
+
+    // 2. Massive sub-bass booming rolling rumble with secondary cloud echo
+    const boomSrc = ctx.createBufferSource();
+    boomSrc.buffer = buf;
+    const boomFilter = ctx.createBiquadFilter();
+    boomFilter.type = 'lowpass';
+    boomFilter.frequency.setValueAtTime(340, startAt);
+    boomFilter.frequency.exponentialRampToValueAtTime(75, startAt + 2.8);
+    const boomGain = ctx.createGain();
+    boomGain.gain.setValueAtTime(0.0001, startAt);
+    boomGain.gain.linearRampToValueAtTime(0.56 * amp, startAt + 0.08);
+    boomGain.gain.exponentialRampToValueAtTime(0.19 * amp, startAt + 0.65);
+    boomGain.gain.linearRampToValueAtTime(0.28 * amp, startAt + 1.05); // cloud echo swell
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+    boomSrc.connect(boomFilter);
+    boomFilter.connect(boomGain);
+    boomGain.connect(ctx.destination);
+    boomSrc.start(startAt);
+    boomSrc.stop(startAt + dur);
+  },
   hurt: () => {
     playTone(240, 0.12, 'sawtooth', 0.055, 0);
     playTone(145, 0.18, 'sawtooth', 0.05, 0.09);
@@ -372,6 +430,83 @@ export const sfx = {
   huntMiss: () => {
     playTone(210, 0.09, 'triangle', 0.045, 0);
     playTone(145, 0.14, 'sine', 0.04, 0.05);
+  },
+  shotgunPump: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp metallic forend rack-back + clack-forward
+    const click = (tOffset: number, freq: number, dur: number, gain: number) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, now + tOffset);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.42, now + tOffset + dur);
+      g.gain.setValueAtTime(gain, now + tOffset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + tOffset + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now + tOffset);
+      o.stop(now + tOffset + dur + 0.01);
+
+      const nLen = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, nLen, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < nLen; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * dur * 0.35));
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq * 2.2, now + tOffset);
+      bp.Q.setValueAtTime(2.6, now + tOffset);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(gain * 0.9, now + tOffset);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + tOffset + dur);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now + tOffset);
+    };
+    click(0.0, 920, 0.055, 0.09);
+    click(0.11, 1280, 0.065, 0.11);
+  },
+  shotgunReload: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    // Crisp brass shell slide-in + latch snap
+    playTone(680, 0.045, 'square', 0.04, 0);
+    playTone(1180, 0.05, 'triangle', 0.055, 0.045);
+  },
+  shellBounce: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    // Realistic brass rim ping bouncing on weathered timber ledge
+    playTone(2350 + Math.random() * 320, 0.04, 'sine', 0.032, 0);
+    playTone(3420 + Math.random() * 480, 0.025, 'triangle', 0.018, 0.008);
+  },
+  bushRustle: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const nLen = Math.floor(ctx.sampleRate * 0.22);
+    const buf = ctx.createBuffer(1, nLen, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < nLen; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.sin((i / nLen) * Math.PI);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    bp.Q.setValueAtTime(1.1, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    src.start(now);
   },
   sonarPing: () => {
     playTone(1180, 0.65, 'sine', 0.045, 0);
@@ -2499,4 +2634,104 @@ export function stopWorldAmbient() {
   ambientPhase = null;
   stopAmbientNodes();
 }
+
+// ---------------------------------------------------------------------------
+// Continuous Rain Ambience Bed (dual-filtered procedural pink/white rain hiss)
+// ---------------------------------------------------------------------------
+let rainSrc: AudioBufferSourceNode | null = null;
+let rainGain: GainNode | null = null;
+let rainFilter: BiquadFilterNode | null = null;
+let lastRainAmbience = 0;
+
+function stopRainAmbienceNodes() {
+  try {
+    rainSrc?.stop();
+  } catch {
+    // ignore
+  }
+  rainSrc?.disconnect();
+  rainFilter?.disconnect();
+  rainGain?.disconnect();
+  rainSrc = null;
+  rainFilter = null;
+  rainGain = null;
+}
+
+export function setWorldRainAmbience(intensity: number) {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(intensity) ? intensity : 0));
+  if (Math.abs(clamped - lastRainAmbience) < 0.02 && (clamped > 0.02 || !rainSrc)) {
+    return;
+  }
+  lastRainAmbience = clamped;
+
+  if (!soundEnabled || clamped <= 0.02) {
+    if (rainGain && audioCtx) {
+      const now = audioCtx.currentTime;
+      rainGain.gain.cancelScheduledValues(now);
+      rainGain.gain.setValueAtTime(rainGain.gain.value, now);
+      rainGain.gain.linearRampToValueAtTime(0.0001, now + 0.6);
+      window.setTimeout(() => {
+        if (lastRainAmbience <= 0.02 || !soundEnabled) stopRainAmbienceNodes();
+      }, 650);
+    } else {
+      stopRainAmbienceNodes();
+    }
+    return;
+  }
+
+  const ctx = ensureAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+
+  if (!rainSrc || !rainGain || !rainFilter) {
+    const dur = 3.0;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + w * 0.029;
+      b1 = 0.985 * b1 + w * 0.032;
+      b2 = 0.95 * b2 + w * 0.048;
+      ch[i] = (b0 + b1 + b2 + w * 0.14) * 1.15;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1450;
+    filter.Q.value = 0.55;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    rainSrc = src;
+    rainFilter = filter;
+    rainGain = gain;
+  }
+
+  const now = ctx.currentTime;
+  const targetGain = 0.012 + clamped * 0.055;
+  const targetFreq = 1100 + clamped * 950;
+  rainGain.gain.cancelScheduledValues(now);
+  rainGain.gain.setValueAtTime(rainGain.gain.value, now);
+  rainGain.gain.linearRampToValueAtTime(targetGain, now + 0.5);
+  rainFilter.frequency.cancelScheduledValues(now);
+  rainFilter.frequency.setValueAtTime(rainFilter.frequency.value, now);
+  rainFilter.frequency.linearRampToValueAtTime(targetFreq, now + 0.5);
+}
+
+export function stopWorldRainAmbience() {
+  lastRainAmbience = 0;
+  stopRainAmbienceNodes();
+}
+
 

@@ -180,9 +180,19 @@ import {
 } from './src/shared/constants.ts';
 import {
   DEFAULT_WORLD_TIME_CONTROL,
+  WORLD_DAY_CYCLE_MS,
+  WORLD_TIME_EPOCH_MS,
   computeControlledWorldHour,
   type WorldTimeControlState,
 } from './src/shared/worldTime.ts';
+import {
+  DEFAULT_WORLD_WEATHER_CONTROL,
+  evaluateWorldWeather,
+  getWorldGameDayIndex,
+  type LightningStrikeEvent,
+  type WeatherMode,
+  type WorldWeatherControlState,
+} from './src/shared/worldWeather.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
 import {
   MINE_BOUNDS,
@@ -312,7 +322,13 @@ import {
   createDevDemoRouter,
   creditDemoCombatKill,
   getDemoOnlinePlayer,
+  getDemoTransactions,
   isDevDemoMode,
+  type PlayerActivityOnlinePlayer,
+  type PlayerActivityResponse,
+  type PlayerActivitySession,
+  type PlayerActivityStep,
+  type PlayerActivitySummaryPart,
 } from './src/dev-demo.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
@@ -329,6 +345,463 @@ interface WsClient {
   deadUntil?: number;
 }
 const liveClients = new Map<string, WsClient>();
+
+// ---------------------------------------------------------------------------
+// Player Activity Timeline ("Control de jugadores" in AdminPanel)
+// ---------------------------------------------------------------------------
+interface RawPlayerActivityEvent {
+  id: string;
+  userId: number;
+  nickname: string;
+  eventType: 'join' | 'activity' | 'tx' | 'leave';
+  category: string;
+  label: string;
+  detail: string;
+  amountGzc: number | null;
+  createdAtMs: number;
+}
+
+const MAX_RECENT_PLAYER_ACTIVITY = 400;
+const recentPlayerActivity: RawPlayerActivityEvent[] = [];
+let playerActivitySeq = 1;
+let playerActivityTableReady = false;
+let playerActivityWritesSincePrune = 0;
+
+async function ensurePlayerActivityTable() {
+  if (playerActivityTableReady || !process.env['SQL_HOST']) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS player_activity_logs (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL,
+        nickname text NOT NULL,
+        event_type text NOT NULL,
+        label text NOT NULL,
+        amount_gzc bigint,
+        created_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS idx_player_activity_logs_created_at
+      ON player_activity_logs (created_at DESC)
+    `);
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS idx_player_activity_logs_user_created
+      ON player_activity_logs (user_id, created_at DESC)
+    `);
+    playerActivityTableReady = true;
+  } catch (err) {
+    console.warn('[AdminActivity] ensurePlayerActivityTable error:', err);
+    playerActivityTableReady = false;
+  }
+}
+
+function mapLiveActivityToCategoryAndLabel(raw: string): { category: string; label: string } | null {
+  const clean = raw.trim();
+  const low = clean.toLowerCase();
+  if (!clean) return null;
+  // Filter out pure UI tabs / overlays so the timeline only keeps real world places & actions
+  if (
+    low.includes('ajustes') ||
+    low.includes('viendo negocio') ||
+    low === 'en negocios' ||
+    low.includes('abriendo cofre') ||
+    low.includes('misiones') ||
+    low.includes('ranking') ||
+    low.includes('clasificación') ||
+    low.includes('clanes') ||
+    low.includes('perfil') ||
+    low.includes('bóveda') ||
+    low.includes('boveda') ||
+    low.includes('en el mapa') ||
+    low === 'mapa' ||
+    low.includes('panel') ||
+    low.includes('admin') ||
+    low.includes('menú') ||
+    low.includes('menu')
+  ) {
+    return null;
+  }
+  if (low.includes('mina')) return { category: 'mine', label: 'fue a Mina' };
+  if (low.includes('bosque perdido') || low.includes('bosque')) {
+    return { category: 'lost_forest', label: 'fue al Bosque Perdido' };
+  }
+  if (low.includes('área sur') || low.includes('area sur')) {
+    return { category: 'area_sur', label: 'fue a Área Sur' };
+  }
+  if (low.includes('atracci') || low.includes('feria') || low.includes('tómbola') || low.includes('tombola')) {
+    return { category: 'fairground', label: 'fue a Atracciones' };
+  }
+  if (low.includes('pesc') || low.includes('coracha')) {
+    return { category: 'fishing', label: 'fue a La Coracha' };
+  }
+  if (low.includes('caza') || low.includes('monter') || low.includes('sierra')) {
+    return { category: 'hunting', label: 'fue de Caza' };
+  }
+  if (low.includes('supermercado') || low.includes('mercadona')) {
+    return { category: 'supermarket', label: 'fue al Supermercado' };
+  }
+  if (low.includes('iglesia')) return { category: 'church', label: 'fue a la Iglesia' };
+  if (low.includes('barco') || low.includes('puerto') || low.includes('mar')) {
+    return { category: 'sea', label: 'fue al Puerto' };
+  }
+  if (low.includes('submar')) return { category: 'submarine', label: 'fue a Caza submarina' };
+  if (low.includes('ganad') || low.includes('granja')) {
+    return { category: 'livestock', label: 'fue a Ganadería' };
+  }
+  if (low.includes('salón') || low.includes('salon') || low.includes('juego') || low.includes('apuest')) {
+    return { category: 'salon', label: 'fue al Salón' };
+  }
+  if (low.includes('tienda')) return { category: 'shop', label: 'fue a la Tienda' };
+  if (low.includes('taller') || low.includes('concesionario') || low.includes('coche')) {
+    return { category: 'cars', label: 'fue al Taller' };
+  }
+  if (low.includes('casa')) return { category: 'home', label: 'entró en su casa' };
+  return { category: `act:${low.slice(0, 24)}`, label: clean };
+}
+
+function mapTxToCategoryAndLabel(type: string, description: string): { category: string; label: string } | null {
+  switch (type) {
+    case 'walk_income':
+    case 'starter':
+      return null;
+    case 'mine_sale':
+    case 'mine_pickaxe_buy':
+      return { category: 'mine', label: 'fue a Mina' };
+    case 'fairground_reward':
+      return { category: 'fairground', label: 'fue a Atracciones' };
+    case 'fish_sale':
+    case 'fishing_gear_buy':
+      return { category: 'fishing', label: 'fue a La Coracha (Pesca)' };
+    case 'hunt_sale':
+    case 'hunting_gear_buy':
+    case 'hunting_ammo_buy':
+      return { category: 'hunting', label: 'fue a La Coracha (Caza)' };
+    case 'lost_forest_reward':
+    case 'lost_forest_enemy_kill':
+    case 'lost_forest_shop':
+      return { category: 'lost_forest', label: 'fue al Bosque Perdido' };
+    case 'area_sur_mercadona':
+    case 'area_sur_purchase':
+      return { category: 'area_sur', label: 'fue a Área Sur' };
+    case 'supermarket_shift':
+    case 'mercadona_agro_sale':
+      return { category: 'supermarket', label: 'fue al Supermercado' };
+    case 'church_donation':
+    case 'jerez_church_donation':
+      return { category: 'church', label: 'donó en la Iglesia' };
+    case 'sea_voyage':
+    case 'sea_vessel_buy':
+      return { category: 'sea', label: 'salió en barco' };
+    case 'submarine_hunt':
+      return { category: 'submarine', label: 'fue a Caza submarina' };
+    case 'livestock_buy':
+    case 'livestock_care':
+    case 'livestock_feed':
+    case 'livestock_upgrade':
+      return { category: 'livestock', label: 'fue a Ganadería' };
+    case 'car_purchase':
+    case 'car_service':
+    case 'car_tune':
+      return { category: 'cars', label: 'fue al Taller' };
+    case 'property_buy':
+      return { category: 'property_buy', label: 'compró propiedad' };
+    case 'property_upgrade':
+      return { category: 'property_upgrade', label: 'mejoró propiedad' };
+    case 'shop_buy':
+    case 'passive_item_buy':
+      return { category: 'shop', label: 'compró en la Tienda' };
+    case 'bet_loss':
+    case 'platformer_reward':
+    case 'highway_reward':
+    case 'rhythm_daily':
+    case 'pine_temple_run':
+      return { category: 'salon', label: 'fue a juegos/atracciones' };
+    case 'daily':
+      return { category: 'daily', label: 'reclamó recompensa diaria' };
+    case 'chest_reward':
+      return { category: 'chest', label: 'abrió cofre' };
+    case 'mission_reward':
+      return { category: 'mission', label: 'completó misión' };
+    case 'clan_reward':
+      return { category: 'clan', label: 'participó en clan' };
+    case 'combat_kill':
+      return { category: 'combat', label: 'combate (victoria)' };
+    case 'combat_death':
+      return { category: 'combat', label: 'combate (derrota)' };
+    case 'passive_income':
+      return { category: 'passive', label: 'recogió ingresos' };
+    case 'pollen_sale':
+    case 'safehouse_plant':
+      return { category: 'home', label: 'estuvo en su casa' };
+    case 'vault_deposit':
+    case 'vault_withdraw':
+      return { category: 'bank', label: 'fue al Banco' };
+    case 'admin_adjust':
+      return { category: 'admin', label: 'ajuste de admin' };
+    default: {
+      const shortDesc = (description || type).slice(0, 36);
+      return { category: `tx:${type}`, label: shortDesc };
+    }
+  }
+}
+
+function recordPlayerActivity(params: {
+  userId: number;
+  nickname: string;
+  eventType: 'join' | 'activity' | 'leave';
+  label: string;
+  amountGzc?: number | null;
+}) {
+  const createdAtMs = Date.now();
+  const safeNickname = (params.nickname || 'Vecino').trim().slice(0, 40) || 'Vecino';
+  const mapped =
+    params.eventType === 'activity'
+      ? mapLiveActivityToCategoryAndLabel(params.label)
+      : { category: params.eventType, label: params.label.slice(0, 80) };
+  if (!mapped) return;
+
+  const entry: RawPlayerActivityEvent = {
+    id: `mem-${createdAtMs}-${playerActivitySeq++}`,
+    userId: params.userId,
+    nickname: safeNickname,
+    eventType: params.eventType,
+    category: mapped.category,
+    label: mapped.label,
+    detail: params.label.slice(0, 120),
+    amountGzc: params.amountGzc ?? null,
+    createdAtMs,
+  };
+  recentPlayerActivity.push(entry);
+  if (recentPlayerActivity.length > MAX_RECENT_PLAYER_ACTIVITY) {
+    recentPlayerActivity.splice(0, recentPlayerActivity.length - MAX_RECENT_PLAYER_ACTIVITY);
+  }
+
+  if (process.env['SQL_HOST']) {
+    void (async () => {
+      try {
+        await ensurePlayerActivityTable();
+        if (!playerActivityTableReady) return;
+        await db.execute(sql`
+          INSERT INTO player_activity_logs (user_id, nickname, event_type, label, amount_gzc, created_at)
+          VALUES (${params.userId}, ${safeNickname}, ${params.eventType}, ${params.label.slice(0, 120)}, ${params.amountGzc ?? null}, to_timestamp(${createdAtMs / 1000}))
+        `);
+        playerActivityWritesSincePrune++;
+        if (playerActivityWritesSincePrune >= 120) {
+          playerActivityWritesSincePrune = 0;
+          await db.execute(sql`
+            DELETE FROM player_activity_logs
+            WHERE created_at < now() - interval '30 days'
+          `);
+        }
+      } catch {
+        // non-blocking logging
+      }
+    })();
+  }
+}
+
+function formatGzcCompact(amount: number): string {
+  const abs = Math.abs(Math.round(amount)).toLocaleString('es-ES');
+  return `${amount > 0 ? '+' : amount < 0 ? '-' : ''}${abs} GZC`;
+}
+
+function buildPlayerActivitySessions(params: {
+  events: RawPlayerActivityEvent[];
+  onlineNow: PlayerActivityOnlinePlayer[];
+  hours: number;
+}): PlayerActivityResponse {
+  const SESSION_GAP_MS = 45 * 60 * 1000;
+  const onlineSet = new Set(params.onlineNow.map((p) => p.userId));
+  const byUser = new Map<number, RawPlayerActivityEvent[]>();
+
+  for (const ev of params.events) {
+    const arr = byUser.get(ev.userId);
+    if (arr) arr.push(ev);
+    else byUser.set(ev.userId, [ev]);
+  }
+
+  const sessions: PlayerActivitySession[] = [];
+
+  for (const [userId, userEvents] of byUser.entries()) {
+    userEvents.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    const groups: RawPlayerActivityEvent[][] = [];
+    let current: RawPlayerActivityEvent[] = [];
+
+    for (const ev of userEvents) {
+      if (current.length === 0) {
+        current = [ev];
+        continue;
+      }
+      const prev = current[current.length - 1]!;
+      const gap = ev.createdAtMs - prev.createdAtMs;
+      if (ev.eventType === 'join') {
+        if (prev.eventType === 'join' && gap < 90_000) {
+          // Ignore rapid reconnect duplicate join
+          continue;
+        }
+        groups.push(current);
+        current = [ev];
+        continue;
+      }
+      if (gap > SESSION_GAP_MS) {
+        groups.push(current);
+        current = [ev];
+        continue;
+      }
+      current.push(ev);
+      if (ev.eventType === 'leave') {
+        groups.push(current);
+        current = [];
+      }
+    }
+    if (current.length > 0) groups.push(current);
+
+    for (let gi = 0; gi < groups.length; gi++) {
+      const grp = groups[gi]!;
+      if (grp.length === 0) continue;
+      const first = grp[0]!;
+      const last = grp[grp.length - 1]!;
+      const nickname = grp[grp.length - 1]!.nickname || first.nickname || 'Vecino';
+      const endedByLeave = last.eventType === 'leave';
+      const isLatestGroup = gi === groups.length - 1;
+      const isLive = isLatestGroup && !endedByLeave && onlineSet.has(userId);
+
+      // Build collapsed summary parts so repeated same-zone events read cleanly
+      const summaryParts: PlayerActivitySummaryPart[] = [];
+      let totalNetGzc = 0;
+
+      for (const ev of grp) {
+        if (ev.eventType === 'join' || ev.eventType === 'leave') continue;
+        if (ev.amountGzc !== null && Number.isFinite(ev.amountGzc)) {
+          totalNetGzc += Math.round(ev.amountGzc);
+        }
+        const prevPart = summaryParts[summaryParts.length - 1];
+        if (prevPart && prevPart.category === ev.category) {
+          prevPart.count += 1;
+          if (ev.amountGzc !== null && Number.isFinite(ev.amountGzc)) {
+            prevPart.amountGzc = (prevPart.amountGzc ?? 0) + Math.round(ev.amountGzc);
+          }
+          continue;
+        }
+        // Skip noisy pure map transitions if we already have plenty of real steps
+        if (ev.category === 'map' && ev.eventType === 'activity') continue;
+        summaryParts.push({
+          category: ev.category,
+          label: ev.label,
+          amountGzc: ev.amountGzc !== null && Number.isFinite(ev.amountGzc) ? Math.round(ev.amountGzc) : null,
+          count: 1,
+        });
+      }
+
+      const startPhrase = first.eventType === 'join' ? `${nickname} entró al mundo` : `${nickname} estuvo activo`;
+      const middlePhrases = summaryParts.slice(0, 8).map((p) => {
+        if (p.amountGzc !== null && p.amountGzc !== 0) {
+          return `${p.label} (${formatGzcCompact(p.amountGzc)})`;
+        }
+        return p.label;
+      });
+      if (summaryParts.length > 8) {
+        middlePhrases.push(`+${summaryParts.length - 8} pasos más`);
+      }
+      const endPhrase = endedByLeave ? 'se desconectó' : isLive ? 'sigue conectado' : 'terminó sesión';
+      const summaryText = [startPhrase, ...middlePhrases, endPhrase].join(', ');
+
+      const steps: PlayerActivityStep[] = grp.map((ev) => ({
+        id: ev.id,
+        timestamp: new Date(ev.createdAtMs).toISOString(),
+        eventType: ev.eventType,
+        category: ev.category,
+        label: ev.label,
+        detail: ev.detail,
+        amountGzc: ev.amountGzc !== null && Number.isFinite(ev.amountGzc) ? Math.round(ev.amountGzc) : null,
+      }));
+
+      sessions.push({
+        id: `sess-${userId}-${first.createdAtMs}-${gi}`,
+        userId,
+        nickname,
+        startedAt: new Date(first.createdAtMs).toISOString(),
+        endedAt: new Date(last.createdAtMs).toISOString(),
+        isLive,
+        endedByLeave,
+        totalNetGzc,
+        summaryText,
+        summaryParts,
+        steps,
+      });
+    }
+  }
+
+  sessions.sort((a, b) => {
+    if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+    return Date.parse(b.endedAt) - Date.parse(a.endedAt);
+  });
+
+  return {
+    ok: true,
+    hours: params.hours,
+    generatedAt: new Date().toISOString(),
+    onlineNow: params.onlineNow,
+    sessions: sessions.slice(0, 60),
+  };
+}
+
+function getOnlinePlayersSummary(): PlayerActivityOnlinePlayer[] {
+  const list: PlayerActivityOnlinePlayer[] = [];
+  for (const c of liveClients.values()) {
+    list.push({
+      userId: c.player.userId,
+      nickname: c.player.nickname || c.player.username || 'Vecino',
+      activity: c.player.activity ?? null,
+      roomCode: c.player.roomCode || 'global',
+    });
+  }
+  return list;
+}
+
+function buildLiveDemoPlayerActivity(params: { userId?: number; hours: number }): PlayerActivityResponse {
+  const cutoffMs = Date.now() - params.hours * 3600 * 1000;
+  const mergedEvents: RawPlayerActivityEvent[] = [];
+
+  for (const ev of recentPlayerActivity) {
+    if (ev.createdAtMs < cutoffMs) continue;
+    if (params.userId && ev.userId !== params.userId) continue;
+    if (ev.eventType === 'activity') {
+      const check = mapLiveActivityToCategoryAndLabel(ev.detail);
+      if (!check) continue;
+    }
+    mergedEvents.push(ev);
+  }
+
+  // Merge real demo economy transactions (chests, property buys/upgrades, shop, supermarket, etc.)
+  const demoTx = getDemoTransactions();
+  if (!params.userId || params.userId === demoTx.userId) {
+    for (const tx of demoTx.transactions) {
+      const mapped = mapTxToCategoryAndLabel(tx.type, tx.description);
+      if (!mapped) continue;
+      const createdAtMs = new Date(tx.createdAt).getTime();
+      if (!Number.isFinite(createdAtMs) || createdAtMs < cutoffMs) continue;
+      mergedEvents.push({
+        id: `demo-tx-${tx.id}`,
+        userId: demoTx.userId,
+        nickname: demoTx.nickname,
+        eventType: 'tx',
+        category: mapped.category,
+        label: mapped.label,
+        detail: tx.description?.trim() || mapped.label,
+        amountGzc: Number(tx.amount ?? 0),
+        createdAtMs,
+      });
+    }
+  }
+
+  return buildPlayerActivitySessions({
+    events: mergedEvents,
+    onlineNow: getOnlinePlayersSummary(),
+    hours: params.hours,
+  });
+}
 
 interface RoomSharkRuntime {
   x: number;
@@ -526,6 +999,218 @@ async function handleWorldTimeAction(
     serverTimeMs: nowMs,
   });
   return { ok: true, worldTime: worldTimeControl, serverTimeMs: nowMs };
+}
+
+// Server-authoritative global Weather, Storm & synchronized Lightning controller
+const WORLD_WEATHER_CONFIG_KEY = 'world_weather';
+let worldWeatherControl: WorldWeatherControlState = { ...DEFAULT_WORLD_WEATHER_CONTROL };
+let nextAutoLightningAtMs = 0;
+let lightningSeq = 1;
+let pendingLightningTimer: ReturnType<typeof setTimeout> | null = null;
+
+function sanitizeWorldWeatherControl(raw: unknown): WorldWeatherControlState {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_WORLD_WEATHER_CONTROL };
+  const obj = raw as Record<string, unknown>;
+  const mode: WeatherMode =
+    obj.mode === 'clear' || obj.mode === 'rain' || obj.mode === 'storm' ? obj.mode : 'auto';
+  return {
+    mode,
+    nextLightningAtMs: 0,
+    forceEndsAtMs:
+      typeof obj.forceEndsAtMs === 'number' && Number.isFinite(obj.forceEndsAtMs)
+        ? obj.forceEndsAtMs
+        : 0,
+    daySeedOffset:
+      typeof obj.daySeedOffset === 'number' && Number.isFinite(obj.daySeedOffset)
+        ? Math.floor(obj.daySeedOffset)
+        : 0,
+    updatedAtMs:
+      typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs)
+        ? obj.updatedAtMs
+        : Date.now(),
+  };
+}
+
+async function loadWorldWeatherControlFromDb() {
+  try {
+    const [row] = await db
+      .select({ value: gameConfig.value })
+      .from(gameConfig)
+      .where(eq(gameConfig.key, WORLD_WEATHER_CONFIG_KEY))
+      .limit(1);
+    if (row?.value) {
+      worldWeatherControl = sanitizeWorldWeatherControl(JSON.parse(row.value));
+    }
+  } catch (err) {
+    console.warn('Could not load world_weather config:', err);
+  }
+}
+
+async function saveWorldWeatherControlToDb(state: WorldWeatherControlState) {
+  if (!process.env['SQL_HOST']) return;
+  await db
+    .insert(gameConfig)
+    .values({
+      key: WORLD_WEATHER_CONFIG_KEY,
+      value: JSON.stringify({ ...state, nextLightningAtMs: 0 }),
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: gameConfig.key,
+      set: {
+        value: JSON.stringify({ ...state, nextLightningAtMs: 0 }),
+        updatedAt: new Date(),
+      },
+    });
+}
+
+function createAndBroadcastLightningStrike(nearBias = true): LightningStrikeEvent {
+  const nowMs = Date.now();
+  // Pick a dramatic strike point around Alcalá, nearby hills, or Jerez plain so bolts read clearly
+  const baseSpots: [number, number][] = [
+    [940, 610],
+    [760, 480],
+    [1180, 560],
+    [540, 320],
+    [1360, 790],
+    [990, 290],
+    [430, 860],
+    [-2240, 970],
+  ];
+  const anchor = nearBias
+    ? baseSpots[Math.floor(Math.random() * 6)]
+    : baseSpots[Math.floor(Math.random() * baseSpots.length)];
+  const strike: LightningStrikeEvent = {
+    id: `bolt-${nowMs}-${lightningSeq++}`,
+    triggeredAtMs: nowMs,
+    seed: Math.floor(Math.random() * 1_000_000),
+    targetX: anchor[0] + (Math.random() - 0.5) * 340,
+    targetY: anchor[1] + (Math.random() - 0.5) * 280,
+    intensity: 0.9 + Math.random() * 0.35,
+    // Realistic close-to-mid rumble delay (140..720ms) so flash hits first, thunder booms right after!
+    thunderDelayMs: Math.round(140 + Math.random() * 560),
+  };
+  broadcastGlobal({
+    type: 'weather:lightning',
+    strike,
+    serverTimeMs: nowMs,
+  });
+  return strike;
+}
+
+function schedulePendingLightning(targetAtMs: number) {
+  if (pendingLightningTimer) {
+    clearTimeout(pendingLightningTimer);
+    pendingLightningTimer = null;
+  }
+  const delayMs = Math.max(0, targetAtMs - Date.now());
+  pendingLightningTimer = setTimeout(() => {
+    pendingLightningTimer = null;
+    if (worldWeatherControl.nextLightningAtMs <= 0) return;
+    worldWeatherControl = {
+      ...worldWeatherControl,
+      nextLightningAtMs: 0,
+      updatedAtMs: Date.now(),
+    };
+    createAndBroadcastLightningStrike(true);
+    broadcastGlobal({
+      type: 'weather:state',
+      worldWeather: worldWeatherControl,
+      serverTimeMs: Date.now(),
+    });
+  }, delayMs);
+}
+
+// Natural random lightning scheduler during active storms (auto 2h storm or forced 'storm')
+setInterval(() => {
+  const nowMs = Date.now();
+  const gameHour = computeControlledWorldHour(worldTimeControl, nowMs);
+  const gameDay = getWorldGameDayIndex(nowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+  const evaluated = evaluateWorldWeather(worldWeatherControl, gameDay, gameHour, nowMs);
+
+  // Auto-expire temporary forced modes if forceEndsAtMs elapsed
+  if (worldWeatherControl.forceEndsAtMs > 0 && nowMs >= worldWeatherControl.forceEndsAtMs) {
+    worldWeatherControl = {
+      ...worldWeatherControl,
+      mode: 'auto',
+      forceEndsAtMs: 0,
+      updatedAtMs: nowMs,
+    };
+    broadcastGlobal({
+      type: 'weather:state',
+      worldWeather: worldWeatherControl,
+      serverTimeMs: nowMs,
+    });
+  }
+
+  if (evaluated.phase === 'storm' && liveClients.size > 0) {
+    if (nextAutoLightningAtMs <= 0) {
+      nextAutoLightningAtMs = nowMs + (6000 + Math.random() * 12000);
+    } else if (nowMs >= nextAutoLightningAtMs) {
+      nextAutoLightningAtMs = nowMs + (9000 + Math.random() * 16000);
+      createAndBroadcastLightningStrike(false);
+    }
+  } else {
+    nextAutoLightningAtMs = 0;
+  }
+}, 1000);
+
+const worldWeatherActionSchema = z.object({
+  action: z.enum(['set_mode', 'lightning_5s', 'toggle_rain_day']),
+  mode: z.enum(['auto', 'clear', 'rain', 'storm']).optional(),
+});
+
+async function handleWorldWeatherAction(
+  body: unknown,
+): Promise<
+  | { ok: true; worldWeather: WorldWeatherControlState; serverTimeMs: number }
+  | { ok: false; error: string }
+> {
+  const parsed = worldWeatherActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return { ok: false, error: 'Control de clima inválido.' };
+  }
+  const nowMs = Date.now();
+  const { action, mode } = parsed.data;
+
+  if (action === 'set_mode') {
+    const nextMode: WeatherMode = mode ?? 'auto';
+    worldWeatherControl = {
+      ...worldWeatherControl,
+      mode: nextMode,
+      forceEndsAtMs: 0,
+      updatedAtMs: nowMs,
+    };
+    if (nextMode === 'storm') {
+      // Trigger first dramatic bolt soon after storm starts
+      nextAutoLightningAtMs = nowMs + 3500;
+    } else {
+      nextAutoLightningAtMs = 0;
+    }
+    await saveWorldWeatherControlToDb(worldWeatherControl);
+  } else if (action === 'lightning_5s') {
+    const strikeAtMs = nowMs + 5000;
+    worldWeatherControl = {
+      ...worldWeatherControl,
+      nextLightningAtMs: strikeAtMs,
+      updatedAtMs: nowMs,
+    };
+    schedulePendingLightning(strikeAtMs);
+  } else if (action === 'toggle_rain_day') {
+    worldWeatherControl = {
+      ...worldWeatherControl,
+      daySeedOffset: (worldWeatherControl.daySeedOffset + 1) % 2,
+      updatedAtMs: nowMs,
+    };
+    await saveWorldWeatherControlToDb(worldWeatherControl);
+  }
+
+  broadcastGlobal({
+    type: 'weather:state',
+    worldWeather: worldWeatherControl,
+    serverTimeMs: nowMs,
+  });
+  return { ok: true, worldWeather: worldWeatherControl, serverTimeMs: nowMs };
 }
 
 // Active Mundo Saltarín 2-player co-op rooms, ready votes & recent co-op authorizations
@@ -861,6 +1546,9 @@ if (isDevDemoMode) {
     createDevDemoRouter({
       getWorldTime: () => worldTimeControl,
       applyWorldTimeAction: handleWorldTimeAction,
+      getWorldWeather: () => worldWeatherControl,
+      applyWorldWeatherAction: handleWorldWeatherAction,
+      getPlayerActivity: buildLiveDemoPlayerActivity,
     }),
   );
 } else {
@@ -8614,6 +9302,153 @@ app.post('/api/admin/world-time', requireAuth, requireAdmin, async (req: AuthReq
   }
 });
 
+app.get('/api/admin/world-weather', requireAuth, requireAdmin, async (_req, res) => {
+  res.json({
+    ok: true,
+    worldWeather: worldWeatherControl,
+    serverTimeMs: Date.now(),
+  });
+});
+
+app.post('/api/admin/world-weather', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const result = await handleWorldWeatherAction(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  } catch (error) {
+    handleError(res, error, 'Error actualizando el clima del mundo.');
+  }
+});
+
+app.get('/api/admin/player-activity', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const rawHours = Number(req.query.hours ?? 48);
+    const hours = Number.isFinite(rawHours) ? Math.min(168, Math.max(1, Math.round(rawHours))) : 48;
+    const rawUserId = req.query.userId ? Number(req.query.userId) : undefined;
+    const filterUserId =
+      rawUserId !== undefined && Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : undefined;
+    const sinceDate = new Date(Date.now() - hours * 3600 * 1000);
+    const sinceMs = sinceDate.getTime();
+
+    await ensurePlayerActivityTable();
+
+    const mergedEvents: RawPlayerActivityEvent[] = [];
+
+    // 1. Persisted WS join / activity / leave logs
+    if (playerActivityTableReady) {
+      const logRes = filterUserId
+        ? await db.execute(sql`
+            SELECT id, user_id, nickname, event_type, label, amount_gzc, created_at
+            FROM player_activity_logs
+            WHERE created_at >= ${sinceDate} AND user_id = ${filterUserId}
+            ORDER BY created_at DESC
+            LIMIT 600
+          `)
+        : await db.execute(sql`
+            SELECT id, user_id, nickname, event_type, label, amount_gzc, created_at
+            FROM player_activity_logs
+            WHERE created_at >= ${sinceDate}
+            ORDER BY created_at DESC
+            LIMIT 600
+          `);
+      const rows = (logRes as unknown as {
+        rows?: Array<{
+          id: number;
+          user_id: number;
+          nickname: string;
+          event_type: string;
+          label: string;
+          amount_gzc: string | number | null;
+          created_at: string | Date;
+        }>;
+      }).rows ?? [];
+      for (const r of rows) {
+        const et =
+          r.event_type === 'join' || r.event_type === 'leave' || r.event_type === 'activity'
+            ? r.event_type
+            : 'activity';
+        const mapped =
+          et === 'activity'
+            ? mapLiveActivityToCategoryAndLabel(String(r.label ?? ''))
+            : { category: et, label: String(r.label ?? '') };
+        if (!mapped) continue;
+        const createdAtMs = new Date(r.created_at).getTime();
+        if (!Number.isFinite(createdAtMs)) continue;
+        mergedEvents.push({
+          id: `log-${r.id}`,
+          userId: Number(r.user_id),
+          nickname: String(r.nickname || 'Vecino'),
+          eventType: et,
+          category: mapped.category,
+          label: mapped.label,
+          detail: String(r.label ?? mapped.label),
+          amountGzc: r.amount_gzc !== null && r.amount_gzc !== undefined ? Number(r.amount_gzc) : null,
+          createdAtMs,
+        });
+      }
+    } else {
+      // Fallback to in-memory buffer if table couldn't initialize
+      for (const ev of recentPlayerActivity) {
+        if (ev.createdAtMs < sinceMs) continue;
+        if (filterUserId && ev.userId !== filterUserId) continue;
+        if (ev.eventType === 'activity' && !mapLiveActivityToCategoryAndLabel(ev.detail)) continue;
+        mergedEvents.push(ev);
+      }
+    }
+
+    // 2. Real economy transactions so timelines immediately show places & exact GZC
+    const txQueryWhere = filterUserId
+      ? and(eq(transactions.userId, filterUserId), gte(transactions.createdAt, sinceDate))
+      : gte(transactions.createdAt, sinceDate);
+
+    const txRows = await db
+      .select({
+        id: transactions.id,
+        userId: transactions.userId,
+        type: transactions.type,
+        amount: transactions.amount,
+        description: transactions.description,
+        createdAt: transactions.createdAt,
+        nickname: profiles.nickname,
+      })
+      .from(transactions)
+      .leftJoin(profiles, eq(profiles.userId, transactions.userId))
+      .where(txQueryWhere)
+      .orderBy(desc(transactions.createdAt))
+      .limit(800);
+
+    for (const tx of txRows) {
+      const mapped = mapTxToCategoryAndLabel(tx.type, tx.description);
+      if (!mapped) continue;
+      const createdAtMs = new Date(tx.createdAt).getTime();
+      if (!Number.isFinite(createdAtMs)) continue;
+      mergedEvents.push({
+        id: `tx-${tx.id}`,
+        userId: tx.userId,
+        nickname: tx.nickname?.trim() || 'Vecino',
+        eventType: 'tx',
+        category: mapped.category,
+        label: mapped.label,
+        detail: tx.description?.trim() || mapped.label,
+        amountGzc: Number(tx.amount ?? 0),
+        createdAtMs,
+      });
+    }
+
+    const payload = buildPlayerActivitySessions({
+      events: mergedEvents,
+      onlineNow: getOnlinePlayersSummary(),
+      hours,
+    });
+    res.json(payload);
+  } catch (error) {
+    handleError(res, error, 'Error cargando la cronología de jugadores.');
+  }
+});
+
 app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
   try {
     const targetId = Number(req.params.id);
@@ -10921,6 +11756,12 @@ wss.on('connection', (ws) => {
           authedUid = DEMO_UID;
           const player = getDemoOnlinePlayer();
           liveClients.set(DEMO_UID, { ws, player, deadUntil: 0 });
+          recordPlayerActivity({
+            userId: player.userId,
+            nickname: player.nickname,
+            eventType: 'join',
+            label: 'entró al mundo',
+          });
           const roomPlayers = [...liveClients.values()]
             .filter((c) => c.player.roomCode === player.roomCode)
             .map((c) => c.player);
@@ -10931,6 +11772,7 @@ wss.on('connection', (ws) => {
               shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
               serverTimeMs: Date.now(),
               worldTime: worldTimeControl,
+              worldWeather: worldWeatherControl,
             }),
           );
           ws.send(JSON.stringify({ type: 'coop:rooms', rooms: getCoopRoomsList() }));
@@ -10976,6 +11818,12 @@ wss.on('connection', (ws) => {
           roomCode: profile?.roomCode ?? 'global',
         };
         liveClients.set(decoded.uid, { ws, player, deadUntil: 0 });
+        recordPlayerActivity({
+          userId: player.userId,
+          nickname: player.nickname,
+          eventType: 'join',
+          label: 'entró al mundo',
+        });
 
         const roomPlayers = [...liveClients.values()]
           .filter((c) => c.player.roomCode === player.roomCode)
@@ -10987,6 +11835,7 @@ wss.on('connection', (ws) => {
             players: roomPlayers,
             serverTimeMs: Date.now(),
             worldTime: worldTimeControl,
+            worldWeather: worldWeatherControl,
             shark: toSharkPayload(getOrInitRoomShark(player.roomCode)),
           }),
         );
@@ -11066,6 +11915,14 @@ wss.on('connection', (ws) => {
         const nextActivity = rawActivity.length > 0 ? rawActivity.slice(0, 32) : null;
         if (client.player.activity !== nextActivity) {
           client.player.activity = nextActivity;
+          if (nextActivity) {
+            recordPlayerActivity({
+              userId: client.player.userId,
+              nickname: client.player.nickname,
+              eventType: 'activity',
+              label: nextActivity,
+            });
+          }
           broadcastToRoom(
             client.player.roomCode,
             {
@@ -11536,6 +12393,12 @@ wss.on('connection', (ws) => {
       const existing = liveClients.get(authedUid);
       if (existing) {
         liveClients.delete(authedUid);
+        recordPlayerActivity({
+          userId: existing.player.userId,
+          nickname: existing.player.nickname,
+          eventType: 'leave',
+          label: 'se desconectó',
+        });
         broadcastToRoom(existing.player.roomCode, { type: 'player:left', uid: authedUid });
       }
     }
@@ -12052,6 +12915,7 @@ async function startServer() {
     if (process.env['SQL_HOST']) {
       void (async () => {
         await loadWorldTimeControlFromDb();
+        await loadWorldWeatherControlFromDb();
         await runMercedesTombolaRollbackOnce();
         await runGrantAndreaPiscinaOnce();
       })();

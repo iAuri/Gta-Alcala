@@ -1,14 +1,40 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  CloudLightning,
+  CloudRain,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sun,
+  Users,
+  Zap,
+} from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import type { GameConfig } from '../shared/types.ts';
 import {
+  WORLD_DAY_CYCLE_MS,
+  WORLD_TIME_EPOCH_MS,
   applyWorldTimeControl,
+  getSyncedNowMs,
   getWorldTimeControl,
   getWorldTimeSnapshot,
   subscribeWorldTimeControl,
   type WorldTimeControlState,
 } from '../shared/worldTime.ts';
+import {
+  applyWorldWeatherControl,
+  evaluateWorldWeather,
+  getWorldGameDayIndex,
+  getWorldWeatherControl,
+  subscribeWorldWeatherControl,
+  type WeatherMode,
+  type WorldWeatherControlState,
+} from '../shared/worldWeather.ts';
 
 interface AdminOverview {
   players: {
@@ -100,6 +126,76 @@ interface EconomyAuditReport {
   properties: EconomyAuditPropertyRow[];
 }
 
+interface PlayerActivityOnlinePlayer {
+  userId: number;
+  nickname: string;
+  activity: string | null;
+  roomCode: string;
+}
+
+interface PlayerActivityStep {
+  id: string;
+  timestamp: string;
+  eventType: 'join' | 'activity' | 'tx' | 'leave';
+  category: string;
+  label: string;
+  detail: string;
+  amountGzc: number | null;
+}
+
+interface PlayerActivitySummaryPart {
+  category: string;
+  label: string;
+  amountGzc: number | null;
+  count: number;
+}
+
+interface PlayerActivitySession {
+  id: string;
+  userId: number;
+  nickname: string;
+  startedAt: string;
+  endedAt: string;
+  isLive: boolean;
+  endedByLeave: boolean;
+  totalNetGzc: number;
+  summaryText: string;
+  summaryParts: PlayerActivitySummaryPart[];
+  steps: PlayerActivityStep[];
+}
+
+interface PlayerActivityResponse {
+  ok: true;
+  hours: number;
+  generatedAt: string;
+  onlineNow: PlayerActivityOnlinePlayer[];
+  sessions: PlayerActivitySession[];
+}
+
+function formatTimelineTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--:--';
+  return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatTimelineDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  if (
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate()
+  ) {
+    return 'Hoy';
+  }
+  return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+}
+
+function cleanStepDetail(detail: string): string {
+  return detail.replace(/\s*\([+-]?[\d.,]+\s*GZC\)\s*$/i, '').trim();
+}
+
 export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshGame }) => {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -132,6 +228,36 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
   const [clockSnap, setClockSnap] = useState(() => getWorldTimeSnapshot());
   const [clockHourDraft, setClockHourDraft] = useState<number>(() => getWorldTimeSnapshot().hourFloat);
   const [clockBusy, setClockBusy] = useState(false);
+  const [weatherControl, setWeatherControl] = useState<WorldWeatherControlState>(() =>
+    getWorldWeatherControl(),
+  );
+  const [weatherBusy, setWeatherBusy] = useState(false);
+  const [lightningCountdownSec, setLightningCountdownSec] = useState<number>(0);
+
+  const [playerActivity, setPlayerActivity] = useState<PlayerActivityResponse | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityHours, setActivityHours] = useState<number>(48);
+  const [activityUserId, setActivityUserId] = useState<string>('all');
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+
+  const loadPlayerActivity = async (hoursOverride?: number, userIdOverride?: string) => {
+    const hrs = hoursOverride ?? activityHours;
+    const uidFilter = userIdOverride ?? activityUserId;
+    setActivityLoading(true);
+    try {
+      const params = new URLSearchParams({ hours: String(hrs) });
+      if (uidFilter !== 'all') params.set('userId', uidFilter);
+      const res = await authFetch(`/api/admin/player-activity?${params.toString()}`);
+      if (res.ok) {
+        const json = (await res.json()) as PlayerActivityResponse;
+        setPlayerActivity(json);
+      }
+    } catch {
+      // keep previous list on transient error
+    } finally {
+      setActivityLoading(false);
+    }
+  };
 
   const loadWorldTime = async () => {
     try {
@@ -188,16 +314,69 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
     }
   };
 
+  const loadWorldWeather = async () => {
+    try {
+      const res = await authFetch('/api/admin/world-weather');
+      if (res.ok) {
+        const json = (await res.json()) as { worldWeather: WorldWeatherControlState };
+        applyWorldWeatherControl(json.worldWeather);
+        setWeatherControl(json.worldWeather);
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const sendWorldWeatherAction = async (
+    payload: { action: 'set_mode' | 'lightning_5s' | 'toggle_rain_day'; mode?: WeatherMode },
+    successLabel: string,
+  ) => {
+    setWeatherBusy(true);
+    try {
+      const res = await authFetch('/api/admin/world-weather', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        worldWeather?: WorldWeatherControlState;
+      };
+      if (!res.ok || !json.worldWeather) {
+        setError(json.error ?? 'No se pudo actualizar el clima.');
+        return;
+      }
+      applyWorldWeatherControl(json.worldWeather);
+      setWeatherControl(json.worldWeather);
+      setMsg(successLabel);
+    } catch {
+      setError('No se pudo conectar con el servidor para cambiar el clima.');
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
   useEffect(() => {
     const unsub = subscribeWorldTimeControl((st) => {
       setClockControl(st);
       setClockSnap(getWorldTimeSnapshot());
     });
+    const unsubWeather = subscribeWorldWeatherControl((wst) => {
+      setWeatherControl(wst);
+    });
     const timer = window.setInterval(() => {
       setClockSnap(getWorldTimeSnapshot());
-    }, 500);
+      const curW = getWorldWeatherControl();
+      if (curW.nextLightningAtMs > 0) {
+        const rem = Math.max(0, Math.ceil((curW.nextLightningAtMs - getSyncedNowMs()) / 1000));
+        setLightningCountdownSec(rem);
+      } else {
+        setLightningCountdownSec(0);
+      }
+    }, 250);
     return () => {
       unsub();
+      unsubWeather();
       window.clearInterval(timer);
     };
   }, []);
@@ -256,6 +435,8 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
     void load();
     void loadEconomyAudit();
     void loadWorldTime();
+    void loadWorldWeather();
+    void loadPlayerActivity();
   }, []);
 
   const loadAudit = async (userId: number) => {
@@ -394,6 +575,231 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
           {msg}
         </div>
       )}
+
+      {/* Player Activity Control & Chronology */}
+      <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Users className="w-5 h-5 text-[#C2522C]" />
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#241E1A]">
+                Control de jugadores
+              </h3>
+              <p className="text-xs text-[#6B5B45]">
+                Cronología de conexiones, zonas visitadas, movimientos de GZC y desconexiones.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#EDF3EB] border border-[#D4E2CE] px-3 py-1.5 text-xs font-bold text-[#2B4324]">
+              <span className="w-2 h-2 rounded-full bg-[#2E7D32]" />
+              {playerActivity?.onlineNow.length ?? 0} conectados ahora
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadPlayerActivity()}
+              disabled={activityLoading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DDD5C7] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#241E1A] hover:bg-[#EFE8DA] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${activityLoading ? 'animate-spin' : ''}`} />
+              Actualizar
+            </button>
+          </div>
+        </div>
+
+        {/* Live online players strip */}
+        {playerActivity && playerActivity.onlineNow.length > 0 && (
+          <div className="rounded-xl bg-[#F7F3EB] border border-[#E7E0D3] px-3.5 py-2.5">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-[#6B5B45] mb-2">
+              Conectados en este momento
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {playerActivity.onlineNow.map((p) => (
+                <button
+                  key={`${p.userId}-${p.roomCode}`}
+                  type="button"
+                  onClick={() => {
+                    const nextUid = String(p.userId);
+                    setActivityUserId(nextUid);
+                    void loadPlayerActivity(activityHours, nextUid);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg bg-white border border-[#E7E0D3] px-2.5 py-1 text-xs hover:border-[#C2522C]/50"
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#2E7D32]" />
+                  <span className="font-bold text-[#241E1A]">{p.nickname}</span>
+                  <span className="text-[#6B5B45]">· {p.activity || 'En el mapa'}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Filters */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={activityUserId}
+            onChange={(e) => {
+              const nextUid = e.target.value;
+              setActivityUserId(nextUid);
+              void loadPlayerActivity(activityHours, nextUid);
+            }}
+            className="rounded-lg border border-[#DDD5C7] bg-[#FBF9F5] px-3 py-1.5 text-xs font-semibold text-[#241E1A] outline-none focus:border-[#C2522C]"
+          >
+            <option value="all">Todos los jugadores</option>
+            {data.players.map((pl) => (
+              <option key={pl.userId} value={String(pl.userId)}>
+                {pl.nickname || pl.email}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1 rounded-lg bg-[#F7F3EB] p-1 border border-[#E7E0D3]">
+            {[
+              { label: '12 h', hours: 12 },
+              { label: '24 h', hours: 24 },
+              { label: '48 h', hours: 48 },
+              { label: '7 días', hours: 168 },
+            ].map((opt) => (
+              <button
+                key={opt.hours}
+                type="button"
+                onClick={() => {
+                  setActivityHours(opt.hours);
+                  void loadPlayerActivity(opt.hours, activityUserId);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  activityHours === opt.hours
+                    ? 'bg-[#241E1A] text-white'
+                    : 'text-[#6B5B45] hover:text-[#241E1A]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Sessions chronology list */}
+        {activityLoading && !playerActivity ? (
+          <div className="rounded-xl border border-[#E7E0D3] bg-[#FBF9F5] p-4 text-center text-xs text-[#6B5B45]">
+            Cargando cronología de jugadores…
+          </div>
+        ) : !playerActivity || playerActivity.sessions.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#DDD5C7] bg-[#FBF9F5] p-5 text-center text-xs text-[#6B5B45]">
+            No hay recorridos registrados en este periodo. En cuanto un jugador se conecte o visite una zona aparecerá aquí.
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+            {playerActivity.sessions.map((session) => {
+              const isExpanded = expandedSessionId === session.id;
+              const startTime = formatTimelineTime(session.startedAt);
+              const startDate = formatTimelineDate(session.startedAt);
+              const endTime = session.isLive ? 'Ahora' : formatTimelineTime(session.endedAt);
+              return (
+                <div
+                  key={session.id}
+                  className="rounded-xl border border-[#E7E0D3] bg-[#FBF9F5] p-3.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-num rounded-md bg-white border border-[#E7E0D3] px-2 py-0.5 text-[11px] font-bold text-[#241E1A]">
+                        {startDate} · {startTime} – {endTime}
+                      </span>
+                      <span className="text-sm font-bold text-[#241E1A]">{session.nickname}</span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                          session.isLive
+                            ? 'bg-[#EDF3EB] text-[#2B4324]'
+                            : 'bg-[#EFE8DA] text-[#6B5B45]'
+                        }`}
+                      >
+                        {session.isLive
+                          ? 'En línea'
+                          : session.endedByLeave
+                            ? 'Se desconectó'
+                            : 'Sesión cerrada'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {session.totalNetGzc !== 0 && (
+                        <span
+                          className={`font-mono-num rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                            session.totalNetGzc > 0
+                              ? 'bg-[#EDF3EB] text-[#2B4324]'
+                              : 'bg-[#FBECE8] text-[#9A3412]'
+                          }`}
+                        >
+                          {session.totalNetGzc > 0 ? '+' : ''}
+                          {session.totalNetGzc.toLocaleString('es-ES')} GZC
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Expandable detailed steps only */}
+                  {session.steps.length > 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedSessionId(isExpanded ? null : session.id)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6B5B45] hover:text-[#C2522C]"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                        {isExpanded
+                          ? 'Ocultar recorrido'
+                          : `Ver recorrido (${session.steps.length} ${session.steps.length === 1 ? 'paso' : 'pasos'})`}
+                      </button>
+                      {isExpanded && (
+                        <div className="mt-2 border-l-2 border-[#DDD5C7] pl-3 space-y-1.5">
+                          {session.steps.map((step) => {
+                            const hasAmount = step.amountGzc !== null && step.amountGzc !== 0;
+                            const stepText = step.eventType === 'tx' ? cleanStepDetail(step.detail) : step.label;
+                            return (
+                              <div
+                                key={step.id}
+                                className="flex flex-wrap items-baseline gap-1.5 text-xs"
+                              >
+                                <span className="font-mono-num text-[11px] font-semibold text-[#6B5B45] shrink-0">
+                                  {formatTimelineTime(step.timestamp)}
+                                </span>
+                                <span
+                                  className={
+                                    step.eventType === 'join'
+                                      ? 'font-semibold text-[#2B4324]'
+                                      : step.eventType === 'leave'
+                                        ? 'font-semibold text-[#9A3412]'
+                                        : 'text-[#241E1A]'
+                                  }
+                                >
+                                  {stepText}
+                                </span>
+                                {hasAmount && (
+                                  <span
+                                    className={`font-mono-num text-[11px] font-bold shrink-0 ${
+                                      step.amountGzc! > 0 ? 'text-[#2B4324]' : 'text-[#9A3412]'
+                                    }`}
+                                  >
+                                    ({step.amountGzc! > 0 ? '+' : ''}
+                                    {step.amountGzc!.toLocaleString('es-ES')} GZC)
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Global World Clock Control (synced across all players via WebSocket) */}
       <div className="rounded-2xl bg-white border border-[#E7E0D3] p-5 space-y-4">
@@ -565,6 +971,125 @@ export const AdminPanel: React.FC<{ onRefreshGame: () => void }> = ({ onRefreshG
             Restaurar ciclo 2h
           </button>
         </div>
+
+        {/* Weather, Rain, Storm & 5-Second Synchronized Lightning Controls */}
+        {(() => {
+          const nowMs = getSyncedNowMs();
+          const gDay = getWorldGameDayIndex(nowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+          const wEval = evaluateWorldWeather(weatherControl, gDay, clockSnap.hourFloat, nowMs);
+          return (
+            <div className="pt-4 border-t border-[#E7E0D3] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CloudLightning className="w-4 h-4 text-[#2563EB]" />
+                  <div>
+                    <h4 className="text-sm font-bold text-[#241E1A]">Clima, lluvia y tormenta</h4>
+                    <p className="text-[11px] text-[#6B5B45]">{wEval.scheduleLabel}</p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F3EB] border border-[#E7E0D3] px-2.5 py-1 text-xs font-bold text-[#241E1A]">
+                  <span>{wEval.icon}</span>
+                  <span>{wEval.phaseLabel}</span>
+                  <span className="text-[10px] font-semibold text-[#6B5B45]">
+                    · {weatherControl.mode === 'auto' ? 'Auto' : 'Forzado'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() =>
+                    void sendWorldWeatherAction(
+                      { action: 'set_mode', mode: 'auto' },
+                      'Clima restaurado al ciclo automático (1 día sí / 1 día no, 2h de juego).',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    weatherControl.mode === 'auto'
+                      ? 'bg-[#241E1A] text-white'
+                      : 'border border-[#DDD5C7] bg-[#FBF9F5] text-[#241E1A] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Automático
+                </button>
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() =>
+                    void sendWorldWeatherAction(
+                      { action: 'set_mode', mode: 'clear' },
+                      'Cielo despejado para todos los jugadores.',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    weatherControl.mode === 'clear'
+                      ? 'bg-[#D97706] text-white'
+                      : 'border border-[#DDD5C7] bg-[#FBF9F5] text-[#241E1A] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  Despejado
+                </button>
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() =>
+                    void sendWorldWeatherAction(
+                      { action: 'set_mode', mode: 'rain' },
+                      'Lluvia activada en tiempo real para todos.',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    weatherControl.mode === 'rain'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'border border-[#DDD5C7] bg-[#FBF9F5] text-[#241E1A] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  <CloudRain className="w-3.5 h-3.5" />
+                  Lluvia
+                </button>
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() =>
+                    void sendWorldWeatherAction(
+                      { action: 'set_mode', mode: 'storm' },
+                      'Tormenta eléctrica activada para todos los jugadores.',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    weatherControl.mode === 'storm'
+                      ? 'bg-[#1E3A8A] text-white'
+                      : 'border border-[#DDD5C7] bg-[#FBF9F5] text-[#241E1A] hover:bg-[#EFE8DA]'
+                  }`}
+                >
+                  <CloudLightning className="w-3.5 h-3.5" />
+                  Tormenta
+                </button>
+
+                <button
+                  type="button"
+                  disabled={weatherBusy || lightningCountdownSec > 0}
+                  onClick={() =>
+                    void sendWorldWeatherAction(
+                      { action: 'lightning_5s' },
+                      '¡Rayo programado! Caerá en 5 segundos para todos los jugadores.',
+                    )
+                  }
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-[#7C3AED] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[#6D28D9] disabled:opacity-60"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {lightningCountdownSec > 0
+                    ? `Rayo en ${lightningCountdownSec}s…`
+                    : 'Lanzar rayo (5s)'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Retroactive property economy audit & rebalance */}

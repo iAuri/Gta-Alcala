@@ -15,19 +15,98 @@ function hash2D(x: number, y: number, seed: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-export interface MineMaterialSet {
-  materials: Map<Exclude<MineBlockType, 'air'>, THREE.MeshStandardMaterial>;
-  crackTextures: THREE.CanvasTexture[];
-  ownedTextures: THREE.Texture[];
-  dispose: () => void;
+function clampByte(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
 }
 
-function makeVoxelTexture(
+/**
+ * Generates an OpenGL tangent-space normal map from a grid of height values [0..1].
+ * Preserves sharp Minecraft-RTX-style micro-bevels across voxel texels.
+ */
+function buildNormalTexture(
+  heights: Float32Array,
+  size: number,
+  strength: number,
+  maxAnisotropy: number,
+  repeat = 1,
+): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  const sample = (x: number, y: number) => {
+    const wx = ((x % size) + size) % size;
+    const wy = ((y % size) + size) % size;
+    return heights[wy * size + wx]!;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte((-dx * invLen * 0.5 + 0.5) * 255);
+      data[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
+      data[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildLinearDataTexture(
+  values: Float32Array,
+  size: number,
+  maxAnisotropy: number,
+  repeat = 1,
+): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const byte = clampByte(values[i]! * 255);
+    const idx = i * 4;
+    data[idx] = byte;
+    data[idx + 1] = byte;
+    data[idx + 2] = byte;
+    data[idx + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeColorTexture(
   draw: (ctx: CanvasRenderingContext2D, size: number) => void,
   maxAnisotropy: number,
+  size = 128,
   transparent = false,
+  repeat = 1,
 ): THREE.CanvasTexture {
-  const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -36,147 +115,641 @@ function makeVoxelTexture(
   draw(ctx, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  // Slight crispness while keeping realistic lighting shading
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function paintStoneBase(
-  ctx: CanvasRenderingContext2D,
-  size: number,
-  baseHex: string,
-  seed: number,
-  contrast = 20,
-) {
-  const c = new THREE.Color(baseHex);
-  const br = Math.round(c.r * 255);
-  const bg = Math.round(c.g * 255);
-  const bb = Math.round(c.b * 255);
-  const step = 4; // Crisp 16x16 Minecraft-meets-realistic pixel grain
-
-  for (let py = 0; py < size; py += step) {
-    for (let px = 0; px < size; px += step) {
-      const n = (hash2D(px, py, seed) - 0.5) * 2;
-      const strata = Math.sin((py / size) * Math.PI * 3 + seed) * 0.35;
-      const delta = Math.round((n + strata * 0.5) * contrast);
-      const r = Math.max(0, Math.min(255, br + delta));
-      const g = Math.max(0, Math.min(255, bg + delta));
-      const b = Math.max(0, Math.min(255, bb + delta));
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(px, py, step, step);
-    }
-  }
-
-  // Subtle carved fracture lines for tactile realism
-  ctx.fillStyle = 'rgba(0,0,0,0.16)';
-  for (let i = 0; i < 6; i++) {
-    const sx = Math.floor(hash2D(i, 1, seed + 55) * 14) * step;
-    const sy = Math.floor(hash2D(i, 2, seed + 55) * 14) * step;
-    ctx.fillRect(sx, sy, step * 2, step * 0.5);
-  }
+export interface MineMaterialSet {
+  materials: Map<Exclude<MineBlockType, 'air'>, THREE.MeshStandardMaterial>;
+  crackTextures: THREE.CanvasTexture[];
+  ownedTextures: THREE.Texture[];
+  dispose: () => void;
 }
 
-function paintOreInclusions(
-  ctx: CanvasRenderingContext2D,
-  size: number,
-  veinHex: string,
+export interface MinePropPbrSet {
+  timberMat: THREE.MeshStandardMaterial;
+  timberDarkMat: THREE.MeshStandardMaterial;
+  ironMat: THREE.MeshStandardMaterial;
+  anvilMat: THREE.MeshStandardMaterial;
+  dispose: () => void;
+}
+
+/**
+ * Shared cached PBR maps for pickaxe wood handles & metallic/crystalline blades
+ * so swapping pickaxes never leaks or rebuilds GPU textures.
+ */
+interface PickaxePbrCache {
+  woodMap: THREE.CanvasTexture;
+  woodNormal: THREE.DataTexture;
+  woodRough: THREE.DataTexture;
+  metalNormal: THREE.DataTexture;
+  metalRough: THREE.DataTexture;
+  gemNormal: THREE.DataTexture;
+  gemRough: THREE.DataTexture;
+}
+let cachedPickaxePbr: PickaxePbrCache | null = null;
+
+function buildVoxelWoodData(
+  gridRes: number,
   seed: number,
-  crystalline: boolean,
-) {
-  const base = new THREE.Color(veinHex);
-  const dark = base.clone().multiplyScalar(0.55);
-  const bright = base.clone().lerp(new THREE.Color('#ffffff'), 0.58);
-  const step = 4;
+  baseHex: string,
+  planks = 2,
+): {
+  canvas: HTMLCanvasElement;
+  height: Float32Array;
+  rough: Float32Array;
+} {
+  const pxScale = 4;
+  const size = gridRes * pxScale;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const height = new Float32Array(gridRes * gridRes);
+  const rough = new Float32Array(gridRes * gridRes);
+  const base = new THREE.Color(baseHex);
+  const br = base.r * 255;
+  const bg = base.g * 255;
+  const bb = base.b * 255;
+  const plankH = Math.max(4, Math.floor(gridRes / planks));
 
-  const clusterCount = crystalline ? 7 : 9;
-  for (let i = 0; i < clusterCount; i++) {
-    const cx = Math.floor(2 + hash2D(i, 3, seed + 91) * 12) * step;
-    const cy = Math.floor(2 + hash2D(i, 7, seed + 91) * 12) * step;
+  for (let gy = 0; gy < gridRes; gy++) {
+    const pIdx = Math.floor(gy / plankH);
+    const localY = gy % plankH;
+    const isSeam = planks > 1 && (localY === 0 || localY === plankH - 1);
+    const pTint = (hash2D(pIdx, 7, seed) - 0.5) * 18;
 
-    // Dark socket shadow around mineral pocket
-    ctx.fillStyle = 'rgba(0,0,0,0.32)';
-    ctx.fillRect(cx - step * 0.5, cy + step * 0.5, step * 2, step * 1.5);
+    for (let gx = 0; gx < gridRes; gx++) {
+      const grain =
+        Math.sin((gy * 0.85 + Math.sin(gx * 0.35 + pIdx * 2.1) * 1.4) * 1.25) * 0.5 + 0.5;
+      const micro = (hash2D(gx, gy, seed + pIdx * 13) - 0.5) * 0.35;
+      const knotDist = Math.hypot((gx - ((pIdx * 11 + 8) % gridRes)) * 0.7, localY - plankH * 0.5);
+      const isKnot = knotDist < 2.2;
+      const isNail =
+        planks > 1 &&
+        (gx === 2 || gx === gridRes - 3) &&
+        (localY === Math.floor(plankH * 0.28) || localY === Math.floor(plankH * 0.72));
 
-    // Core ore body
-    ctx.fillStyle = `#${dark.getHexString()}`;
-    ctx.fillRect(cx, cy, step * 2, step * 2);
+      let h = 0.56 + grain * 0.16 + micro * 0.14;
+      let rr = br + pTint + (grain - 0.5) * 26 + micro * 24;
+      let gg = bg + pTint * 0.7 + (grain - 0.5) * 18 + micro * 16;
+      let bb2 = bb + pTint * 0.45 + (grain - 0.5) * 12 + micro * 11;
+      let rgh = 0.78 + (1 - grain) * 0.12;
 
-    ctx.fillStyle = `#${base.getHexString()}`;
-    if (crystalline) {
-      ctx.fillRect(cx, cy, step * 1.5, step * 1.5);
-      ctx.fillRect(cx + step, cy - step * 0.5, step, step);
-    } else {
-      ctx.fillRect(cx - step * 0.25, cy - step * 0.25, step * 2, step * 1.5);
+      if (isKnot) {
+        h -= 0.22;
+        rr *= 0.62;
+        gg *= 0.58;
+        bb2 *= 0.54;
+        rgh = 0.9;
+      }
+      if (isSeam) {
+        h = 0.12;
+        rr *= 0.46;
+        gg *= 0.44;
+        bb2 *= 0.42;
+        rgh = 0.96;
+      }
+      if (isNail) {
+        h = 0.88;
+        rr = 82;
+        gg = 88;
+        bb2 = 96;
+        rgh = 0.36;
+      }
+
+      height[gy * gridRes + gx] = Math.max(0, Math.min(1, h));
+      rough[gy * gridRes + gx] = Math.max(0.25, Math.min(0.98, rgh));
+
+      ctx.fillStyle = `rgb(${clampByte(rr)},${clampByte(gg)},${clampByte(bb2)})`;
+      ctx.fillRect(gx * pxScale, gy * pxScale, pxScale, pxScale);
     }
-
-    // Specular highlight pixel
-    ctx.fillStyle = `#${bright.getHexString()}`;
-    ctx.fillRect(cx, cy, step * 0.75, step * 0.75);
   }
+  return { canvas, height, rough };
+}
+
+function buildVoxelIronData(
+  gridRes: number,
+  seed: number,
+  baseHex: string,
+  withRivets = true,
+): {
+  canvas: HTMLCanvasElement;
+  height: Float32Array;
+  rough: Float32Array;
+} {
+  const pxScale = 4;
+  const size = gridRes * pxScale;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const height = new Float32Array(gridRes * gridRes);
+  const rough = new Float32Array(gridRes * gridRes);
+  const base = new THREE.Color(baseHex);
+  const br = base.r * 255;
+  const bg = base.g * 255;
+  const bb = base.b * 255;
+
+  for (let gy = 0; gy < gridRes; gy++) {
+    for (let gx = 0; gx < gridRes; gx++) {
+      const brush = (hash2D(gx, gy, seed) - 0.5) * 0.25;
+      const streak = (hash2D(Math.floor(gx / 2), gy, seed + 19) - 0.5) * 0.14;
+      const rustMask = hash2D(Math.floor(gx / 3), Math.floor(gy / 3), seed + 71);
+      const isBorder = gx === 0 || gy === 0 || gx === gridRes - 1 || gy === gridRes - 1;
+      const isRivet =
+        withRivets &&
+        (gx === 2 || gx === gridRes - 3) &&
+        (gy === 2 || gy === gridRes - 3 || gy === Math.floor(gridRes / 2));
+
+      let h = 0.52 + brush * 0.2 + streak * 0.15;
+      let rr = br + (brush + streak) * 44;
+      let gg = bg + (brush + streak) * 42;
+      let bb2 = bb + (brush + streak) * 46;
+      let rgh = 0.34 + Math.abs(brush) * 0.22;
+
+      if (rustMask > 0.84) {
+        const rt = 0.55;
+        rr = rr * (1 - rt) + 128 * rt;
+        gg = gg * (1 - rt) + 66 * rt;
+        bb2 = bb2 * (1 - rt) + 38 * rt;
+        rgh = 0.82;
+        h -= 0.12;
+      }
+      if (isBorder) {
+        h += 0.18;
+        rr += 18;
+        gg += 18;
+        bb2 += 20;
+        rgh = Math.max(0.22, rgh - 0.12);
+      }
+      if (isRivet) {
+        h = 0.96;
+        rr += 36;
+        gg += 36;
+        bb2 += 38;
+        rgh = 0.24;
+      }
+
+      height[gy * gridRes + gx] = Math.max(0, Math.min(1, h));
+      rough[gy * gridRes + gx] = Math.max(0.16, Math.min(0.92, rgh));
+
+      ctx.fillStyle = `rgb(${clampByte(rr)},${clampByte(gg)},${clampByte(bb2)})`;
+      ctx.fillRect(gx * pxScale, gy * pxScale, pxScale, pxScale);
+    }
+  }
+  return { canvas, height, rough };
+}
+
+function getPickaxePbrCache(): PickaxePbrCache {
+  if (cachedPickaxePbr) return cachedPickaxePbr;
+
+  const grid = 16;
+  const wood = buildVoxelWoodData(grid, 731, '#b88b5a', 1);
+  const woodMap = new THREE.CanvasTexture(wood.canvas);
+  woodMap.colorSpace = THREE.SRGBColorSpace;
+  woodMap.magFilter = THREE.NearestFilter;
+  woodMap.minFilter = THREE.LinearMipmapLinearFilter;
+  woodMap.needsUpdate = true;
+
+  const woodNormal = buildNormalTexture(wood.height, grid, 2.2, 4);
+  const woodRough = buildLinearDataTexture(wood.rough, grid, 4);
+
+  // Forged brushed steel micro-relief for metallic pickaxe heads
+  const metalH = new Float32Array(grid * grid);
+  const metalR = new Float32Array(grid * grid);
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      const hammer = hash2D(Math.floor(x / 2), Math.floor(y / 2), 401);
+      const scratch = hash2D(x, y, 409);
+      const edge = x === 0 || y === 0 || x === grid - 1 || y === grid - 1;
+      metalH[y * grid + x] = edge ? 0.85 : 0.42 + hammer * 0.28 + scratch * 0.14;
+      metalR[y * grid + x] = edge ? 0.12 : 0.16 + hammer * 0.18;
+    }
+  }
+  const metalNormal = buildNormalTexture(metalH, grid, 1.9, 4);
+  const metalRough = buildLinearDataTexture(metalR, grid, 4);
+
+  // Faceted crystal normal map for gem pickaxe heads
+  const gemH = new Float32Array(grid * grid);
+  const gemR = new Float32Array(grid * grid);
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      const diag = ((x + y) % 6) / 6;
+      const facet = hash2D(Math.floor(x / 3), Math.floor(y / 3), 577);
+      gemH[y * grid + x] = 0.25 + Math.abs(diag - 0.5) * 1.1 + facet * 0.25;
+      gemR[y * grid + x] = 0.06 + facet * 0.1;
+    }
+  }
+  const gemNormal = buildNormalTexture(gemH, grid, 3.0, 4);
+  const gemRough = buildLinearDataTexture(gemR, grid, 4);
+
+  cachedPickaxePbr = {
+    woodMap,
+    woodNormal,
+    woodRough,
+    metalNormal,
+    metalRough,
+    gemNormal,
+    gemRough,
+  };
+  return cachedPickaxePbr;
+}
+
+/**
+ * Generates PBR timber & forged iron materials for the safe-zone beams, stalls, and lanterns.
+ */
+export function createMinePropPbrSet(maxAnisotropy: number): MinePropPbrSet {
+  const owned: THREE.Texture[] = [];
+
+  const grid = 32;
+  const oak = buildVoxelWoodData(grid, 211, '#7a5130', 4);
+  const oakMap = new THREE.CanvasTexture(oak.canvas);
+  oakMap.colorSpace = THREE.SRGBColorSpace;
+  oakMap.magFilter = THREE.NearestFilter;
+  oakMap.minFilter = THREE.LinearMipmapLinearFilter;
+  oakMap.wrapS = THREE.RepeatWrapping;
+  oakMap.wrapT = THREE.RepeatWrapping;
+  oakMap.anisotropy = maxAnisotropy;
+  oakMap.needsUpdate = true;
+  const oakNormal = buildNormalTexture(oak.height, grid, 3.0, maxAnisotropy);
+  const oakRough = buildLinearDataTexture(oak.rough, grid, maxAnisotropy);
+  owned.push(oakMap, oakNormal, oakRough);
+
+  const iron = buildVoxelIronData(grid, 613, '#4c5561', true);
+  const ironMap = new THREE.CanvasTexture(iron.canvas);
+  ironMap.colorSpace = THREE.SRGBColorSpace;
+  ironMap.magFilter = THREE.NearestFilter;
+  ironMap.minFilter = THREE.LinearMipmapLinearFilter;
+  ironMap.wrapS = THREE.RepeatWrapping;
+  ironMap.wrapT = THREE.RepeatWrapping;
+  ironMap.anisotropy = maxAnisotropy;
+  ironMap.needsUpdate = true;
+  const ironNormal = buildNormalTexture(iron.height, grid, 2.8, maxAnisotropy);
+  const ironRough = buildLinearDataTexture(iron.rough, grid, maxAnisotropy);
+  owned.push(ironMap, ironNormal, ironRough);
+
+  const timberMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: oakMap,
+    normalMap: oakNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: oakRough,
+    roughness: 1.0,
+    metalness: 0.02,
+  });
+
+  const timberDarkMat = new THREE.MeshStandardMaterial({
+    color: '#a89079',
+    map: oakMap,
+    normalMap: oakNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: oakRough,
+    roughness: 1.0,
+    metalness: 0.02,
+  });
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: ironMap,
+    normalMap: ironNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: ironRough,
+    roughness: 1.0,
+    metalness: 0.86,
+  });
+
+  const anvilMat = new THREE.MeshStandardMaterial({
+    color: '#343a44',
+    normalMap: ironNormal,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: ironRough,
+    roughness: 0.55,
+    metalness: 0.92,
+  });
+
+  return {
+    timberMat,
+    timberDarkMat,
+    ironMat,
+    anvilMat,
+    dispose: () => {
+      timberMat.dispose();
+      timberDarkMat.dispose();
+      ironMat.dispose();
+      anvilMat.dispose();
+      for (const t of owned) t.dispose();
+    },
+  };
+}
+
+/**
+ * Generates Minecraft-meets-RTX LabPBR voxel textures (32×32 texel relief baked into
+ * crisp 128×128 Albedo + Emissive + tangent-space Normal + Roughness + Metalness maps).
+ * Only ore veins glint metallic/glossy while host stone stays matte and deeply chiseled.
+ */
+function buildVoxelBlockPbr(
+  opts: {
+    baseHex: string;
+    seed: number;
+    contrast: number;
+    veinHex?: string;
+    crystalline?: boolean;
+    metallic?: boolean;
+    emissiveHex?: string;
+    emissiveStrength?: number;
+    isAshlar?: boolean;
+    isBedrock?: boolean;
+  },
+  maxAnisotropy: number,
+): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
+  roughnessMap: THREE.DataTexture;
+  metalnessMap: THREE.DataTexture;
+  emissiveMap?: THREE.CanvasTexture;
+} {
+  const grid = 32; // Crisp modern Minecraft HD voxel texel grid
+  const pxScale = 4; // 128x128 final canvas
+  const size = grid * pxScale;
+
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size;
+  colCanvas.height = size;
+  const ctx = colCanvas.getContext('2d')!;
+
+  let emCanvas: HTMLCanvasElement | undefined;
+  let emCtx: CanvasRenderingContext2D | undefined;
+  if (opts.emissiveHex && opts.veinHex) {
+    emCanvas = document.createElement('canvas');
+    emCanvas.width = size;
+    emCanvas.height = size;
+    emCtx = emCanvas.getContext('2d')!;
+    emCtx.fillStyle = '#000000';
+    emCtx.fillRect(0, 0, size, size);
+  }
+
+  const heights = new Float32Array(grid * grid);
+  const roughs = new Float32Array(grid * grid);
+  const metals = new Float32Array(grid * grid);
+
+  const baseCol = new THREE.Color(opts.baseHex);
+  const br = baseCol.r * 255;
+  const bg = baseCol.g * 255;
+  const bb = baseCol.b * 255;
+
+  // Step 1: Host rock base + tactile stratified grain + edge bevel AO
+  for (let gy = 0; gy < grid; gy++) {
+    for (let gx = 0; gx < grid; gx++) {
+      const coarse = (hash2D(Math.floor(gx / 2), Math.floor(gy / 2), opts.seed) - 0.5) * 2;
+      const fine = (hash2D(gx, gy, opts.seed + 37) - 0.5) * 2;
+      const strata = Math.sin((gy / grid) * Math.PI * 4 + Math.sin(gx * 0.25 + opts.seed) * 0.9) * 0.45;
+      const delta = (coarse * 0.45 + fine * 0.35 + strata * 0.4) * opts.contrast;
+
+      let rr = br + delta;
+      let gg = bg + delta * 0.98;
+      let bb2 = bb + delta * 0.95;
+      let h = 0.46 + coarse * 0.14 + fine * 0.1 + strata * 0.1;
+      let rgh = opts.isBedrock ? 0.94 : 0.88 + fine * 0.06;
+      let met = opts.isBedrock ? 0.08 : 0.02;
+
+      // Chiseled fracture cracks on stone blocks
+      const crackSeed = hash2D(Math.floor(gx / 4), Math.floor(gy / 4), opts.seed + 99);
+      if (crackSeed > 0.88 && (gx + gy) % 4 === 0) {
+        rr -= 26;
+        gg -= 24;
+        bb2 -= 22;
+        h -= 0.24;
+        rgh = 0.97;
+      }
+
+      if (opts.isBedrock) {
+        const blob = hash2D(Math.floor(gx / 3), Math.floor(gy / 3), opts.seed + 211);
+        if (blob < 0.32) {
+          rr *= 0.56;
+          gg *= 0.56;
+          bb2 *= 0.6;
+          h = 0.15;
+          rgh = 0.98;
+        } else if (blob > 0.84) {
+          rr += 24;
+          gg += 28;
+          bb2 += 34;
+          h = 0.72;
+          rgh = 0.62;
+          met = 0.22;
+        }
+      }
+
+      if (opts.isAshlar) {
+        // Warm carved stone brick masonry for the safe-zone walls
+        const row = Math.floor(gy / 16);
+        const lx = (gx + (row % 2 === 1 ? 8 : 0)) % 16;
+        const ly = gy % 16;
+        const isMortar = lx === 0 || ly === 0 || gx === 0 || gy === 0 || gx === grid - 1 || gy === grid - 1;
+        const isBevel = !isMortar && (lx === 1 || ly === 1);
+        if (isMortar) {
+          rr *= 0.48;
+          gg *= 0.45;
+          bb2 *= 0.42;
+          h = 0.12;
+          rgh = 0.98;
+        } else if (isBevel) {
+          rr += 16;
+          gg += 14;
+          bb2 += 12;
+          h += 0.14;
+          rgh = 0.78;
+        }
+      } else {
+        // Subtle Minecraft-style readable voxel bevel border
+        if (gx === 0 || gy === 0) {
+          rr += 11;
+          gg += 11;
+          bb2 += 12;
+          h += 0.08;
+        } else if (gx === grid - 1 || gy === grid - 1) {
+          rr -= 15;
+          gg -= 15;
+          bb2 -= 15;
+          h -= 0.08;
+        }
+      }
+
+      const idx = gy * grid + gx;
+      heights[idx] = Math.max(0, Math.min(1, h));
+      roughs[idx] = Math.max(0.06, Math.min(0.99, rgh));
+      metals[idx] = Math.max(0, Math.min(1, met));
+
+      ctx.fillStyle = `rgb(${clampByte(rr)},${clampByte(gg)},${clampByte(bb2)})`;
+      ctx.fillRect(gx * pxScale, gy * pxScale, pxScale, pxScale);
+    }
+  }
+
+  // Step 2: Faceted PBR Ore Mineral Pockets (pop OUT via normal map + glossy/metallic masks!)
+  if (opts.veinHex) {
+    const vein = new THREE.Color(opts.veinHex);
+    const dark = vein.clone().multiplyScalar(0.5);
+    const mid = vein.clone();
+    const bright = vein.clone().lerp(new THREE.Color('#ffffff'), 0.62);
+    const emCol = opts.emissiveHex ? new THREE.Color(opts.emissiveHex) : null;
+
+    const clusterCount = opts.crystalline ? 8 : 9;
+    const offsets = opts.crystalline
+      ? [
+          [0, 0, 'mid', 0.88],
+          [1, 0, 'bright', 0.96],
+          [0, -1, 'bright', 0.94],
+          [-1, 0, 'dark', 0.76],
+          [0, 1, 'dark', 0.78],
+          [1, 1, 'mid', 0.85],
+          [-1, -1, 'mid', 0.82],
+        ]
+      : [
+          [0, 0, 'mid', 0.86],
+          [1, 0, 'mid', 0.84],
+          [0, -1, 'bright', 0.95],
+          [-1, 0, 'bright', 0.92],
+          [1, 1, 'dark', 0.74],
+          [-1, 1, 'dark', 0.72],
+          [2, 0, 'dark', 0.76],
+        ];
+
+    for (let i = 0; i < clusterCount; i++) {
+      const cx = Math.floor(3 + hash2D(i, 3, opts.seed + 131) * (grid - 7));
+      const cy = Math.floor(3 + hash2D(i, 7, opts.seed + 131) * (grid - 7));
+
+      // Dark AO socket around each embedded mineral pocket
+      for (const [ox, oy] of [
+        [-2, 0],
+        [-1, 1],
+        [0, 2],
+        [1, 2],
+        [2, 1],
+      ] as const) {
+        const sx = cx + ox;
+        const sy = cy + oy;
+        if (sx < 0 || sy < 0 || sx >= grid || sy >= grid) continue;
+        heights[sy * grid + sx] = Math.max(0.05, heights[sy * grid + sx]! - 0.25);
+        ctx.fillStyle = 'rgba(0,0,0,0.34)';
+        ctx.fillRect(sx * pxScale, sy * pxScale, pxScale, pxScale);
+      }
+
+      for (const [ox, oy, tone, hVal] of offsets as Array<[number, number, string, number]>) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px < 0 || py < 0 || px >= grid || py >= grid) continue;
+
+        const col = tone === 'bright' ? bright : tone === 'dark' ? dark : mid;
+        ctx.fillStyle = `#${col.getHexString()}`;
+        ctx.fillRect(px * pxScale, py * pxScale, pxScale, pxScale);
+
+        const idx = py * grid + px;
+        heights[idx] = hVal;
+        if (opts.crystalline) {
+          roughs[idx] = tone === 'bright' ? 0.06 : 0.14;
+          metals[idx] = 0.28;
+        } else if (opts.metallic) {
+          roughs[idx] = tone === 'bright' ? 0.14 : tone === 'mid' ? 0.22 : 0.34;
+          metals[idx] = 0.94;
+        } else {
+          // Coal — semi-glossy fractured anthracite faces
+          roughs[idx] = tone === 'bright' ? 0.42 : 0.68;
+          metals[idx] = 0.08;
+        }
+
+        if (emCtx && emCol) {
+          const factor = tone === 'bright' ? 1.0 : tone === 'mid' ? 0.72 : 0.35;
+          const ec = emCol.clone().multiplyScalar(factor);
+          emCtx.fillStyle = `#${ec.getHexString()}`;
+          emCtx.fillRect(px * pxScale, py * pxScale, pxScale, pxScale);
+        }
+      }
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.magFilter = THREE.NearestFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = maxAnisotropy;
+  map.needsUpdate = true;
+
+  const normalMap = buildNormalTexture(heights, grid, opts.veinHex ? 3.4 : 2.3, maxAnisotropy);
+  const roughnessMap = buildLinearDataTexture(roughs, grid, maxAnisotropy);
+  const metalnessMap = buildLinearDataTexture(metals, grid, maxAnisotropy);
+
+  let emissiveMap: THREE.CanvasTexture | undefined;
+  if (emCanvas) {
+    emissiveMap = new THREE.CanvasTexture(emCanvas);
+    emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    emissiveMap.magFilter = THREE.NearestFilter;
+    emissiveMap.minFilter = THREE.LinearMipmapLinearFilter;
+    emissiveMap.anisotropy = maxAnisotropy;
+    emissiveMap.needsUpdate = true;
+  }
+
+  return { map, normalMap, roughnessMap, metalnessMap, emissiveMap };
 }
 
 export function createMineMaterialSet(maxAnisotropy: number): MineMaterialSet {
   const ownedTextures: THREE.Texture[] = [];
   const materials = new Map<Exclude<MineBlockType, 'air'>, THREE.MeshStandardMaterial>();
 
-  const registerBlock = (
+  const registerPbr = (
     type: Exclude<MineBlockType, 'air'>,
-    draw: (ctx: CanvasRenderingContext2D, size: number) => void,
-    opts: { roughness: number; metalness: number; emissive?: string; emissiveIntensity?: number },
+    pbr: ReturnType<typeof buildVoxelBlockPbr>,
+    emissiveHex?: string,
+    emissiveIntensity = 0,
+    isCrystal = false,
   ) => {
-    const tex = makeVoxelTexture(draw, maxAnisotropy);
-    ownedTextures.push(tex);
-    const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      roughness: opts.roughness,
-      metalness: opts.metalness,
-      emissive: opts.emissive ? new THREE.Color(opts.emissive) : new THREE.Color('#000000'),
-      emissiveIntensity: opts.emissiveIntensity ?? 0,
-    });
+    ownedTextures.push(pbr.map, pbr.normalMap, pbr.roughnessMap, pbr.metalnessMap);
+    if (pbr.emissiveMap) ownedTextures.push(pbr.emissiveMap);
+
+    const mat = isCrystal
+      ? new THREE.MeshPhysicalMaterial({
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          normalScale: new THREE.Vector2(1.25, 1.25),
+          roughnessMap: pbr.roughnessMap,
+          roughness: 1.0,
+          metalnessMap: pbr.metalnessMap,
+          metalness: 1.0,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.08,
+          emissive: emissiveHex ? new THREE.Color(emissiveHex) : new THREE.Color('#000000'),
+          emissiveMap: pbr.emissiveMap ?? null,
+          emissiveIntensity: pbr.emissiveMap ? Math.max(0.55, emissiveIntensity) : 0,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          normalScale: new THREE.Vector2(1.15, 1.15),
+          roughnessMap: pbr.roughnessMap,
+          roughness: 1.0,
+          metalnessMap: pbr.metalnessMap,
+          metalness: 1.0,
+          emissive: emissiveHex ? new THREE.Color(emissiveHex) : new THREE.Color('#000000'),
+          emissiveMap: pbr.emissiveMap ?? null,
+          emissiveIntensity: pbr.emissiveMap ? emissiveIntensity : 0,
+        });
     materials.set(type, mat);
   };
 
-  registerBlock(
+  registerPbr(
     'bedrock',
-    (ctx, size) => {
-      paintStoneBase(ctx, size, '#1d1f24', 11, 28);
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      for (let i = 0; i < 18; i++) {
-        const px = Math.floor(hash2D(i, 1, 902) * 16) * 4;
-        const py = Math.floor(hash2D(i, 2, 902) * 16) * 4;
-        ctx.fillRect(px, py, 8, 8);
-      }
-      ctx.fillStyle = 'rgba(148,163,184,0.12)';
-      for (let i = 0; i < 10; i++) {
-        const px = Math.floor(hash2D(i, 5, 909) * 16) * 4;
-        const py = Math.floor(hash2D(i, 6, 909) * 16) * 4;
-        ctx.fillRect(px, py, 4, 4);
-      }
-    },
-    { roughness: 0.96, metalness: 0.1 },
+    buildVoxelBlockPbr({ baseHex: '#1f2228', seed: 11, contrast: 24, isBedrock: true }, maxAnisotropy),
   );
 
-  registerBlock(
+  registerPbr(
     'safe_stone',
-    (ctx, size) => {
-      paintStoneBase(ctx, size, '#5c554c', 23, 14);
-      // Warm carved ashlar stone bricks + subtle mortar border
-      ctx.strokeStyle = 'rgba(30, 24, 18, 0.55)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
-      ctx.beginPath();
-      ctx.moveTo(0, size * 0.5);
-      ctx.lineTo(size, size * 0.5);
-      ctx.moveTo(size * 0.5, 0);
-      ctx.lineTo(size * 0.5, size * 0.5);
-      ctx.moveTo(size * 0.25, size * 0.5);
-      ctx.lineTo(size * 0.25, size);
-      ctx.stroke();
-    },
-    { roughness: 0.86, metalness: 0.06 },
+    buildVoxelBlockPbr({ baseHex: '#635a50', seed: 23, contrast: 15, isAshlar: true }, maxAnisotropy),
   );
 
   const oreTypes: MineOreType[] = [
@@ -203,55 +776,64 @@ export function createMineMaterialSet(maxAnisotropy: number): MineMaterialSet {
     const metallic =
       oreType === 'bronze' || oreType === 'iron' || oreType === 'silver' || oreType === 'gold';
 
-    registerBlock(
+    registerPbr(
       oreType,
-      (ctx, size) => {
-        paintStoneBase(ctx, size, def.color, 40 + idx * 17, oreType === 'deepslate' ? 16 : 22);
-        if (oreType !== 'stone' && oreType !== 'deepslate') {
-          paintOreInclusions(ctx, size, def.veinColor, 100 + idx * 29, crystalline);
-        }
-        // Subtle bevel edge for readable Minecraft voxel faces
-        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(1, 1, size - 2, size - 2);
-        ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-        ctx.strokeRect(size - 2, size - 2, 2, 2);
-      },
-      {
-        roughness: crystalline ? 0.34 : metallic ? 0.48 : 0.9,
-        metalness: metallic ? 0.55 : crystalline ? 0.22 : 0.04,
-        emissive: def.emissiveIntensity > 0 ? def.emissive : undefined,
-        emissiveIntensity: def.emissiveIntensity * 0.65,
-      },
+      buildVoxelBlockPbr(
+        {
+          baseHex: def.color,
+          seed: 40 + idx * 17,
+          contrast: oreType === 'deepslate' ? 16 : 22,
+          veinHex: oreType !== 'stone' && oreType !== 'deepslate' ? def.veinColor : undefined,
+          crystalline,
+          metallic,
+          emissiveHex: def.emissiveIntensity > 0 ? def.emissive : crystalline ? def.veinColor : undefined,
+          emissiveStrength: def.emissiveIntensity,
+        },
+        maxAnisotropy,
+      ),
+      def.emissiveIntensity > 0 ? def.emissive : crystalline ? def.veinColor : undefined,
+      def.emissiveIntensity > 0 ? Math.max(0.85, def.emissiveIntensity * 1.15) : crystalline ? 0.55 : 0,
+      crystalline,
     );
   });
 
-  // 10-stage fracture crack overlay textures
+  // Crisp 10-stage pixelated fracture crack overlays (128x128)
   const crackTextures: THREE.CanvasTexture[] = [];
   for (let stage = 0; stage < 10; stage++) {
-    const tex = makeVoxelTexture(
+    const tex = makeColorTexture(
       (ctx, size) => {
-        const rays = 2 + Math.floor((stage / 9) * 10);
-        const reach = (0.14 + (stage / 9) * 0.42) * size;
-        ctx.strokeStyle = `rgba(10, 10, 12, ${0.48 + stage * 0.045})`;
-        ctx.lineWidth = 1.8 + (stage / 9) * 2.2;
+        const rays = 3 + Math.floor((stage / 9) * 10);
+        const reach = (0.16 + (stage / 9) * 0.44) * size;
         const cx = size * 0.5;
         const cy = size * 0.5;
 
         for (let r = 0; r < rays; r++) {
           const angle = (r / rays) * Math.PI * 2 + hash2D(r, stage, 303) * 0.5;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          const midX = cx + Math.cos(angle + 0.18) * (reach * 0.52);
-          const midY = cy + Math.sin(angle + 0.18) * (reach * 0.52);
+          const midX = cx + Math.cos(angle + 0.2) * (reach * 0.5);
+          const midY = cy + Math.sin(angle + 0.2) * (reach * 0.5);
           const endX = cx + Math.cos(angle) * reach;
           const endY = cy + Math.sin(angle) * reach;
+
+          // Subtle pale fractured stone lip next to dark crack
+          ctx.strokeStyle = `rgba(255, 255, 255, ${0.14 + stage * 0.015})`;
+          ctx.lineWidth = 4.2 + (stage / 9) * 3.0;
+          ctx.beginPath();
+          ctx.moveTo(cx + 2, cy + 2);
+          ctx.lineTo(midX + 2, midY + 2);
+          ctx.lineTo(endX + 2, endY + 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(8, 8, 10, ${0.58 + stage * 0.04})`;
+          ctx.lineWidth = 3.2 + (stage / 9) * 2.8;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
           ctx.lineTo(midX, midY);
           ctx.lineTo(endX, endY);
           ctx.stroke();
         }
       },
       maxAnisotropy,
+      128,
       true,
     );
     crackTextures.push(tex);
@@ -307,14 +889,12 @@ export function makeMineRankingBoardTexture(
   canvas.height = 490;
   const ctx = canvas.getContext('2d')!;
 
-  // Background slate with warm mining contrast
   const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
   grad.addColorStop(0, '#0f172a');
   grad.addColorStop(1, '#181410');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Double metallic/gold border
   ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 10;
   ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
@@ -322,7 +902,6 @@ export function makeMineRankingBoardTexture(
   ctx.lineWidth = 2;
   ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
 
-  // Header band
   ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
   ctx.fillRect(24, 24, canvas.width - 48, 88);
 
@@ -340,7 +919,6 @@ export function makeMineRankingBoardTexture(
     92,
   );
 
-  // Column labels
   ctx.fillStyle = '#94a3b8';
   ctx.font = 'bold 17px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'left';
@@ -372,7 +950,6 @@ export function makeMineRankingBoardTexture(
       const badgeColor =
         idx === 0 ? '#facc15' : idx === 1 ? '#e2e8f0' : idx === 2 ? '#fb923c' : '#94a3b8';
 
-      // Row background
       ctx.fillStyle = entry.isCurrentUser
         ? 'rgba(16, 185, 129, 0.22)'
         : idx % 2 === 0
@@ -386,20 +963,17 @@ export function makeMineRankingBoardTexture(
         ctx.strokeRect(34, y - 19, canvas.width - 68, 38);
       }
 
-      // Rank
       ctx.textAlign = 'left';
       ctx.fillStyle = badgeColor;
       ctx.font = `bold ${isTop3 ? 25 : 22}px system-ui, -apple-system, sans-serif`;
       ctx.fillText(`#${entry.rank}`, 44, y + 1);
 
-      // Player nickname (truncated safely)
       const rawName = entry.nickname || 'Minero';
       const displayName = rawName.length > 16 ? `${rawName.slice(0, 15)}…` : rawName;
       ctx.fillStyle = entry.isCurrentUser ? '#a7f3d0' : '#f8fafc';
       ctx.font = 'bold 23px system-ui, -apple-system, sans-serif';
       ctx.fillText(displayName, 112, y + 1);
 
-      // Total sold GZC
       ctx.textAlign = 'right';
       ctx.fillStyle = idx === 0 ? '#fde047' : '#34d399';
       ctx.font = 'bold 23px ui-monospace, SFMono-Regular, monospace';
@@ -407,7 +981,6 @@ export function makeMineRankingBoardTexture(
     });
   }
 
-  // Footer prompt
   ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
   ctx.fillRect(24, canvas.height - 56, canvas.width - 48, 34);
   ctx.textAlign = 'center';
@@ -422,62 +995,128 @@ export function makeMineRankingBoardTexture(
 }
 
 /**
- * Composite multi-part 3D Pickaxe used for both the first-person viewmodel
- * and remote miners' hands inside the shared cave.
+ * Realistic voxel-style PBR Pickaxe (Minecraft-faithful blocky profile with wood grain
+ * normal/roughness maps, leather wrap, iron collar rivets, metal/clearcoat gem blades).
  */
 export function createPickaxe3D(slug: string): THREE.Group {
   const def = MINE_PICKAXES_BY_SLUG.get(slug as MinePickaxeSlug) ?? MINE_PICKAXES_BY_SLUG.get('madera')!;
+  const pbr = getPickaxePbrCache();
   const group = new THREE.Group();
+
+  const isWood = def.slug === 'madera';
+  const isStone = def.slug === 'piedra';
+  const isGem = def.slug === 'diamante';
 
   const handleMat = new THREE.MeshStandardMaterial({
     color: def.handleColor,
-    roughness: 0.78,
-    metalness: 0.05,
+    map: pbr.woodMap,
+    normalMap: pbr.woodNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: pbr.woodRough,
+    roughness: 1.0,
+    metalness: 0.02,
   });
   const gripMat = new THREE.MeshStandardMaterial({
-    color: '#292524',
-    roughness: 0.88,
-  });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: def.headColor,
-    roughness: def.slug === 'diamante' ? 0.16 : def.slug === 'oro' ? 0.2 : def.slug === 'madera' ? 0.82 : 0.34,
-    metalness: def.slug === 'madera' ? 0.02 : def.slug === 'piedra' ? 0.12 : 0.82,
-    emissive: def.emissive ? new THREE.Color(def.emissive) : new THREE.Color('#000000'),
-    emissiveIntensity: def.emissive ? 0.45 : 0,
+    color: '#2c221b',
+    normalMap: pbr.woodNormal,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughness: 0.9,
+    metalness: 0.04,
   });
   const collarMat = new THREE.MeshStandardMaterial({
-    color: '#475569',
-    roughness: 0.38,
-    metalness: 0.75,
+    color: '#4e5866',
+    normalMap: pbr.metalNormal,
+    roughnessMap: pbr.metalRough,
+    roughness: 0.36,
+    metalness: 0.9,
+  });
+  const pommelMat = new THREE.MeshStandardMaterial({
+    color: isGem || def.slug === 'oro' ? '#d4a652' : '#4e5866',
+    roughness: 0.28,
+    metalness: 0.9,
   });
 
-  // Wooden shaft + leather bottom grip wrap
-  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.72, 0.055), handleMat);
-  shaft.position.y = 0.26;
+  const headMat = isGem
+    ? new THREE.MeshPhysicalMaterial({
+        color: def.headColor,
+        normalMap: pbr.gemNormal,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: pbr.gemRough,
+        roughness: 0.14,
+        metalness: 0.24,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        emissive: def.emissive ? new THREE.Color(def.emissive) : new THREE.Color(def.headColor),
+        emissiveIntensity: def.emissive ? 0.45 : 0.28,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: def.headColor,
+        map: isWood ? pbr.woodMap : null,
+        normalMap: isWood || isStone ? pbr.woodNormal : pbr.metalNormal,
+        normalScale: new THREE.Vector2(isWood ? 1.1 : 0.95, isWood ? 1.1 : 0.95),
+        roughnessMap: isWood || isStone ? pbr.woodRough : pbr.metalRough,
+        roughness: isWood ? 0.92 : isStone ? 0.88 : def.slug === 'oro' ? 0.18 : 0.26,
+        metalness: isWood ? 0.02 : isStone ? 0.1 : 0.92,
+        emissive: def.emissive ? new THREE.Color(def.emissive) : new THREE.Color('#000000'),
+        emissiveIntensity: def.emissive ? 0.35 : 0,
+      });
+
+  const edgeCol = new THREE.Color(def.headColor).lerp(new THREE.Color('#ffffff'), isWood || isStone ? 0.15 : 0.45);
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: edgeCol,
+    roughness: isWood || isStone ? 0.8 : 0.12,
+    metalness: isWood || isStone ? 0.05 : 0.95,
+    emissive: isGem ? new THREE.Color(def.headColor) : new THREE.Color('#000000'),
+    emissiveIntensity: isGem ? 0.42 : 0,
+  });
+
+  // Wooden shaft with subtle pommel cap & wrapped leather grip bands
+  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.74, 0.056), handleMat);
+  shaft.position.y = 0.25;
   group.add(shaft);
 
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.2, 0.068), gripMat);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.069, 0.22, 0.069), gripMat);
   grip.position.y = -0.02;
   group.add(grip);
 
-  const ferrule = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.08, 0.095), collarMat);
+  for (const gy of [-0.08, -0.02, 0.04]) {
+    const wrapRing = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.075), collarMat);
+    wrapRing.position.y = gy;
+    group.add(wrapRing);
+  }
+
+  const pommel = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.05, 0.076), pommelMat);
+  pommel.position.y = -0.14;
+  group.add(pommel);
+
+  // Heavy forged collar ferrule & visible side rivets locking the pickaxe head
+  const ferrule = new THREE.Mesh(new THREE.BoxGeometry(0.094, 0.095, 0.105), collarMat);
   ferrule.position.y = 0.56;
   group.add(ferrule);
 
-  // Curved twin-point pickaxe head (built from tapered multi-part blades)
-  const centerHead = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.18), headMat);
+  const rivet = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.028, 0.028), pommelMat);
+  rivet.position.y = 0.57;
+  group.add(rivet);
+
+  // Stepped blocky Minecraft-meets-PBR twin-curved head + gleaming sharpened tips
+  const centerHead = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.102, 0.19), headMat);
   centerHead.position.y = 0.58;
   group.add(centerHead);
 
   for (const dir of [-1, 1]) {
-    const midArm = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.072, 0.18), headMat);
+    const midArm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.08, 0.17), headMat);
     midArm.position.set(0, 0.565, dir * 0.155);
-    midArm.rotation.x = dir * 0.2;
+    midArm.rotation.x = dir * 0.22;
     group.add(midArm);
 
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.19, 4), headMat);
-    tip.position.set(0, 0.525, dir * 0.305);
-    tip.rotation.x = dir > 0 ? Math.PI * 0.62 : -Math.PI * 0.62;
+    const lowerStep = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.064, 0.14), headMat);
+    lowerStep.position.set(0, 0.525, dir * 0.275);
+    lowerStep.rotation.x = dir * 0.44;
+    group.add(lowerStep);
+
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.16, 4), edgeMat);
+    tip.position.set(0, 0.47, dir * 0.37);
+    tip.rotation.x = dir > 0 ? Math.PI * 0.68 : -Math.PI * 0.68;
     tip.rotation.y = Math.PI * 0.25;
     group.add(tip);
   }
@@ -518,7 +1157,8 @@ export function createRemoteMinerRig(
   });
   const vestMat = new THREE.MeshStandardMaterial({
     color: '#f59e0b',
-    roughness: 0.45,
+    roughness: 0.42,
+    metalness: 0.15,
     emissive: new THREE.Color('#d97706'),
     emissiveIntensity: 0.45,
   });
@@ -530,21 +1170,19 @@ export function createRemoteMinerRig(
   });
   const helmetMat = new THREE.MeshStandardMaterial({
     color: '#fbbf24',
-    roughness: 0.28,
-    metalness: 0.15,
+    roughness: 0.24,
+    metalness: 0.25,
     emissive: new THREE.Color('#f59e0b'),
     emissiveIntensity: 0.32,
   });
   const lampMat = new THREE.MeshBasicMaterial({ color: '#fef9c3' });
 
-  // Legs
   const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.62, 0.22), pantsMat);
   leftLeg.position.set(-0.14, 0.31, 0);
   const rightLeg = leftLeg.clone();
   rightLeg.position.x = 0.14;
   group.add(leftLeg, rightLeg);
 
-  // Torso + reflective safety harness band so miners stay unmistakable from any angle/height
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.64, 0.28), shirtMat);
   torso.position.y = 0.94;
   group.add(torso);
@@ -553,7 +1191,6 @@ export function createRemoteMinerRig(
   safetyBand.position.y = 0.96;
   group.add(safetyBand);
 
-  // Head + Miner Hard-Hat with bright glowing Headlamp
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.38), skinMat);
   head.position.y = 1.45;
   group.add(head);
@@ -570,7 +1207,6 @@ export function createRemoteMinerRig(
   headlamp.position.set(0, 1.68, -0.24);
   group.add(headlamp);
 
-  // 360-degree helmet beacon cap so miners are clearly spotted from behind or above/below shafts
   const beaconDot = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), lampMat);
   beaconDot.position.set(0, 1.77, 0);
   group.add(beaconDot);
@@ -581,7 +1217,6 @@ export function createRemoteMinerRig(
     group.add(minerGlow);
   }
 
-  // Left arm + Right arm holding pickaxe
   const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.54, 0.18), shirtMat);
   leftArm.position.set(-0.35, 0.98, 0);
   group.add(leftArm);
@@ -610,7 +1245,6 @@ export function createRemoteMinerRig(
   label.renderOrder = 30;
   group.add(label);
 
-  // Prevent view-frustum bounding-sphere culling when looking steeply up or down vertical mine shafts
   group.traverse((obj) => {
     obj.frustumCulled = false;
   });

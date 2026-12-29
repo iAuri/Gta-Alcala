@@ -20,6 +20,7 @@ import {
 import type { MineRemotePlayer, MineWeeklyRankingEntry } from '../shared/types.ts';
 import {
   createMineMaterialSet,
+  createMinePropPbrSet,
   createPickaxe3D,
   createRemoteMinerRig,
   makeMineRankingBoardTexture,
@@ -209,7 +210,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       renderer.setSize(width, height, false);
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.15;
+      renderer.toneMappingExposure = 1.2;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -218,7 +219,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color('#0f1116');
-      scene.fog = new THREE.FogExp2('#0f1116', 0.032);
+      scene.fog = new THREE.FogExp2('#0f1116', 0.03);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -229,16 +230,17 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       camera.rotation.order = 'YXZ';
       scene.add(camera);
 
-      // Warm headlamp so deep shafts stay crisp & atmospheric (never pitch black!)
-      const headlamp = new THREE.PointLight('#fff1cf', 15, 16, 1.45);
-      headlamp.position.set(0, 0.1, 0.15);
+      // Warm headlamp tuned so PBR metallic ores & bump normals gleam crisply inside deep shafts
+      const headlamp = new THREE.PointLight('#fff3d4', 17.5, 18, 1.38);
+      headlamp.position.set(0.08, 0.12, 0.15);
       camera.add(headlamp);
 
-      const hemi = new THREE.HemisphereLight('#c8d6e5', '#2a221c', 0.62);
+      const hemi = new THREE.HemisphereLight('#c8d8ea', '#2f261e', 0.72);
       scene.add(hemi);
 
       const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy() || 1, 8);
       const matSet = createMineMaterialSet(maxAnisotropy);
+      const propPbr = createMinePropPbrSet(maxAnisotropy);
       const blockGeo = new THREE.BoxGeometry(1, 1, 1);
 
       // Mined block delta set (shared with server)
@@ -321,47 +323,92 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       };
       rebuildVisibleVoxels();
 
-      // Safe-zone props, signs, wooden beams, glowing lanterns & daylight exit portal
+      // Safe-zone props, PBR timber beams, forged iron cages, anvil, crystal display & exit portal
       const ownedExtraTextures: THREE.Texture[] = [];
-      const timberMat = new THREE.MeshStandardMaterial({ color: '#5d3d23', roughness: 0.88 });
-      const ironMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.36, metalness: 0.78 });
-      const lanternMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+      const timberMat = propPbr.timberMat;
+      const timberDarkMat = propPbr.timberDarkMat;
+      const ironMat = propPbr.ironMat;
+      const anvilMat = propPbr.anvilMat;
+      const lanternGlassMat = new THREE.MeshPhysicalMaterial({
+        color: '#ffe8a3',
+        emissive: new THREE.Color('#f59e0b'),
+        emissiveIntensity: 1.9,
+        roughness: 0.22,
+        metalness: 0.0,
+        clearcoat: 0.85,
+        transparent: true,
+        opacity: 0.92,
+      });
 
-      // Timber support archways along the entrance hub
+      // Reinforced PBR timber support archways with iron corner brackets & stone plinths
       for (const tz of [-5.2, -2.0, 1.5]) {
-        const beamTop = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.34, 0.36), timberMat);
+        const beamTop = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.36, 0.38), timberMat);
         beamTop.position.set(0.5, 4.78, tz);
         scene.add(beamTop);
         for (const tx of [-4.95, 5.95]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.85, 0.34), timberMat);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, 3.85, 0.36), timberDarkMat);
           post.position.set(tx, 2.9, tz);
           scene.add(post);
+
+          const strapTop = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.44), ironMat);
+          strapTop.position.set(tx, 4.66, tz);
+          scene.add(strapTop);
+
+          const strapBase = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.26, 0.46), ironMat);
+          strapBase.position.set(tx, 1.13, tz);
+          scene.add(strapBase);
         }
       }
 
-      // Warm flickering mine torches / lanterns illuminating the safe zone & main cavern face
+      // Warm flickering caged iron lanterns (Minecraft-meets-PBR multi-part detail)
       const flickerLights: { light: THREE.PointLight; base: number; phase: number }[] = [];
       const torchCoords: [number, number, number, number][] = [
-        [-4.6, 2.8, -4.6, 18],
-        [5.6, 2.8, -4.6, 18],
-        [-4.6, 2.8, 1.4, 22],
-        [5.6, 2.8, 1.4, 22],
-        [0.5, 3.8, 5.8, 28],
-        [-4.5, 3.0, 7.5, 22],
-        [5.5, 3.0, 7.5, 22],
-        [0.5, -1.0, 11.5, 24],
+        [-4.6, 2.8, -4.6, 19],
+        [5.6, 2.8, -4.6, 19],
+        [-4.6, 2.8, 1.4, 24],
+        [5.6, 2.8, 1.4, 24],
+        [0.5, 3.8, 5.8, 30],
+        [-4.5, 3.0, 7.5, 24],
+        [5.5, 3.0, 7.5, 24],
+        [0.5, -1.0, 11.5, 26],
       ];
       for (let i = 0; i < torchCoords.length; i++) {
         const [lx, ly, lz, intensity] = torchCoords[i];
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 0.22), lanternMat);
-        bulb.position.set(lx, ly, lz);
-        scene.add(bulb);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.3), ironMat);
-        cap.position.set(lx, ly + 0.2, lz);
-        scene.add(cap);
-        // Only add actual PointLights for the most impactful lamps on software GL
+        const lGroup = new THREE.Group();
+        lGroup.position.set(lx, ly, lz);
+
+        // Hanging chain link + forged top cap + base plate
+        const chain = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 0.05), ironMat);
+        chain.position.y = 0.44;
+        lGroup.add(chain);
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.32), ironMat);
+        cap.position.y = 0.2;
+        lGroup.add(cap);
+
+        const crown = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.07, 0.18), ironMat);
+        crown.position.y = 0.27;
+        lGroup.add(crown);
+
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.3, 0.2), lanternGlassMat);
+        lGroup.add(bulb);
+
+        // 4 Iron corner cage ribs framing glowing glass core
+        for (const cx of [-0.125, 0.125]) {
+          for (const cz of [-0.125, 0.125]) {
+            const rib = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.34, 0.032), ironMat);
+            rib.position.set(cx, 0, cz);
+            lGroup.add(rib);
+          }
+        }
+
+        const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.3), ironMat);
+        basePlate.position.y = -0.19;
+        lGroup.add(basePlate);
+
+        scene.add(lGroup);
         if (!isSoftwareGl || i < 5) {
-          const pLight = new THREE.PointLight('#ffbe6b', intensity, 16, 1.45);
+          const pLight = new THREE.PointLight('#ffbe6b', intensity, 16, 1.42);
           pLight.position.set(lx, ly - 0.1, lz);
           scene.add(pLight);
           flickerLights.push({ light: pLight, base: intensity, phase: i * 1.9 });
@@ -376,13 +423,16 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       portalGlow.position.set(0.5, 2.55, -5.92);
       scene.add(portalGlow);
 
-      const portalFrameTop = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.28, 0.28), timberMat);
+      const portalFrameTop = new THREE.Mesh(new THREE.BoxGeometry(3.15, 0.3, 0.32), timberMat);
       portalFrameTop.position.set(0.5, 4.12, -5.85);
       scene.add(portalFrameTop);
       for (const px of [-0.95, 1.95]) {
-        const pPost = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.2, 0.28), timberMat);
+        const pPost = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.2, 0.32), timberMat);
         pPost.position.set(px, 2.6, -5.85);
         scene.add(pPost);
+        const pBracket = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.38), ironMat);
+        pBracket.position.set(px, 4.02, -5.85);
+        scene.add(pBracket);
       }
       const exitSignTex = makeMineSignTexture('SALIDA → ALCALÁ', 'PULSA [E] PARA VOLVER', '#0c4a6e', '#38bdf8');
       ownedExtraTextures.push(exitSignTex);
@@ -393,25 +443,37 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       exitSign.position.set(0.5, 4.45, -5.65);
       scene.add(exitSign);
 
-      // Tienda de Picos ("FORJA DEL MINERO") Stall on the West side (-4.4, 1, -2)
+      // Tienda de Picos ("FORJA DEL MINERO") Stall on the West side (-4.5, 1, -2)
       const shopGroup = new THREE.Group();
       shopGroup.position.set(-4.5, 1, -2.0);
-      const counterS = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.95, 2.8), timberMat);
+      const counterS = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.95, 2.84), timberMat);
       counterS.position.y = 0.475;
       shopGroup.add(counterS);
-      const anvil = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.36, 0.72), ironMat);
-      anvil.position.set(0, 1.13, -0.7);
-      shopGroup.add(anvil);
+      const counterTopS = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.08, 2.94), timberDarkMat);
+      counterTopS.position.y = 0.96;
+      shopGroup.add(counterTopS);
+
+      // Multi-part voxel blacksmith anvil on forge counter
+      const anvilBase = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.62), anvilMat);
+      anvilBase.position.set(0, 1.06, -0.72);
+      const anvilWaist = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.36), anvilMat);
+      anvilWaist.position.set(0, 1.2, -0.72);
+      const anvilTop = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.15, 0.78), anvilMat);
+      anvilTop.position.set(0, 1.35, -0.7);
+      const anvilHorn = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.28), anvilMat);
+      anvilHorn.position.set(0, 1.36, -0.24);
+      shopGroup.add(anvilBase, anvilWaist, anvilTop, anvilHorn);
+
       const rackPicks: [string, number][] = [
-        ['bronce', 0.1],
-        ['oro', 0.55],
-        ['diamante', 1.0],
+        ['bronce', 0.12],
+        ['oro', 0.58],
+        ['diamante', 1.04],
       ];
       for (const [slug, rz] of rackPicks) {
         const dispPick = createPickaxe3D(slug);
-        dispPick.scale.setScalar(0.85);
-        dispPick.position.set(0, 1.32, rz);
-        dispPick.rotation.z = 0.28;
+        dispPick.scale.setScalar(0.88);
+        dispPick.position.set(0.02, 1.36, rz);
+        dispPick.rotation.z = 0.24;
         shopGroup.add(dispPick);
       }
       const shopSignTex = makeMineSignTexture('TIENDA DE PICOS', 'PULSA [T] O [E]', '#431407', '#fbbf24');
@@ -428,28 +490,43 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       // Punto de Venta de Minerales Stall on the East side (5.42, 1, -2)
       const sellGroup = new THREE.Group();
       sellGroup.position.set(5.42, 1, -2.0);
-      const counterSell = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.95, 2.8), timberMat);
+      const counterSell = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.95, 2.84), timberMat);
       counterSell.position.y = 0.475;
       sellGroup.add(counterSell);
-      const displayGems: [number, number, string][] = [
-        [-0.75, 1.15, '#facc15'],
-        [-0.15, 1.18, '#10b981'],
-        [0.45, 1.16, '#22d3ee'],
-        [0.95, 1.14, '#c084fc'],
+      const counterTopSell = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.08, 2.94), timberDarkMat);
+      counterTopSell.position.y = 0.96;
+      sellGroup.add(counterTopSell);
+
+      // Faceted Physical PBR Crystal Display Clusters on iron plates
+      const displayGems: [number, string, number][] = [
+        [-0.82, '#facc15', 0.92],
+        [-0.24, '#10b981', 0.22],
+        [0.34, '#22d3ee', 0.22],
+        [0.92, '#c084fc', 0.22],
       ];
-      for (const [gz, gy, col] of displayGems) {
-        const nugget = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.22, 0),
-          new THREE.MeshStandardMaterial({
-            color: col,
-            emissive: col,
-            emissiveIntensity: 0.45,
-            roughness: 0.2,
-            metalness: 0.5,
-          }),
-        );
-        nugget.position.set(0, gy, gz);
-        sellGroup.add(nugget);
+      for (const [gz, col, met] of displayGems) {
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.46), ironMat);
+        plate.position.set(0, 1.025, gz);
+        sellGroup.add(plate);
+
+        const cMat = new THREE.MeshPhysicalMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: 0.42,
+          roughness: 0.1,
+          metalness: met,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.06,
+        });
+        const mainShard = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.14, 0.38, 6), cMat);
+        mainShard.position.set(0, 1.22, gz);
+        mainShard.rotation.set(0.08, gz, -0.1);
+        sellGroup.add(mainShard);
+
+        const sideShard = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.09, 0.26, 6), cMat);
+        sideShard.position.set(0.11, 1.15, gz + 0.09);
+        sideShard.rotation.set(0.28, gz + 1.2, -0.32);
+        sellGroup.add(sideShard);
       }
       const sellSignTex = makeMineSignTexture('VENTA MINERALES', 'TOPE 10.000 GZC · [V]', '#064e3b', '#34d399');
       ownedExtraTextures.push(sellSignTex);
@@ -465,7 +542,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       // Weekly Ranking Leaderboard Board on the north-east safe-zone wall (facing +Z)
       const rankingGroup = new THREE.Group();
       rankingGroup.position.set(3.85, 2.55, -5.72);
-      const boardBack = new THREE.Mesh(new THREE.BoxGeometry(2.82, 2.22, 0.14), timberMat);
+      const boardBack = new THREE.Mesh(new THREE.BoxGeometry(2.82, 2.22, 0.14), timberDarkMat);
       boardBack.position.set(0, 0, -0.07);
       rankingGroup.add(boardBack);
       const goldTrimMat = new THREE.MeshStandardMaterial({
@@ -561,14 +638,15 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
 
       // Break particles pool
       const particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+      const chipGeo = new THREE.BoxGeometry(0.065, 0.065, 0.065);
       const particles: BreakParticle[] = [];
       const spawnBreakBurst = (x: number, y: number, z: number, colorHex: string) => {
         const count = isSoftwareGl ? 6 : 12;
         for (let i = 0; i < count; i++) {
           const pMat = new THREE.MeshStandardMaterial({
             color: colorHex,
-            roughness: 0.72,
-            metalness: 0.25,
+            roughness: 0.6,
+            metalness: 0.35,
           });
           const pMesh = new THREE.Mesh(particleGeo, pMat);
           pMesh.position.set(
@@ -586,6 +664,43 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
             ),
             life: 0,
             maxLife: 0.38 + Math.random() * 0.24,
+          });
+        }
+      };
+
+      const spawnStrikeSparks = (
+        px: number,
+        py: number,
+        pz: number,
+        nx: number,
+        ny: number,
+        nz: number,
+        oreColorHex: string,
+      ) => {
+        const count = isSoftwareGl ? 3 : 7;
+        for (let i = 0; i < count; i++) {
+          const isSpark = i < (isSoftwareGl ? 1 : 3);
+          const pMat = new THREE.MeshBasicMaterial({
+            color: isSpark ? '#fde68a' : oreColorHex,
+          });
+          const pMesh = new THREE.Mesh(chipGeo, pMat);
+          pMesh.position.set(
+            px + nx * 0.04 + (Math.random() - 0.5) * 0.14,
+            py + ny * 0.04 + (Math.random() - 0.5) * 0.14,
+            pz + nz * 0.04 + (Math.random() - 0.5) * 0.14,
+          );
+          const spd = isSpark ? 2.6 + Math.random() * 2.2 : 1.5 + Math.random() * 1.8;
+          pMesh.scale.setScalar(isSpark ? 0.65 : 1.0 + Math.random() * 0.45);
+          scene.add(pMesh);
+          particles.push({
+            mesh: pMesh,
+            vel: new THREE.Vector3(
+              nx * spd + (Math.random() - 0.5) * 2.4,
+              ny * spd + 1.2 + Math.random() * 1.8,
+              nz * spd + (Math.random() - 0.5) * 2.4,
+            ),
+            life: 0,
+            maxLife: isSpark ? 0.16 + Math.random() * 0.1 : 0.24 + Math.random() * 0.16,
           });
         }
       };
@@ -667,7 +782,20 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       };
 
       // Fast mathematical 3D DDA voxel raycast (Minecraft exact block targeting!)
-      const raycastVoxel = (maxDist = 5.4): { x: number; y: number; z: number; block: MineBlockType } | null => {
+      const raycastVoxel = (
+        maxDist = 5.4,
+      ): {
+        x: number;
+        y: number;
+        z: number;
+        block: MineBlockType;
+        hx: number;
+        hy: number;
+        hz: number;
+        nx: number;
+        ny: number;
+        nz: number;
+      } | null => {
         _tmpOrigin.copy(camera.position);
         camera.getWorldDirection(_tmpDir).normalize();
 
@@ -697,30 +825,56 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
             : ((stepZ > 0 ? vz + 1 : vz) - _tmpOrigin.z) / _tmpDir.z;
 
         let t = 0;
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
         while (t <= maxDist) {
           const b = getBlockAt(vx, vy, vz);
           if (b !== 'air') {
-            return { x: vx, y: vy, z: vz, block: b };
+            return {
+              x: vx,
+              y: vy,
+              z: vz,
+              block: b,
+              hx: _tmpOrigin.x + _tmpDir.x * t,
+              hy: _tmpOrigin.y + _tmpDir.y * t,
+              hz: _tmpOrigin.z + _tmpDir.z * t,
+              nx,
+              ny,
+              nz,
+            };
           }
           if (tMaxX < tMaxY) {
             if (tMaxX < tMaxZ) {
               vx += stepX;
               t = tMaxX;
               tMaxX += tDeltaX;
+              nx = -stepX;
+              ny = 0;
+              nz = 0;
             } else {
               vz += stepZ;
               t = tMaxZ;
               tMaxZ += tDeltaZ;
+              nx = 0;
+              ny = 0;
+              nz = -stepZ;
             }
           } else {
             if (tMaxY < tMaxZ) {
               vy += stepY;
               t = tMaxY;
               tMaxY += tDeltaY;
+              nx = 0;
+              ny = -stepY;
+              nz = 0;
             } else {
               vz += stepZ;
               t = tMaxZ;
               tMaxZ += tDeltaZ;
+              nx = 0;
+              ny = 0;
+              nz = -stepZ;
             }
           }
         }
@@ -923,6 +1077,9 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       let mineTargetKey = '';
       let mineProgress = 0;
       let swingPhase = 0;
+      let swingLastCycle = -1;
+      let impactFired = false;
+      let blockPunchScale = 0;
       let bobPhase = 0;
       let lastClinkAt = 0;
       let lastMoveSyncAt = 0;
@@ -980,6 +1137,9 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
         for (const f of flickerLights) {
           f.light.intensity = f.base + Math.sin(now * 0.008 + f.phase) * 1.8 + Math.cos(now * 0.017 + f.phase) * 0.9;
         }
+
+        // Decay subtle block highlight pulse from pickaxe rock strikes
+        blockPunchScale = Math.max(0, blockPunchScale - dt * 6.5);
 
         // Camera orientation
         camera.rotation.y = yaw;
@@ -1219,10 +1379,6 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
               crackMat.map = matSet.crackTextures[stageIdx];
               crackMat.needsUpdate = true;
 
-              if (now - lastClinkAt > 240) {
-                lastClinkAt = now;
-                sfx.mineClink();
-              }
               if (now - lastSwingSyncAt > 260) {
                 lastSwingSyncAt = now;
                 propsRef.current.onSwingSync();
@@ -1272,18 +1428,104 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           }
         }
 
-        // First-person pickaxe swing & idle bob animation
+        // High-impact 4-phase pickaxe swing animation (wind-up -> slam into crosshair -> hit-stop recoil -> return)
+        const hittingBlock = Boolean(hit && isMining);
+        const hitMineable = Boolean(
+          hit &&
+            isMineableBlock(hit.block) &&
+            !isMineBedrock(hit.x, hit.y, hit.z) &&
+            !isMineSafeZoneProtectedBlock(hit.x, hit.y, hit.z),
+        );
+
         if (isMining) {
-          swingPhase += dt * 15;
-          const chop = Math.sin(swingPhase);
-          pickaxeAnchor.rotation.set(0.28 + chop * 0.72, -0.32 - Math.abs(chop) * 0.14, 0.14 + chop * 0.22);
-          pickaxeAnchor.position.set(
-            0.46 - Math.max(0, chop) * 0.08,
-            -0.44 + chop * 0.05,
-            -0.72 - Math.max(0, chop) * 0.18,
-          );
+          const swingSpeed = hittingBlock ? 3.15 : 2.15;
+          swingPhase += dt * swingSpeed;
+          const cycleIdx = Math.floor(swingPhase);
+          if (cycleIdx !== swingLastCycle) {
+            swingLastCycle = cycleIdx;
+            impactFired = false;
+          }
+          const t = swingPhase - cycleIdx; // 0..1
+
+          // Piecewise weighty swing curve: anticipation -> fast downward slam -> brief impact rebound -> recover
+          let rx = 0.28;
+          let ry = -0.32;
+          let rz = 0.14;
+          let px = 0.46;
+          let py = -0.44;
+          let pz = -0.72;
+
+          if (t < 0.28) {
+            // 1. Wind-up back & high over right shoulder
+            const u = t / 0.28;
+            const e = 1 - Math.pow(1 - u, 2);
+            rx = 0.28 - e * 0.62;
+            ry = -0.32 - e * 0.18;
+            rz = 0.14 - e * 0.22;
+            px = 0.46 + e * 0.08;
+            py = -0.44 + e * 0.19;
+            pz = -0.72 + e * 0.14;
+          } else if (t < 0.5) {
+            // 2. Accelerating heavy strike straight inward toward center crosshair/block
+            const u = (t - 0.28) / 0.22;
+            const e = u * u * u;
+            const reach = hittingBlock ? 1.0 : 0.72;
+            rx = -0.34 + e * (1.28 * reach);
+            ry = -0.5 + e * (0.64 * reach);
+            rz = -0.08 + e * (0.48 * reach);
+            px = 0.54 - e * (0.42 * reach);
+            py = -0.25 - e * (0.2 * reach);
+            pz = -0.58 - e * (0.44 * reach);
+          } else if (t < 0.64) {
+            // 3. Impact hit-stop & bounce recoil off rock face
+            if (!impactFired && hittingBlock && hit) {
+              impactFired = true;
+              const hitDef = MINE_ORES_BY_TYPE.get(hit.block as MineOreType);
+              const chipColor =
+                hitDef && hitDef.valueGzc > 0 ? hitDef.veinColor : hitDef?.color ?? '#9ca3af';
+              spawnStrikeSparks(hit.hx, hit.hy, hit.hz, hit.nx, hit.ny, hit.nz, chipColor);
+              if (hitMineable) {
+                blockPunchScale = 1.0;
+              }
+              if (now - lastClinkAt > 150) {
+                lastClinkAt = now;
+                sfx.mineClink();
+              }
+            }
+            const u = (t - 0.5) / 0.14;
+            const rebound = Math.sin(u * Math.PI);
+            const reach = hittingBlock ? 1.0 : 0.72;
+            rx = -0.34 + 1.28 * reach - rebound * 0.24;
+            ry = -0.5 + 0.64 * reach - rebound * 0.08;
+            rz = -0.08 + 0.48 * reach - rebound * 0.1;
+            px = 0.54 - 0.42 * reach + rebound * 0.08;
+            py = -0.25 - 0.2 * reach + rebound * 0.07;
+            pz = -0.58 - 0.44 * reach + rebound * 0.14;
+          } else {
+            // 4. Smooth follow-through returning into ready/wind-up posture
+            const u = (t - 0.64) / 0.36;
+            const e = 1 - Math.pow(1 - u, 2);
+            const reach = hittingBlock ? 1.0 : 0.72;
+            rx = (-0.34 + 1.28 * reach) * (1 - e) + 0.28 * e;
+            ry = (-0.5 + 0.64 * reach) * (1 - e) + -0.32 * e;
+            rz = (-0.08 + 0.48 * reach) * (1 - e) + 0.14 * e;
+            px = (0.54 - 0.42 * reach) * (1 - e) + 0.46 * e;
+            py = (-0.25 - 0.2 * reach) * (1 - e) + -0.44 * e;
+            pz = (-0.58 - 0.44 * reach) * (1 - e) + -0.72 * e;
+          }
+
+          pickaxeAnchor.rotation.set(rx, ry, rz);
+          pickaxeAnchor.position.set(px, py, pz);
+
+          if (highlightMesh.visible) {
+            const pScale = 1.0 - blockPunchScale * 0.04;
+            highlightMesh.scale.setScalar(pScale);
+          }
         } else {
           swingPhase = 0;
+          swingLastCycle = -1;
+          impactFired = false;
+          highlightMesh.scale.setScalar(1.0);
           const idleY = moving ? Math.cos(bobPhase * 2) * 0.025 : Math.sin(now * 0.0025) * 0.012;
           pickaxeAnchor.rotation.set(
             THREE.MathUtils.damp(pickaxeAnchor.rotation.x, 0.28, 12, dt),
@@ -1297,7 +1539,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           );
         }
 
-        // Update break particles
+        // Update break particles & strike sparks
         for (let i = particles.length - 1; i >= 0; i--) {
           const p = particles[i];
           p.life += dt;
@@ -1315,13 +1557,15 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           p.mesh.scale.setScalar(s);
         }
 
-        // Smooth remote player interpolation
+        // Smooth remote player interpolation with snappy strike curve
         for (const rig of remoteRigs.values()) {
           rig.group.position.lerp(rig.targetPos, 1 - Math.exp(-10 * dt));
           rig.group.rotation.y = THREE.MathUtils.damp(rig.group.rotation.y, rig.targetYaw, 10, dt);
           if (rig.swingTimer > 0) {
             rig.swingTimer = Math.max(0, rig.swingTimer - dt);
-            rig.pickaxePivot.rotation.x = Math.sin(rig.swingTimer * 26) * 0.95;
+            const u = 1 - rig.swingTimer / 0.28;
+            const chop = u < 0.35 ? -(u / 0.35) * 0.55 : -0.55 + Math.pow((u - 0.35) / 0.65, 2) * 1.65;
+            rig.pickaxePivot.rotation.x = Math.max(-0.6, Math.min(1.15, chop));
           } else {
             rig.pickaxePivot.rotation.x = THREE.MathUtils.damp(rig.pickaxePivot.rotation.x, 0, 10, dt);
           }
@@ -1359,12 +1603,15 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           (p.mesh.material as THREE.Material).dispose();
         }
         particleGeo.dispose();
+        chipGeo.dispose();
         blockGeo.dispose();
         highlightEdges.dispose();
         (highlightMesh.material as THREE.Material).dispose();
         (crackMesh.geometry as THREE.BufferGeometry).dispose();
         crackMat.dispose();
         matSet.dispose();
+        propPbr.dispose();
+        lanternGlassMat.dispose();
         rankingBoardTex.dispose();
         rankingBoardMat.dispose();
         goldTrimMat.dispose();

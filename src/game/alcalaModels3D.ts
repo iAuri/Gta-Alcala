@@ -39,6 +39,7 @@ import {
   getRealismTextures,
   getStratifiedRockGeometry,
 } from './alcalaRealism3D.ts';
+import { createHuntingBirdsSystem } from './huntingBirds3D.ts';
 
 export const WORLD_SCALE = 0.08;
 
@@ -528,8 +529,11 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
     bumpScale: 0.24,
   });
 
-  // Procedural multi-biome micro-detail: bright sunlit meadows, wind-rippled golden beach sand & warm limestone slopes
+  const wetnessUniform = { value: 0.0 };
+
+  // Procedural multi-biome micro-detail: bright sunlit meadows, wind-rippled golden beach sand, limestone slopes & wet rain puddles
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = wetnessUniform;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -550,6 +554,7 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uWetness;
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNorm;
         varying float vCoastDist;`,
@@ -586,12 +591,35 @@ export function createTerrainMesh(textures: ProceduralTextures): THREE.Mesh {
         float slopeAmt = smoothstep(0.88, 0.71, vTerrainWorldNorm.y) * (1.0 - isBeach);
         float strataAmt = sin(vTerrainWorldPos.y * 2.8 + macroN * 3.0) * 0.5 + 0.5;
         vec3 cliffCol = mix(vec3(0.27, 0.24, 0.19), vec3(0.41, 0.36, 0.29), strataAmt);
-        diffuseColor.rgb = mix(diffuseColor.rgb, cliffCol, slopeAmt * 0.75);`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, cliffCol, slopeAmt * 0.75);
+
+        // Dynamic wet ground & rain puddle darkening during rain/storms
+        if (uWetness > 0.01) {
+          float flatMask = smoothstep(0.86, 0.97, vTerrainWorldNorm.y);
+          float puddleNoise = sin(twp.x * 0.13 + sin(twp.y * 0.09) * 1.8) * cos(twp.y * 0.11 + cos(twp.x * 0.08) * 1.4) * 0.5 + 0.5;
+          float puddleMask = smoothstep(0.56, 0.76, puddleNoise) * flatMask * uWetness;
+          diffuseColor.rgb *= mix(1.0, 0.62, uWetness * (0.72 + puddleMask * 0.28));
+          // Slight cool sky sheen tint inside pooled puddles
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.85 + vec3(0.05, 0.075, 0.11), puddleMask * 0.55);
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (uWetness > 0.01) {
+          vec2 rwp = vTerrainWorldPos.xz;
+          float rFlat = smoothstep(0.86, 0.97, vTerrainWorldNorm.y);
+          float rNoise = sin(rwp.x * 0.13 + sin(rwp.y * 0.09) * 1.8) * cos(rwp.y * 0.11 + cos(rwp.x * 0.08) * 1.4) * 0.5 + 0.5;
+          float rPuddle = smoothstep(0.56, 0.76, rNoise) * rFlat * uWetness;
+          roughnessFactor = mix(roughnessFactor, 0.34, uWetness * 0.75);
+          roughnessFactor = mix(roughnessFactor, 0.06, rPuddle);
+        }`,
       );
   };
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
+  mesh.userData = { ...mesh.userData, wetnessUniform };
   return mesh;
 }
 
@@ -2438,22 +2466,164 @@ function makeNeonSignTexture(title: string, subtitle: string): THREE.CanvasTextu
 }
 
 function makeFishMarketSignTexture(): THREE.CanvasTexture {
-  return makeCustomTex(512, 160, (ctx, w, h) => {
-    ctx.fillStyle = '#0c4a6e';
+  return makeCustomTex(640, 180, (ctx, w, h) => {
+    // Rich dark cedar carved signboard
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#2a1d14');
+    bg.addColorStop(0.5, '#1e150e');
+    bg.addColorStop(1, '#140e09');
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(8, 8, w - 16, h - 16);
 
-    ctx.font = '900 42px "Plus Jakarta Sans", system-ui, sans-serif';
+    // Subtle horizontal wood grain streaks
+    for (let y = 0; y < h; y += 5) {
+      ctx.fillStyle = y % 10 === 0 ? 'rgba(255,215,155,0.04)' : 'rgba(0,0,0,0.12)';
+      ctx.fillRect(0, y, w, 2);
+    }
+
+    // Dual-tone brass & forest/river border
+    ctx.strokeStyle = '#d4a351';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.strokeStyle = 'rgba(212,163,81,0.4)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(17, 17, w - 34, h - 34);
+
+    // Left badge: fishing accent wave + fish silhouette
+    ctx.fillStyle = '#0e7490';
+    ctx.beginPath();
+    ctx.arc(62, h / 2, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d4a351';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
     ctx.fillStyle = '#e0f2fe';
+    ctx.beginPath();
+    ctx.ellipse(58, h / 2, 14, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(70, h / 2);
+    ctx.lineTo(80, h / 2 - 7);
+    ctx.lineTo(80, h / 2 + 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#0e7490';
+    ctx.beginPath();
+    ctx.arc(50, h / 2 - 2, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Right badge: hunting pine & target emblem
+    ctx.fillStyle = '#1f4d35';
+    ctx.beginPath();
+    ctx.arc(w - 62, h / 2, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d4a351';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#f5e6c4';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(w - 62, h / 2, 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(w - 62, h / 2 - 18);
+    ctx.lineTo(w - 62, h / 2 + 18);
+    ctx.moveTo(w - 80, h / 2);
+    ctx.lineTo(w - 44, h / 2);
+    ctx.stroke();
+
+    // Main title
+    ctx.font = '900 48px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('LA CORACHA', w / 2, 52);
+    ctx.fillStyle = '#090604';
+    ctx.fillText('LA CORACHA', w / 2 + 2, 68 + 2);
+    ctx.fillStyle = '#f8e6bd';
+    ctx.fillText('LA CORACHA', w / 2, 68);
 
-    ctx.font = '700 20px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillText('LONJA & MERCADO DE PESCADO', w / 2, 110);
+    // Subtitle
+    ctx.font = '800 19px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillText('PESCA', w / 2 - 102, 126);
+    ctx.fillStyle = '#d4a351';
+    ctx.fillText('·', w / 2 - 46, 126);
+    ctx.fillStyle = '#86efac';
+    ctx.fillText('CAZA', w / 2 + 2, 126);
+    ctx.fillStyle = '#d4a351';
+    ctx.fillText('· TIENDA', w / 2 + 92, 126);
+  });
+}
+
+function makeCorachaBayBannerTex(title: string, subtitle: string, bgHex: string, accentHex: string): THREE.CanvasTexture {
+  return makeCustomTex(320, 96, (ctx, w, h) => {
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(5, 5, w - 10, h - 10);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fef9ec';
+    ctx.font = '900 30px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText(title, w / 2, 36);
+    ctx.fillStyle = accentHex;
+    ctx.font = '700 15px "JetBrains Mono", monospace';
+    ctx.fillText(subtitle, w / 2, 68);
+  });
+}
+
+function makeCorachaWoodPlankTexture(baseHex: string, darkHex: string, lightHex: string): THREE.CanvasTexture {
+  const tex = makeCustomTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, w, h);
+    const planks = 8;
+    const ph = h / planks;
+    for (let i = 0; i < planks; i++) {
+      const y = i * ph;
+      ctx.fillStyle = i % 2 === 0 ? lightHex : darkHex;
+      ctx.globalAlpha = 0.22;
+      ctx.fillRect(0, y, w, ph);
+      ctx.globalAlpha = 1;
+      // Wood grain lines
+      for (let g = 0; g < 6; g++) {
+        ctx.strokeStyle = g % 2 === 0 ? 'rgba(0,0,0,0.12)' : 'rgba(255,235,200,0.06)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const gy = y + 4 + g * ((ph - 8) / 5);
+        ctx.moveTo(0, gy);
+        ctx.bezierCurveTo(w * 0.33, gy + ((i + g) % 3 - 1) * 2.5, w * 0.66, gy - ((i + g) % 2) * 2, w, gy);
+        ctx.stroke();
+      }
+      // Plank seam
+      ctx.fillStyle = 'rgba(15,10,6,0.6)';
+      ctx.fillRect(0, y, w, 2);
+      // Vertical joint
+      const jx = ((i * 89 + 40) % (w - 40)) + 20;
+      ctx.fillRect(jx, y, 2, ph);
+    }
+  });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 1.5);
+  return tex;
+}
+
+function makeCorachaAwningTexture(stripeA: string, stripeB: string, trimHex: string): THREE.CanvasTexture {
+  return makeCustomTex(256, 128, (ctx, w, h) => {
+    const count = 8;
+    const sw = w / count;
+    for (let i = 0; i < count; i++) {
+      ctx.fillStyle = i % 2 === 0 ? stripeA : stripeB;
+      ctx.fillRect(i * sw, 0, sw + 1, h);
+    }
+    // Canvas weave sheen
+    ctx.fillStyle = 'rgba(0,0,0,0.08)';
+    for (let y = 0; y < h; y += 4) {
+      ctx.fillRect(0, y, w, 1);
+    }
+    // Bottom stitched hem
+    ctx.fillStyle = trimHex;
+    ctx.fillRect(0, h - 14, w, 14);
   });
 }
 
@@ -3454,86 +3624,482 @@ export function createLandmarkGroup(
     animate = salada.animate;
   } else if (isLaCoracha) {
     // =========================================================================
-    // LA CORACHA — Lonja de Pescado & Mercado Costero Tradicional
+    // LA CORACHA — Tienda & Lonja de Pesca y Caza (Timber & Stone Outfitter)
     // =========================================================================
-    const whiteStucco = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.stucco,
-      bumpMap: textures.stuccoBump,
-      bumpScale: 0.08,
-      roughness: 0.85,
+    const cedarTex = makeCorachaWoodPlankTexture('#6f4729', '#4a2e1a', '#8b5c37');
+    const deckTex = makeCorachaWoodPlankTexture('#7b5535', '#583b22', '#956a44');
+    const fishAwningTex = makeCorachaAwningTexture('#0e7490', '#f5eedc', '#d4a351');
+    const huntAwningTex = makeCorachaAwningTexture('#1f4d35', '#e8dec5', '#d4a351');
+
+    const cedarWallMat = new THREE.MeshStandardMaterial({
+      map: cedarTex,
+      roughness: 0.86,
+      metalness: 0.04,
     });
-    const blueTileMat = new THREE.MeshStandardMaterial({
-      color: 0x0284c7,
-      roughness: 0.3,
+    const darkBeamMat = new THREE.MeshStandardMaterial({
+      color: 0x312014,
+      roughness: 0.82,
+      metalness: 0.05,
+    });
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: deckTex,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    const stoneBaseMat = new THREE.MeshStandardMaterial({
+      color: 0x7b7569,
+      map: textures.stone,
+      bumpMap: textures.stoneBump,
+      bumpScale: 0.14,
+      roughness: 0.92,
+    });
+    const slateRoofMat = new THREE.MeshStandardMaterial({
+      color: 0x223035,
+      roughness: 0.44,
+      metalness: 0.38,
+    });
+    const copperTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xc29248,
+      roughness: 0.28,
+      metalness: 0.82,
+    });
+    const wroughtIronMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2226,
+      roughness: 0.46,
+      metalness: 0.78,
+    });
+    const shopGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffe9bf,
+      emissive: 0xffa84c,
+      emissiveIntensity: 0.42,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.08,
+      metalness: 0.08,
+      clearcoat: 1.0,
+    });
+    const fishAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x0e7490,
+      roughness: 0.45,
       metalness: 0.15,
     });
-    const woodMat = new THREE.MeshStandardMaterial({
-      color: 0x854d0e,
-      roughness: 0.88,
+    const huntAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x1f4d35,
+      roughness: 0.55,
+      metalness: 0.1,
     });
-    const terracottaRoof = new THREE.MeshStandardMaterial({
-      color: 0xc2522c,
-      map: textures.terracotta,
-      bumpMap: textures.terracottaBump,
-      bumpScale: 0.22,
-      roughness: 0.75,
+    const iceMat = new THREE.MeshStandardMaterial({
+      color: 0xdff6ff,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.28,
+      roughness: 0.08,
+      metalness: 0.18,
+    });
+    const silverFishMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.22,
+      metalness: 0.82,
+    });
+    const warmBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfff3c4,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+    });
+    const ropeMat = new THREE.MeshStandardMaterial({
+      color: 0xc2a06c,
+      roughness: 0.94,
+    });
+    const crateGreenMat = new THREE.MeshStandardMaterial({
+      color: 0x3f5437,
+      roughness: 0.78,
+      metalness: 0.12,
     });
 
-    const hall = new THREE.Mesh(new THREE.BoxGeometry(6.8, 2.6, 4.8), whiteStucco);
-    hall.position.y = 1.55;
-    hall.castShadow = true;
-    hall.receiveShadow = true;
+    // 1. Grounded timber boardwalk porch & stone foundation skirt (no floating!)
+    const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.36, 6.9), deckMat);
+    porchDeck.position.set(0, 0.20, 0.35);
+    porchDeck.receiveShadow = true;
+    porchDeck.castShadow = true;
+    group.add(porchDeck);
 
-    const zocalo = new THREE.Mesh(new THREE.BoxGeometry(6.9, 0.85, 4.9), blueTileMat);
-    zocalo.position.y = 0.62;
-    zocalo.castShadow = true;
+    // Front wooden entry step centered at doorway
+    const frontStep = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.18, 0.65), darkBeamMat);
+    frontStep.position.set(0, 0.10, 4.02);
+    frontStep.receiveShadow = true;
+    frontStep.castShadow = true;
+    group.add(frontStep);
 
-    // Realistic pitched coastal gable roof with overhanging eaves & ridge cap (no pyramid cone!)
-    const roof = new THREE.Group();
-    roof.position.y = 2.86;
-    const cSlopeGeo = new THREE.BoxGeometry(7.6, 0.16, 3.15);
-    const cL = new THREE.Mesh(cSlopeGeo, terracottaRoof);
-    cL.position.set(0, 0.62, -1.35);
-    cL.rotation.x = 0.44;
-    cL.castShadow = true;
-    const cR = new THREE.Mesh(cSlopeGeo, terracottaRoof);
-    cR.position.set(0, 0.62, 1.35);
-    cR.rotation.x = -0.44;
-    cR.castShadow = true;
-    const cRidge = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 7.7, 10), terracottaRoof);
-    cRidge.rotation.z = Math.PI / 2;
-    cRidge.position.y = 1.3;
-    roof.add(cL, cR, cRidge);
+    // 2. Main shop cabin shell (recessed behind porch with timber walls + stone wainscot)
+    const cabinBody = new THREE.Mesh(new THREE.BoxGeometry(7.9, 2.85, 4.35), cedarWallMat);
+    cabinBody.position.set(0, 1.80, -0.45);
+    cabinBody.castShadow = true;
+    cabinBody.receiveShadow = true;
+    group.add(cabinBody);
 
-    const iceMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, roughness: 0.1, metalness: 0.2 });
-    for (const cx of [-1.8, 1.8]) {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.95, 1.1), woodMat);
-      base.position.set(cx, 0.75, 2.7);
-      base.castShadow = true;
-      const topIce = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.18, 0.95), iceMat);
-      topIce.position.set(cx, 1.32, 2.7);
-      group.add(base, topIce);
+    // Natural sierra stone lower skirt wrapping cabin
+    const stoneSkirt = new THREE.Mesh(new THREE.BoxGeometry(8.08, 0.95, 4.52), stoneBaseMat);
+    stoneSkirt.position.set(0, 0.85, -0.45);
+    stoneSkirt.castShadow = true;
+    stoneSkirt.receiveShadow = true;
+    group.add(stoneSkirt);
+
+    // Corner stone pilasters anchoring all four corners
+    for (const px of [-3.98, 3.98]) {
+      for (const pz of [-2.62, 1.72]) {
+        const pil = new THREE.Mesh(new THREE.BoxGeometry(0.46, 3.0, 0.46), stoneBaseMat);
+        pil.position.set(px, 1.86, pz);
+        pil.castShadow = true;
+        pil.receiveShadow = true;
+        group.add(pil);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 0.56), darkBeamMat);
+        cap.position.set(px, 3.38, pz);
+        group.add(cap);
+      }
     }
 
-    const netMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, wireframe: true, roughness: 0.9 });
-    const netMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.8), netMat);
-    netMesh.position.set(0, 2.1, 2.45);
-
-    const door = new THREE.Mesh(
-      new THREE.BoxGeometry(1.4, 1.8, 0.18),
-      new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.7 }),
+    // Center wide glazed double-door shop entrance with wrought-iron frames & warm glow
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.38, 0.24), darkBeamMat);
+    doorFrame.position.set(0, 1.56, 1.72);
+    group.add(doorFrame);
+    for (const side of [-0.46, 0.46]) {
+      const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(0.84, 2.16, 0.12), shopGlassMat);
+      doorLeaf.position.set(side, 1.54, 1.77);
+      group.add(doorLeaf);
+      const kickPlate = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.52, 0.14), copperTrimMat);
+      kickPlate.position.set(side, 0.72, 1.77);
+      group.add(kickPlate);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 8), wroughtIronMat);
+      handle.position.set(side > 0 ? 0.12 : -0.12, 1.48, 1.86);
+      group.add(handle);
+    }
+    // Welcome mat
+    const mat = new THREE.Mesh(
+      new THREE.BoxGeometry(1.7, 0.04, 0.72),
+      new THREE.MeshStandardMaterial({ color: 0x5c3d24, roughness: 0.96 }),
     );
-    door.position.set(0, 1.2, 2.46);
+    mat.position.set(0, 0.40, 2.38);
+    group.add(mat);
 
-    const signTex = makeFishMarketSignTexture();
+    // Wide illuminated shop display windows flanking entrance (left = Pesca, right = Caza)
+    for (const wx of [-2.45, 2.45]) {
+      const isLeft = wx < 0;
+      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.45, 0.18), isLeft ? fishAccentMat : huntAccentMat);
+      winFrame.position.set(wx, 1.98, 1.72);
+      group.add(winFrame);
+      const winPane = new THREE.Mesh(new THREE.BoxGeometry(1.92, 1.24, 0.10), shopGlassMat);
+      winPane.position.set(wx, 1.98, 1.77);
+      group.add(winPane);
+      // Window mullions so it clearly reads as a mercantile storefront
+      const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.26, 0.14), darkBeamMat);
+      mullionV.position.set(wx, 1.98, 1.80);
+      const mullionH = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.06, 0.14), darkBeamMat);
+      mullionH.position.set(wx, 2.04, 1.80);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.12, 0.34), darkBeamMat);
+      sill.position.set(wx, 1.24, 1.82);
+      group.add(mullionV, mullionH, sill);
+    }
+
+    // Side & back storefront windows so the shop looks finished from all 360° camera angles
+    for (const sx of [-3.98, 3.98]) {
+      const sideFrame = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.28, 2.05), darkBeamMat);
+      sideFrame.position.set(sx, 2.0, -0.45);
+      const sidePane = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.08, 1.82), shopGlassMat);
+      sidePane.position.set(sx > 0 ? sx + 0.05 : sx - 0.05, 2.0, -0.45);
+      group.add(sideFrame, sidePane);
+    }
+    const backSignPanel = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.9, 0.16), darkBeamMat);
+    backSignPanel.position.set(0, 2.2, -2.65);
+    group.add(backSignPanel);
+    for (const bx of [-2.4, 2.4]) {
+      const bw = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.1, 0.14), shopGlassMat);
+      bw.position.set(bx, 2.05, -2.65);
+      group.add(bw);
+    }
+
+    // 3. Asymmetric architectural pitched standing-seam slate lodge roof + exposed timber gable & dormer
+    const roofGroup = new THREE.Group();
+    roofGroup.position.set(0, 3.24, -0.40);
+
+    // Gable front & back wood triangles
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-4.35, 0);
+    gableShape.lineTo(0, 1.72);
+    gableShape.lineTo(4.35, 0);
+    gableShape.closePath();
+    const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 4.5, bevelEnabled: false });
+    gableGeo.translate(0, 0, -2.25);
+    const gableMesh = new THREE.Mesh(gableGeo, cedarWallMat);
+    gableMesh.castShadow = true;
+    roofGroup.add(gableMesh);
+
+    // Standing-seam dark slate roof planes
+    const rLen = 5.15;
+    const slopeGeo = new THREE.BoxGeometry(rLen, 0.18, 5.25);
+    const slopeL = new THREE.Mesh(slopeGeo, slateRoofMat);
+    slopeL.position.set(-2.32, 0.96, 0);
+    slopeL.rotation.z = 0.37;
+    slopeL.castShadow = true;
+    const slopeR = new THREE.Mesh(slopeGeo, slateRoofMat);
+    slopeR.position.set(2.32, 0.96, 0);
+    slopeR.rotation.z = -0.37;
+    slopeR.castShadow = true;
+    roofGroup.add(slopeL, slopeR);
+
+    // Raised bronze standing-seam ribs along both slopes
+    for (const rz of [-2.1, -1.05, 0, 1.05, 2.1]) {
+      const ribL = new THREE.Mesh(new THREE.BoxGeometry(rLen - 0.1, 0.08, 0.07), copperTrimMat);
+      ribL.position.set(-2.32, 1.06, rz);
+      ribL.rotation.z = 0.37;
+      const ribR = new THREE.Mesh(new THREE.BoxGeometry(rLen - 0.1, 0.08, 0.07), copperTrimMat);
+      ribR.position.set(2.32, 1.06, rz);
+      ribR.rotation.z = -0.37;
+      roofGroup.add(ribL, ribR);
+    }
+
+    // Copper ridge cap beam + front bargeboards
+    const ridgeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 5.45, 10), copperTrimMat);
+    ridgeCap.rotation.x = Math.PI / 2;
+    ridgeCap.position.set(0, 1.88, 0);
+    roofGroup.add(ridgeCap);
+
+    // Stone rustic chimney on back-right slope
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.55, 0.75), stoneBaseMat);
+    chimney.position.set(2.4, 1.85, -1.25);
+    chimney.castShadow = true;
+    const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.12, 0.95), wroughtIronMat);
+    chimneyCap.position.set(2.4, 2.66, -1.25);
+    roofGroup.add(chimney, chimneyCap);
+
+    // Animated roof weather-vane / brass compass finial on center peak
+    const vaneMast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.95, 8), wroughtIronMat);
+    vaneMast.position.set(0, 2.32, 1.85);
+    const vaneGroup = new THREE.Group();
+    vaneGroup.position.set(0, 2.75, 1.85);
+    const vaneRod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.2, 6), copperTrimMat);
+    vaneRod.rotation.z = Math.PI / 2;
+    const vaneTail = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.03), copperTrimMat);
+    vaneTail.position.set(-0.5, 0, 0);
+    const vaneTip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.28, 4), copperTrimMat);
+    vaneTip.rotation.z = -Math.PI / 2;
+    vaneTip.position.set(0.62, 0, 0);
+    vaneGroup.add(vaneRod, vaneTail, vaneTip);
+    roofGroup.add(vaneMast, vaneGroup);
+
+    group.add(roofGroup);
+
+    // 4. Timber veranda posts supporting twin striped market canopies (Left=Pesca, Right=Caza)
+    for (const postX of [-4.25, -1.32, 1.32, 4.25]) {
+      const stoneFooting = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.38), stoneBaseMat);
+      stoneFooting.position.set(postX, 0.56, 3.35);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.48, 0.22), darkBeamMat);
+      post.position.set(postX, 1.98, 3.35);
+      post.castShadow = true;
+      // Diagonal knee brace
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.72, 0.11), darkBeamMat);
+      brace.position.set(postX, 2.78, 3.12);
+      brace.rotation.x = 0.65;
+      group.add(stoneFooting, post, brace);
+    }
+
+    // Main horizontal veranda beam across front
+    const frontBeam = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.22, 0.24), darkBeamMat);
+    frontBeam.position.set(0, 3.18, 3.35);
+    frontBeam.castShadow = true;
+    group.add(frontBeam);
+
+    // Left bay striped awning — PESCA (marine teal / cream)
+    const fishAwningMat = new THREE.MeshStandardMaterial({
+      map: fishAwningTex,
+      roughness: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const fishAwning = new THREE.Mesh(new THREE.BoxGeometry(2.96, 0.08, 2.15), fishAwningMat);
+    fishAwning.position.set(-2.78, 2.94, 2.75);
+    fishAwning.rotation.x = 0.32;
+    fishAwning.castShadow = true;
+    group.add(fishAwning);
+
+    // Right bay striped awning — CAZA (deep hunter green / cream)
+    const huntAwningMat = new THREE.MeshStandardMaterial({
+      map: huntAwningTex,
+      roughness: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const huntAwning = new THREE.Mesh(new THREE.BoxGeometry(2.96, 0.08, 2.15), huntAwningMat);
+    huntAwning.position.set(2.78, 2.94, 2.75);
+    huntAwning.rotation.x = 0.32;
+    huntAwning.castShadow = true;
+    group.add(huntAwning);
+
+    // Center mini gabled canopy over the glass double entrance
+    const entryHoodL = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.09, 1.9), slateRoofMat);
+    entryHoodL.position.set(-0.68, 3.45, 2.75);
+    entryHoodL.rotation.z = 0.30;
+    const entryHoodR = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.09, 1.9), slateRoofMat);
+    entryHoodR.position.set(0.68, 3.45, 2.75);
+    entryHoodR.rotation.z = -0.30;
+    const entryHoodBeam = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.14, 0.18), copperTrimMat);
+    entryHoodBeam.position.set(0, 3.16, 3.55);
+    group.add(entryHoodL, entryHoodR, entryHoodBeam);
+
+    // 5. Crisp Hero Signboard ("LA CORACHA · PESCA · CAZA · TIENDA") + Carved Bay Banners
+    const signFrame = new THREE.Mesh(new THREE.BoxGeometry(4.55, 1.32, 0.18), darkBeamMat);
+    signFrame.position.set(0, 4.18, 2.02);
     const signMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.8, 1.1),
-      new THREE.MeshBasicMaterial({ map: signTex }),
+      new THREE.PlaneGeometry(4.32, 1.18),
+      new THREE.MeshBasicMaterial({ map: makeFishMarketSignTexture() }),
     );
-    signMesh.position.set(0, 3.2, 2.48);
+    signMesh.position.set(0, 4.18, 2.12);
+    group.add(signFrame, signMesh);
 
-    group.add(hall, zocalo, roof, netMesh, door, signMesh);
+    // Small decorative brass antler silhouette crest right above the main sign
+    const crestMount = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.12, 8), darkBeamMat);
+    crestMount.rotation.x = Math.PI / 2;
+    crestMount.position.set(0, 5.02, 1.96);
+    group.add(crestMount);
+    for (const s of [-1, 1]) {
+      const antlerMain = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, 0.62, 6), copperTrimMat);
+      antlerMain.position.set(s * 0.24, 5.20, 2.04);
+      antlerMain.rotation.z = s * -0.92;
+      const tineA = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 0.28, 5), copperTrimMat);
+      tineA.position.set(s * 0.22, 5.34, 2.05);
+      tineA.rotation.z = s * -0.25;
+      const tineB = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 0.24, 5), copperTrimMat);
+      tineB.position.set(s * 0.42, 5.38, 2.05);
+      tineB.rotation.z = s * -0.45;
+      group.add(antlerMain, tineA, tineB);
+    }
+
+    // Bay mini-banners hanging directly beneath each awning front beam
+    const pescaBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 0.52),
+      new THREE.MeshBasicMaterial({
+        map: makeCorachaBayBannerTex('PESCA', 'CAÑAS · LONJA', '#0c4a6e', '#67e8f9'),
+        side: THREE.DoubleSide,
+      }),
+    );
+    pescaBanner.position.set(-2.78, 2.86, 3.48);
+    const cazaBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 0.52),
+      new THREE.MeshBasicMaterial({
+        map: makeCorachaBayBannerTex('CAZA', 'ARMERÍA · TROFEOS', '#143825', '#86efac'),
+        side: THREE.DoubleSide,
+      }),
+    );
+    cazaBanner.position.set(2.78, 2.86, 3.48);
+    group.add(pescaBanner, cazaBanner);
+
+    // 6. LEFT BAY PROPS (PESCA): Crushed-ice fish display counter, fishing rod rack, coiled rope & lifebuoy
+    const iceCounter = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.88, 1.05), darkBeamMat);
+    iceCounter.position.set(-2.78, 0.80, 2.72);
+    iceCounter.castShadow = true;
+    const iceTop = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.16, 0.86), iceMat);
+    iceTop.position.set(-2.78, 1.30, 2.72);
+    group.add(iceCounter, iceTop);
+    // Three sculpted metallic silver fish resting on the ice bed
+    for (const fx of [-3.35, -2.78, -2.22]) {
+      const fishBody = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), silverFishMat);
+      fishBody.scale.set(1.75, 0.52, 0.72);
+      fishBody.position.set(fx, 1.43, 2.72 + (fx === -2.78 ? 0.1 : -0.06));
+      fishBody.rotation.y = fx === -2.78 ? 0.25 : -0.18;
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.18, 4), silverFishMat);
+      tail.rotation.z = Math.PI / 2;
+      tail.position.set(0.24, 0, 0);
+      fishBody.add(tail);
+      group.add(fishBody);
+    }
+    // Vertical rack of 4 angled fishing rods beside the porch column
+    const rodRack = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.18, 0.30), darkBeamMat);
+    rodRack.position.set(-4.02, 0.48, 2.15);
+    group.add(rodRack);
+    for (let r = 0; r < 4; r++) {
+      const rodPole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.024, 2.4, 6), copperTrimMat);
+      rodPole.position.set(-4.3 + r * 0.2, 1.65, 2.15);
+      rodPole.rotation.z = -0.14 + r * 0.04;
+      rodPole.rotation.x = 0.08;
+      const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8), wroughtIronMat);
+      reel.rotation.x = Math.PI / 2;
+      reel.position.set(-4.3 + r * 0.2, 0.95, 2.21);
+      group.add(rodPole, reel);
+    }
+    // Iconic red & white marine lifebuoy hung on outer left post
+    const buoy = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.075, 10, 18),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.65 }),
+    );
+    buoy.position.set(-4.25, 1.95, 3.52);
+    const buoyRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.078, 8, 12, 0.7),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65 }),
+    );
+    buoyRing.position.copy(buoy.position);
+    group.add(buoy, buoyRing);
+    // Coiled hemp rope next to ice counter
+    for (let c = 0; c < 3; c++) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.18 - c * 0.03, 0.045, 7, 14), ropeMat);
+      coil.rotation.x = Math.PI / 2;
+      coil.position.set(-1.62, 0.42 + c * 0.055, 3.05);
+      group.add(coil);
+    }
+
+    // 7. RIGHT BAY PROPS (CAZA): Oak supply counter, olive ammo crates, wooden barrel & satchel display
+    const huntCounter = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.88, 1.05), darkBeamMat);
+    huntCounter.position.set(2.78, 0.80, 2.72);
+    huntCounter.castShadow = true;
+    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.08, 1.12), deckMat);
+    counterTop.position.set(2.78, 1.26, 2.72);
+    group.add(huntCounter, counterTop);
+    // Olive green tactical ammo & supply crates on counter
+    const crateA = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.36, 0.46), crateGreenMat);
+    crateA.position.set(2.25, 1.48, 2.68);
+    crateA.rotation.y = 0.14;
+    const crateALid = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.06, 0.50), copperTrimMat);
+    crateALid.position.set(2.25, 1.66, 2.68);
+    crateALid.rotation.y = 0.14;
+    const crateB = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.30, 0.40), crateGreenMat);
+    crateB.position.set(3.25, 1.45, 2.74);
+    crateB.rotation.y = -0.22;
+    const scopeCase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.28), wroughtIronMat);
+    scopeCase.position.set(2.78, 1.38, 2.78);
+    group.add(crateA, crateALid, crateB, scopeCase);
+    // Rustic wooden barrel beside right porch post
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.28, 0.82, 12), cedarWallMat);
+    barrel.position.set(4.15, 0.78, 2.22);
+    barrel.castShadow = true;
+    for (const hy of [0.58, 0.98]) {
+      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.025, 6, 14), wroughtIronMat);
+      hoop.rotation.x = Math.PI / 2;
+      hoop.position.set(4.15, hy, 2.22);
+      group.add(hoop);
+    }
+    group.add(barrel);
+
+    // 8. Hanging warm brass porch lanterns (gently swaying in the Sierra breeze!)
+    const lanternPivots: THREE.Group[] = [];
+    for (const lx of [-1.32, 1.32]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(lx, 3.08, 3.55);
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.36, 5), wroughtIronMat);
+      chain.position.y = -0.18;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.12, 6), wroughtIronMat);
+      cap.position.y = -0.38;
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.10, 8, 6), warmBulbMat);
+      bulb.position.y = -0.49;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.06, 6), wroughtIronMat);
+      base.position.y = -0.58;
+      pivot.add(chain, cap, bulb, base);
+      group.add(pivot);
+      lanternPivots.push(pivot);
+    }
+
+    // Subtle living motion: wind vane rotates + lanterns sway gently + ice display shimmers
+    animate = (elapsed: number) => {
+      vaneGroup.rotation.y = Math.sin(elapsed * 0.42) * 0.65 + elapsed * 0.12;
+      lanternPivots[0].rotation.z = Math.sin(elapsed * 1.4) * 0.055;
+      lanternPivots[1].rotation.z = Math.sin(elapsed * 1.4 + 0.9) * 0.055;
+      iceMat.emissiveIntensity = 0.24 + Math.sin(elapsed * 2.1) * 0.08;
+    };
   } else if (isDealership) {
     // =========================================================================
     // CONCESIONARIO DE ALCALÁ — Modern Glass Showroom + Display Fleet Inside
@@ -4220,19 +4786,19 @@ export function createLandmarkGroup(
     void 0;
 
   const label = createLabelSprite(lm.name, {
-    bg: isBoutique ? 'rgba(24, 24, 27, 0.94)' : isSupermarket ? 'rgba(0, 117, 74, 0.95)' : isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(3, 105, 161, 0.94)' : 'rgba(36, 30, 26, 0.86)',
-    border: isBoutique ? '#D4A853' : isSupermarket ? '#FB923C' : isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#38BDF8' : 'rgba(255,255,255,0.4)',
+    bg: isBoutique ? 'rgba(24, 24, 27, 0.94)' : isSupermarket ? 'rgba(0, 117, 74, 0.95)' : isHighway ? 'rgba(11, 59, 140, 0.94)' : isDealership ? 'rgba(15, 23, 42, 0.94)' : isSalon ? 'rgba(131, 24, 67, 0.94)' : isChurch ? 'rgba(120, 53, 15, 0.92)' : isLaCoracha ? 'rgba(18, 49, 44, 0.95)' : 'rgba(36, 30, 26, 0.86)',
+    border: isBoutique ? '#D4A853' : isSupermarket ? '#FB923C' : isHighway ? '#34D399' : isDealership ? '#38BDF8' : isSalon ? '#00E5FF' : isChurch ? '#FCD34D' : isLaCoracha ? '#D4A351' : 'rgba(255,255,255,0.4)',
     color: '#FFFFFF',
     scale: 0.025,
   });
-  label.position.set(isHighway ? 0.5 : 0, isBoutique ? 5.8 : isSupermarket ? 6.0 : isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 5.8 : 4.2, 0);
+  label.position.set(isHighway ? 0.5 : 0, isBoutique ? 5.8 : isSupermarket ? 6.0 : isHighway ? 5.95 : isDealership ? 6.45 : isSalon ? 7.85 : isChurch ? 9.15 : isLaCoracha ? 6.25 : 4.2, 0);
   group.add(label);
 
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(isBoutique ? 11.2 : isSupermarket ? 14.2 : isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 7.6 : 6.4, isBoutique ? 5.2 : isSupermarket ? 5.2 : isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 5.8 : 7.0, isBoutique ? 9.8 : isSupermarket ? 10.2 : isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 5.6 : 5.2),
+    new THREE.BoxGeometry(isBoutique ? 11.2 : isSupermarket ? 14.2 : isHighway ? 11.5 : isDealership ? 11.2 : isSalon ? 8.8 : isChurch ? 7.2 : isLaCoracha ? 9.4 : 6.4, isBoutique ? 5.2 : isSupermarket ? 5.2 : isHighway ? 5.4 : isDealership ? 5.8 : isChurch ? 8.8 : isLaCoracha ? 6.0 : 7.0, isBoutique ? 9.8 : isSupermarket ? 10.2 : isHighway ? 7.2 : isDealership ? 7.6 : isSalon ? 6.6 : isChurch ? 6.2 : isLaCoracha ? 6.8 : 5.2),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.set(isHighway ? -1.8 : 0, isBoutique ? 2.4 : isSupermarket ? 2.4 : isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.8 : 3.2, 0);
+  hitProxy.position.set(isHighway ? -1.8 : 0, isBoutique ? 2.4 : isSupermarket ? 2.4 : isHighway ? 2.6 : isDealership ? 2.7 : isChurch ? 4.2 : isLaCoracha ? 2.9 : 3.2, isLaCoracha ? 0.35 : 0);
   hitProxy.layers.set(1);
   hitProxy.userData = { kind: 'landmark', landmark: lm };
   group.add(hitProxy);
@@ -6583,72 +7149,9 @@ export function createRealisticForestGroup(
   }
   group.add(bearGroup);
 
-  // --- 6. Soaring Eagles / Birds of Prey (Aves del Pinar) ---
-  const eagleMat = new THREE.MeshStandardMaterial({ color: 0x2d2116, roughness: 0.75 });
-  const eagleBeakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
-  const eagleWingMat = new THREE.MeshStandardMaterial({
-    color: 0x3d2f23,
-    roughness: 0.8,
-    side: THREE.DoubleSide,
-  });
-
-  interface SoaringEagle {
-    root: THREE.Group;
-    wingL: THREE.Group;
-    wingR: THREE.Group;
-    radius: number;
-    altitude: number;
-    speed: number;
-    phase: number;
-  }
-  const eagles: SoaringEagle[] = [];
-
-  for (let i = 0; i < 4; i++) {
-    const eRoot = new THREE.Group();
-    // Fuselage body
-    const eBody = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.95, 6), eagleMat);
-    eBody.rotation.x = Math.PI / 2;
-    // Hooked beak
-    const eBeak = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.25, 4), eagleBeakMat);
-    eBeak.rotation.x = Math.PI / 2;
-    eBeak.position.z = 0.55;
-    // Tail fan
-    const eTail = new THREE.Mesh(new THREE.PlaneGeometry(0.65, 0.38), eagleWingMat);
-    eTail.rotation.x = Math.PI / 2;
-    eTail.position.z = -0.52;
-    eRoot.add(eBody, eBeak, eTail);
-
-    // Left Wing Pivot
-    const wingL = new THREE.Group();
-    wingL.position.set(0.15, 0.02, 0.05);
-    const wMeshL = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.42), eagleWingMat);
-    wMeshL.rotation.x = Math.PI / 2;
-    wMeshL.position.x = 0.6;
-    wingL.add(wMeshL);
-    eRoot.add(wingL);
-
-    // Right Wing Pivot
-    const wingR = new THREE.Group();
-    wingR.position.set(-0.15, 0.02, 0.05);
-    const wMeshR = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.42), eagleWingMat);
-    wMeshR.rotation.x = Math.PI / 2;
-    wMeshR.position.x = -0.6;
-    wingR.add(wMeshR);
-    eRoot.add(wingR);
-
-    eRoot.castShadow = !isSoftwareGl;
-    group.add(eRoot);
-
-    eagles.push({
-      root: eRoot,
-      wingL,
-      wingR,
-      radius: 5.5 + i * 1.8,
-      altitude: 13.5 + i * 1.4,
-      speed: 0.55 - i * 0.07,
-      phase: i * 1.6,
-    });
-  }
+  // --- 6. Realistic Soaring Raptors & Wood Pigeon Flock (Sistema de Aves del Coto) ---
+  const birdsSystem = createHuntingBirdsSystem(isSoftwareGl);
+  group.add(birdsSystem.group);
 
   // --- 7. Large Forest Area HitProxy on Layer 1 ---
   const forestHitProxy = new THREE.Mesh(
@@ -6662,25 +7165,8 @@ export function createRealisticForestGroup(
 
   // --- Animation loop ---
   const animate = (elapsed: number) => {
-    // 1. Soaring Eagles flight orbits & wing flapping
-    for (let i = 0; i < eagles.length; i++) {
-      const e = eagles[i];
-      const ang = elapsed * e.speed + e.phase;
-      const ex = Math.cos(ang) * e.radius;
-      const ez = Math.sin(ang) * e.radius;
-      e.root.position.set(ex, e.altitude + Math.sin(elapsed * 1.2 + i) * 0.6, ez);
-
-      // Point forward along orbit path + banking into the turn
-      e.root.rotation.y = -ang + Math.PI / 2;
-      e.root.rotation.z = -0.22; // Bank angle
-
-      // Periodic wing flap & glide: flap for a few beats, then soar flat
-      const flapCycle = Math.sin(elapsed * 4.2 + i * 1.2);
-      const isGliding = Math.sin(elapsed * 0.8 + i) > 0.25;
-      const flapAmp = isGliding ? 0.06 : 0.38;
-      e.wingL.rotation.z = flapCycle * flapAmp;
-      e.wingR.rotation.z = -flapCycle * flapAmp;
-    }
+    // 1. Realistic Soaring Raptors & Wood Pigeon Flock aerodynamics
+    birdsSystem.animate(elapsed);
 
     // 2. Wild Boar 1 (wandering in western glade)
     const b1MapX = HUNTING_FOREST_CENTER.x - 38 + Math.cos(elapsed * 0.45) * 8;

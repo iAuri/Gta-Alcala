@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Coins, Crosshair, RotateCcw, ShoppingBag, Sparkles, Target, Trophy, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Coins,
+  Crosshair,
+  Eye,
+  RotateCcw,
+  ShoppingBag,
+  Sparkles,
+  Target,
+  Trophy,
+  X,
+} from 'lucide-react';
+import * as THREE from 'three';
 import {
   HUNTING_AMMO_UNIT_PRICE,
   HUNTING_SHOTGUNS,
@@ -19,6 +31,15 @@ import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import { GAME_ASSETS, getHuntPhotoUrl } from '../lib/assets.ts';
 import { AnimalIllustration } from './AnimalIllustration.tsx';
+import { createStudioRenderer } from '../game/threeShared.ts';
+import { createHuntingMaterials, type HuntingMaterialLibrary } from '../game/huntingPBR3D.ts';
+import {
+  createHuntingForestWorld,
+  huntingGroundHeightAt,
+  type HuntingForestRig,
+} from '../game/huntingForest3D.ts';
+import { createHuntingShotgunRig, type ShotgunRig } from '../game/huntingShotgun3D.ts';
+import { createHuntAnimal3D, type HuntAnimalRig } from '../game/huntingAnimals3D.ts';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
   const res = await authFetch(url, {
@@ -48,11 +69,11 @@ interface RolledHuntResponse {
   soldToday?: number;
 }
 
-interface ShotMark {
-  id: number;
-  x: number;
-  y: number;
-  hit: boolean;
+interface BurstParticle {
+  mesh: THREE.Sprite;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
 }
 
 interface HuntingModalProps {
@@ -67,6 +88,28 @@ interface HuntingModalProps {
   onHuntGearSync?: (gear: PlayerHuntingGearState) => void;
   onOpenHuntShop?: () => void;
   onNotify: (msg: string) => void;
+}
+
+function getShotgunTier(slug: string): 1 | 2 | 3 | 4 {
+  if (slug === 'escopeta-maestra') return 4;
+  if (slug === 'escopeta-semi') return 3;
+  if (slug === 'escopeta-doble') return 2;
+  return 1;
+}
+
+function getRarityColor(rarity: HuntSpeciesDef['rarity']): string {
+  switch (rarity) {
+    case 'comun':
+      return '#BEF264';
+    case 'normal':
+      return '#7DD3FC';
+    case 'epico':
+      return '#C4B5FD';
+    case 'legendario':
+      return '#FCD34D';
+    case 'mitico':
+      return '#F0ABFC';
+  }
 }
 
 export function HuntingModal({
@@ -89,72 +132,155 @@ export function HuntingModal({
     equippedShotgunDef.maxDurability === 0
       ? '∞ usos'
       : `${equippedShotgunState?.usesLeft ?? 0} usos`;
+
   const [phase, setPhase] = useState<HuntPhase>('idle');
   const [rolled, setRolled] = useState<RolledHuntResponse | null>(null);
   const [missReason, setMissReason] = useState<string>('El animal se adentró en el pinar y huyó.');
   const [submitting, setSubmitting] = useState(false);
   const [huntRemaining, setHuntRemaining] = useState<number>(HUNT_DAILY_SELL_CAP);
   const [huntCapReady, setHuntCapReady] = useState(false);
+  const [loadedAmmoUi, setLoadedAmmoUi] = useState(HUNT_MAX_SHOTS);
+  const [shotsLeftUi, setShotsLeftUi] = useState(HUNT_MAX_SHOTS);
+  const [hitmarkerUi, setHitmarkerUi] = useState<'none' | 'hit' | 'miss'>('none');
+  const [lastShotLabel, setLastShotLabel] = useState<string | null>(null);
+  const [adsUi, setAdsUi] = useState(false);
+  const [webglError, setWebglError] = useState(false);
+
   const isCapDone = huntRemaining <= 0;
   const isPracticeMode = isCapDone || huntCapReady;
 
-  // Live multi-shot target refs (hit detection reads refs directly for zero visual lag)
-  const preyXRef = useRef(50);
-  const preyYRef = useRef(52);
-  const preyVxRef = useRef(40);
-  const preyVyRef = useRef(25);
-  const dirTimerRef = useRef(0);
-  const spookTimerRef = useRef(0);
-  const trailRef = useRef<Array<{ x: number; y: number }>>([]);
-  const facingLeftRef = useRef(false);
+  // Isolated Three.js container (zero React children inside!)
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const reticleRef = useRef<HTMLDivElement | null>(null);
+
+  // Refs synced into the 3D render loop (zero React re-renders per frame)
+  const phaseRef = useRef<HuntPhase>('idle');
+  phaseRef.current = phase;
+  const adsRef = useRef(false);
+  adsRef.current = adsUi;
+  const activeTokenRef = useRef<string | null>(null);
+  const rolledRef = useRef<RolledHuntResponse | null>(null);
   const loadedAmmoRef = useRef(HUNT_MAX_SHOTS);
   const shotsLeftRef = useRef(HUNT_MAX_SHOTS);
   const shotsFiredRef = useRef(0);
   const resolvingRef = useRef(false);
-  const rafRef = useRef<number | null>(null);
   const spotTimerRef = useRef<number | null>(null);
-  const recoilTimerRef = useRef<number | null>(null);
-  const flashTimerRef = useRef<number | null>(null);
-  const shotSeqRef = useRef(0);
-  const activeTokenRef = useRef<string | null>(null);
-  const rolledRef = useRef<RolledHuntResponse | null>(null);
-
-  const [preyUi, setPreyUi] = useState({ x: 50, y: 52, facingLeft: false });
-  const [trailUi, setTrailUi] = useState<Array<{ x: number; y: number }>>([]);
-  const [cursorUi, setCursorUi] = useState({ x: 50, y: 50, visible: false });
-  const [loadedAmmoUi, setLoadedAmmoUi] = useState(HUNT_MAX_SHOTS);
-  const [shotsLeftUi, setShotsLeftUi] = useState(HUNT_MAX_SHOTS);
-  const [shotMarks, setShotMarks] = useState<ShotMark[]>([]);
-  const [recoilUi, setRecoilUi] = useState(false);
-  const [flashUi, setFlashUi] = useState<'none' | 'shot' | 'hit'>('none');
-  const [lastShotLabel, setLastShotLabel] = useState<string | null>(null);
-
-  const clearTimersAndRaf = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (spotTimerRef.current !== null) {
-      window.clearTimeout(spotTimerRef.current);
-      spotTimerRef.current = null;
-    }
-    if (recoilTimerRef.current !== null) {
-      window.clearTimeout(recoilTimerRef.current);
-      recoilTimerRef.current = null;
-    }
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = null;
-    }
-    setRecoilUi(false);
-    setFlashUi('none');
-  }, []);
-
+  const hitmarkerTimerRef = useRef<number | null>(null);
   const onHuntGearSyncRef = useRef(onHuntGearSync);
   onHuntGearSyncRef.current = onHuntGearSync;
   const shotgunCapacityRef = useRef(equippedShotgunDef.capacity);
   shotgunCapacityRef.current = equippedShotgunDef.capacity;
+  const shotgunTierRef = useRef<1 | 2 | 3 | 4>(getShotgunTier(equippedShotgunDef.slug));
+  shotgunTierRef.current = getShotgunTier(equippedShotgunDef.slug);
 
+  // Live 3D engine handles
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const matsRef = useRef<HuntingMaterialLibrary | null>(null);
+  const forestRef = useRef<HuntingForestRig | null>(null);
+  const shotgunRef = useRef<ShotgunRig | null>(null);
+  const animalRef = useRef<HuntAnimalRig | null>(null);
+  const effectsGroupRef = useRef<THREE.Group | null>(null);
+  const burstsRef = useRef<BurstParticle[]>([]);
+  const fovKickRef = useRef(0);
+
+  // Camera look / sway state
+  const targetYawRef = useRef(0);
+  const targetPitchRef = useRef(0.02);
+  const curYawRef = useRef(0);
+  const curPitchRef = useRef(0.02);
+  const swayXRef = useRef(0);
+  const swayYRef = useRef(0);
+  const pointerDownPosRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+
+  // Live 3D animal kinematics inside the sunlit forest clearing
+  const animalPosRef = useRef(new THREE.Vector3(0, 0, -24));
+  const animalVelRef = useRef(new THREE.Vector3(4, 0, 0));
+  const dirTimerRef = useRef(1.2);
+  const spookTimerRef = useRef(0);
+  const animalAltitudeRef = useRef(4.8);
+  const animalHitDropRef = useRef(0);
+  const animalSpeedRef = useRef(7.5);
+  const animalBaseSpeedRef = useRef(7.5);
+  const animalParamsRef = useRef<{
+    changeMinSec: number;
+    changeMaxSec: number;
+    spookBoost: number;
+  }>({ changeMinSec: 0.7, changeMaxSec: 1.5, spookBoost: 1.4 });
+  const mythicMixTargetRef = useRef(0);
+
+  const clearTimers = useCallback(() => {
+    if (spotTimerRef.current !== null) {
+      window.clearTimeout(spotTimerRef.current);
+      spotTimerRef.current = null;
+    }
+    if (hitmarkerTimerRef.current !== null) {
+      window.clearTimeout(hitmarkerTimerRef.current);
+      hitmarkerTimerRef.current = null;
+    }
+  }, []);
+
+  const disposeActiveAnimal = useCallback(() => {
+    if (animalRef.current) {
+      animalRef.current.group.parent?.remove(animalRef.current.group);
+      animalRef.current.dispose();
+      animalRef.current = null;
+    }
+  }, []);
+
+  const spawnImpactBurst = useCallback((worldPos: THREE.Vector3, isHit: boolean) => {
+    const parent = effectsGroupRef.current;
+    const mats = matsRef.current;
+    if (!parent || !mats) return;
+    const count = isHit ? 14 : 7;
+    for (let i = 0; i < count; i++) {
+      const sMat = new THREE.SpriteMaterial({
+        map: isHit ? mats.dustTex : mats.smokeTex,
+        color: isHit ? (i % 2 === 0 ? 0xfcd34d : 0xf97316) : 0xc7b9a1,
+        transparent: true,
+        opacity: isHit ? 0.92 : 0.65,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(sMat);
+      sp.position.copy(worldPos);
+      const scale = isHit ? 0.34 + Math.random() * 0.38 : 0.25 + Math.random() * 0.32;
+      sp.scale.setScalar(scale);
+      parent.add(sp);
+      const speed = isHit ? 3.5 + Math.random() * 5.2 : 1.5 + Math.random() * 2.8;
+      const theta = Math.random() * Math.PI * 2;
+      const up = isHit ? 1.5 + Math.random() * 4.2 : 1.8 + Math.random() * 2.6;
+      burstsRef.current.push({
+        mesh: sp,
+        vel: new THREE.Vector3(Math.cos(theta) * speed, up, Math.sin(theta) * speed),
+        life: 0,
+        maxLife: isHit ? 0.55 + Math.random() * 0.3 : 0.45 + Math.random() * 0.28,
+      });
+    }
+  }, []);
+
+  const pickNew3DVelocity = useCallback((speed: number, isAerial: boolean) => {
+    const angle = (Math.random() - 0.5) * Math.PI * 2;
+    let vx = Math.cos(angle) * speed;
+    let vz = Math.sin(angle) * speed * 0.52;
+    // Prefer dashing across the horizontal clearing silhouette so players track exciting broadsides!
+    if (Math.abs(vx) < speed * 0.45) {
+      vx = (Math.random() > 0.5 ? 1 : -1) * speed * (0.72 + Math.random() * 0.28);
+    }
+    animalVelRef.current.set(vx, isAerial ? (Math.random() - 0.5) * speed * 0.22 : 0, vz);
+    animalSpeedRef.current = speed;
+  }, []);
+
+  // Update shotgun tier live if player switches shotguns in La Coracha
+  useEffect(() => {
+    shotgunRef.current?.setTier(getShotgunTier(equippedShotgunDef.slug));
+  }, [equippedShotgunDef.slug]);
+
+  // Sync ADS state into shotgun rig
+  useEffect(() => {
+    shotgunRef.current?.setAimDownSights(adsUi);
+  }, [adsUi]);
+
+  // Fetch daily hunting sell status & reset when closed
   useEffect(() => {
     let cancelled = false;
     if (open) {
@@ -188,33 +314,331 @@ export function HuntingModal({
           })
           .catch(() => {});
       }
-      clearTimersAndRaf();
+      clearTimers();
+      disposeActiveAnimal();
       setPhase('idle');
       setRolled(null);
       rolledRef.current = null;
       resolvingRef.current = false;
-      setShotMarks([]);
-      setTrailUi([]);
+      setAdsUi(false);
+      setHitmarkerUi('none');
       setLastShotLabel(null);
       setLoadedAmmoUi(shotgunCapacityRef.current);
       setShotsLeftUi(shotgunCapacityRef.current);
       shotsFiredRef.current = 0;
+      mythicMixTargetRef.current = 0;
     }
     return () => {
       cancelled = true;
-      clearTimersAndRaf();
+      clearTimers();
     };
-  }, [open, clearTimersAndRaf]);
+  }, [open, clearTimers, disposeActiveAnimal]);
+
+  // Mount full-screen Three.js 3D AAA Hunting Blind World once when open && nearCabin
+  useEffect(() => {
+    if (!open || !nearCabin) return;
+    const container = mountRef.current;
+    if (!container) return;
+
+    let bundle: ReturnType<typeof createStudioRenderer> | null = null;
+    try {
+      bundle = createStudioRenderer(container);
+    } catch {
+      setWebglError(true);
+      return;
+    }
+    setWebglError(false);
+
+    const { renderer, isSoftwareGl, envMap, maxAnisotropy, afterDraw } = bundle;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    const scene = new THREE.Scene();
+    scene.environment = envMap;
+    const dayFogColor = new THREE.Color(0xc2d5cb);
+    const mythicFogColor = new THREE.Color(0x3a2048);
+    const fog = new THREE.FogExp2(dayFogColor.getHex(), 0.0092);
+    scene.fog = fog;
+    sceneRef.current = scene;
+
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    const camera = new THREE.PerspectiveCamera(56, width / height, 0.08, 360);
+    // Seated comfortably inside the elevated wooden blind (*Puesto de Caza*)
+    camera.position.set(0, 4.18, -0.78);
+    camera.rotation.order = 'YXZ';
+    scene.add(camera);
+    cameraRef.current = camera;
+
+    const mats = createHuntingMaterials(maxAnisotropy);
+    matsRef.current = mats;
+
+    const forest = createHuntingForestWorld(mats, isSoftwareGl);
+    scene.add(forest.group);
+    forestRef.current = forest;
+
+    const effectsGroup = new THREE.Group();
+    scene.add(effectsGroup);
+    effectsGroupRef.current = effectsGroup;
+
+    const shotgun = createHuntingShotgunRig(mats);
+    shotgun.setTier(shotgunTierRef.current);
+    camera.add(shotgun.root);
+    shotgunRef.current = shotgun;
+
+    // Initial crisp shadow bake for trees, blind sill, and boulders
+    renderer.shadowMap.needsUpdate = true;
+
+    const onResize = () => {
+      if (!container) return;
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    window.addEventListener('resize', onResize);
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
+    let disposed = false;
+    let rafId = 0;
+    let softTimerId = 0;
+    let prevTs = performance.now();
+    let elapsed = 0;
+    let frameCount = 0;
+    const _fwd = new THREE.Vector3();
+
+    const tick = () => {
+      if (disposed) return;
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.004, (now - prevTs) / 1000));
+      prevTs = now;
+      elapsed += dt;
+      frameCount++;
+
+      // Smooth damped camera look from hunting blind (framed neatly inside side curtains)
+      curYawRef.current = THREE.MathUtils.damp(curYawRef.current, targetYawRef.current, 10, dt);
+      curPitchRef.current = THREE.MathUtils.damp(curPitchRef.current, targetPitchRef.current, 10, dt);
+      const breathPitch = Math.sin(elapsed * 1.15) * (adsRef.current ? 0.0012 : 0.0038);
+      camera.rotation.y = curYawRef.current;
+      camera.rotation.x = curPitchRef.current + breathPitch;
+
+      // Smooth ADS zoom FOV + crisp gunshot recoil punch
+      fovKickRef.current = THREE.MathUtils.damp(fovKickRef.current, 0, 14, dt);
+      const targetFov = (adsRef.current ? 34 : 56) + fovKickRef.current;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 13, dt);
+        camera.updateProjectionMatrix();
+      }
+
+      // Update sky, volumetric god rays, sun/hemi colors, pollen motes, and distant raptors
+      forest.updateAtmosphere(elapsed, dt, mythicMixTargetRef.current);
+      const mix = forest.skyDome.uniforms.uMythicMix.value;
+      fog.color.lerpColors(dayFogColor, mythicFogColor, mix);
+      fog.density = THREE.MathUtils.lerp(0.0092, 0.0145, mix);
+
+      // Update 1st-person PBR shotgun (sway, recoil, muzzle flash, pump, reload, shell physics)
+      shotgun.update(
+        dt,
+        elapsed,
+        swayXRef.current,
+        swayYRef.current,
+        camera,
+        effectsGroup,
+        forest.blindLedgeY,
+      );
+      swayXRef.current = THREE.MathUtils.damp(swayXRef.current, 0, 8, dt);
+      swayYRef.current = THREE.MathUtils.damp(swayYRef.current, 0, 8, dt);
+
+      // Update live 3D prey animal kinematics inside the sunlit pine clearing!
+      const animal = animalRef.current;
+      if (animal) {
+        const isAiming = phaseRef.current === 'aiming' && !resolvingRef.current;
+        if (isAiming) {
+          const spooked = spookTimerRef.current > 0;
+          if (spookTimerRef.current > 0) {
+            spookTimerRef.current = Math.max(0, spookTimerRef.current - dt);
+          }
+
+          dirTimerRef.current -= dt;
+          if (dirTimerRef.current <= 0) {
+            const p = animalParamsRef.current;
+            const speedNow = animalBaseSpeedRef.current * (spooked ? p.spookBoost : 1);
+            pickNew3DVelocity(speedNow * (0.9 + Math.random() * 0.24), animal.isAerial);
+            dirTimerRef.current =
+              (p.changeMinSec + Math.random() * (p.changeMaxSec - p.changeMinSec)) *
+              (spooked ? 0.65 : 1);
+          }
+
+          const mult = spooked ? 1.18 : 1.0;
+          animalPosRef.current.addScaledVector(animalVelRef.current, dt * mult);
+
+          // Bounce cleanly inside the wide sunlit valley clearing right in front of the blind!
+          const maxX = 16.5;
+          const minZ = -35.5;
+          const maxZ = -13.5;
+          if (animalPosRef.current.x <= -maxX) {
+            animalPosRef.current.x = -maxX;
+            animalVelRef.current.x = Math.abs(animalVelRef.current.x);
+          } else if (animalPosRef.current.x >= maxX) {
+            animalPosRef.current.x = maxX;
+            animalVelRef.current.x = -Math.abs(animalVelRef.current.x);
+          }
+          if (animalPosRef.current.z <= minZ) {
+            animalPosRef.current.z = minZ;
+            animalVelRef.current.z = Math.abs(animalVelRef.current.z);
+          } else if (animalPosRef.current.z >= maxZ) {
+            animalPosRef.current.z = maxZ;
+            animalVelRef.current.z = -Math.abs(animalVelRef.current.z);
+          }
+
+          const groundY = huntingGroundHeightAt(animalPosRef.current.x, animalPosRef.current.z);
+          if (animal.isAerial) {
+            animalAltitudeRef.current = THREE.MathUtils.clamp(
+              animalAltitudeRef.current + animalVelRef.current.y * dt,
+              3.4,
+              7.8,
+            );
+            animalPosRef.current.y =
+              groundY + animalAltitudeRef.current + Math.sin(elapsed * 2.4) * 0.35;
+          } else {
+            animalPosRef.current.y = groundY;
+          }
+
+          animal.group.position.copy(animalPosRef.current);
+          // Models face +Z locally -> orient cleanly along horizontal travel vector!
+          _fwd.set(animalVelRef.current.x, 0, animalVelRef.current.z);
+          if (_fwd.lengthSq() > 0.01) {
+            const targetYaw = Math.atan2(_fwd.x, _fwd.z);
+            let diff = targetYaw - animal.group.rotation.y;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            animal.group.rotation.y += diff * Math.min(1, dt * 10);
+          }
+          animal.updateAnim(
+            elapsed,
+            animalSpeedRef.current / Math.max(1, animalBaseSpeedRef.current),
+            spooked,
+          );
+        } else if (phaseRef.current === 'caught' || resolvingRef.current) {
+          // Dramatic brief tumble / drop when struck by shot!
+          animalHitDropRef.current = Math.min(1, animalHitDropRef.current + dt * 4.5);
+          animal.group.rotation.z = animalHitDropRef.current * 0.95;
+          if (animal.isAerial) {
+            const gy = huntingGroundHeightAt(animal.group.position.x, animal.group.position.z);
+            animal.group.position.y = Math.max(gy + 0.3, animal.group.position.y - dt * 9);
+          }
+        } else {
+          // Gentle alive idle motion during spotting peek
+          animal.updateAnim(elapsed, 0.75, false);
+        }
+
+        // Refresh crisp dynamic shadow map while animal runs across clearing on GPU
+        if (!isSoftwareGl && frameCount % 2 === 0 && isAiming) {
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
+      // Simulate 3D impact sparks / feather / dust bursts
+      for (let i = burstsRef.current.length - 1; i >= 0; i--) {
+        const bp = burstsRef.current[i];
+        bp.life += dt;
+        const frac = bp.life / bp.maxLife;
+        bp.vel.y -= 10.5 * dt;
+        bp.mesh.position.addScaledVector(bp.vel, dt);
+        (bp.mesh.material as THREE.SpriteMaterial).opacity = Math.max(0, (1 - frac) * 0.9);
+        if (bp.life >= bp.maxLife) {
+          bp.mesh.parent?.remove(bp.mesh);
+          (bp.mesh.material as THREE.SpriteMaterial).dispose();
+          burstsRef.current.splice(i, 1);
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        afterDraw(tick, (id) => {
+          softTimerId = id;
+        });
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (isSoftwareGl) {
+      tick();
+    } else {
+      rafId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      disposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (softTimerId) window.clearTimeout(softTimerId);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      disposeActiveAnimal();
+      burstsRef.current.forEach((b) => {
+        b.mesh.parent?.remove(b.mesh);
+        (b.mesh.material as THREE.SpriteMaterial).dispose();
+      });
+      burstsRef.current = [];
+      shotgun.dispose();
+      forest.dispose();
+      mats.dispose();
+      envMap.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      sceneRef.current = null;
+      cameraRef.current = null;
+      matsRef.current = null;
+      forestRef.current = null;
+      shotgunRef.current = null;
+      effectsGroupRef.current = null;
+    };
+  }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity]);
+
+  // Keyboard shortcuts: Shift = hold ADS, R = preview fast reload in idle, Esc = close
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setAdsUi(true);
+      if (e.key === 'r' || e.key === 'R') {
+        if (phaseRef.current === 'idle') {
+          shotgunRef.current?.triggerFastReload(
+            Math.max(1, Math.min(shotgunCapacityRef.current, huntGear.ammo || 2)),
+          );
+        }
+      }
+      if (e.key === 'Escape') onClose();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setAdsUi(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [open, onClose, huntGear.ammo]);
 
   const finishMiss = useCallback(
     async (reason: string) => {
-      clearTimersAndRaf();
+      clearTimers();
       const token = activeTokenRef.current;
       const fired = shotsFiredRef.current;
       activeTokenRef.current = null;
       resolvingRef.current = false;
       sfx.fishEscape();
       setMissReason(reason);
+      setAdsUi(false);
       setPhase('escaped');
       if (token) {
         void postJson<{ ok: boolean; huntingGear?: PlayerHuntingGearState }>('/api/hunting/miss', {
@@ -222,22 +646,23 @@ export function HuntingModal({
           shotsFired: fired,
         })
           .then((res) => {
-            if (res.huntingGear) onHuntGearSync?.(res.huntingGear);
+            if (res.huntingGear) onHuntGearSyncRef.current?.(res.huntingGear);
           })
           .catch(() => {});
       }
     },
-    [clearTimersAndRaf, onHuntGearSync],
+    [clearTimers],
   );
 
   const finishCaught = useCallback(async () => {
-    clearTimersAndRaf();
+    clearTimers();
     const token = activeTokenRef.current;
     const currentRolled = rolledRef.current;
     activeTokenRef.current = null;
     if (!token || !currentRolled) return;
 
     setSubmitting(true);
+    setAdsUi(false);
     try {
       const res = await postJson<{
         caught: { species: HuntSpeciesDef; weightGrams: number; valueGzc: number };
@@ -282,7 +707,9 @@ export function HuntingModal({
           valueGzc: res.caught.valueGzc,
         });
       } else {
-        onNotify('Acierto de práctica: sin gasto ni recompensa. El cupo diario se restablece a las 10:00.');
+        onNotify(
+          'Acierto de práctica: sin gasto ni recompensa. El cupo diario se restablece a las 10:00.',
+        );
       }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'El animal se escabulló');
@@ -292,25 +719,51 @@ export function HuntingModal({
       resolvingRef.current = false;
       setSubmitting(false);
     }
-  }, [clearTimersAndRaf, onHuntSuccess, onNotify]);
+  }, [clearTimers, onHuntSuccess, onNotify]);
 
-  const pickNewVelocity = useCallback((speed: number) => {
-    const angle = Math.random() * Math.PI * 2;
-    preyVxRef.current = Math.cos(angle) * speed;
-    preyVyRef.current = Math.sin(angle) * speed * 0.85;
-  }, []);
-
-  const beginAimingLoop = useCallback(
+  const beginAiming3D = useCallback(
     (catchData: RolledHuntResponse) => {
+      const scene = sceneRef.current;
+      const mats = matsRef.current;
+      if (!scene || !mats) {
+        setPhase('aiming');
+        return;
+      }
+
+      disposeActiveAnimal();
+
       const params = getHuntTargetParams(catchData.species);
-      preyXRef.current = 18 + Math.random() * 64;
-      preyYRef.current = 24 + Math.random() * 54;
-      pickNewVelocity(params.speedPctPerSec);
+      // Map existing 2D percentage speed cleanly to exciting 3D clearing meters/second
+      const baseSpeed3D = THREE.MathUtils.clamp(params.speedPctPerSec * 0.24, 5.2, 20.5);
+      animalBaseSpeedRef.current = baseSpeed3D;
+      animalSpeedRef.current = baseSpeed3D;
+      animalParamsRef.current = {
+        changeMinSec: params.changeMinSec,
+        changeMaxSec: params.changeMaxSec,
+        spookBoost: params.spookBoost,
+      };
+      animalHitDropRef.current = 0;
+
+      const rig = createHuntAnimal3D(catchData.species.slug, mats);
+      const startX = (Math.random() > 0.5 ? -1 : 1) * (8 + Math.random() * 6);
+      const startZ = -18 - Math.random() * 14;
+      const groundY = huntingGroundHeightAt(startX, startZ);
+      animalAltitudeRef.current = rig.isAerial ? 3.8 + Math.random() * 2.8 : 0;
+      animalPosRef.current.set(startX, groundY + animalAltitudeRef.current, startZ);
+      rig.group.position.copy(animalPosRef.current);
+      rig.group.rotation.y = startX < 0 ? Math.PI / 2 : -Math.PI / 2;
+      scene.add(rig.group);
+      animalRef.current = rig;
+
+      pickNew3DVelocity(baseSpeed3D, rig.isAerial);
+      // Push initially inward across the player's view so they immediately spot the trophy!
+      animalVelRef.current.x = startX < 0 ? Math.abs(animalVelRef.current.x) : -Math.abs(animalVelRef.current.x);
+
       dirTimerRef.current =
         params.changeMinSec + Math.random() * (params.changeMaxSec - params.changeMinSec);
       spookTimerRef.current = 0;
-      trailRef.current = [];
-      const loaded = Math.max(1, catchData.loadedAmmo ?? equippedShotgunDef.capacity);
+
+      const loaded = Math.max(1, catchData.loadedAmmo ?? shotgunCapacityRef.current);
       loadedAmmoRef.current = loaded;
       shotsLeftRef.current = loaded;
       shotsFiredRef.current = 0;
@@ -318,145 +771,106 @@ export function HuntingModal({
 
       setLoadedAmmoUi(loaded);
       setShotsLeftUi(loaded);
-      setShotMarks([]);
-      setTrailUi([]);
+      setHitmarkerUi('none');
       setLastShotLabel(null);
-      setPreyUi({ x: preyXRef.current, y: preyYRef.current, facingLeft: preyVxRef.current < 0 });
       setPhase('aiming');
-
-      let lastTs = performance.now();
-
-      const step = (now: number) => {
-        if (resolvingRef.current) return;
-        const dt = Math.min(0.035, Math.max(0.004, (now - lastTs) / 1000));
-        lastTs = now;
-
-        const spooked = spookTimerRef.current > 0;
-        if (spookTimerRef.current > 0) {
-          spookTimerRef.current = Math.max(0, spookTimerRef.current - dt);
-        }
-
-        // Sharp erratic direction changes scaled by rarity
-        dirTimerRef.current -= dt;
-        if (dirTimerRef.current <= 0) {
-          const speedNow = params.speedPctPerSec * (spooked ? params.spookBoost : 1);
-          pickNewVelocity(speedNow * (0.9 + Math.random() * 0.25));
-          dirTimerRef.current =
-            (params.changeMinSec + Math.random() * (params.changeMaxSec - params.changeMinSec)) *
-            (spooked ? 0.65 : 1);
-        }
-
-        const speedMult = spooked ? 1.15 : 1;
-        let nx = preyXRef.current + preyVxRef.current * speedMult * dt;
-        let ny = preyYRef.current + preyVyRef.current * speedMult * dt;
-
-        // Hard bounce inside the visible forest clearing
-        const minX = 11;
-        const maxX = 89;
-        const minY = 17;
-        const maxY = 85;
-        if (nx <= minX) {
-          nx = minX;
-          preyVxRef.current = Math.abs(preyVxRef.current);
-        } else if (nx >= maxX) {
-          nx = maxX;
-          preyVxRef.current = -Math.abs(preyVxRef.current);
-        }
-        if (ny <= minY) {
-          ny = minY;
-          preyVyRef.current = Math.abs(preyVyRef.current);
-        } else if (ny >= maxY) {
-          ny = maxY;
-          preyVyRef.current = -Math.abs(preyVyRef.current);
-        }
-
-        preyXRef.current = nx;
-        preyYRef.current = ny;
-        facingLeftRef.current = preyVxRef.current < 0;
-
-        if (params.showTrail) {
-          const nextTrail = [{ x: nx, y: ny }, ...trailRef.current].slice(
-            0,
-            catchData.species.rarity === 'legendario' || catchData.species.rarity === 'mitico'
-              ? 5
-              : 3,
-          );
-          trailRef.current = nextTrail;
-          setTrailUi(nextTrail);
-        }
-
-        setPreyUi({ x: nx, y: ny, facingLeft: facingLeftRef.current });
-        rafRef.current = requestAnimationFrame(step);
-      };
-
-      rafRef.current = requestAnimationFrame(step);
     },
-    [pickNewVelocity],
+    [disposeActiveAnimal, pickNew3DVelocity],
   );
 
   const handleFireShot = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      e.preventDefault();
+    (clientX: number, clientY: number, rect: DOMRect) => {
       const currentRolled = rolledRef.current;
-      if (phase !== 'aiming' || !currentRolled || resolvingRef.current || shotsLeftRef.current <= 0) {
+      if (
+        phaseRef.current !== 'aiming' ||
+        !currentRolled ||
+        resolvingRef.current ||
+        shotsLeftRef.current <= 0
+      ) {
         return;
       }
 
-      const rect = e.currentTarget.getBoundingClientRect();
-      const clickX = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-      const clickY = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-      setCursorUi({ x: clickX, y: clickY, visible: true });
+      const camera = cameraRef.current;
+      const animal = animalRef.current;
+      const shotgun = shotgunRef.current;
+      if (!camera || !animal || !shotgun) return;
 
-      const params = getHuntTargetParams(currentRolled.species);
-      // Compare exact live position (weighted slightly for vertical aspect of container)
-      const dx = clickX - preyXRef.current;
-      const dy = (clickY - preyYRef.current) * 0.72;
-      const dist = Math.hypot(dx, dy);
-      const isHit = dist <= params.hitRadiusPct;
+      // In desktop/touch click-to-shoot, fire straight down the reticle where the user clicked/centered
+      const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
+
+      const raycaster = new THREE.Raycaster();
+      raycaster.layers.set(1);
+      raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+
+      const hits = raycaster.intersectObject(animal.hitProxy, false);
+      let isHit = hits.length > 0;
+      let hitPoint = isHit ? hits[0].point.clone() : new THREE.Vector3();
+
+      // Generous optical buckshot spread tolerance for blazing fast legendary/mythic animals
+      if (!isHit) {
+        const proxyWorld = new THREE.Vector3();
+        animal.hitProxy.getWorldPosition(proxyWorld);
+        const projected = proxyWorld.clone().project(camera);
+        if (projected.z < 1) {
+          const distNdc = Math.hypot(projected.x - ndcX, (projected.y - ndcY) * (rect.height / rect.width));
+          const params = getHuntTargetParams(currentRolled.species);
+          const spreadTol = Math.max(0.085, Math.min(0.175, params.hitRadiusPct * 0.0145));
+          if (distNdc <= spreadTol) {
+            isHit = true;
+            hitPoint.copy(proxyWorld);
+          }
+        }
+      }
 
       const nextShots = shotsLeftRef.current - 1;
       shotsLeftRef.current = nextShots;
       shotsFiredRef.current += 1;
       setShotsLeftUi(nextShots);
 
-      const markId = ++shotSeqRef.current;
-      setShotMarks((prev) => [...prev.slice(-4), { id: markId, x: clickX, y: clickY, hit: isHit }]);
-
+      // Fire the 3D PBR shotgun! Recoil + muzzle flash + light burst + smoke + shell ejection + pump rack!
+      shotgun.triggerFire();
+      fovKickRef.current = adsRef.current ? 1.8 : 3.1;
+      targetPitchRef.current = Math.min(0.4, targetPitchRef.current + 0.032);
       sfx.gunshot();
-      setRecoilUi(true);
-      if (recoilTimerRef.current !== null) window.clearTimeout(recoilTimerRef.current);
-      recoilTimerRef.current = window.setTimeout(() => setRecoilUi(false), 180);
 
-      setFlashUi(isHit ? 'hit' : 'shot');
-      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = window.setTimeout(() => setFlashUi('none'), isHit ? 220 : 90);
+      if (hitmarkerTimerRef.current !== null) window.clearTimeout(hitmarkerTimerRef.current);
 
       if (isHit) {
         resolvingRef.current = true;
-        if (rafRef.current !== null) {
-          cancelAnimationFrame(rafRef.current);
-          rafRef.current = null;
-        }
+        spawnImpactBurst(hitPoint, true);
         sfx.huntHit();
+        setHitmarkerUi('hit');
         setLastShotLabel('¡IMPACTO CERTERO!');
+        hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 320);
         spotTimerRef.current = window.setTimeout(() => {
           void finishCaught();
-        }, 320);
+        }, 420);
         return;
       }
 
-      // Miss! Spook the animal so it bursts even faster in a new direction
+      // Miss! Spawn dirt/foliage burst along shot direction & spook the animal!
+      const missPos = new THREE.Vector3();
+      raycaster.ray.at(26, missPos);
+      const gy = huntingGroundHeightAt(missPos.x, missPos.z);
+      if (missPos.y < gy + 0.3) missPos.y = gy + 0.35;
+      spawnImpactBurst(missPos, false);
+
       sfx.huntMiss();
-      spookTimerRef.current = 0.75;
-      pickNewVelocity(params.speedPctPerSec * params.spookBoost);
-      setLastShotLabel(nextShots > 0 ? `¡FALLO! Quedan ${nextShots} disparo${nextShots === 1 ? '' : 's'}` : '¡SIN CARTUCHOS!');
+      setHitmarkerUi('miss');
+      hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 220);
+
+      spookTimerRef.current = 0.85;
+      const p = animalParamsRef.current;
+      pickNew3DVelocity(animalBaseSpeedRef.current * p.spookBoost, animal.isAerial);
+      setLastShotLabel(
+        nextShots > 0
+          ? `¡FALLO! Quedan ${nextShots} disparo${nextShots === 1 ? '' : 's'}`
+          : '¡SIN CARTUCHOS!',
+      );
 
       if (nextShots <= 0) {
         resolvingRef.current = true;
-        if (rafRef.current !== null) {
-          cancelAnimationFrame(rafRef.current);
-          rafRef.current = null;
-        }
         const escapedName = currentRolled.species.name;
         const isMythic = currentRolled.species.rarity === 'mitico';
         const isLegend = currentRolled.species.rarity === 'legendario';
@@ -469,10 +883,10 @@ export function HuntingModal({
                 ? `¡Imposible seguirlo! El ${escapedName} desapareció como un relámpago tras tus ${used} disparos.`
                 : `Agotaste tus ${used} disparos y el ${escapedName} escapó entre los pinos.`,
           );
-        }, 420);
+        }, 460);
       }
     },
-    [phase, finishCaught, finishMiss, pickNewVelocity],
+    [spawnImpactBurst, pickNew3DVelocity, finishCaught, finishMiss],
   );
 
   const handleStartHunt = useCallback(async () => {
@@ -486,18 +900,21 @@ export function HuntingModal({
       return;
     }
     if (huntGear.ammo <= 0) {
-      onNotify(`No tienes balas. Compra cartuchos (${HUNTING_AMMO_UNIT_PRICE} GZC/bala) en la Armería de La Coracha.`);
+      onNotify(
+        `No tienes balas. Compra cartuchos (${HUNTING_AMMO_UNIT_PRICE} GZC/bala) en la Armería de La Coracha.`,
+      );
       return;
     }
-    clearTimersAndRaf();
+    clearTimers();
+    disposeActiveAnimal();
     setPhase('spotting');
     setRolled(null);
     rolledRef.current = null;
     resolvingRef.current = false;
-    setShotMarks([]);
-    setTrailUi([]);
     shotsFiredRef.current = 0;
     setLastShotLabel(null);
+    setHitmarkerUi('none');
+    mythicMixTargetRef.current = 0;
     sfx.tap();
 
     try {
@@ -521,7 +938,12 @@ export function HuntingModal({
       setLoadedAmmoUi(loaded);
       setShotsLeftUi(loaded);
 
+      // Play snappy rapid 3D shotgun reload animation during the 1.55s spotting phase!
+      shotgunRef.current?.triggerFastReload(loaded);
+      sfx.bushRustle();
+
       const isMythicSpawn = started.species.rarity === 'mitico';
+      mythicMixTargetRef.current = isMythicSpawn ? 1 : 0;
       if (isMythicSpawn) {
         sfx.megalodonAlert();
       }
@@ -531,10 +953,11 @@ export function HuntingModal({
         if (!isMythicSpawn) {
           sfx.waterBite();
         }
-        beginAimingLoop(started);
+        beginAiming3D(started);
       }, 1550);
     } catch (e) {
       setPhase('idle');
+      mythicMixTargetRef.current = 0;
       onNotify(e instanceof Error ? e.message : 'No se pudo iniciar la cacería');
       void authFetch('/api/hunting/sell-status')
         .then(async (r) => {
@@ -545,609 +968,565 @@ export function HuntingModal({
         })
         .catch(() => {});
     }
-  }, [nearCabin, submitting, isPracticeMode, huntCapReady, huntGear.ammo, clearTimersAndRaf, beginAimingLoop, onNotify]);
+  }, [
+    nearCabin,
+    submitting,
+    isPracticeMode,
+    huntCapReady,
+    huntGear.ammo,
+    clearTimers,
+    disposeActiveAnimal,
+    beginAiming3D,
+    onNotify,
+  ]);
+
+  // Pointer handlers on the 3D blind canvas: look smoothly + left-click/tap shoots + right-click ADS
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.pointerType === 'touch') {
+      if (pointerDownPosRef.current) {
+        const dx = (e.clientX - pointerDownPosRef.current.x) / rect.width;
+        const dy = (e.clientY - pointerDownPosRef.current.y) / rect.height;
+        if (Math.hypot(dx, dy) > 0.015) pointerDownPosRef.current.moved = true;
+        targetYawRef.current = THREE.MathUtils.clamp(targetYawRef.current - dx * 1.15, -0.58, 0.58);
+        targetPitchRef.current = THREE.MathUtils.clamp(targetPitchRef.current - dy * 0.72, -0.22, 0.36);
+        pointerDownPosRef.current.x = e.clientX;
+        pointerDownPosRef.current.y = e.clientY;
+        swayXRef.current = dx * 24;
+        swayYRef.current = dy * 24;
+      }
+      return;
+    }
+
+    // Desktop: smooth mouse parallax look over the wide pine valley + exact live reticle tracking
+    const relX = e.clientX - rect.left;
+    const relY = e.clientY - rect.top;
+    if (reticleRef.current) {
+      reticleRef.current.style.left = `${relX}px`;
+      reticleRef.current.style.top = `${relY}px`;
+    }
+    const nx = (relX / rect.width) * 2 - 1;
+    const ny = (relY / rect.height) * 2 - 1;
+    targetYawRef.current = THREE.MathUtils.clamp(-nx * 0.44, -0.58, 0.58);
+    targetPitchRef.current = THREE.MathUtils.clamp(-ny * 0.24 + 0.02, -0.22, 0.36);
+    swayXRef.current = nx * 1.1;
+    swayYRef.current = ny * 1.1;
+  }, []);
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button === 2) {
+        e.preventDefault();
+        setAdsUi(true);
+        return;
+      }
+      pointerDownPosRef.current = { x: e.clientX, y: e.clientY, moved: false };
+      if (e.pointerType !== 'touch' && phaseRef.current === 'aiming') {
+        handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+      }
+    },
+    [handleFireShot],
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button === 2) {
+        setAdsUi(false);
+        return;
+      }
+      if (
+        e.pointerType === 'touch' &&
+        pointerDownPosRef.current &&
+        !pointerDownPosRef.current.moved &&
+        phaseRef.current === 'aiming'
+      ) {
+        handleFireShot(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+      }
+      pointerDownPosRef.current = null;
+    },
+    [handleFireShot],
+  );
 
   if (!open) return null;
 
   const activeSpecies = rolled?.species ?? rolledRef.current?.species ?? null;
-  const activeParams = activeSpecies ? getHuntTargetParams(activeSpecies) : null;
   const isActiveMythic = activeSpecies?.rarity === 'mitico';
-  const forestBackdrop = isActiveMythic ? GAME_ASSETS.huntingForestMythic : GAME_ASSETS.huntingForestDay;
   const caughtPhotoUrl = phase === 'caught' && rolled ? getHuntPhotoUrl(rolled.species.slug) : null;
   const isCaughtMythic = phase === 'caught' && rolled?.species.rarity === 'mitico';
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040906]/88 p-3 select-none"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+  if (!nearCabin) {
+    return (
       <div
-        className={`relative w-full max-w-md rounded-2xl border overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.75)] bg-[#0A1510] text-white ${
-          isActiveMythic ? 'border-fuchsia-400/70 animate-mega-glow' : 'border-white/15'
-        } ${recoilUi ? 'animate-mega-shake' : ''}`}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#06100b]/92 p-4 select-none"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
       >
-        {/* Full-bleed atmospheric forest header */}
-        <div className="relative px-4 py-3.5 overflow-hidden border-b border-white/12">
+        <div className="relative w-full max-w-sm overflow-hidden rounded-2xl border border-white/15 bg-[#0D1A13] p-6 text-center text-white shadow-2xl">
           <img
-            src={forestBackdrop}
-            alt=""
-            aria-hidden="true"
+            src={GAME_ASSETS.huntingForestDay}
+            alt="Bosque de Los Alcornocales"
             referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-50"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28"
           />
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#07110C]/92 via-[#0F2017]/75 to-[#07110C]/92" />
-          <div className="relative flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-300/35 bg-black/40 text-amber-300">
-                <Crosshair className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-lg font-bold leading-tight text-white truncate">
-                  Caza en el Pinar
-                </h2>
-                <p className="text-[11px] font-medium text-emerald-100/85 truncate font-mono-num">
-                  {equippedShotgunDef.name} · {equippedShotgunDef.capacity} balas · {equippedShotgunUsesLabel} · {huntGear.ammo} zurrón
-                </p>
-              </div>
-            </div>
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07110C]/70 to-[#07110C]/95" />
+          <div className="relative">
+            <Target className="mx-auto mb-2.5 h-9 w-9 text-emerald-300" />
+            <h2 className="font-display text-lg font-bold">Acércate a la Cabaña de Caza</h2>
+            <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+              Camina hasta la Cabaña del Bosque y Caza en la Zona Natural para subir al puesto de caza.
+            </p>
             <button
               type="button"
               onClick={onClose}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/40 border border-white/15 text-slate-100 hover:bg-black/60 transition"
-              aria-label="Cerrar caza"
+              className="mt-5 w-full rounded-xl bg-emerald-700 hover:bg-emerald-600 py-2.5 text-sm font-bold text-white transition"
             >
-              <X className="h-4 w-4" />
+              Volver al mapa
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
 
-        <div className="relative p-4">
-          {!nearCabin ? (
-            <div className="relative overflow-hidden rounded-xl border border-white/15 p-5 text-center bg-[#0D1A13]">
-              <img
-                src={GAME_ASSETS.huntingForestDay}
-                alt="Bosque de Los Alcornocales"
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30"
-              />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07110C]/70 to-[#07110C]/95" />
-              <div className="relative">
-                <Target className="mx-auto mb-2 h-8 w-8 text-emerald-300" />
-                <p className="text-sm font-bold text-white">
-                  Acércate a la Cabaña de Caza
-                </p>
-                <p className="mt-1 text-xs text-slate-300">
-                  Camina hasta la Cabaña del Bosque y Caza en la Zona Natural para iniciar la cacería.
-                </p>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="mt-4 w-full rounded-xl bg-emerald-700 hover:bg-emerald-600 py-2.5 text-sm font-bold text-white transition"
-                >
-                  Volver al mapa
-                </button>
-              </div>
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-hidden bg-[#0b1710] text-white select-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {/* Isolated Full-Screen 3D WebGL Hunting Blind Canvas */}
+      <div
+        ref={mountRef}
+        className={`absolute inset-0 h-full w-full touch-none ${
+          phase === 'aiming' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        }`}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => {
+          pointerDownPosRef.current = null;
+          setAdsUi(false);
+        }}
+      />
+
+      {webglError && (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#0b1710] p-6 text-center">
+          <div className="max-w-xs space-y-2 rounded-2xl border border-amber-400/40 bg-black/75 p-5">
+            <AlertTriangle className="mx-auto h-7 w-7 text-amber-300" />
+            <p className="text-sm font-bold">No se pudo iniciar la vista 3D</p>
+            <p className="text-xs text-slate-300">
+              Tu navegador no permite WebGL en este momento. Inténtalo de nuevo en otra pestaña.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle optical edge vignette framing the hunting blind (zero backdrop-blur!) */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background: adsUi
+            ? 'radial-gradient(circle at 50% 50%, transparent 32%, rgba(4,9,6,0.72) 100%)'
+            : isActiveMythic
+              ? 'radial-gradient(circle at 50% 48%, transparent 45%, rgba(28,6,36,0.62) 100%)'
+              : 'radial-gradient(circle at 50% 48%, transparent 56%, rgba(4,10,6,0.44) 100%)',
+        }}
+      />
+
+      {/* Minimal Top HUD Strip */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-3 p-3.5 sm:p-4">
+        <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-[#0a140e]/85 px-3 py-2 shadow-lg">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-300/35 bg-black/45 text-amber-300">
+            <Crosshair className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 leading-tight">
+            <p className="font-display text-sm sm:text-base font-bold text-white truncate">
+              Puesto de Caza · El Pinar
+            </p>
+            <p className="font-mono-num text-[10px] sm:text-[11px] text-emerald-100/85 truncate">
+              {equippedShotgunDef.name} · {equippedShotgunUsesLabel} · {huntGear.ammo} balas
+            </p>
+          </div>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-2">
+          {phase === 'aiming' && activeSpecies && (
+            <div
+              className={`hidden sm:flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold shadow-lg ${
+                isActiveMythic
+                  ? 'border-fuchsia-400/70 bg-[#230b2e]/90 text-fuchsia-100'
+                  : 'border-white/15 bg-[#0a140e]/85 text-white'
+              }`}
+            >
+              <span>{activeSpecies.name}</span>
+              <span style={{ color: getRarityColor(activeSpecies.rarity) }}>
+                · {activeSpecies.rarityLabel}
+              </span>
             </div>
-          ) : phase === 'idle' ? (
-            <div className="space-y-3">
-              {/* Photographic cork oak forest hero */}
-              <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#08130E]">
-                <img
-                  src={GAME_ASSETS.huntingForestDay}
-                  alt="Pinar y alcornocal de Alcalá"
-                  referrerPolicy="no-referrer"
-                  className="h-36 w-full object-cover object-center"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#06100B] via-[#06100B]/48 to-transparent" />
-                <div className="absolute inset-x-0 bottom-0 p-3.5 text-left">
-                  <p className="font-display text-base font-bold text-white leading-tight drop-shadow">
-                    Sierra de los Alcornocales
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-slate-200/90 leading-snug">
-                    Con tu <strong className="text-amber-200">{equippedShotgunDef.name}</strong> tienes hasta <strong className="font-mono-num text-white">{equippedShotgunDef.capacity} disparos</strong> por encuentro.
-                  </p>
-                </div>
-              </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/18 bg-[#0a140e]/88 px-3 text-xs font-bold text-white hover:bg-[#14261c] shadow-lg transition"
+            aria-label="Salir del puesto de caza"
+          >
+            <X className="h-4 w-4" />
+            <span className="hidden sm:inline">Salir</span>
+          </button>
+        </div>
+      </div>
 
-              {/* Clean unboxed difficulty strip */}
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11px] text-slate-300">
-                <span><strong className="text-lime-300">Común</strong> Rápido</span>
-                <span className="text-white/20">·</span>
-                <span><strong className="text-sky-300">Normal</strong> Muy rápido</span>
-                <span className="text-white/20">·</span>
-                <span><strong className="text-violet-300">Épico</strong> Vertiginoso</span>
-                <span className="text-white/20">·</span>
-                <span><strong className="text-amber-300">Legend.</strong> Casi imposible</span>
-                <span className="w-full text-center text-[10px] text-fuchsia-200/90 pt-0.5">
-                  Mítico · Eventos sorpresa aleatorios
-                </span>
-              </div>
+      {/* Live Target Tag (Mobile + Spotting Callout) */}
+      {phase === 'aiming' && activeSpecies && (
+        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 sm:top-20 flex flex-col items-center gap-1">
+          <div
+            className={`sm:hidden rounded-lg border px-2.5 py-1 text-[11px] font-bold shadow ${
+              isActiveMythic
+                ? 'border-fuchsia-400/70 bg-[#230b2e]/90 text-fuchsia-100'
+                : 'border-white/15 bg-[#0a140e]/85 text-white'
+            }`}
+          >
+            {activeSpecies.name}{' '}
+            <span style={{ color: getRarityColor(activeSpecies.rarity) }}>
+              · {activeSpecies.rarityLabel}
+            </span>
+          </div>
+          {isActiveMythic && activeSpecies.eventTitle && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-300/50 bg-[#1f0726]/92 px-3 py-1 text-[11px] font-bold text-amber-200 shadow">
+              <Sparkles className="h-3.5 w-3.5 text-fuchsia-300" />
+              {activeSpecies.eventTitle}
+            </div>
+          )}
+        </div>
+      )}
 
-              <div className="rounded-xl border border-white/12 bg-black/30 p-2.5 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10px] font-semibold text-emerald-200/80">
-                      <Crosshair className="h-3 w-3 text-emerald-300" />
-                      Escopeta
-                    </div>
-                    <p className="mt-0.5 truncate text-xs font-bold text-white">
-                      {equippedShotgunDef.name}
-                    </p>
-                    <p className="font-mono-num text-[10px] text-slate-300">
-                      {equippedShotgunDef.capacity} balas · {equippedShotgunUsesLabel}
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-200/80">
-                      <Target className="h-3 w-3 text-amber-300" />
-                      Cartuchos
-                    </div>
-                    <p className="mt-0.5 font-mono-num text-sm font-bold text-white">
-                      {huntGear.ammo} balas
-                    </p>
-                    <p className="font-mono-num text-[10px] text-slate-300">
-                      {HUNTING_AMMO_UNIT_PRICE} GZC / disparo
-                    </p>
-                  </div>
-                </div>
+      {/* Unobstructed Optical Mildot Reticle (tracks exact cursor on desktop for zero bullet-crosshair mismatch!) */}
+      {phase === 'aiming' && (
+        <div
+          ref={reticleRef}
+          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+          style={{ left: '50%', top: '50%' }}
+        >
+          <svg
+            width={adsUi ? 68 : 48}
+            height={adsUi ? 68 : 48}
+            viewBox="0 0 64 64"
+            fill="none"
+            className="transition-all duration-150"
+          >
+            <circle
+              cx="32"
+              cy="32"
+              r={adsUi ? 27 : 20}
+              stroke={
+                hitmarkerUi === 'hit'
+                  ? '#FCD34D'
+                  : hitmarkerUi === 'miss'
+                    ? '#F87171'
+                    : 'rgba(255,255,255,0.72)'
+              }
+              strokeWidth={adsUi ? '1.3' : '1.1'}
+            />
+            <path
+              d="M4 32 H25 M39 32 H60 M32 4 V25 M32 39 V60"
+              stroke={hitmarkerUi === 'hit' ? '#FCD34D' : 'rgba(255,255,255,0.85)'}
+              strokeWidth="1.2"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="2.4"
+              fill={hitmarkerUi === 'hit' ? '#F59E0B' : '#EF4444'}
+              stroke="#FFFFFF"
+              strokeWidth="0.6"
+            />
+            {hitmarkerUi === 'hit' && (
+              <path
+                d="M20 20 L27 27 M44 20 L37 27 M20 44 L27 37 M44 44 L37 37"
+                stroke="#FCD34D"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+            )}
+          </svg>
+        </div>
+      )}
+
+      {/* Spotting Phase Minimal Center Banner (keeps 3D fast-reload animation totally visible!) */}
+      {phase === 'spotting' && (
+        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 flex flex-col items-center text-center">
+          <div
+            className={`rounded-xl border px-4 py-2 shadow-xl ${
+              isActiveMythic
+                ? 'border-fuchsia-400/75 bg-[#230930]/90 text-amber-200'
+                : 'border-white/20 bg-[#0a140e]/85 text-white'
+            }`}
+          >
+            <p className="text-xs sm:text-sm font-bold tracking-wide">
+              {isActiveMythic && activeSpecies?.eventTitle
+                ? activeSpecies.eventTitle
+                : 'Recargando y rastreando el claro...'}
+            </p>
+            <p className="mt-0.5 text-[10px] sm:text-[11px] text-emerald-100/85">
+              {loadedAmmoUi} {loadedAmmoUi === 1 ? 'cartucho cargado' : 'cartuchos cargados'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Shot Callout Banner */}
+      {phase === 'aiming' && lastShotLabel && (
+        <div
+          className={`pointer-events-none absolute bottom-24 left-1/2 -translate-x-1/2 rounded-lg px-3.5 py-1 text-xs font-bold tracking-wide shadow-lg ${
+            lastShotLabel.includes('IMPACTO')
+              ? 'bg-amber-400 text-[#1F070A]'
+              : 'border border-white/15 bg-[#0a140e]/90 text-white'
+          }`}
+        >
+          {lastShotLabel}
+        </div>
+      )}
+
+      {/* Sleek Bottom Hunting Blind Dock (idle / aiming — solid dark timber, NO backdrop-blur) */}
+      {(phase === 'idle' || phase === 'aiming') && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3 sm:p-4">
+          {phase === 'idle' && isPracticeMode && (
+            <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-amber-400/50 bg-[#2a1a07]/94 px-3 py-2 text-[11px] text-amber-100 shadow-lg">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                {huntCapReady
+                  ? 'Ya llevas suficientes piezas para llegar a 10.000 GZC hoy. Véndelas en La Coracha.'
+                  : `Cupo diario completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`}
+              </span>
+            </div>
+          )}
+
+          <div className="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-2.5 rounded-2xl border border-white/15 bg-[#0b150f]/92 px-3 py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.65)]">
+            {/* Live brass-and-red 12ga cartridge indicator */}
+            <div className="flex items-center gap-2">
+              <div
+                className="flex items-center gap-1"
+                aria-label={`${shotsLeftUi} cartuchos listos`}
+              >
+                {Array.from({
+                  length: phase === 'aiming' ? loadedAmmoUi : equippedShotgunDef.capacity,
+                }).map((_, idx) => {
+                  const active = phase === 'aiming' ? idx < shotsLeftUi : idx < huntGear.ammo;
+                  return (
+                    <span
+                      key={idx}
+                      className={`inline-block h-6 w-2.5 rounded-t-sm border transition-all ${
+                        active
+                          ? 'border-amber-200/85 bg-gradient-to-b from-amber-300 via-red-700 to-red-900 shadow-sm'
+                          : 'border-white/15 bg-white/10 opacity-30 scale-90'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span className="hidden sm:inline font-mono-num text-xs font-bold text-amber-200">
+                {phase === 'aiming'
+                  ? `${shotsLeftUi}/${loadedAmmoUi}`
+                  : `${Math.min(equippedShotgunDef.capacity, huntGear.ammo)}/${equippedShotgunDef.capacity}`}
+              </span>
+            </div>
+
+            {phase === 'idle' ? (
+              <div className="flex items-center gap-2">
                 {onOpenHuntShop && (
                   <button
                     type="button"
                     onClick={onOpenHuntShop}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300/30 bg-amber-500/12 py-2 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/22 transition"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-300/30 bg-amber-500/14 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-500/24 transition"
                   >
                     <ShoppingBag className="h-3.5 w-3.5" />
-                    Comprar escopetas y balas en La Coracha
+                    <span className="hidden sm:inline">Armería</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={isPracticeMode || huntGear.ammo <= 0}
+                  onClick={() => void handleStartHunt()}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-300/35 bg-gradient-to-b from-[#3F6B36] to-[#2B4B24] hover:from-[#4A7D40] hover:to-[#345B2C] px-4 sm:px-5 text-xs sm:text-sm font-bold text-white shadow transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
+                >
+                  <Crosshair className="h-4 w-4" />
+                  {huntCapReady
+                    ? 'Cupo listo'
+                    : isCapDone
+                      ? 'Cupo lleno'
+                      : huntGear.ammo <= 0
+                        ? 'Sin balas'
+                        : 'Cargar y Acechar'}
+                </button>
               </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-[11px] text-slate-300">
+                  Clic/toca para disparar · Botón derecho: mira
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAdsUi((v) => !v)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                    adsUi
+                      ? 'border-amber-300/70 bg-amber-500/25 text-amber-200'
+                      : 'border-white/15 bg-white/8 text-slate-100 hover:bg-white/14'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Mira
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-              {isPracticeMode && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/50 bg-amber-950/55 p-3 text-left text-amber-100">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                  <div className="text-[11px] leading-snug">
-                    <p className="font-bold">
-                      {huntCapReady
-                        ? 'Cupo listo para vender · Caza bloqueada'
-                        : 'Cupo diario completado · Caza bloqueada'}
-                    </p>
-                    <p className="mt-0.5 text-amber-200/90">
-                      {huntCapReady
-                        ? `Ya llevas suficientes piezas para llegar a los ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha antes de seguir cazando.`
-                        : `Ya has completado el máximo de ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden cazar ni guardar más piezas hasta mañana a las `}
-                      {!huntCapReady && <strong>10:00</strong>}
-                    </p>
-                  </div>
+      {/* Caught Trophy Overlay */}
+      {phase === 'caught' && rolled && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/55 p-4">
+          <div
+            className={`w-full max-w-sm overflow-hidden rounded-2xl border bg-[#091510] text-center shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${
+              isCaughtMythic ? 'border-fuchsia-400/80 animate-mega-glow' : 'border-white/18'
+            }`}
+          >
+            <div className="relative h-52 w-full overflow-hidden bg-[#08130E]">
+              <img
+                src={
+                  caughtPhotoUrl ??
+                  (isCaughtMythic ? GAME_ASSETS.huntingForestMythic : GAME_ASSETS.huntingForestDay)
+                }
+                alt={rolled.species.name}
+                referrerPolicy="no-referrer"
+                className={`h-full w-full object-cover ${
+                  caughtPhotoUrl ? 'object-center' : 'object-center opacity-58'
+                }`}
+              />
+              <div
+                className={`pointer-events-none absolute inset-0 ${
+                  caughtPhotoUrl
+                    ? 'bg-gradient-to-t from-[#091510] via-transparent to-[#091510]/55'
+                    : 'bg-gradient-to-t from-[#091510] via-[#091510]/45 to-[#091510]/65'
+                }`}
+              />
+              {!caughtPhotoUrl && (
+                <div className="absolute inset-0 flex items-center justify-center pb-5 px-4">
+                  <AnimalIllustration
+                    species={rolled.species}
+                    size={165}
+                    className="drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)]"
+                  />
                 </div>
               )}
-
-              <button
-                type="button"
-                disabled={isPracticeMode || huntGear.ammo <= 0}
-                onClick={() => void handleStartHunt()}
-                className="w-full rounded-xl bg-gradient-to-b from-[#3F6B36] to-[#2B4B24] hover:from-[#4A7D40] hover:to-[#345B2C] py-3.5 text-sm font-bold text-white shadow-lg border border-emerald-300/25 active:scale-[0.99] transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
-              >
-                {huntCapReady
-                  ? 'Vende en La Coracha (Cupo listo)'
-                  : isCapDone
-                    ? 'Cupo diario completo (10:00 h)'
-                    : huntGear.ammo <= 0
-                      ? 'Sin balas · Visita la Armería de La Coracha'
-                      : `Cargar ${Math.min(equippedShotgunDef.capacity, huntGear.ammo)} ${
-                          Math.min(equippedShotgunDef.capacity, huntGear.ammo) === 1 ? 'bala' : 'balas'
-                        } y entrar al bosque`}
-              </button>
-            </div>
-          ) : phase === 'spotting' ? (
-            <div className="space-y-3">
-              <div
-                className={`relative flex h-64 flex-col items-center justify-center overflow-hidden rounded-2xl border px-4 text-center text-white ${
-                  isActiveMythic ? 'border-fuchsia-400/80 animate-mega-glow' : 'border-white/20'
-                }`}
-              >
-                <img
-                  src={forestBackdrop}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
-                />
-                <div
-                  className={`pointer-events-none absolute inset-0 ${
-                    isActiveMythic
-                      ? 'bg-gradient-to-b from-[#230938]/65 via-[#3B0617]/55 to-[#060508]/88'
-                      : 'bg-gradient-to-b from-[#07140D]/45 via-[#091C12]/55 to-[#040B07]/88'
-                  }`}
-                />
-                <span className="relative flex h-16 w-16 items-center justify-center">
-                  <span
-                    className={`absolute h-16 w-16 animate-ping rounded-full ${
-                      isActiveMythic ? 'bg-fuchsia-400/40' : 'bg-amber-300/35'
-                    }`}
-                  />
-                  {isActiveMythic ? (
-                    <Sparkles className="h-9 w-9 text-amber-300 animate-pulse" />
-                  ) : (
-                    <Crosshair className="h-9 w-9 text-amber-200" />
-                  )}
+              <div className="absolute top-3 inset-x-3 flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-200 drop-shadow">
+                <Trophy className="h-3.5 w-3.5" />
+                <span>
+                  {rolled.practice
+                    ? 'Acierto de práctica'
+                    : rolled.species.eventTitle
+                      ? rolled.species.eventTitle
+                      : `Caza exitosa · ${rolled.species.rarityLabel}`}
                 </span>
-                {isActiveMythic && activeSpecies?.eventTitle ? (
-                  <div className="relative mt-3">
-                    <span className="text-[11px] font-bold tracking-wide text-fuchsia-200">
-                      Evento sorpresa mítico
-                    </span>
-                    <p className="mt-1 font-display text-lg font-bold text-amber-200 drop-shadow">
-                      {activeSpecies.eventTitle}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-fuchsia-100/90">
-                      Una presencia única cruza el claro · {loadedAmmoUi}{' '}
-                      {loadedAmmoUi === 1 ? 'disparo' : 'disparos'}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="relative mt-3">
-                    <p className="text-sm font-bold tracking-wide text-white drop-shadow">
-                      Rastreando movimiento entre los alcornoques...
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-emerald-100/90">
-                      Tienes {loadedAmmoUi} {loadedAmmoUi === 1 ? 'disparo' : 'disparos'} listos
-                    </p>
-                  </div>
-                )}
+              </div>
+              <div className="absolute bottom-2.5 inset-x-4 text-left">
+                <h3 className="font-display text-2xl font-bold text-white leading-tight drop-shadow">
+                  {rolled.species.name}
+                </h3>
               </div>
             </div>
-          ) : phase === 'aiming' && activeSpecies && activeParams ? (
-            <div className="space-y-2.5">
-              {/* Top HUD: Species + Brass Shotgun Shells */}
-              <div className="flex items-center justify-between rounded-xl border border-white/12 bg-black/35 px-3 py-2">
-                <div className="min-w-0">
-                  <span className="text-[10px] text-slate-300">
-                    Objetivo en movimiento
+
+            <div className="space-y-3 p-4 text-left">
+              <p className="text-xs text-slate-300 leading-relaxed">{rolled.species.description}</p>
+              <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
+                <div>
+                  <span className="block text-[10px] text-slate-400">Peso</span>
+                  <span className="font-mono-num text-base font-bold text-white">
+                    {rolled.weightGrams >= 1000
+                      ? `${(rolled.weightGrams / 1000).toFixed(2)} kg`
+                      : `${rolled.weightGrams} g`}
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    <p className="truncate text-sm font-bold text-white">
-                      {activeSpecies.name}
-                    </p>
-                    <span
-                      className="text-[11px] font-semibold shrink-0"
-                      style={{
-                        color:
-                          activeSpecies.rarity === 'comun'
-                            ? '#BEF264'
-                            : activeSpecies.rarity === 'normal'
-                              ? '#7DD3FC'
-                              : activeSpecies.rarity === 'epico'
-                                ? '#C4B5FD'
-                                : activeSpecies.rarity === 'legendario'
-                                  ? '#FCD34D'
-                                  : '#F0ABFC',
-                      }}
-                    >
-                      · {activeSpecies.rarityLabel}
+                </div>
+                <div className="text-right">
+                  <span className="block text-[10px] text-slate-400">
+                    {rolled.practice ? 'Modo' : 'Valor La Coracha'}
+                  </span>
+                  {rolled.practice ? (
+                    <span className="font-mono-num text-sm font-bold text-amber-300">
+                      Práctica (0 GZC)
                     </span>
-                  </div>
-                </div>
-                <div className="shrink-0 flex flex-col items-end">
-                  <span className="text-[9px] text-slate-400">Cartuchos</span>
-                  <div className="flex items-center gap-1.5 mt-0.5" aria-label={`${shotsLeftUi} disparos restantes`}>
-                    {Array.from({ length: loadedAmmoUi }).map((_, idx) => {
-                      const active = idx < shotsLeftUi;
-                      return (
-                        <span
-                          key={idx}
-                          className={`inline-block h-5 w-2.5 rounded-t-xs border transition-all ${
-                            active
-                              ? 'border-amber-200/80 bg-gradient-to-b from-amber-300 via-red-700 to-red-900 shadow-sm'
-                              : 'border-white/15 bg-white/10 opacity-35 scale-90'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Photorealistic Cork Oak Forest Shooting Field */}
-              <div
-                className={`relative h-72 w-full overflow-hidden rounded-2xl border shadow-[inset_0_0_40px_rgba(0,0,0,0.65)] touch-none ${
-                  isActiveMythic
-                    ? 'border-fuchsia-400/85 animate-mega-glow'
-                    : activeSpecies.rarity === 'legendario'
-                      ? 'border-amber-400/85 animate-mega-glow'
-                      : 'border-white/22'
-                } cursor-crosshair`}
-                onPointerMove={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-                  const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-                  setCursorUi({ x, y, visible: true });
-                }}
-                onPointerLeave={() => {
-                  setCursorUi((prev) => ({ ...prev, visible: false }));
-                }}
-                onPointerDown={handleFireShot}
-              >
-                <img
-                  src={forestBackdrop}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
-                />
-                {/* Subtle optical vignette so depth & animal pop clearly */}
-                <div
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background: isActiveMythic
-                      ? 'radial-gradient(circle at 50% 48%, transparent 25%, rgba(15,4,22,0.72) 100%)'
-                      : 'radial-gradient(circle at 50% 48%, transparent 32%, rgba(5,12,8,0.66) 100%)',
-                  }}
-                />
-
-                {/* Mythic Event Top Caption */}
-                {isActiveMythic && activeSpecies.eventTitle && (
-                  <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-lg bg-black/80 border border-fuchsia-300/45 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-200">
-                    <Sparkles className="h-3 w-3 text-fuchsia-300" />
-                    {activeSpecies.eventTitle}
-                  </div>
-                )}
-
-                {/* Muzzle / Hit Flash */}
-                {flashUi !== 'none' && (
-                  <div
-                    className={`pointer-events-none absolute inset-0 transition-opacity ${
-                      flashUi === 'hit' ? 'bg-amber-300/30' : 'bg-white/28'
-                    }`}
-                  />
-                )}
-
-                {/* Bullet Impact / Hitmarker Decals */}
-                {shotMarks.map((mark) => (
-                  <div
-                    key={mark.id}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
-                    style={{ left: `${mark.x}%`, top: `${mark.y}%` }}
-                  >
-                    {mark.hit ? (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-300 bg-red-600/40 text-lg font-black text-amber-200 animate-ping">
-                        ×
-                      </div>
-                    ) : (
-                      <div className="h-3.5 w-3.5 rounded-full border border-stone-200/75 bg-stone-950/80 shadow" />
-                    )}
-                  </div>
-                ))}
-
-                {/* Motion Trail Ghosts for Epic / Legendary */}
-                {activeParams.showTrail &&
-                  trailUi.map((pt, idx) => (
-                    <div
-                      key={idx}
-                      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
-                      style={{
-                        left: `${pt.x}%`,
-                        top: `${pt.y}%`,
-                        opacity: Math.max(0.08, 0.34 - idx * 0.07),
-                        transform: `translate(-50%, -50%) scale(${1 - idx * 0.08})`,
-                      }}
-                    >
-                      <AnimalIllustration species={activeSpecies} size={activeParams.spriteSize} />
-                    </div>
-                  ))}
-
-                {/* Live Moving Wildlife Target (pixel-matched hitbox, grounded directly in forest!) */}
-                <div
-                  className="pointer-events-none absolute flex items-center justify-center"
-                  style={{
-                    left: `${preyUi.x}%`,
-                    top: `${preyUi.y}%`,
-                    transform: `translate(-50%, -50%) scaleX(${preyUi.facingLeft ? -1 : 1})`,
-                    filter: isActiveMythic
-                      ? 'drop-shadow(0 0 12px rgba(232,121,249,0.8)) drop-shadow(0 8px 12px rgba(0,0,0,0.75))'
-                      : activeSpecies.rarity === 'legendario'
-                        ? 'drop-shadow(0 0 10px rgba(251,191,36,0.65)) drop-shadow(0 8px 12px rgba(0,0,0,0.75))'
-                        : 'drop-shadow(0 8px 12px rgba(0,0,0,0.75))',
-                  }}
-                >
-                  <AnimalIllustration
-                    species={activeSpecies}
-                    size={Math.round(activeParams.spriteSize * 1.15)}
-                  />
-                </div>
-
-                {/* Optical Mildot Rifle Scope Reticle */}
-                {cursorUi.visible && (
-                  <div
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
-                    style={{ left: `${cursorUi.x}%`, top: `${cursorUi.y}%` }}
-                  >
-                    <svg width="56" height="56" viewBox="0 0 56 56" fill="none" className="drop-shadow-[0_0_5px_rgba(0,0,0,0.85)]">
-                      <circle cx="28" cy="28" r="24" stroke="rgba(255,255,255,0.85)" strokeWidth="1.2" />
-                      <circle cx="28" cy="28" r="19" stroke="rgba(0,0,0,0.55)" strokeWidth="0.8" />
-                      <path d="M2 28 H22 M34 28 H54 M28 2 V22 M28 34 V54" stroke="rgba(255,255,255,0.9)" strokeWidth="1.1" />
-                      {/* Mildot ticks */}
-                      <path d="M16 26 V30 M40 26 V30 M26 16 H30 M26 40 H30" stroke="rgba(255,255,255,0.75)" strokeWidth="0.9" />
-                      <circle cx="28" cy="28" r="2" fill="#EF4444" stroke="#FFFFFF" strokeWidth="0.6" />
-                    </svg>
-                  </div>
-                )}
-
-                {/* Status Callout Banner */}
-                {lastShotLabel && (
-                  <div
-                    className={`pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-lg px-3 py-1 text-[11px] font-bold tracking-wide shadow ${
-                      lastShotLabel.includes('IMPACTO')
-                        ? 'bg-amber-400 text-[#1F070A]'
-                        : 'bg-black/75 text-white border border-white/15'
-                    }`}
-                  >
-                    {lastShotLabel}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-slate-300 px-1">
-                <span>Toca o haz clic sobre la pieza para disparar.</span>
-                <span className="font-mono-num font-bold text-amber-200">{shotsLeftUi}/{loadedAmmoUi}</span>
-              </div>
-            </div>
-          ) : phase === 'caught' && rolled ? (
-            <div className="space-y-3 text-center">
-              <div
-                className={`relative overflow-hidden rounded-2xl border ${
-                  isCaughtMythic ? 'border-fuchsia-400/80 animate-mega-glow' : 'border-white/18'
-                }`}
-              >
-                {/* Photographic trophy showcase */}
-                <div className="relative h-52 w-full overflow-hidden bg-[#08130E]">
-                  <img
-                    src={caughtPhotoUrl ?? (isCaughtMythic ? GAME_ASSETS.huntingForestMythic : GAME_ASSETS.huntingForestDay)}
-                    alt={rolled.species.name}
-                    referrerPolicy="no-referrer"
-                    className={`h-full w-full object-cover ${
-                      caughtPhotoUrl ? 'object-center' : 'object-center opacity-58'
-                    }`}
-                  />
-                  <div
-                    className={`pointer-events-none absolute inset-0 ${
-                      caughtPhotoUrl
-                        ? 'bg-gradient-to-t from-[#091510] via-transparent to-[#091510]/55'
-                        : 'bg-gradient-to-t from-[#091510] via-[#091510]/45 to-[#091510]/65'
-                    }`}
-                  />
-
-                  {/* Hyper-detailed natural specimen render when no photo exists for that species */}
-                  {!caughtPhotoUrl && (
-                    <div className="absolute inset-0 flex items-center justify-center pb-5 px-4">
-                      <AnimalIllustration
-                        species={rolled.species}
-                        size={170}
-                        className="drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)]"
-                      />
-                    </div>
-                  )}
-
-                  {/* Top status caption */}
-                  <div className="absolute top-3 inset-x-3 flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-200 drop-shadow">
-                    <Trophy className="h-3.5 w-3.5" />
-                    <span>
-                      {rolled.practice
-                        ? 'Acierto de práctica'
-                        : rolled.species.eventTitle
-                          ? `${rolled.species.eventTitle}`
-                          : `Caza exitosa · ${rolled.species.rarityLabel}`}
+                  ) : (
+                    <span className="inline-flex items-center justify-end gap-1 font-mono-num text-base font-bold text-amber-300">
+                      <Coins className="h-3.5 w-3.5" />
+                      {rolled.valueGzc.toLocaleString('es-ES')} GZC
                     </span>
-                  </div>
-
-                  {/* Specimen title over measured scrim */}
-                  <div className="absolute bottom-2.5 inset-x-4 text-left">
-                    <h3 className="font-display text-2xl font-bold text-white leading-tight drop-shadow">
-                      {rolled.species.name}
-                    </h3>
-                  </div>
-                </div>
-
-                {/* Details panel */}
-                <div className="bg-[#091510] p-3.5 text-left space-y-3">
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {rolled.species.description}
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
-                    <div>
-                      <span className="block text-[10px] text-slate-400">Peso</span>
-                      <span className="font-mono-num text-base font-bold text-white">
-                        {rolled.weightGrams >= 1000
-                          ? `${(rolled.weightGrams / 1000).toFixed(2)} kg`
-                          : `${rolled.weightGrams} g`}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="block text-[10px] text-slate-400">
-                        {rolled.practice ? 'Modo' : 'Valor La Coracha'}
-                      </span>
-                      {rolled.practice ? (
-                        <span className="font-mono-num text-sm font-bold text-amber-300">
-                          Práctica (0 GZC)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center justify-end gap-1 font-mono-num text-base font-bold text-amber-300">
-                          <Coins className="h-3.5 w-3.5" />
-                          {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  {rolled.practice && (
-                    <p className="text-[11px] text-amber-200/90 border-t border-amber-400/20 pt-2">
-                      No se guarda en el inventario ni gasta equipo (límite diario hasta las 10:00 h).
-                    </p>
                   )}
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 text-sm font-bold text-white transition"
                 >
-                  {rolled.practice ? 'Salir' : 'Guardar en inventario'}
+                  {rolled.practice ? 'Salir' : 'Guardar'}
                 </button>
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleStartHunt()}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-bold text-white border transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold text-white transition ${
                     rolled.practice
                       ? 'border-amber-300/40 bg-amber-600 hover:bg-amber-500'
                       : 'border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833]'
                   }`}
                 >
                   <Sparkles className="h-4 w-4" />
-                  {rolled.practice ? 'Seguir practicando' : 'Seguir cazando'}
+                  Otra cacería
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="space-y-3 text-center">
-              <div
-                className={`rounded-2xl border p-5 ${
-                  activeSpecies?.rarity === 'mitico'
-                    ? 'border-fuchsia-400/45 bg-fuchsia-950/45'
-                    : 'border-red-400/35 bg-red-950/45'
-                }`}
-              >
-                <p className="font-display text-xl font-bold text-white">
-                  {activeSpecies?.rarity === 'mitico'
-                    ? 'Se desvaneció el evento mítico'
-                    : 'Se escapó la pieza'}
-                </p>
-                <p className="mt-1 text-xs text-slate-200">{missReason}</p>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
-                >
-                  Salir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleStartHunt()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833] py-3 text-sm font-bold text-white transition"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Reintentar
-                </button>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Escaped / Missed Overlay */}
+      {phase === 'escaped' && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-white/15 bg-[#0b150f] p-5 text-center shadow-2xl">
+            <div
+              className={`rounded-xl border p-4 ${
+                activeSpecies?.rarity === 'mitico'
+                  ? 'border-fuchsia-400/45 bg-fuchsia-950/45'
+                  : 'border-red-400/35 bg-red-950/45'
+              }`}
+            >
+              <p className="font-display text-xl font-bold text-white">
+                {activeSpecies?.rarity === 'mitico'
+                  ? 'Se desvaneció el evento mítico'
+                  : 'Se escapó la pieza'}
+              </p>
+              <p className="mt-1 text-xs text-slate-200 leading-relaxed">{missReason}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 text-sm font-bold text-white transition"
+              >
+                Salir
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleStartHunt()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833] py-2.5 text-sm font-bold text-white transition"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reintentar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

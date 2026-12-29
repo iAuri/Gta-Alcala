@@ -15,17 +15,27 @@ import {
 } from 'lucide-react';
 import { createStudioRenderer } from '../game/threeShared.ts';
 import {
+  buildStonePineMesh,
   createCanyonEagle3D,
   createCaveBat3D,
+  createCavePortal3D,
+  createCaveRockRibGeometry,
   createCrystalCluster3D,
+  createDryStoneArch3D,
   createExplorerRunner3D,
   createFloorSpikeTrap3D,
+  createOrganicCaveTunnelGeometry,
+  createOrganicStalactiteGeometry,
   createOverheadLogGate3D,
   createPineTempleMaterials,
+  createPineTreePool,
   createRelicMesh3D,
+  createRuinedBarricade3D,
   createSwingingBladeLog3D,
   createTempleBoulder3D,
+  createTempleSkyDome,
   createTorchSconce3D,
+  createTurnBastionWall3D,
   type AnimatedWingRig,
   type CollectibleKind,
   type ExplorerRunnerRig,
@@ -90,8 +100,8 @@ type SegmentTheme =
 interface ObstacleEntity {
   id: number;
   kind: 'floor-spikes' | 'overhead-log' | 'swinging-mace' | 'stone-barricade' | 'broken-bridge';
-  sLocal: number; // 0..SEG_LEN within segment
-  lanes: number[]; // [-1, 0, 1]
+  sLocal: number;
+  lanes: number[];
   mesh: THREE.Group;
   spikeRig?: FloorSpikeTrapRig;
   pendulumPivot?: THREE.Group;
@@ -140,7 +150,7 @@ interface CollectibleEntity {
 
 interface TrackSegment {
   index: number;
-  startS: number; // cumulative distance at sLocal=0
+  startS: number;
   dir: number; // 0: -Z, 1: +X, 2: +Z, 3: -X
   originX: number;
   originZ: number;
@@ -165,14 +175,19 @@ const TURN_S_LEN = SEG_LEN * 0.5;
 const TRACK_W = 7.6;
 const LANE_POS = [-2.25, 0, 2.25] as const;
 
-// Orthogonal directions: 0 -> -Z, 1 -> +X, 2 -> +Z, 3 -> -X
+// 500m Reverse-Camera Boulder Showcase constants
+const SHOWCASE_INTERVAL_M = 500;
+const SHOWCASE_DURATION_S = 3.8; // ~0.45s arc in + 2.9s rear-facing boulder hold + ~0.45s arc back
+const SHOWCASE_SWEEP_S = 0.45;
+const SHOWCASE_SPEED_BOOST_MPS = 3.8;
+
 const DIR_FWD_X = [0, 1, 0, -1] as const;
 const DIR_FWD_Z = [-1, 0, 1, 0] as const;
 const DIR_RIGHT_X = [1, 0, -1, 0] as const;
 const DIR_RIGHT_Z = [0, 1, 0, -1] as const;
 const DIR_YAW = [0, -Math.PI / 2, -Math.PI, -Math.PI * 1.5] as const;
 
-// Pre-allocated math helpers (Zero GC in frame loop)
+// Pre-allocated math helpers (zero GC inside animation loop)
 const _vCamTarget = new THREE.Vector3();
 const _vLookTarget = new THREE.Vector3();
 const _vRunnerPos = new THREE.Vector3();
@@ -193,6 +208,11 @@ function shortestAngleDiff(from: number, to: number): number {
   let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
+}
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
 }
 
 function getCameraLabel(mode: EffectiveCamAngle): string {
@@ -225,8 +245,10 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     relics: 0,
     idols: 0,
     combo: 1,
-    speedKmh: 46,
-    boulderGapM: 11.5,
+    speedKmh: 52,
+    speedSurgeLevel: 0,
+    showcaseSec: 0,
+    boulderGapM: 13.8,
     shieldSec: 0,
     magnetSec: 0,
     whipSec: 0,
@@ -264,7 +286,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
   const onStateSyncRef = useRef(onStateSync);
   onStateSyncRef.current = onStateSync;
 
-  // Start authoritative session each run
   useEffect(() => {
     let cancelled = false;
     finishSentRef.current = false;
@@ -283,7 +304,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         sessionIdRef.current = data.sessionId;
         practiceSessionRef.current = data.practice;
       } catch {
-        // local run still playable cleanly
+        // playable locally if offline
       }
     })();
 
@@ -335,13 +356,11 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               newRecord: data.newRecord,
               medalName: data.medal.name,
             };
-            if (data.state) {
-              onStateSyncRef.current?.(data.state);
-            }
+            if (data.state) onStateSyncRef.current?.(data.state);
           }
         }
       } catch {
-        // Keep safe summary fallback
+        // safe fallback summary
       } finally {
         setSubmitting(false);
         setSummary(finalSummary);
@@ -359,109 +378,140 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     const { renderer, isSoftwareGl, envMap, maxAnisotropy, afterDraw } = studio;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x162217);
-    scene.fog = new THREE.FogExp2(0x172418, 0.0175);
+    scene.background = new THREE.Color(0x526b5e);
+    scene.fog = new THREE.FogExp2(0x6e856d, 0.0115);
     scene.environment = envMap;
 
+    const skyDome = createTempleSkyDome();
+    scene.add(skyDome.mesh);
+
     const camera = new THREE.PerspectiveCamera(
-      62,
+      65,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.2,
-      165,
+      0.45,
+      195,
     );
 
     const mats: PineTempleMaterialLibrary = createPineTempleMaterials(maxAnisotropy);
+    const treePool = createPineTreePool();
 
-    // 3-Point Adventure Canopy Lighting (Warm Golden Sun + Cool Forest Fill + Explorer Torchlight)
-    const hemi = new THREE.HemisphereLight(0xa3c9a8, 0x261d14, 0.78);
+    // 3-Point Andalusian Golden-Hour Forest Rig (Warm Sun + Cool Sky/Moss Fill + Torch + Boulder Glow)
+    const hemi = new THREE.HemisphereLight(0xcce2f0, 0x3b2d1b, 0.92);
     scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffdca8, 1.85);
-    sun.position.set(16, 28, -14);
+    const sun = new THREE.DirectionalLight(0xffe0ad, 2.25);
+    sun.position.set(18, 30, -14);
     sun.castShadow = !isSoftwareGl;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 90;
-    sun.shadow.camera.left = -24;
-    sun.shadow.camera.right = 24;
-    sun.shadow.camera.top = 24;
-    sun.shadow.camera.bottom = -24;
+    sun.shadow.camera.far = 96;
+    sun.shadow.camera.left = -26;
+    sun.shadow.camera.right = 26;
+    sun.shadow.camera.top = 26;
+    sun.shadow.camera.bottom = -26;
     sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.025;
     scene.add(sun, sun.target);
 
-    const torchLight = new THREE.PointLight(0xff9636, 2.2, 18, 1.6);
+    const torchLight = new THREE.PointLight(0xff9636, 2.8, 22, 1.5);
     scene.add(torchLight);
 
-    const boulderFillLight = new THREE.PointLight(0xd97706, 1.4, 16, 1.8);
+    const boulderFillLight = new THREE.PointLight(0xd97706, 1.8, 20, 1.7);
     scene.add(boulderFillLight);
 
-    // Shared geometries for fast segment assembly (zero leaks!)
+    // Pre-built shared geometries (organic caves, rocks, bridge parts — ZERO runtime leaks & ZERO seam overlap!)
+    const caveTunnelGeos = [
+      createOrganicCaveTunnelGeometry(TRACK_W, SEG_LEN, 0),
+      createOrganicCaveTunnelGeometry(TRACK_W, SEG_LEN, 1),
+      createOrganicCaveTunnelGeometry(TRACK_W, SEG_LEN, 2),
+    ];
+    const caveRibGeo = createCaveRockRibGeometry(TRACK_W, 1.2);
+    const stalactiteGeo = createOrganicStalactiteGeometry(0.42, 2.15, 2.1);
+
+    // Pre-built catenary sagging hemp rope cable for realistic suspension bridges!
+    const ropeCableCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 1.48, 0),
+      new THREE.Vector3(0, 1.24, -SEG_LEN * 0.25),
+      new THREE.Vector3(0, 1.44, -SEG_LEN * 0.5),
+      new THREE.Vector3(0, 1.24, -SEG_LEN * 0.75),
+      new THREE.Vector3(0, 1.48, -SEG_LEN),
+    ]);
+    const ropeCableMidCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.88, 0),
+      new THREE.Vector3(0, 0.72, -SEG_LEN * 0.25),
+      new THREE.Vector3(0, 0.86, -SEG_LEN * 0.5),
+      new THREE.Vector3(0, 0.72, -SEG_LEN * 0.75),
+      new THREE.Vector3(0, 0.88, -SEG_LEN),
+    ]);
+    const bridgeStringerCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.34, 0),
+      new THREE.Vector3(0, -0.44, -SEG_LEN * 0.5),
+      new THREE.Vector3(0, -0.34, -SEG_LEN),
+    ]);
+
     const sharedGeos = {
       stoneRoad: new THREE.BoxGeometry(TRACK_W, 0.7, SEG_LEN),
-      curbWall: new THREE.BoxGeometry(0.65, 0.56, SEG_LEN),
-      woodDeck: new THREE.BoxGeometry(TRACK_W - 0.5, 0.34, SEG_LEN),
-      bridgePlank: new THREE.BoxGeometry(TRACK_W - 0.6, 0.24, 1.05),
-      bridgeRailPost: new THREE.CylinderGeometry(0.11, 0.14, 1.65, 7),
-      bridgeRope: new THREE.CylinderGeometry(0.055, 0.055, SEG_LEN, 6),
-      barricadeBlock: new THREE.BoxGeometry(2.08, 1.9, 1.05),
-      pillar: new THREE.BoxGeometry(1.15, 6.2, 1.15),
-      archLintel: new THREE.BoxGeometry(TRACK_W + 2.2, 1.15, 1.45),
-      caveWall: new THREE.BoxGeometry(1.6, 8.2, SEG_LEN + 0.4),
-      caveRoof: new THREE.BoxGeometry(TRACK_W + 4.8, 1.5, SEG_LEN + 0.4),
-      caveRib: new THREE.BoxGeometry(TRACK_W + 3.2, 0.95, 1.15),
-      stalactite: new THREE.ConeGeometry(0.38, 1.75, 6),
-      pineTrunk: new THREE.CylinderGeometry(0.28, 0.44, 7.6, 7),
-      pineCrownLow: new THREE.ConeGeometry(2.9, 4.4, 7),
-      pineCrownTop: new THREE.ConeGeometry(2.0, 3.6, 7),
-      grassClump: new THREE.ConeGeometry(0.24, 0.58, 5),
-      forestShelf: new THREE.PlaneGeometry(66, SEG_LEN + 2),
-      gorgeWater: new THREE.PlaneGeometry(66, SEG_LEN + 2),
-      arrowBar: new THREE.BoxGeometry(1.85, 0.26, 0.28),
-      deadWall: new THREE.BoxGeometry(TRACK_W + 0.6, 3.2, 1.2),
-      turnFloor: new THREE.BoxGeometry(TRACK_W + 3.2, 0.7, TRACK_W + 3.2),
-      pineSideMound: new THREE.DodecahedronGeometry(1.35, 0),
+      turnEntryRoad: new THREE.BoxGeometry(TRACK_W, 0.7, 1.4),
+      turnFloor: new THREE.BoxGeometry(TRACK_W + 3.6, 0.7, TRACK_W + 3.6),
+      turnCurbWing: new THREE.BoxGeometry(0.7, 1.1, 2.95),
+      curbWall: new THREE.BoxGeometry(0.72, 1.1, SEG_LEN),
+      curbCap: new THREE.BoxGeometry(0.84, 0.14, SEG_LEN),
+      bridgePlank: new THREE.BoxGeometry(TRACK_W - 0.55, 0.24, 1.12),
+      bridgeLanePlank: new THREE.BoxGeometry(2.02, 0.22, 1.1),
+      bridgeRailPost: new THREE.CylinderGeometry(0.12, 0.15, 1.72, 8),
+      bridgePostCollar: new THREE.TorusGeometry(0.145, 0.042, 6, 10),
+      bridgeRopeTop: new THREE.TubeGeometry(ropeCableCurve, 16, 0.068, 7, false),
+      bridgeRopeMid: new THREE.TubeGeometry(ropeCableMidCurve, 16, 0.05, 6, false),
+      bridgeStringer: new THREE.TubeGeometry(bridgeStringerCurve, 10, 0.19, 7, false),
+      grassClump: new THREE.ConeGeometry(0.24, 0.62, 5),
+      forestShelf: new THREE.PlaneGeometry(48, SEG_LEN),
+      turnBackShelf: new THREE.PlaneGeometry(112, 46),
+      gorgeWater: new THREE.PlaneGeometry(124, SEG_LEN),
+      gorgeBankSlab: new THREE.BoxGeometry(30, 2.2, SEG_LEN),
+      bridgeAbutment: new THREE.BoxGeometry(TRACK_W + 2.8, 6.6, 2.2),
+      gorgeCliffWall: new THREE.BoxGeometry(108, 6.4, 2.4),
+      deadWallSide: new THREE.BoxGeometry(TRACK_W + 1.2, 4.2, 1.25),
     };
 
-    const creekMat = new THREE.MeshStandardMaterial({
-      color: 0x16241d,
-      roughness: 0.96,
-      metalness: 0.02,
-    });
+    // Deep continuous world-skirt floor beneath entire world so void/sky is NEVER visible below ground
+    const horizonFloorGeo = new THREE.PlaneGeometry(380, 380);
+    const horizonFloorMat = new THREE.MeshBasicMaterial({ color: 0x1a261b });
+    const horizonFloor = new THREE.Mesh(horizonFloorGeo, horizonFloorMat);
+    horizonFloor.rotation.x = -Math.PI / 2;
+    horizonFloor.position.y = -6.9;
+    scene.add(horizonFloor);
 
-    // Explorer & Giant Boulder
     const runnerRig: ExplorerRunnerRig = createExplorerRunner3D(mats, shirtColor, hatStyle);
     scene.add(runnerRig.group);
 
-    const boulderRig: TempleBoulderRig = createTempleBoulder3D(mats, 2.35);
+    const boulderRig: TempleBoulderRig = createTempleBoulder3D(mats, 2.42);
     scene.add(boulderRig.group);
 
-    // Subtle floating golden dust/firefly motes following the player
-    const moteCount = 90;
+    // Subtle floating golden forest fireflies / sunlit pollen motes
+    const moteCount = 96;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
-      motePos[i * 3] = (Math.random() - 0.5) * 28;
-      motePos[i * 3 + 1] = 0.6 + Math.random() * 6.5;
-      motePos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+      motePos[i * 3] = (Math.random() - 0.5) * 32;
+      motePos[i * 3 + 1] = 0.7 + Math.random() * 7.2;
+      motePos[i * 3 + 2] = (Math.random() - 0.5) * 32;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     const moteMat = new THREE.PointsMaterial({
       color: 0xfef08a,
-      size: 0.16,
+      size: 0.17,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.66,
       depthWrite: false,
     });
     const motePoints = new THREE.Points(moteGeo, moteMat);
     scene.add(motePoints);
 
-    // Per-run random procedural PRNG so every expedition has a brand new layout!
+    // Deterministic per-run RNG
     const runSeed =
       (Date.now() ^ Math.floor(Math.random() * 0xffffffff) ^ ((retryToken + 1) * 2654435761)) >>> 0;
     const runRand = createRunRng(runSeed);
 
-    // Track & Procedural Biome Director state
     const segments: TrackSegment[] = [];
     let nextSegIndex = 0;
     let nextObstacleId = 1;
@@ -469,14 +519,18 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
     let cursorX = 0;
     let cursorZ = 0;
-    let cursorDir = 0; // Start running along -Z
+    let cursorDir = 0;
     let cursorStartS = 0;
     let lastTurnSegIndex = -10;
     let postTurnBreather = 0;
-    let postBlitzBreather = 0;
-    let activePhase: 'ruins' | 'cave' | 'bridge' | 'blitz' = 'ruins';
+    let activePhase: 'ruins' | 'cave' | 'bridge' = 'ruins';
     let phaseSegsRemaining = 5;
-    let lastBlitzSegIndex = -20;
+    let prevSegWasCave = false;
+    let prevSegWasBridge = false;
+
+    // 1000m Reverse-Camera Showcase Director reservation
+    let nextReservedMilestoneM = SHOWCASE_INTERVAL_M;
+    let showcaseReserveRemaining = 0;
 
     function addPineScenery(
       group: THREE.Group,
@@ -486,93 +540,129 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       isTurn: boolean,
       isCave: boolean,
       wasTurnBreather = false,
+      segIdx = 0,
     ) {
+      // Deterministic tiny vertical offset per segment (range -0.38..-0.545m) so crossing turn planes NEVER Z-fight!
+      const floorY = -0.38 - (segIdx % 12) * 0.015;
+
       if (isCave) {
-        // Cave segments sit inside carved limestone rock walls (no pine shelves sticking through walls!)
+        // Exterior rocky ground aprons outside cave walls so portal edges never float over empty void!
+        const leftExt = new THREE.Mesh(sharedGeos.forestShelf, mats.forestFloorMat);
+        leftExt.rotation.x = -Math.PI / 2;
+        leftExt.position.set(-29.4, floorY, -SEG_LEN / 2);
+        const rightExt = new THREE.Mesh(sharedGeos.forestShelf, mats.forestFloorMat);
+        rightExt.rotation.x = -Math.PI / 2;
+        rightExt.position.set(29.4, floorY, -SEG_LEN / 2);
+        group.add(leftExt, rightExt);
         return;
       }
 
       if (isGorge) {
-        const creekFloor = new THREE.Mesh(sharedGeos.gorgeWater, creekMat);
+        const creekFloor = new THREE.Mesh(sharedGeos.gorgeWater, mats.creekWaterMat);
         creekFloor.rotation.x = -Math.PI / 2;
-        creekFloor.position.set(0, -6.4, -SEG_LEN / 2);
+        creekFloor.position.set(0, -6.2 - (segIdx % 4) * 0.018, -SEG_LEN / 2);
+        creekFloor.receiveShadow = true;
         group.add(creekFloor);
+
+        // Thick solid sloped canyon rock banks (exact segment length, zero coplanar seam flicker!)
+        for (const side of [-1, 1]) {
+          const bank = new THREE.Mesh(sharedGeos.gorgeBankSlab, mats.caveRockMat);
+          bank.position.set(side * 18.2, -2.5, -SEG_LEN / 2);
+          bank.rotation.z = side * 0.42;
+          bank.receiveShadow = true;
+          group.add(bank);
+        }
       } else {
         const leftShelf = new THREE.Mesh(sharedGeos.forestShelf, mats.forestFloorMat);
         leftShelf.rotation.x = -Math.PI / 2;
-        leftShelf.position.set(-37.2, -0.32, -SEG_LEN / 2);
+        leftShelf.position.set(-27.8, floorY, -SEG_LEN / 2);
         leftShelf.receiveShadow = true;
 
         const rightShelf = new THREE.Mesh(sharedGeos.forestShelf, mats.forestFloorMat);
         rightShelf.rotation.x = -Math.PI / 2;
-        rightShelf.position.set(37.2, -0.32, -SEG_LEN / 2);
+        rightShelf.position.set(27.8, floorY, -SEG_LEN / 2);
         rightShelf.receiveShadow = true;
         group.add(leftShelf, rightShelf);
       }
 
-      // Rich flanking Pinos Piñoneros positioned cleanly outside camera & corner sweep paths!
       if (isTurn) {
-        // Frame behind the dead-end stone wall so left/right exits & turning camera stay 100% unobstructed
-        const backPines: [number, number][] = [
-          [-6.2, -15.8],
-          [6.2, -15.8],
-          [-11.6, -19.2],
-          [11.6, -19.2],
-        ];
-        for (const [bx, bz] of backPines) {
-          const scale = 0.92 + runRand() * 0.42;
-          const pine = new THREE.Group();
-          pine.position.set(bx, -0.3, bz);
-          pine.scale.setScalar(scale);
+        // Continuous solid forest ground behind the dead-end bastion & around the entire 90° corner!
+        const backApron = new THREE.Mesh(sharedGeos.turnBackShelf, mats.forestFloorMat);
+        backApron.rotation.x = -Math.PI / 2;
+        backApron.position.set(0, floorY - 0.02, -24);
+        backApron.receiveShadow = true;
+        group.add(backApron);
 
-          const trunk = new THREE.Mesh(sharedGeos.pineTrunk, mats.pineBarkMat);
-          trunk.position.y = 3.8;
-          trunk.castShadow = !isSoftwareGl;
-          const cLow = new THREE.Mesh(sharedGeos.pineCrownLow, mats.pineNeedleMat);
-          cLow.position.y = 7.4;
-          cLow.castShadow = !isSoftwareGl;
-          const cTop = new THREE.Mesh(sharedGeos.pineCrownTop, mats.pineNeedleMat);
-          cTop.position.y = 9.9;
-          pine.add(trunk, cLow, cTop);
+        const backPines: [number, number][] = [
+          [-7.5, -16.8],
+          [7.5, -16.8],
+          [-13.5, -20.5],
+          [13.5, -20.5],
+        ];
+        for (let i = 0; i < backPines.length; i++) {
+          const [bx, bz] = backPines[i];
+          const pine = buildStonePineMesh(
+            mats,
+            treePool,
+            segIdx * 31 + i * 17,
+            0.94 + runRand() * 0.36,
+            !isSoftwareGl,
+          );
+          pine.position.set(bx, floorY - 0.08, bz);
           group.add(pine);
         }
       } else {
-        const innerOffset = wasTurnBreather ? 10.4 : 8.9;
+        const innerOffset = wasTurnBreather ? 11.4 : 9.8;
         for (const side of [-1, 1]) {
           for (let k = 0; k < 2; k++) {
-            const offsetSide = side * (innerOffset + k * 4.8 + runRand() * 1.4);
+            const offsetSide = side * (innerOffset + k * 5.6 + runRand() * 1.6);
             const zPos = wasTurnBreather
-              ? -6.4 - k * 5.8
-              : -2.2 - k * 6.5 - (side > 0 ? 1.5 : 0);
-            const scale = 0.85 + runRand() * 0.45;
+              ? -6.6 - k * 5.6
+              : -2.4 - k * 6.8 - (side > 0 ? 1.4 : 0);
+            const scale = (isGorge ? 0.98 : 0.88) + runRand() * 0.38;
 
-            const pine = new THREE.Group();
-            pine.position.set(offsetSide, isGorge ? -5.8 : -0.3, zPos);
-            pine.scale.setScalar(scale);
-
-            const trunk = new THREE.Mesh(sharedGeos.pineTrunk, mats.pineBarkMat);
-            trunk.position.y = 3.8;
-            trunk.castShadow = !isSoftwareGl;
-            const cLow = new THREE.Mesh(sharedGeos.pineCrownLow, mats.pineNeedleMat);
-            cLow.position.y = 7.4;
-            cLow.castShadow = !isSoftwareGl;
-            const cTop = new THREE.Mesh(sharedGeos.pineCrownTop, mats.pineNeedleMat);
-            cTop.position.y = 9.9;
-            pine.add(trunk, cLow, cTop);
+            const pine = buildStonePineMesh(
+              mats,
+              treePool,
+              segIdx * 43 + (side > 0 ? 7 : 3) + k * 19,
+              scale,
+              !isSoftwareGl && k === 0,
+            );
+            // Ground gorge pines directly onto the tilted canyon bank top face!
+            const bankTopY = -2.5 + (Math.abs(offsetSide) - 18.2) * Math.tan(0.42) + 1.1 / Math.cos(0.42);
+            const gorgePineY = Math.max(-6.1, bankTopY - 0.18);
+            pine.position.set(offsetSide, isGorge ? gorgePineY : floorY - 0.05, zPos);
             group.add(pine);
 
             if (!isGorge) {
-              const grassX = (side > 0 ? 1 : -1) * (TRACK_W * 0.5 + 0.72 + (k % 2) * 0.38);
+              // Grounded shrubs, wild grass tufts & mossy boulders embedded cleanly into forest floor
+              const bush = new THREE.Mesh(
+                treePool.bushGeo,
+                k % 2 === 0 ? mats.pineNeedleDeepMat : mats.pineNeedleMat,
+              );
+              bush.position.set(side * (TRACK_W * 0.5 + 1.85 + runRand() * 1.6), floorY + 0.16, zPos + 1.8);
+              bush.scale.setScalar(0.75 + runRand() * 0.55);
+              bush.rotation.y = runRand() * Math.PI * 2;
+              bush.receiveShadow = true;
+              group.add(bush);
+
+              const grassX = side * (TRACK_W * 0.5 + 0.88 + (k % 2) * 0.35);
               for (let g = 0; g < 3; g++) {
                 const blade = new THREE.Mesh(sharedGeos.grassClump, mats.grassBladeMat);
-                blade.position.set(grassX + (g - 1) * 0.16, 0.25, zPos + g * 0.45);
+                blade.position.set(grassX + (g - 1) * 0.18, floorY + 0.25, zPos + g * 0.45);
                 blade.rotation.z = (g - 1) * 0.22;
                 group.add(blade);
               }
-              if (runRand() > 0.45) {
-                const rock = new THREE.Mesh(sharedGeos.pineSideMound, mats.mossStoneMat);
-                rock.position.set(side * (TRACK_W * 0.5 + 2.4), 0.15, zPos - 2);
-                rock.scale.set(0.8, 0.55, 0.9);
+              if (runRand() > 0.36) {
+                const rGeo = treePool.rockGeos[Math.floor(runRand() * treePool.rockGeos.length)];
+                const rock = new THREE.Mesh(
+                  rGeo,
+                  runRand() > 0.45 ? mats.mossStoneMat : mats.dryStoneMat,
+                );
+                rock.position.set(side * (TRACK_W * 0.5 + 2.6 + runRand() * 1.8), floorY + 0.14, zPos - 2.2);
+                rock.rotation.set(0.1, runRand() * Math.PI * 2, 0.08);
+                rock.scale.setScalar(0.65 + runRand() * 0.45);
+                rock.receiveShadow = true;
                 group.add(rock);
               }
             }
@@ -580,13 +670,13 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         }
       }
 
-      // Real flying eagles & canyon hawks soaring above forest / gorge!
-      if (!isTurn && runRand() < (isGorge ? 0.85 : 0.42)) {
+      // Soaring Iberian eagles above sunlit gorge & pine forest
+      if (!isTurn && runRand() < (isGorge ? 0.85 : 0.44)) {
         const birdCount = isGorge && runRand() < 0.45 ? 2 : 1;
         for (let b = 0; b < birdCount; b++) {
           const eagle = createCanyonEagle3D(mats, 0.72 + runRand() * 0.38);
-          const bx = (runRand() > 0.5 ? 1 : -1) * (3.5 + runRand() * 6.5);
-          const by = 6.8 + runRand() * 4.5;
+          const bx = (runRand() > 0.5 ? 1 : -1) * (3.5 + runRand() * 7.0);
+          const by = 7.4 + runRand() * 4.4;
           const bz = -4 - runRand() * 6;
           eagle.group.position.set(bx, by, bz);
           group.add(eagle.group);
@@ -606,7 +696,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       }
     }
 
-    function determineTheme(idx: number): {
+    function determineTheme(idx: number, startS: number): {
       theme: SegmentTheme;
       isTurn: boolean;
       isBlitzZone: boolean;
@@ -621,25 +711,35 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         };
       }
 
-      // Right after a turn or blitz phase, guarantee a clean straight breather segment!
-      if (postBlitzBreather > 0) {
-        postBlitzBreather -= 1;
+      // Reserve a straight obstacle-free showcase corridor matched cleanly to speed at EVERY 1000m milestone!
+      if (showcaseReserveRemaining <= 0 && startS >= nextReservedMilestoneM - 24) {
+        const milestoneIndex = Math.max(0, Math.round(nextReservedMilestoneM / SHOWCASE_INTERVAL_M) - 1);
+        const estSpeed = Math.min(
+          44.0,
+          14.5 + nextReservedMilestoneM * 0.0085 + milestoneIndex * SHOWCASE_SPEED_BOOST_MPS,
+        );
+        const neededMeters = estSpeed * SHOWCASE_DURATION_S + 26;
+        showcaseReserveRemaining = Math.max(8, Math.ceil(neededMeters / SEG_LEN));
+        nextReservedMilestoneM += SHOWCASE_INTERVAL_M;
+      }
+      if (showcaseReserveRemaining > 0) {
+        showcaseReserveRemaining -= 1;
         return {
-          theme: activePhase === 'cave' ? 'cave' : 'stone',
+          theme: showcaseReserveRemaining % 3 === 0 ? 'arch' : 'stone',
           isTurn: false,
-          isBlitzZone: false,
-          isCave: activePhase === 'cave',
+          isBlitzZone: true,
+          isCave: false,
         };
       }
 
-      // Check procedural 90° turns outside blitz & bridges & immediately post-turn!
+      // Guarantee safe turns with proper spacing
       const segsSinceTurn = idx - lastTurnSegIndex;
       if (
         postTurnBreather <= 0 &&
-        activePhase !== 'blitz' &&
         activePhase !== 'bridge' &&
-        segsSinceTurn >= 5 &&
-        runRand() < (segsSinceTurn >= 8 ? 0.68 : 0.34)
+        !prevSegWasCave &&
+        segsSinceTurn >= 6 &&
+        runRand() < (segsSinceTurn >= 9 ? 0.62 : 0.28)
       ) {
         const r = runRand();
         const turnTheme: SegmentTheme =
@@ -647,40 +747,22 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         return { theme: turnTheme, isTurn: true, isBlitzZone: false, isCave: false };
       }
 
-      // Advance procedural Biome Director when current stretch completes
       if (phaseSegsRemaining <= 0) {
         const prev = activePhase;
-        const canBlitz = idx - lastBlitzSegIndex >= 14 && postTurnBreather <= 0;
         const roll = runRand();
-        if (canBlitz && roll < 0.24) {
-          activePhase = 'blitz';
-          phaseSegsRemaining = 4 + Math.floor(runRand() * 2); // 4-5 straight boulder blitz segments
-          lastBlitzSegIndex = idx;
-        } else if (prev !== 'cave' && roll < 0.56) {
+        if (prev !== 'cave' && roll < 0.42) {
           activePhase = 'cave';
-          phaseSegsRemaining = 4 + Math.floor(runRand() * 3); // 4-6 cavern segments
-        } else if (prev !== 'bridge' && roll < 0.80) {
+          phaseSegsRemaining = 4 + Math.floor(runRand() * 3);
+        } else if (prev !== 'bridge' && roll < 0.74) {
           activePhase = 'bridge';
-          phaseSegsRemaining = 2 + Math.floor(runRand() * 3); // 2-4 bridge segments
+          phaseSegsRemaining = 2 + Math.floor(runRand() * 2);
         } else {
           activePhase = 'ruins';
-          phaseSegsRemaining = 3 + Math.floor(runRand() * 4);
+          phaseSegsRemaining = 3 + Math.floor(runRand() * 3);
         }
       }
-
       phaseSegsRemaining -= 1;
 
-      if (activePhase === 'blitz') {
-        if (phaseSegsRemaining === 0) {
-          postBlitzBreather = 1;
-        }
-        return {
-          theme: runRand() < 0.35 ? 'arch' : 'stone',
-          isTurn: false,
-          isBlitzZone: true,
-          isCave: false,
-        };
-      }
       if (activePhase === 'cave') {
         return { theme: 'cave', isTurn: false, isBlitzZone: false, isCave: true };
       }
@@ -688,7 +770,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         return { theme: 'bridge', isTurn: false, isBlitzZone: false, isCave: false };
       }
       return {
-        theme: runRand() < 0.34 ? 'arch' : 'stone',
+        theme: runRand() < 0.36 ? 'arch' : 'stone',
         isTurn: false,
         isBlitzZone: false,
         isCave: false,
@@ -747,7 +829,8 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       const wasTurnBreather = postTurnBreather > 0;
       if (postTurnBreather > 0) postTurnBreather -= 1;
 
-      const { theme, isTurn, isBlitzZone, isCave } = determineTheme(idx);
+      const { theme, isTurn, isBlitzZone, isCave } = determineTheme(idx, startS);
+      const isBridge = theme === 'bridge';
 
       const group = new THREE.Group();
       group.position.set(startX, 0, startZ);
@@ -763,92 +846,112 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       let turnLeftOpen = false;
       let turnRightOpen = false;
 
+      // Cave Mouth Exit Portal when stepping back out into sunlit pine forest!
+      if (prevSegWasCave && !isCave) {
+        const exitPortal = createCavePortal3D(mats, TRACK_W, idx + 11);
+        exitPortal.group.position.set(0, 0, 0.25);
+        exitPortal.group.rotation.y = Math.PI;
+        group.add(exitPortal.group);
+        disposables.push(exitPortal.dispose);
+      }
+
+      // Full-width gorge cliff retaining wall & bridgehead abutment at transitions (top buried below all floor layers!)
+      if ((prevSegWasBridge && !isBridge) || (!prevSegWasBridge && isBridge)) {
+        const abutment = new THREE.Mesh(sharedGeos.bridgeAbutment, mats.mossStoneMat);
+        abutment.position.set(0, -3.55, 0);
+        abutment.receiveShadow = true;
+        const cliffWall = new THREE.Mesh(sharedGeos.gorgeCliffWall, mats.caveRockMat);
+        cliffWall.position.set(0, -3.82, isBridge ? -0.9 : 0.9);
+        cliffWall.receiveShadow = true;
+        group.add(abutment, cliffWall);
+      }
+
       if (isTurn) {
         lastTurnSegIndex = idx;
-        postTurnBreather = 1; // Guarantee 1 clean straight landing segment right after turn!
+        postTurnBreather = 1;
         turnLeftOpen = theme === 'turn-left' || theme === 'turn-fork';
         turnRightOpen = theme === 'turn-right' || theme === 'turn-fork';
 
-        const floor = new THREE.Mesh(sharedGeos.turnFloor, mats.mossStoneMat);
-        floor.position.set(0, -0.35, -SEG_LEN * 0.5);
-        floor.receiveShadow = true;
-        group.add(floor);
-
-        const entryRoad = new THREE.Mesh(sharedGeos.stoneRoad, mats.dryStoneMat);
-        entryRoad.position.set(0, -0.35, -SEG_LEN * 0.5);
+        // Exact abutting entry road (0..-1.4) + centered crossroads plaza (-1.4..-12.6) — ZERO overlap / gaps!
+        const entryRoad = new THREE.Mesh(sharedGeos.turnEntryRoad, mats.roadStoneMat);
+        entryRoad.position.set(0, -0.35, -0.7);
         entryRoad.receiveShadow = true;
         group.add(entryRoad);
 
-        const deadWall = new THREE.Mesh(sharedGeos.deadWall, mats.mossStoneMat);
-        deadWall.position.set(0, 1.5, -(SEG_LEN - 1.1));
-        deadWall.castShadow = true;
-        group.add(deadWall);
+        const floor = new THREE.Mesh(sharedGeos.turnFloor, mats.mossStoneMat);
+        floor.position.set(0, -0.368, -7.0); // top at -0.018m so outgoing road (+0.000m) never Z-fights!
+        floor.receiveShadow = true;
+        group.add(floor);
 
-        const x1 = new THREE.Mesh(sharedGeos.arrowBar, mats.oldWoodMat);
-        x1.position.set(0, 1.75, -(SEG_LEN - 1.8));
-        x1.rotation.z = 0.55;
-        const x2 = new THREE.Mesh(sharedGeos.arrowBar, mats.oldWoodMat);
-        x2.position.set(0, 1.75, -(SEG_LEN - 1.8));
-        x2.rotation.z = -0.55;
-        group.add(x1, x2);
+        // Short side entry curb wings bridging straight road curbs straight into corner walls (zero overlap at z=0)
+        for (const side of [-1, 1]) {
+          const wing = new THREE.Mesh(sharedGeos.turnCurbWing, mats.mossStoneMat);
+          wing.position.set(side * (TRACK_W * 0.5 + 0.28), -0.12, -1.475);
+          wing.receiveShadow = true;
+          group.add(wing);
+        }
 
-        if (turnLeftOpen) {
-          const arrow = new THREE.Mesh(sharedGeos.arrowBar, mats.warningGlyphMat);
-          arrow.position.set(-1.3, 2.7, -SEG_LEN * 0.5);
-          group.add(arrow);
-        }
-        if (turnRightOpen) {
-          const arrow = new THREE.Mesh(sharedGeos.arrowBar, mats.warningGlyphMat);
-          arrow.position.set(1.3, 2.7, -SEG_LEN * 0.5);
-          group.add(arrow);
-        }
+        // Realistic Stone Bastion Dead-End Wall with Mounted Directional Chevron Signpost!
+        const bastion = createTurnBastionWall3D(mats, TRACK_W, turnLeftOpen, turnRightOpen);
+        bastion.group.position.set(0, 0, -(SEG_LEN - 1.35));
+        group.add(bastion.group);
+        disposables.push(bastion.dispose);
 
         for (const tx of [-TRACK_W * 0.52, TRACK_W * 0.52]) {
           const torch = createTorchSconce3D(mats);
-          torch.group.position.set(tx, 0, -2.2);
+          torch.group.position.set(tx, 0, -2.4);
           group.add(torch.group);
           flames.push(torch.flame);
           disposables.push(torch.dispose);
         }
 
         if (!turnLeftOpen) {
-          const lBlock = new THREE.Mesh(sharedGeos.deadWall, mats.dryStoneMat);
+          const lBlock = new THREE.Mesh(sharedGeos.deadWallSide, mats.dryStoneMat);
           lBlock.rotation.y = Math.PI / 2;
-          lBlock.position.set(-(TRACK_W * 0.5 + 0.55), 1.4, -SEG_LEN * 0.5);
+          lBlock.position.set(-(TRACK_W * 0.5 + 0.65), 1.5, -7.0);
+          lBlock.castShadow = !isSoftwareGl;
           group.add(lBlock);
         }
         if (!turnRightOpen) {
-          const rBlock = new THREE.Mesh(sharedGeos.deadWall, mats.dryStoneMat);
+          const rBlock = new THREE.Mesh(sharedGeos.deadWallSide, mats.dryStoneMat);
           rBlock.rotation.y = Math.PI / 2;
-          rBlock.position.set(TRACK_W * 0.5 + 0.55, 1.4, -SEG_LEN * 0.5);
+          rBlock.position.set(TRACK_W * 0.5 + 0.65, 1.5, -7.0);
+          rBlock.castShadow = !isSoftwareGl;
           group.add(rBlock);
         }
 
-        addPineScenery(group, critters, disposables, false, true, false);
-      } else if (theme === 'bridge') {
-        // Suspended Ancient Timber Bridge with REAL Collapsing Planks over Pine Gorge!
+        addPineScenery(group, critters, disposables, false, true, false, false, idx);
+      } else if (isBridge) {
         const hasBridgeHazard = idx >= 4 && !wasTurnBreather && runRand() < 0.72;
         const intactLane = Math.floor(runRand() * 3) - 1;
-        const fullChasm = hasBridgeHazard && runRand() < 0.55;
+        const fullChasm = hasBridgeHazard && runRand() < 0.5;
+        let crackSfxAssigned = false;
+
+        // Sagging underside support timber stringers
+        for (const sx of [-2.4, 2.4]) {
+          const stringer = new THREE.Mesh(sharedGeos.bridgeStringer, mats.darkWoodMat);
+          stringer.position.x = sx;
+          group.add(stringer);
+        }
 
         for (let p = 0; p < 11; p++) {
-          const pz = -0.65 - p * 1.25;
-          const sLoc = 0.65 + p * 1.25;
+          const pz = -0.65 - p * 1.26;
+          const sLoc = 0.65 + p * 1.26;
           const isGapRow = hasBridgeHazard && p >= 4 && p <= 6;
 
           if (isGapRow && !fullChasm) {
-            // 1 stable narrow plank on intactLane, plus crumbling cracked planks on the other 2 lanes!
-            const safePlank = new THREE.Mesh(sharedGeos.barricadeBlock, mats.oldWoodMat);
-            safePlank.scale.set(0.95, 0.13, 1.15);
+            const safePlank = new THREE.Mesh(sharedGeos.bridgeLanePlank, mats.oldWoodMat);
             safePlank.position.set(LANE_POS[intactLane + 1], -0.14, pz);
+            safePlank.receiveShadow = true;
             group.add(safePlank);
 
             for (const deadLane of [-1, 0, 1]) {
               if (deadLane === intactLane) continue;
-              const crumb = new THREE.Mesh(sharedGeos.barricadeBlock, mats.crackedWoodMat);
-              crumb.scale.set(0.92, 0.12, 1.05);
+              const crumb = new THREE.Mesh(sharedGeos.bridgeLanePlank, mats.crackedWoodMat);
               crumb.position.set(LANE_POS[deadLane + 1], -0.15, pz);
               group.add(crumb);
+              const assignSfx = !crackSfxAssigned && p === 4;
+              if (assignSfx) crackSfxAssigned = true;
               collapsiblePlanks.push({
                 mesh: crumb,
                 sLocal: sLoc,
@@ -857,18 +960,19 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                 fallVel: 0,
                 rotSpeedX: 2.2 + runRand() * 2.4,
                 rotSpeedZ: (runRand() - 0.5) * 3.0,
-                triggerAheadDist: 10.5,
-                playCrackSfx: p === 4 && deadLane === -1,
+                triggerAheadDist: 11.2,
+                playCrackSfx: assignSfx,
               });
             }
             continue;
           }
 
           if (isGapRow && fullChasm) {
-            // Full-width cracked bridge span that visibly snaps & collapses ahead so player jumps it!
             const crumbDeck = new THREE.Mesh(sharedGeos.bridgePlank, mats.crackedWoodMat);
             crumbDeck.position.set(0, -0.14, pz);
             group.add(crumbDeck);
+            const assignSfx = !crackSfxAssigned && p === 4;
+            if (assignSfx) crackSfxAssigned = true;
             collapsiblePlanks.push({
               mesh: crumbDeck,
               sLocal: sLoc,
@@ -877,21 +981,22 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               fallVel: 0,
               rotSpeedX: 2.6 + runRand() * 2.2,
               rotSpeedZ: (runRand() - 0.5) * 2.2,
-              triggerAheadDist: 11.2,
-              playCrackSfx: p === 4,
+              triggerAheadDist: 11.8,
+              playCrackSfx: assignSfx,
             });
             continue;
           }
 
           const plank = new THREE.Mesh(sharedGeos.bridgePlank, mats.oldWoodMat);
-          plank.position.set(0, -0.14 + (p % 2) * 0.025, pz);
+          const tiltY = (p % 2 === 0 ? 1 : -1) * 0.015;
+          plank.position.set((runRand() - 0.5) * 0.08, -0.14 + (p % 2) * 0.025, pz);
+          plank.rotation.y = tiltY;
           plank.receiveShadow = true;
           group.add(plank);
-          // Even healthy planks crumble away BEHIND the explorer when the giant boulder barrels over!
           collapsiblePlanks.push({
             mesh: plank,
             sLocal: sLoc,
-            baseY: -0.14 + (p % 2) * 0.025,
+            baseY: plank.position.y,
             falling: false,
             fallVel: 0,
             rotSpeedX: -2.4 - runRand() * 2.0,
@@ -901,30 +1006,30 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           });
         }
 
-        // Rope railing posts & hemp cables
+        // Notched timber posts with rope lashings + real catenary sagging braided hemp cables!
         for (const sideX of [-TRACK_W * 0.48, TRACK_W * 0.48]) {
-          for (const rz of [-1.5, -7.0, -12.5]) {
+          for (const rz of [-0.4, -7.0, -13.6]) {
             const post = new THREE.Mesh(sharedGeos.bridgeRailPost, mats.darkWoodMat);
             post.position.set(sideX, 0.72, rz);
-            group.add(post);
+            post.castShadow = !isSoftwareGl;
+            const collar = new THREE.Mesh(sharedGeos.bridgePostCollar, mats.ropeMat);
+            collar.position.set(sideX, 1.44, rz);
+            collar.rotation.x = Math.PI / 2;
+            group.add(post, collar);
           }
-          const ropeTop = new THREE.Mesh(sharedGeos.bridgeRope, mats.ropeMat);
-          ropeTop.rotation.x = Math.PI / 2;
-          ropeTop.position.set(sideX, 1.32, -SEG_LEN / 2);
-          const ropeMid = new THREE.Mesh(sharedGeos.bridgeRope, mats.ropeMat);
-          ropeMid.rotation.x = Math.PI / 2;
-          ropeMid.position.set(sideX, 0.78, -SEG_LEN / 2);
+          const ropeTop = new THREE.Mesh(sharedGeos.bridgeRopeTop, mats.ropeMat);
+          ropeTop.position.x = sideX;
+          const ropeMid = new THREE.Mesh(sharedGeos.bridgeRopeMid, mats.ropeMat);
+          ropeMid.position.x = sideX;
           group.add(ropeTop, ropeMid);
         }
 
         if (hasBridgeHazard) {
-          const gapWarn = new THREE.Mesh(
-            new THREE.BoxGeometry(TRACK_W - 1.2, 0.07, 0.45),
-            mats.warningGlyphMat,
-          );
+          const gapWarnGeo = new THREE.BoxGeometry(TRACK_W - 1.2, 0.06, 0.42);
+          const gapWarn = new THREE.Mesh(gapWarnGeo, mats.warningGlyphMat);
           gapWarn.position.set(0, 0.03, -4.4);
           group.add(gapWarn);
-          disposables.push(() => gapWarn.geometry.dispose());
+          disposables.push(() => gapWarnGeo.dispose());
 
           obstacles.push({
             id: nextObstacleId++,
@@ -952,82 +1057,76 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             true,
           );
         } else {
-          spawnCollectibleLine(
-            group,
-            collectibles,
-            disposables,
-            3,
-            11,
-            Math.floor(runRand() * 3) - 1,
-            0.9,
-            false,
-            false,
-          );
+          spawnCollectibleLine(group, collectibles, disposables, 3, 11, Math.floor(runRand() * 3) - 1, 0.9);
         }
 
-        addPineScenery(group, critters, disposables, true, false, false);
+        addPineScenery(group, critters, disposables, true, false, false, false, idx);
       } else {
-        // Ancient Dry-Stone Causeway OR Carved Limestone Cavern Tunnel!
+        // PBR Dry-Stone Causeway OR Organic Vaulted Karst Cavern!
         const road = new THREE.Mesh(
           sharedGeos.stoneRoad,
-          isCave ? mats.caveRockMat : mats.dryStoneMat,
+          isCave ? mats.caveRockMat : mats.roadStoneMat,
         );
         road.position.set(0, -0.35, -SEG_LEN / 2);
         road.receiveShadow = true;
         group.add(road);
 
-        const lCurb = new THREE.Mesh(
-          sharedGeos.curbWall,
-          isCave ? mats.darkStoneMat : mats.mossStoneMat,
-        );
-        lCurb.position.set(-TRACK_W * 0.5 - 0.25, 0.14, -SEG_LEN / 2);
-        lCurb.castShadow = !isSoftwareGl;
-        lCurb.receiveShadow = true;
-
-        const rCurb = new THREE.Mesh(
-          sharedGeos.curbWall,
-          isCave ? mats.darkStoneMat : mats.mossStoneMat,
-        );
-        rCurb.position.set(TRACK_W * 0.5 + 0.25, 0.14, -SEG_LEN / 2);
-        rCurb.castShadow = !isSoftwareGl;
-        rCurb.receiveShadow = true;
-        group.add(lCurb, rCurb);
+        for (const side of [-1, 1]) {
+          const curb = new THREE.Mesh(
+            sharedGeos.curbWall,
+            isCave ? mats.darkStoneMat : mats.mossStoneMat,
+          );
+          curb.position.set(side * (TRACK_W * 0.5 + 0.28), -0.12, -SEG_LEN / 2);
+          curb.castShadow = !isSoftwareGl;
+          curb.receiveShadow = true;
+          const cap = new THREE.Mesh(sharedGeos.curbCap, mats.dryStoneMat);
+          cap.position.set(side * (TRACK_W * 0.5 + 0.28), 0.46, -SEG_LEN / 2);
+          group.add(curb, cap);
+        }
 
         if (isCave) {
-          // Cavern Limestone Walls + High Vault Ceiling + Hanging Stalactites + Crystals + Bats!
-          const lCaveWall = new THREE.Mesh(sharedGeos.caveWall, mats.caveRockMat);
-          lCaveWall.position.set(-TRACK_W * 0.5 - 1.35, 3.8, -SEG_LEN / 2);
-          lCaveWall.receiveShadow = true;
-          const rCaveWall = new THREE.Mesh(sharedGeos.caveWall, mats.caveRockMat);
-          rCaveWall.position.set(TRACK_W * 0.5 + 1.35, 3.8, -SEG_LEN / 2);
-          rCaveWall.receiveShadow = true;
-          const caveCeiling = new THREE.Mesh(sharedGeos.caveRoof, mats.caveRockMat);
-          caveCeiling.position.set(0, 8.2, -SEG_LEN / 2);
-          const caveRib = new THREE.Mesh(sharedGeos.caveRib, mats.darkStoneMat);
-          caveRib.position.set(0, 7.2, -7);
-          group.add(lCaveWall, rCaveWall, caveCeiling, caveRib);
+          // Organic rocky cave entrance mouth when stepping from sunlit forest into cavern!
+          if (!prevSegWasCave) {
+            const enterPortal = createCavePortal3D(mats, TRACK_W, idx + 3);
+            enterPortal.group.position.set(0, 0, -0.2);
+            group.add(enterPortal.group);
+            disposables.push(enterPortal.dispose);
+          }
 
-          // Stalactites hanging high above player/camera lane so view stays crisp
+          // Curved organic vaulted karst limestone tunnel shell (ZERO square boxes!)
+          const vault = new THREE.Mesh(
+            caveTunnelGeos[idx % caveTunnelGeos.length],
+            mats.caveVaultMat,
+          );
+          vault.receiveShadow = true;
+          group.add(vault);
+
+          // Natural rock rib arch framing mid-tunnel
+          const rib = new THREE.Mesh(caveRibGeo, mats.caveRockMat);
+          rib.position.set(0, 0, -SEG_LEN * 0.5);
+          rib.rotation.y = (runRand() - 0.5) * 0.14;
+          group.add(rib);
+
+          // Fluted organic limestone stalactites hanging from vault apex
           for (let st = 0; st < 5; st++) {
-            const stal = new THREE.Mesh(sharedGeos.stalactite, mats.caveRockMat);
-            const sx = (runRand() - 0.5) * (TRACK_W - 0.5);
-            const sz = -1.8 - st * 2.7;
-            const sc = 0.7 + runRand() * 0.65;
-            stal.rotation.x = Math.PI;
+            const stal = new THREE.Mesh(stalactiteGeo, mats.caveRockMat);
+            const sx = (runRand() - 0.5) * (TRACK_W - 0.8);
+            const sz = -1.6 - st * 2.75;
+            const sc = 0.65 + runRand() * 0.58;
             stal.scale.set(sc, sc, sc);
-            stal.position.set(sx, 7.45 - sc * 0.65, sz);
+            stal.position.set(sx, 8.2 - Math.abs(sx) * 0.24 - sc * 0.82, sz);
             group.add(stal);
           }
 
-          // Glowing turquoise cave crystals + bright cave torches so every obstacle pops cleanly!
+          // Glowing turquoise crystal geode clusters + cave wall braziers
           const crystalSide = runRand() > 0.5 ? 1 : -1;
           const crystal = createCrystalCluster3D(mats);
-          crystal.group.position.set(crystalSide * (TRACK_W * 0.5 + 0.15), 0.35, -3.5 - runRand() * 6);
-          crystal.group.rotation.z = crystalSide * 0.25;
+          crystal.group.position.set(crystalSide * (TRACK_W * 0.5 + 0.12), 0.45, -3.2 - runRand() * 6.5);
+          crystal.group.rotation.z = crystalSide * 0.26;
           group.add(crystal.group);
           disposables.push(crystal.dispose);
 
-          for (const tx of [-TRACK_W * 0.48, TRACK_W * 0.48]) {
+          for (const tx of [-TRACK_W * 0.46, TRACK_W * 0.46]) {
             const torch = createTorchSconce3D(mats);
             torch.group.position.set(tx, 0, -7);
             group.add(torch.group);
@@ -1035,12 +1134,12 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             disposables.push(torch.dispose);
           }
 
-          // Swooping Cave Bats!
+          // Swooping cave bats
           const batCount = 2 + Math.floor(runRand() * 2);
           for (let bt = 0; bt < batCount; bt++) {
-            const bat = createCaveBat3D(mats, 0.78 + runRand() * 0.32);
-            const bx = (runRand() - 0.5) * 4.5;
-            const by = 4.1 + runRand() * 1.9;
+            const bat = createCaveBat3D(mats, 0.78 + runRand() * 0.3);
+            const bx = (runRand() - 0.5) * 4.4;
+            const by = 4.5 + runRand() * 2.0;
             const bz = -3 - runRand() * 8;
             bat.group.position.set(bx, by, bz);
             group.add(bat.group);
@@ -1058,19 +1157,13 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             });
           }
         } else if (theme === 'arch') {
-          for (const px of [-TRACK_W * 0.5 - 0.35, TRACK_W * 0.5 + 0.35]) {
-            const pil = new THREE.Mesh(sharedGeos.pillar, mats.mossStoneMat);
-            pil.position.set(px, 2.9, -7);
-            pil.castShadow = !isSoftwareGl;
-            group.add(pil);
-          }
-          const lintel = new THREE.Mesh(sharedGeos.archLintel, mats.oldWoodMat);
-          lintel.position.set(0, 6.0, -7);
-          lintel.castShadow = !isSoftwareGl;
-          group.add(lintel);
+          const arch = createDryStoneArch3D(mats, TRACK_W, !isSoftwareGl);
+          arch.group.position.set(0, 0, -7);
+          group.add(arch.group);
+          disposables.push(arch.dispose);
 
           const torch = createTorchSconce3D(mats);
-          torch.group.position.set((runRand() > 0.5 ? -1 : 1) * (TRACK_W * 0.46), 0, -5.5);
+          torch.group.position.set((runRand() > 0.5 ? -1 : 1) * (TRACK_W * 0.46), 0, -5.2);
           group.add(torch.group);
           flames.push(torch.flame);
           disposables.push(torch.dispose);
@@ -1082,17 +1175,14 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           disposables.push(torch.dispose);
         }
 
-        // FAIRNESS GUARANTEE:
-        // NEVER spawn lethal spikes, stone walls, logs or maces during Blitz Reverse-Cam
-        // OR immediately after a 90° turn/blitz transition!
+        // Obstacle spawning (strictly disabled during 1000m reverse-cam showcase stretch!)
         if (isBlitzZone) {
           const weaveLane = (idx % 2 === 0 ? -1 : 1) * (runRand() > 0.35 ? 1 : 0);
-          spawnCollectibleLine(group, collectibles, disposables, 2.2, 11.8, weaveLane, 0.9, false, runRand() < 0.45);
+          spawnCollectibleLine(group, collectibles, disposables, 2.2, 11.8, weaveLane, 0.9, false, runRand() < 0.5);
         } else if (idx >= 2 && !wasTurnBreather) {
           const roll = runRand();
 
-          if (roll < 0.27) {
-            // POP-UP FLOOR SPIKES ("Trampas de pinchos que salen para arriba")
+          if (roll < 0.29) {
             const subRoll = runRand();
             const fullRow = subRoll > 0.72;
             const singleLane = Math.floor(runRand() * 3) - 1;
@@ -1121,7 +1211,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               spawnCollectibleLine(group, collectibles, disposables, 5.4, 9.0, 0, 1.72, true, true);
             } else {
               for (const lane of lanes) {
-                const built = createFloorSpikeTrap3D(mats, 1.95);
+                const built = createFloorSpikeTrap3D(mats, 1.98);
                 built.group.position.set(LANE_POS[lane + 1], 0, -7.2);
                 group.add(built.group);
                 disposables.push(built.dispose);
@@ -1143,8 +1233,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               const safeLane = [-1, 0, 1].find((l) => !lanes.includes(l)) ?? 0;
               spawnCollectibleLine(group, collectibles, disposables, 3.2, 10.8, safeLane, 0.9, false, runRand() < 0.45);
             }
-          } else if (roll < 0.46) {
-            // OVERHEAD SPIKED LOG GATE (Must Slide under!)
+          } else if (roll < 0.49) {
             const built = createOverheadLogGate3D(mats, TRACK_W);
             built.group.position.set(0, 0, -7.4);
             group.add(built.group);
@@ -1162,9 +1251,8 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               nearMissed: false,
               dispose: built.dispose,
             });
-            spawnCollectibleLine(group, collectibles, disposables, 4.2, 10.5, Math.floor(runRand() * 3) - 1, 0.42, false, false);
-          } else if (roll < 0.63) {
-            // SWINGING SPIKED TIMBER PENDULUM
+            spawnCollectibleLine(group, collectibles, disposables, 4.2, 10.5, Math.floor(runRand() * 3) - 1, 0.42);
+          } else if (roll < 0.67) {
             const built = createSwingingBladeLog3D(mats);
             built.group.position.set(0, 0, -7.2);
             group.add(built.group);
@@ -1184,54 +1272,45 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               dispose: built.dispose,
             });
             spawnCollectibleLine(group, collectibles, disposables, 3.2, 10.8, runRand() < 0.5 ? -1 : 1, 0.48, false, true);
-          } else if (roll < 0.84) {
-            // CRUMBLING DRY-STONE RUIN BARRICADE (Always leaves 1 or 2 clear lanes!)
+          } else if (roll < 0.88) {
             const openLane = Math.floor(runRand() * 3) - 1;
-            const twoWide = runRand() < 0.45;
+            const twoWide = runRand() < 0.46;
             const blocked = twoWide
               ? [-1, 0, 1].filter((l) => l !== openLane)
               : [Math.floor(runRand() * 3) - 1];
             for (const bLane of blocked) {
-              const wallG = new THREE.Group();
-              const blk = new THREE.Mesh(
-                sharedGeos.barricadeBlock,
-                isCave ? mats.caveRockMat : mats.mossStoneMat,
-              );
-              blk.position.y = 0.95;
-              blk.castShadow = !isSoftwareGl;
-              const topCap = new THREE.Mesh(sharedGeos.arrowBar, mats.oldWoodMat);
-              topCap.scale.set(1.12, 1.0, 3.6);
-              topCap.position.y = 1.98;
-              wallG.add(blk, topCap);
-              wallG.position.set(LANE_POS[bLane + 1], 0, -7.2);
-              group.add(wallG);
+              const wall = createRuinedBarricade3D(mats, isCave, idx * 13 + bLane + 5, !isSoftwareGl);
+              wall.group.position.set(LANE_POS[bLane + 1], 0, -7.2);
+              group.add(wall.group);
+              disposables.push(wall.dispose);
               obstacles.push({
                 id: nextObstacleId++,
                 kind: 'stone-barricade',
                 sLocal: 7.2,
                 lanes: [bLane],
-                mesh: wallG,
+                mesh: wall.group,
                 swingPhase: 0,
                 triggeredSpike: false,
                 spikeExt: 1,
                 hit: false,
                 nearMissed: false,
-                dispose: () => {},
+                dispose: wall.dispose,
               });
             }
             const safe = [-1, 0, 1].find((l) => !blocked.includes(l)) ?? 0;
             spawnCollectibleLine(group, collectibles, disposables, 3.4, 10.6, safe, 0.9, false, twoWide);
           } else {
-            // Clean sprint stretch with golden coin trail
-            spawnCollectibleLine(group, collectibles, disposables, 2.5, 11.5, Math.floor(runRand() * 3) - 1, 0.9, false, false);
+            spawnCollectibleLine(group, collectibles, disposables, 2.5, 11.5, Math.floor(runRand() * 3) - 1, 0.9);
           }
         } else {
-          // Clean intro / post-turn breather coins!
-          spawnCollectibleLine(group, collectibles, disposables, 3.0, 11.0, Math.floor(runRand() * 3) - 1, 0.9, false, false);
+          spawnCollectibleLine(group, collectibles, disposables, 3.0, 11.0, Math.floor(runRand() * 3) - 1, 0.9);
         }
 
-        addPineScenery(group, critters, disposables, false, false, isCave, wasTurnBreather);
+        addPineScenery(group, critters, disposables, false, false, isCave, wasTurnBreather, idx);
       }
+
+      prevSegWasCave = isCave;
+      prevSegWasBridge = isBridge;
 
       scene.add(group);
 
@@ -1280,7 +1359,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       seg.disposables.forEach((fn) => fn());
     }
 
-    // Spawn initial 16 segments ahead
     for (let i = 0; i < 16; i++) {
       segments.push(spawnSegment());
     }
@@ -1292,14 +1370,21 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     let currentLane: -1 | 0 | 1 = 0;
     let laneX = 0;
     let prevLaneX = 0;
-    let baseSpeed = 14.5; // m/s (~52 km/h feel, accelerates smoothly!)
+    let baseSpeed = 14.5;
     let speedMultiplier = 1;
+    let speedSurgeLevel = 0;
+    let nextTriggerMilestoneM = SHOWCASE_INTERVAL_M;
+    let showcaseTimer = 0;
+    let reverseBlend = 0; // 0 = forward chase cam, 1 = full front rear-facing boulder cam
+
     let yOffset = 0;
     let yVel = 0;
     let isJumping = false;
     let slideTimer = 0;
+    let jumpBufferTimer = 0;
+    let slideBufferTimer = 0;
     let stumbleTimer = 0;
-    let boulderDist = 14.2; // meters behind explorer (cleanly behind chase camera!)
+    let boulderDist = 13.8;
     let boulderSpin = 0;
     let thudTimer = 0;
 
@@ -1322,10 +1407,12 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     let lastEffectiveCam: EffectiveCamAngle = 'chase-temple';
     let reverseGraceTimer = 0;
     let hudSyncTimer = 0;
+    let shadowTick = 0;
     let camYaw = DIR_YAW[0];
     let camInit = false;
-    const outdoorBg = new THREE.Color(0x18261a);
-    const caveBg = new THREE.Color(0x0d1018);
+
+    const outdoorBg = new THREE.Color(0x6e856d);
+    const caveBg = new THREE.Color(0x0b0f17);
 
     const getSampledWorldPos = (targetTotalS: number, lateralX: number, out: THREE.Vector3) => {
       for (const seg of segments) {
@@ -1351,37 +1438,42 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     };
 
     const determineAutoCamAngle = (seg: TrackSegment | undefined): EffectiveCamAngle => {
+      if (showcaseTimer > 0) return 'reverse-boulder';
       if (!seg) return 'chase-temple';
       if (seg.theme === 'bridge') return 'side-bridge';
       return 'chase-temple';
     };
 
-    // Controls: Screen-relative when inside reverse-boulder view!
+    const isScreenMirrored = () => {
+      const curSeg = segments[curSegArrayIdx];
+      const eff = camLockRef.current === 'auto' ? determineAutoCamAngle(curSeg) : camLockRef.current;
+      return eff === 'reverse-boulder' || reverseBlend > 0.5;
+    };
+
     const handleHorizontalInput = (dirInput: -1 | 1) => {
       if (statusRef.current !== 'running') return;
       const curSeg = segments[curSegArrayIdx];
       const upcomingSeg = segments[curSegArrayIdx + 1];
+      const turnSeg = curSeg?.isTurn ? curSeg : upcomingSeg?.isTurn ? upcomingSeg : null;
 
-      // Check if we are in or right before a 90° Turn Junction!
       const distToTurn = curSeg?.isTurn
         ? Math.max(0, SEG_LEN * 0.5 - sAlongSeg)
         : upcomingSeg?.isTurn
           ? SEG_LEN - sAlongSeg + SEG_LEN * 0.5
           : 999;
 
-      if (distToTurn <= 12.5) {
-        queuedTurn = dirInput;
-        sfx.tap();
-        return;
+      // Queue turn nicely (only block lane switch once close to turn junction!)
+      if (turnSeg && distToTurn <= 12.0) {
+        const isOpen =
+          (dirInput === -1 && turnSeg.turnLeftOpen) || (dirInput === 1 && turnSeg.turnRightOpen);
+        if (isOpen || distToTurn <= 8.5) {
+          queuedTurn = dirInput;
+          sfx.tap();
+          return;
+        }
       }
 
-      const effectiveAngle =
-        camLockRef.current === 'auto'
-          ? determineAutoCamAngle(curSeg)
-          : camLockRef.current;
-
-      // In reverse-boulder mode, left arrow moves screen-left (+1 in track-right vector!)
-      const trackDelta = effectiveAngle === 'reverse-boulder' ? (-dirInput as -1 | 1) : dirInput;
+      const trackDelta = isScreenMirrored() ? (-dirInput as -1 | 1) : dirInput;
       const next = Math.max(-1, Math.min(1, currentLane + trackDelta)) as -1 | 0 | 1;
       if (next !== currentLane) {
         currentLane = next;
@@ -1389,21 +1481,28 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       }
     };
 
+    const executeJump = () => {
+      isJumping = true;
+      slideTimer = 0;
+      slideBufferTimer = 0;
+      yVel = 12.8 + speedSurgeLevel * 1.45;
+      sfx.templeJump();
+    };
+
     const handleJumpInput = () => {
       if (statusRef.current !== 'running') return;
-      if (!isJumping && yOffset <= 0.05) {
-        isJumping = true;
-        slideTimer = 0;
-        yVel = 12.6;
-        sfx.templeJump();
+      if (!isJumping && yOffset <= 0.08) {
+        executeJump();
+      } else {
+        jumpBufferTimer = 0.16;
       }
     };
 
     const handleSlideInput = () => {
       if (statusRef.current !== 'running') return;
       if (isJumping && yOffset > 0.25) {
-        // Fast slam down into roll!
-        yVel = -24;
+        yVel = -28 - speedSurgeLevel * 4;
+        slideBufferTimer = 0.25;
       }
       slideTimer = 0.68;
       sfx.templeSlide();
@@ -1417,8 +1516,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         'side-bridge',
         'hero-overhead',
       ];
-      const next = order[(order.indexOf(camLockRef.current) + 1) % order.length];
-      camLockRef.current = next;
+      camLockRef.current = order[(order.indexOf(camLockRef.current) + 1) % order.length];
       sfx.tap();
     };
 
@@ -1446,7 +1544,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       });
     };
 
-    // Keyboard & Touch Swipe Listeners
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if (k === 'escape' || k === 'p') {
@@ -1492,12 +1589,9 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       const dy = e.touches[0].clientY - touchStartY;
       if (Math.hypot(dx, dy) < 20) return;
       touchHandled = true;
-      if (Math.abs(dx) > Math.abs(dy)) {
-        handleHorizontalInput(dx < 0 ? -1 : 1);
-      } else {
-        if (dy < 0) handleJumpInput();
-        else handleSlideInput();
-      }
+      if (Math.abs(dx) > Math.abs(dy)) handleHorizontalInput(dx < 0 ? -1 : 1);
+      else if (dy < 0) handleJumpInput();
+      else handleSlideInput();
     };
     const onTouchEnd = () => {
       touchHandled = false;
@@ -1518,7 +1612,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     };
     window.addEventListener('resize', onResize);
 
-    // Main Game Loop
+    // Main loop
     let frameId = 0;
     let disposed = false;
     const clock = new THREE.Clock();
@@ -1532,22 +1626,53 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       if (statusRef.current === 'running') {
         elapsed += dt;
 
-        // Progressive adventure pacing: builds excitement smoothly up to ~28 m/s
-        baseSpeed = Math.min(27.5, 14.2 + totalDistance * 0.0115);
+        // Scroll gorge water normal ripples smoothly
+        mats.waterNormalTex.offset.y -= dt * 0.45;
+        mats.waterNormalTex.offset.x += dt * 0.08;
+
+        // Trigger dramatic 1000m Reverse-Camera Boulder Showcase!
+        if (totalDistance >= nextTriggerMilestoneM && showcaseTimer <= 0) {
+          const hitM = nextTriggerMilestoneM;
+          nextTriggerMilestoneM += SHOWCASE_INTERVAL_M;
+          showcaseTimer = SHOWCASE_DURATION_S;
+          lastBanner = `¡${hitM.toLocaleString('es-ES')} m! ¡La roca sigue detrás! — Tramo libre`;
+          bannerTimer = SHOWCASE_DURATION_S;
+          sfx.templeTurn();
+        }
+
+        // Handle active 1000m showcase timer & speed surge on return!
+        if (showcaseTimer > 0) {
+          const prevT = showcaseTimer;
+          showcaseTimer = Math.max(0, showcaseTimer - dt);
+          if (prevT > 0 && showcaseTimer === 0) {
+            speedSurgeLevel += 1;
+            reverseGraceTimer = 0.85;
+            lastBanner = `¡VELOCIDAD x${speedSurgeLevel + 1}! ¡Vuelven las trampas más rápido!`;
+            bannerTimer = 2.4;
+            sfx.templeIdol();
+          }
+        }
+
+        // Speed scales steadily + noticeable exhilarating surge after every 1000m showcase!
+        baseSpeed = Math.min(
+          44.0,
+          14.5 + totalDistance * 0.0085 + speedSurgeLevel * SHOWCASE_SPEED_BOOST_MPS,
+        );
         speedMultiplier =
-          (whipTimer > 0 ? 1.38 : 1.0) * (stumbleTimer > 0 ? 0.72 : 1.0);
+          (whipTimer > 0 && showcaseTimer <= 0 ? 1.32 : 1.0) * (stumbleTimer > 0 ? 0.72 : 1.0);
         const speed = baseSpeed * speedMultiplier;
 
         const stepDist = speed * dt;
         sAlongSeg += stepDist;
         totalDistance += stepDist;
-        score += stepDist * (1 + (combo - 1) * 0.15);
+        score += stepDist * (1 + (combo - 1) * 0.15 + speedSurgeLevel * 0.25);
 
-        // Power-up timers
         if (shieldTimer > 0) shieldTimer = Math.max(0, shieldTimer - dt);
         if (magnetTimer > 0) magnetTimer = Math.max(0, magnetTimer - dt);
         if (whipTimer > 0) whipTimer = Math.max(0, whipTimer - dt);
         if (stumbleTimer > 0) stumbleTimer = Math.max(0, stumbleTimer - dt);
+        if (jumpBufferTimer > 0) jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
+        if (slideBufferTimer > 0) slideBufferTimer = Math.max(0, slideBufferTimer - dt);
         if (bannerTimer > 0) {
           bannerTimer = Math.max(0, bannerTimer - dt);
           if (bannerTimer <= 0) lastBanner = null;
@@ -1557,47 +1682,57 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           if (comboDecayTimer <= 0) combo = 1;
         }
 
-        // Boulder closes in when stumbling, stays far enough behind camera so view never clips boulder!
-        const targetGap = whipTimer > 0 ? 17.5 : stumbleTimer > 0 ? 8.5 : 14.2;
+        // During the 1000m showcase, bring boulder dramatically closer behind the explorer!
+        const targetGap =
+          showcaseTimer > 0
+            ? 8.8
+            : whipTimer > 0
+              ? 17.5
+              : stumbleTimer > 0
+                ? 8.2
+                : 13.8;
         boulderDist = THREE.MathUtils.damp(
           boulderDist,
           targetGap,
-          stumbleTimer > 0 ? 6.5 : 0.72,
+          showcaseTimer > 0 ? 4.5 : stumbleTimer > 0 ? 6.5 : 0.8,
           dt,
         );
 
-        // Periodic ground thud while boulder chases closely
         thudTimer -= dt * (speed / 14);
         if (thudTimer <= 0) {
-          thudTimer = boulderDist < 9.5 ? 0.42 : 0.74;
+          thudTimer = boulderDist < 9.5 ? 0.38 : 0.72;
           sfx.boulderThud();
         }
 
-        // Smooth Lane Interpolation
         const targetLaneX = LANE_POS[currentLane + 1];
         prevLaneX = laneX;
-        laneX = THREE.MathUtils.damp(laneX, targetLaneX, 16, dt);
+        laneX = THREE.MathUtils.damp(laneX, targetLaneX, 16 + speedSurgeLevel * 1.5, dt);
         const laneLean = THREE.MathUtils.clamp((laneX - prevLaneX) / Math.max(0.001, dt * 8), -1, 1);
 
-        // Jump & Slide Physics
+        // Jump & Slide physics (snappier arc scaled to speedSurgeLevel so high-speed jumps feel crisp!)
+        const gravity = 34.5 + speedSurgeLevel * 7.2;
         if (isJumping || yOffset > 0) {
           yOffset += yVel * dt;
-          yVel -= 34.0 * dt;
+          yVel -= gravity * dt;
           if (yOffset <= 0) {
             yOffset = 0;
             yVel = 0;
             isJumping = false;
+            if (jumpBufferTimer > 0) {
+              jumpBufferTimer = 0;
+              executeJump();
+            } else if (slideBufferTimer > 0) {
+              slideTimer = Math.max(slideTimer, 0.56);
+              slideBufferTimer = 0;
+            }
           }
         }
-        if (slideTimer > 0) {
-          slideTimer = Math.max(0, slideTimer - dt);
-        }
+        if (slideTimer > 0) slideTimer = Math.max(0, slideTimer - dt);
 
-        // Handle Segment Advance & 90° Corner Turns!
+        // Segment Advance & 90° Corner Turns
         let curSeg = segments[curSegArrayIdx];
         if (curSeg) {
           if (curSeg.isTurn) {
-            // Execute queued turn right inside the crossroads center zone
             if (sAlongSeg >= TURN_S_LEN && queuedTurn !== null) {
               const valid =
                 (queuedTurn === -1 && curSeg.turnLeftOpen) ||
@@ -1606,12 +1741,10 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                 const chosenBranchDelta = queuedTurn === 1 ? 1 : 3;
                 const nextSeg = segments[curSegArrayIdx + 1];
                 if (nextSeg) {
-                  // Align next segment direction to player's chosen fork branch!
                   const centerX = curSeg.originX + DIR_FWD_X[curSeg.dir] * (SEG_LEN * 0.5);
                   const centerZ = curSeg.originZ + DIR_FWD_Z[curSeg.dir] * (SEG_LEN * 0.5);
                   const newDir = (curSeg.dir + chosenBranchDelta) & 3;
                   if (newDir !== nextSeg.dir) {
-                    // Re-orient tail chain if player took alternate fork branch
                     let reCursorX = centerX + DIR_FWD_X[newDir] * (TRACK_W * 0.5);
                     let reCursorZ = centerZ + DIR_FWD_Z[newDir] * (TRACK_W * 0.5);
                     let reDir = newDir;
@@ -1638,7 +1771,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                     cursorZ = reCursorZ;
                     cursorDir = reDir;
                   }
-
                   curSegArrayIdx += 1;
                   sAlongSeg = Math.max(0, sAlongSeg - TURN_S_LEN);
                   currentLane = 0;
@@ -1651,11 +1783,9 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                   sfx.templeTurn();
                 }
               } else {
-                // Turned straight into a sealed wall!
                 endRun('wall');
               }
             } else if (sAlongSeg >= 11.6) {
-              // Missed the 90-degree turn completely -> crashed into dead-end wall!
               endRun('wall');
             }
           } else if (sAlongSeg >= SEG_LEN) {
@@ -1664,7 +1794,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           }
         }
 
-        // Recycle old segments behind boulder & spawn fresh ahead
+        // Recycle old segments & spawn ahead
         while (curSegArrayIdx > 4) {
           const oldSeg = segments.shift();
           if (oldSeg) disposeSegment(oldSeg);
@@ -1677,11 +1807,10 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
         curSeg = segments[curSegArrayIdx];
         if (curSeg) {
-          // Keep totalDistance locked 1:1 to rendered runner track position (zero desync after turns!)
           totalDistance = curSeg.startS + sAlongSeg;
         }
+
         if (curSeg && statusRef.current === 'running') {
-          // Position Runner cleanly in World Space
           const runnerX = curSeg.originX + DIR_FWD_X[curSeg.dir] * sAlongSeg + DIR_RIGHT_X[curSeg.dir] * laneX;
           const runnerZ = curSeg.originZ + DIR_FWD_Z[curSeg.dir] * sAlongSeg + DIR_RIGHT_Z[curSeg.dir] * laneX;
           _vRunnerPos.set(runnerX, yOffset, runnerZ);
@@ -1700,90 +1829,103 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             hasWhipBurst: whipTimer > 0,
           });
 
-          // Animate Sun & Explorer Torchlight
-          sun.position.set(runnerX + 16, 28, runnerZ - 12);
+          // Keep Sky Dome, Horizon Floor & Sun/Torch/Motes locked around Explorer!
+          skyDome.mesh.position.set(runnerX, 0, runnerZ);
+          horizonFloor.position.set(runnerX, -6.9, runnerZ);
+          sun.position.set(runnerX + 18, 30, runnerZ - 14);
           sun.target.position.copy(_vRunnerPos);
           sun.target.updateMatrixWorld();
+
           torchLight.position.set(
             runnerX + DIR_RIGHT_X[curSeg.dir] * 0.6,
-            yOffset + 1.85,
+            yOffset + 1.9,
             runnerZ + DIR_RIGHT_Z[curSeg.dir] * 0.6,
           );
-          torchLight.intensity = 2.0 + Math.sin(elapsed * 22) * 0.28;
+          torchLight.intensity = (curSeg.isCave ? 4.2 : 2.6) + Math.sin(elapsed * 22) * 0.3;
 
-          // Dust motes drift around explorer
           motePoints.position.set(runnerX, 0, runnerZ);
           motePoints.rotation.y = elapsed * 0.08;
 
-          // Position & Spin Giant Boulder right behind runner along track!
+          // Position & spin giant granite boulder along track behind player
           const bSeg = getSampledWorldPos(Math.max(0, totalDistance - boulderDist), laneX * 0.35, _vBoulderPos);
           boulderRig.group.position.set(_vBoulderPos.x, Math.abs(Math.sin(elapsed * 16)) * 0.09, _vBoulderPos.z);
-          if (bSeg) {
-            boulderRig.group.rotation.y = DIR_YAW[bSeg.dir];
-          }
+          if (bSeg) boulderRig.group.rotation.y = DIR_YAW[bSeg.dir];
           boulderSpin -= (speed * dt) / boulderRig.radius;
           boulderRig.coreSpinGroup.rotation.x = boulderSpin;
-          boulderRig.dustRing.rotation.z = elapsed * 5.2;
-          boulderFillLight.position.set(_vBoulderPos.x, 3.8, _vBoulderPos.z);
+          boulderRig.dustRing.rotation.z = elapsed * 5.4;
+          boulderFillLight.position.set(_vBoulderPos.x, 4.0, _vBoulderPos.z);
 
-          // Current effective camera mode (checked BEFORE updating obstacles for 100% fair reverse-cam safety!)
+          // Determine camera mode (1000m auto-showcase takes priority cleanly!)
           const chosenMode: EffectiveCamAngle =
-            camLockRef.current === 'auto'
-              ? determineAutoCamAngle(curSeg)
-              : camLockRef.current;
+            showcaseTimer > 0
+              ? 'reverse-boulder'
+              : camLockRef.current === 'auto'
+                ? determineAutoCamAngle(curSeg)
+                : camLockRef.current;
 
           if (chosenMode !== lastEffectiveCam) {
             const wasReverse = lastEffectiveCam === 'reverse-boulder';
             lastEffectiveCam = chosenMode;
-            if (chosenMode === 'reverse-boulder') {
+            if (chosenMode === 'reverse-boulder' && showcaseTimer <= 0) {
               lastBanner = '¡FUGA FRONTAL! Sin pinchos delante · ¡Esquiva para reliquias!';
               bannerTimer = 2.4;
-            } else {
-              if (wasReverse) {
-                reverseGraceTimer = 1.9;
+            } else if (chosenMode !== 'reverse-boulder') {
+              if (wasReverse && showcaseTimer <= 0) {
+                reverseGraceTimer = Math.max(reverseGraceTimer, 1.4);
                 lastBanner = 'Cámara trasera · ¡Vuelven las trampas!';
                 bannerTimer = 2.0;
               } else if (chosenMode === 'side-bridge') {
-                lastBanner = '¡Puente colgante! Cuidado con las tablas rotas';
-                bannerTimer = 1.8;
+                lastBanner = '¡Puente colgante! Salta las tablas agrietadas';
+                bannerTimer = 1.9;
               } else if (curSeg.isCave) {
-                lastBanner = 'Cueva del Pinar · ¡Cuidado con los murciélagos y pinchos!';
+                lastBanner = 'Cueva del Pinar · ¡Cuidado con murciélagos y pinchos!';
                 bannerTimer = 2.0;
               }
             }
           }
 
           if (chosenMode === 'reverse-boulder') {
-            reverseGraceTimer = Math.max(reverseGraceTimer, 1.2);
+            reverseGraceTimer = Math.max(reverseGraceTimer, 0.9);
           } else if (reverseGraceTimer > 0) {
             reverseGraceTimer = Math.max(0, reverseGraceTimer - dt);
           }
-
           const hideHazardsForCamera = chosenMode === 'reverse-boulder' || reverseGraceTimer > 0;
 
-          // Smooth cave / outdoor atmospheric mood without blinding visibility
+          // Smooth daylight / cavern atmosphere transitions (sky dome + fog + light contrast!)
+          const targetCaveMix = curSeg.isCave ? 1.0 : 0.0;
+          skyDome.uniforms.uCaveMix.value = THREE.MathUtils.damp(
+            skyDome.uniforms.uCaveMix.value,
+            targetCaveMix,
+            3.5,
+            dt,
+          );
           if (scene.background instanceof THREE.Color) {
             scene.background.lerp(curSeg.isCave ? caveBg : outdoorBg, Math.min(1, dt * 3.5));
             if (scene.fog instanceof THREE.FogExp2) {
               scene.fog.color.copy(scene.background);
               scene.fog.density = THREE.MathUtils.damp(
                 scene.fog.density,
-                curSeg.isCave ? 0.0135 : 0.0125,
+                curSeg.isCave ? 0.015 : 0.0105,
                 4,
                 dt,
               );
             }
           }
+          sun.intensity = THREE.MathUtils.damp(sun.intensity, curSeg.isCave ? 0.65 : 2.25, 3.5, dt);
+          hemi.intensity = THREE.MathUtils.damp(hemi.intensity, curSeg.isCave ? 0.58 : 0.94, 3.5, dt);
 
-          // Update active obstacles, pop-up spikes, collapsing planks, wildlife, collectibles & flames
-          for (let sIdx = Math.max(0, curSegArrayIdx - 1); sIdx <= Math.min(segments.length - 1, curSegArrayIdx + 3); sIdx++) {
+          // Animate nearby obstacles, planks, critters, flames & collectibles
+          for (
+            let sIdx = Math.max(0, curSegArrayIdx - 1);
+            sIdx <= Math.min(segments.length - 1, curSegArrayIdx + 3);
+            sIdx++
+          ) {
             const seg = segments[sIdx];
             for (const fl of seg.flames) {
               const fScale = 0.85 + Math.sin(elapsed * 19 + seg.index) * 0.2;
               fl.scale.set(fScale, fScale * 1.15, fScale);
             }
 
-            // Animate real flying Eagles (canyon) & Bats (caves)!
             for (const cr of seg.critters) {
               cr.rig.updateFlight(elapsed, cr.phase);
               const tAng = elapsed * cr.speed + cr.phase;
@@ -1794,16 +1936,13 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               cr.rig.group.rotation.y = Math.atan2(-Math.sin(tAng) * cr.orbitRx, Math.cos(tAng) * cr.orbitRz);
             }
 
-            // Animate Collapsing Bridge Planks (ahead cracked spans & trailing planks behind boulder!)
             for (const pl of seg.collapsiblePlanks) {
               const plGlobalS = seg.startS + pl.sLocal;
               const dAhead = plGlobalS - totalDistance;
               if (!pl.falling && dAhead <= pl.triggerAheadDist && !(hideHazardsForCamera && pl.triggerAheadDist > 0)) {
                 pl.falling = true;
                 pl.fallVel = 0.6;
-                if (pl.playCrackSfx) {
-                  sfx.mineBreak();
-                }
+                if (pl.playCrackSfx) sfx.mineBreak();
               }
               if (pl.falling) {
                 pl.fallVel += 22.0 * dt;
@@ -1811,25 +1950,21 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                 pl.mesh.rotation.x += pl.rotSpeedX * dt;
                 pl.mesh.rotation.z += pl.rotSpeedZ * dt;
               } else if (pl.triggerAheadDist > 0 && dAhead <= pl.triggerAheadDist + 7.5 && !hideHazardsForCamera) {
-                // Telegraph shudder before snapping!
                 pl.mesh.position.y = pl.baseY + Math.sin(elapsed * 42 + pl.sLocal) * 0.038;
               }
             }
 
-            // Collectibles spin + magnet pull + pickup check
             for (const col of seg.collectibles) {
               if (col.collected) continue;
               col.mesh.rotation.y = elapsed * 2.8 + col.id;
               const colGlobalS = seg.startS + col.sLocal;
               const ds = colGlobalS - totalDistance;
-
-              if (magnetTimer > 0 && Math.abs(ds) < 8.5) {
-                col.laneX = THREE.MathUtils.damp(col.laneX, laneX, 14, dt);
-                col.y = THREE.MathUtils.damp(col.y, yOffset + 1.0, 14, dt);
+              if (magnetTimer > 0 && Math.abs(ds) < 9.5) {
+                col.laneX = THREE.MathUtils.damp(col.laneX, laneX, 15, dt);
+                col.y = THREE.MathUtils.damp(col.y, yOffset + 1.0, 15, dt);
                 col.mesh.position.set(col.laneX, col.y, -col.sLocal);
               }
-
-              if (Math.abs(ds) < 1.15 && Math.abs(col.laneX - laneX) < 1.18 && Math.abs(col.y - (yOffset + 0.95)) < 1.35) {
+              if (Math.abs(ds) < 1.25 && Math.abs(col.laneX - laneX) < 1.22 && Math.abs(col.y - (yOffset + 0.95)) < 1.38) {
                 col.collected = true;
                 col.mesh.visible = false;
                 comboDecayTimer = 4.2;
@@ -1866,51 +2001,41 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               }
             }
 
-            // Obstacles & Pop-Up Spikes!
             for (const obs of seg.obstacles) {
               const obsGlobalS = seg.startS + obs.sLocal;
               const distAhead = obsGlobalS - totalDistance;
 
               if (obs.kind === 'floor-spikes' && obs.spikeRig) {
                 if (hideHazardsForCamera) {
-                  // When camera faces front/backwards, keep spikes safely recessed underground!
                   obs.triggeredSpike = false;
                   obs.spikeExt = THREE.MathUtils.damp(obs.spikeExt, 0, 16, dt);
                   obs.spikeRig.setExtension(obs.spikeExt);
                 } else {
-                  if (distAhead <= 16.5 && !obs.triggeredSpike) {
+                  if (distAhead <= 16.5 + speedSurgeLevel * 3 && !obs.triggeredSpike) {
                     obs.triggeredSpike = true;
                     sfx.spikePop();
                   }
-                  const targetExt = obs.triggeredSpike ? 1.0 : 0;
-                  obs.spikeExt = THREE.MathUtils.damp(obs.spikeExt, targetExt, 18, dt);
+                  obs.spikeExt = THREE.MathUtils.damp(obs.spikeExt, obs.triggeredSpike ? 1.0 : 0, 18, dt);
                   obs.spikeRig.setExtension(obs.spikeExt);
                 }
               } else if (obs.kind === 'swinging-mace' && obs.pendulumPivot) {
-                const swingAngle = Math.sin(elapsed * 2.85 + obs.swingPhase) * 0.62;
+                const swingAngle = Math.sin(elapsed * (2.85 + speedSurgeLevel * 0.25) + obs.swingPhase) * 0.62;
                 obs.pendulumPivot.rotation.z = swingAngle;
                 obs.lanes = [Math.round(Math.sin(swingAngle) * 2.1)];
               }
 
-              // Hide lethal forward walls/maces when reverse camera is active so player is never blindsided
               if (hideHazardsForCamera) {
                 obs.mesh.visible = obs.kind === 'floor-spikes';
                 continue;
-              } else {
-                obs.mesh.visible = true;
               }
+              obs.mesh.visible = true;
 
-              // Recessed floor spikes still underground NEVER stab the player
-              if (obs.kind === 'floor-spikes' && obs.spikeExt < 0.42) {
-                continue;
-              }
+              if (obs.kind === 'floor-spikes' && obs.spikeExt < 0.42) continue;
 
-              // Near-miss rush reward when dodging very close
               if (!obs.hit && !obs.nearMissed && distAhead < -0.6 && distAhead > -1.8) {
                 obs.nearMissed = true;
                 nearMisses += 1;
               }
-
               if (obs.hit) continue;
 
               const hitHalfDepth =
@@ -1927,17 +2052,11 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
                 if (inBlockedLane) {
                   let cleared = false;
-                  if (obs.kind === 'floor-spikes') {
-                    cleared = yOffset >= 0.72;
-                  } else if (obs.kind === 'overhead-log') {
-                    cleared = slideTimer > 0;
-                  } else if (obs.kind === 'broken-bridge') {
-                    cleared = yOffset >= 0.25;
-                  } else if (obs.kind === 'swinging-mace') {
-                    cleared = yOffset >= 1.35 || slideTimer > 0;
-                  } else if (obs.kind === 'stone-barricade') {
-                    cleared = yOffset >= 1.78;
-                  }
+                  if (obs.kind === 'floor-spikes') cleared = yOffset >= 0.72;
+                  else if (obs.kind === 'overhead-log') cleared = slideTimer > 0;
+                  else if (obs.kind === 'broken-bridge') cleared = yOffset >= 0.25;
+                  else if (obs.kind === 'swinging-mace') cleared = yOffset >= 1.35 || slideTimer > 0;
+                  else if (obs.kind === 'stone-barricade') cleared = yOffset >= 1.78;
 
                   if (!cleared) {
                     obs.hit = true;
@@ -1967,7 +2086,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             }
           }
 
-          // Smooth Damped Fair Camera Angles (Strictly forward of Boulder & strictly inside Tree corridor!)
+          // Smooth Cinematic Camera Arc (sweeps around flank at 1000m showcase!)
           const targetDirYaw = DIR_YAW[curSeg.dir];
           camYaw += shortestAngleDiff(camYaw, targetDirYaw) * Math.min(1, 10.5 * dt);
           const fX = -Math.sin(camYaw);
@@ -1976,48 +2095,61 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           const rZ = -Math.sin(camYaw);
 
           const shakeAmt =
-            boulderDist < 10.5 ? Math.min(0.2, ((10.5 - boulderDist) / 4.0) * 0.18) : 0;
+            boulderDist < 10.5
+              ? Math.min(0.22, ((10.5 - boulderDist) / 4.0) * (showcaseTimer > 0 ? 0.14 : 0.18))
+              : 0;
           const shakeX = (Math.random() - 0.5) * shakeAmt;
           const shakeY = (Math.random() - 0.5) * shakeAmt;
 
-          if (chosenMode === 'reverse-boulder') {
-            // Front camera toggled via [C] showing explorer sprinting away from gigantic rolling boulder!
+          // Compute exact reverse arc blend (0 -> 1 -> 0) for dramatic side-orbit sweep!
+          let targetReverseBlend = 0;
+          if (showcaseTimer > 0) {
+            const elapsedShow = SHOWCASE_DURATION_S - showcaseTimer;
+            if (elapsedShow < SHOWCASE_SWEEP_S) {
+              targetReverseBlend = smoothstep01(elapsedShow / SHOWCASE_SWEEP_S);
+            } else if (showcaseTimer < SHOWCASE_SWEEP_S) {
+              targetReverseBlend = smoothstep01(showcaseTimer / SHOWCASE_SWEEP_S);
+            } else {
+              targetReverseBlend = 1.0;
+            }
+            reverseBlend = targetReverseBlend;
+          } else {
+            targetReverseBlend = chosenMode === 'reverse-boulder' ? 1.0 : 0.0;
+            reverseBlend = THREE.MathUtils.damp(reverseBlend, targetReverseBlend, 6.5, dt);
+          }
+
+          if (reverseBlend > 0.02 || chosenMode === 'reverse-boulder') {
+            // Sweeping polar arc around runner's right flank straight into heroic front-facing shot!
+            const arcAngle = reverseBlend * Math.PI;
+            const fwdBackDist = curSeg.isCave ? 4.9 : 5.4;
+            const frontDist = 9.4;
+            const radiusD = THREE.MathUtils.lerp(fwdBackDist, frontDist, reverseBlend);
+            const sideSweep = Math.sin(arcAngle) * 4.4;
+            const camH = THREE.MathUtils.lerp(curSeg.isCave ? 3.85 : 4.25, 3.05, reverseBlend);
+
             _vCamTarget.set(
-              runnerX + fX * 10.2 + rX * (laneX * 0.28) + shakeX,
-              3.45 + yOffset * 0.28 + shakeY,
-              runnerZ + fZ * 10.2 + rZ * (laneX * 0.28),
+              runnerX - fX * (Math.cos(arcAngle) * radiusD) + rX * (sideSweep + laneX * 0.28) + shakeX,
+              camH + yOffset * 0.28 + shakeY,
+              runnerZ - fZ * (Math.cos(arcAngle) * radiusD) + rZ * (sideSweep + laneX * 0.28),
             );
+            const lookDist = THREE.MathUtils.lerp(15.5, -5.8, reverseBlend);
             _vLookTarget.set(
-              runnerX - fX * 5.2,
-              1.65 + yOffset * 0.22,
-              runnerZ - fZ * 5.2,
+              runnerX + fX * lookDist + rX * (laneX * 0.14),
+              THREE.MathUtils.lerp(1.15, 2.05, reverseBlend) + yOffset * 0.22,
+              runnerZ + fZ * lookDist + rZ * (laneX * 0.14),
             );
           } else if (chosenMode === 'side-bridge') {
-            // Clean 3/4 Gorge Bridge Camera strictly inside canyon corridor (zero trees or boulder blocking!)
             _vCamTarget.set(
-              runnerX + rX * 4.35 - fX * 5.1 + shakeX,
+              runnerX + rX * 4.35 - fX * 5.2 + shakeX,
               4.95 + yOffset * 0.3 + shakeY,
-              runnerZ + rZ * 4.35 - fZ * 5.1,
+              runnerZ + rZ * 4.35 - fZ * 5.2,
             );
-            _vLookTarget.set(
-              runnerX + fX * 13.0,
-              1.05 + yOffset * 0.25,
-              runnerZ + fZ * 13.0,
-            );
+            _vLookTarget.set(runnerX + fX * 13.5, 1.05 + yOffset * 0.25, runnerZ + fZ * 13.5);
           } else if (chosenMode === 'hero-overhead') {
-            _vCamTarget.set(
-              runnerX - fX * 4.9 + shakeX,
-              8.6 + yOffset * 0.28 + shakeY,
-              runnerZ - fZ * 4.9,
-            );
-            _vLookTarget.set(
-              runnerX + fX * 12.5,
-              1.05,
-              runnerZ + fZ * 12.5,
-            );
+            _vCamTarget.set(runnerX - fX * 4.9 + shakeX, 8.6 + yOffset * 0.28 + shakeY, runnerZ - fZ * 4.9);
+            _vLookTarget.set(runnerX + fX * 12.5, 1.05, runnerZ + fZ * 12.5);
           } else {
-            // Crisp Forward Chase Cam strictly AHEAD of the giant boulder (never occluded!)
-            const backDist = curSeg.isCave ? 4.9 : 5.3;
+            const backDist = curSeg.isCave ? 4.9 : 5.4;
             const heightCam = curSeg.isCave ? 3.85 : 4.25;
             const lookFwd = curSeg.isCave ? 15.0 : 16.0;
             _vCamTarget.set(
@@ -2035,6 +2167,8 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           if (!camInit) {
             camInit = true;
             camera.position.copy(_vCamTarget);
+          } else if (showcaseTimer > 0) {
+            camera.position.lerp(_vCamTarget, Math.min(1, dt * 16));
           } else {
             camera.position.x = THREE.MathUtils.damp(camera.position.x, _vCamTarget.x, 11.5, dt);
             camera.position.y = THREE.MathUtils.damp(camera.position.y, _vCamTarget.y, 11.5, dt);
@@ -2042,13 +2176,19 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           }
           camera.lookAt(_vLookTarget);
 
-          const targetFov = THREE.MathUtils.clamp(66 + (speed - 14) * 0.7, 66, 76);
+          const targetFov = THREE.MathUtils.clamp(65 + (speed - 14) * 0.55 + (showcaseTimer > 0 ? 5 : 0), 65, 80);
           if (Math.abs(camera.fov - targetFov) > 0.15) {
             camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 6, dt);
             camera.updateProjectionMatrix();
           }
 
-          // Throttled HUD React state sync (~12 Hz)
+          // Update dynamic sun shadow map cleanly (createStudioRenderer has autoUpdate=false!)
+          if (!isSoftwareGl && (shadowTick === 0 || shadowTick % 2 === 0)) {
+            renderer.shadowMap.needsUpdate = true;
+          }
+          shadowTick += 1;
+
+          // Throttled HUD update (~12 Hz)
           hudSyncTimer += dt;
           if (hudSyncTimer >= 0.08) {
             hudSyncTimer = 0;
@@ -2061,7 +2201,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
                 : 999;
 
             const cornerPrompt =
-              turnSeg && distTurn <= 12.5
+              turnSeg && distTurn <= 12.0
                 ? turnSeg.theme === 'turn-fork'
                   ? 'fork'
                   : turnSeg.turnLeftOpen
@@ -2076,6 +2216,8 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
               idols,
               combo,
               speedKmh: Math.round(speed * 3.6),
+              speedSurgeLevel,
+              showcaseSec: showcaseTimer > 0 ? Math.ceil(showcaseTimer * 10) / 10 : 0,
               boulderGapM: Math.round(boulderDist * 10) / 10,
               shieldSec: Math.ceil(shieldTimer),
               magnetSec: Math.ceil(magnetTimer),
@@ -2103,6 +2245,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     };
 
     if (!isSoftwareGl) {
+      renderer.shadowMap.needsUpdate = true;
       renderer.compile(scene, camera);
     }
     tick();
@@ -2118,8 +2261,14 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
       container.removeEventListener('touchend', onTouchEnd);
 
       segments.forEach((s) => disposeSegment(s));
+      caveTunnelGeos.forEach((g) => g.dispose());
+      caveRibGeo.dispose();
+      stalactiteGeo.dispose();
       Object.values(sharedGeos).forEach((g) => g.dispose());
-      creekMat.dispose();
+      horizonFloorGeo.dispose();
+      horizonFloorMat.dispose();
+      treePool.dispose();
+      skyDome.dispose();
       moteGeo.dispose();
       moteMat.dispose();
       runnerRig.dispose();
@@ -2156,10 +2305,10 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
   return (
     <div className="fixed inset-0 z-[60] bg-[#0e150e] text-white select-none overflow-hidden flex flex-col touch-none">
-      {/* Dedicated Isolated WebGL Container (Zero React children inside!) */}
+      {/* Isolated WebGL Container (zero React children inside!) */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full touch-none" />
 
-      {/* Minimal Top HUD Strip (Zero backdrop-filter over WebGL + tabular numerals) */}
+      {/* Minimal Top HUD Strip */}
       <div className="relative z-10 pointer-events-none px-3 sm:px-5 pt-3 flex items-start justify-between gap-3">
         <div className="pointer-events-auto flex flex-wrap items-center gap-2 sm:gap-4 rounded-xl bg-[#181410]/92 border border-amber-500/35 px-3.5 py-2 shadow-lg">
           <div>
@@ -2182,6 +2331,9 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             <div className="text-[10px] text-stone-300 font-semibold">Combo · Velocidad</div>
             <div className="font-mono-num text-sm font-bold text-emerald-300 leading-none">
               x{hud.combo} · {hud.speedKmh} km/h
+              {hud.speedSurgeLevel > 0 && (
+                <span className="ml-1.5 text-amber-400 font-black">F{hud.speedSurgeLevel + 1}</span>
+              )}
             </div>
           </div>
           <div className="w-px h-7 bg-white/15 hidden md:block" />
@@ -2231,9 +2383,15 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         </div>
       </div>
 
-      {/* Center-Top Lightweight Contextual Banners (Corner Turn Prompt / Active Power-ups) */}
+      {/* Contextual Banners */}
       <div className="relative z-10 pointer-events-none flex flex-col items-center gap-2 mt-3 px-4">
-        {hud.stumbleWarning && runStatus === 'running' && (
+        {hud.showcaseSec > 0 && runStatus === 'running' && (
+          <div className="px-4 py-1.5 rounded-xl bg-amber-600/95 border border-amber-200 text-xs sm:text-sm font-black text-white shadow-xl">
+            ¡LA BOLA SIGUE DETRÁS! · {hud.showcaseSec.toFixed(1)}s (Tramo sin obstáculos)
+          </div>
+        )}
+
+        {hud.stumbleWarning && hud.showcaseSec <= 0 && runStatus === 'running' && (
           <div className="px-3.5 py-1 rounded-lg bg-rose-700/95 border border-rose-300/60 text-xs font-black tracking-wide text-white shadow-lg">
             ¡LA BOLA ESTÁ ENCIMAAAAA! NO TROPIECES
           </div>
@@ -2251,7 +2409,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
           </div>
         )}
 
-        {hud.phaseBanner && !hud.cornerPrompt && runStatus === 'running' && (
+        {hud.phaseBanner && !hud.cornerPrompt && hud.showcaseSec <= 0 && runStatus === 'running' && (
           <div className="px-3.5 py-1 rounded-lg bg-[#181410]/88 border border-amber-400/40 text-xs font-bold text-amber-200">
             {hud.phaseBanner}
           </div>
@@ -2278,8 +2436,6 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
         )}
       </div>
 
-      {/* Bottom kept clean — touch swipes (up/down/left/right) and keyboard arrows operate directly on canvas */}
-
       {/* Pause Overlay */}
       {runStatus === 'paused' && (
         <div className="fixed inset-0 z-20 bg-black/70 flex items-center justify-center p-4">
@@ -2287,7 +2443,7 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
             <Compass className="w-9 h-9 text-amber-400 mx-auto" />
             <h3 className="font-display text-xl font-black text-amber-100">Expedición en Pausa</h3>
             <p className="text-xs text-stone-300">
-              Recuerda esquivar o saltar las trampas de pinchos cuando brillen en rojo, deslizarte bajo los troncos y girar en las esquinas de piedra seca.
+              Cada 500 m la cámara girará hacia atrás para mostrarte la bola gigante sin obstáculos; al volver, la carrera se acelera.
             </p>
             <div className="flex gap-2">
               <button

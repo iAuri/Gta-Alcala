@@ -140,12 +140,22 @@ import {
   type StudioRendererBundle,
 } from './threeShared.ts';
 import {
+  WORLD_DAY_CYCLE_MS,
+  WORLD_TIME_EPOCH_MS,
   createWorldLightingState,
   evaluateWorldLighting,
+  getSyncedNowMs,
   getWorldHourFloat,
   type WorldLightingState,
 } from '../shared/worldTime.ts';
-import { sfx } from '../lib/audio.ts';
+import {
+  evaluateWorldWeather,
+  getWorldGameDayIndex,
+  getWorldWeatherControl,
+  subscribeLightningStrikes,
+} from '../shared/worldWeather.ts';
+import { createWeatherSystem3D, type WeatherSystem3D } from './weatherSystem3D.ts';
+import { setWorldRainAmbience, sfx, stopWorldRainAmbience } from '../lib/audio.ts';
 import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
 
 interface FloatingPopup3D {
@@ -905,6 +915,25 @@ export class AlcalaMapEngine {
   private propertyColliders: Collider2D[] = [];
   private colliderGrid = new SpatialColliderGrid2D<Collider2D>(140);
   private unsubscribeGraphics?: () => void;
+  private unsubscribeLightning?: () => void;
+  private weatherSystem: WeatherSystem3D | null = null;
+  private terrainWetnessUniform: { value: number } | null = null;
+  private wetRoadMats: { mat: THREE.MeshStandardMaterial; baseRough: number; baseColor: THREE.Color }[] = [];
+  private curCloudCover = 0;
+  private curRain = 0;
+  private curStorm = 0;
+  private curWetness = 0;
+  private curLightningFlash = 0;
+  private lastAppliedWetness = -1;
+  private lastAppliedLampFactor = -1;
+  private lastAppliedWindowFactor = -1;
+  private lastJerezLightingAt = -1;
+  private lastWeatherEvalAt = -1;
+  private cachedWeatherCloud = 0;
+  private cachedWeatherRain = 0;
+  private cachedWeatherStorm = 0;
+  private cachedWeatherWet = 0;
+  private _wetTmpColor = new THREE.Color();
 
   private pointers = new Map<number, { x: number; y: number }>();
   private dragStart: { x: number; y: number; camX: number; camY: number } | null = null;
@@ -980,7 +1009,10 @@ export class AlcalaMapEngine {
 
     // Static 3D World Geometry (matrixAutoUpdate frozen once computed)
     const staticTerrainGroup = new THREE.Group();
-    staticTerrainGroup.add(createTerrainMesh(this.textures));
+    const terrainMesh = createTerrainMesh(this.textures);
+    this.terrainWetnessUniform =
+      (terrainMesh.userData as { wetnessUniform?: { value: number } }).wetnessUniform ?? null;
+    staticTerrainGroup.add(terrainMesh);
     staticTerrainGroup.add(createUrbanStoneGround(this.textures));
 
     // Main Asphalt Car Road Network (rendered from CAR_ROAD_NETWORK, clear of all buildings & props)
@@ -1027,8 +1059,47 @@ export class AlcalaMapEngine {
     staticTerrainGroup.add(createPlazaSlab(957, 634, 225, 118, '#E4DDD0', '#A59782', this.textures));
     staticTerrainGroup.add(createPlazaSlab(432, 285, 165, 90, '#DFD6C5', '#9E8F76', this.textures));
     staticTerrainGroup.add(createMurallasAndPasture());
+
+    // Collect unique road/plaza PBR materials so rain makes asphalt & stone visibly wet & reflective
+    const seenRoadMats = new Set<THREE.Material>();
+    staticTerrainGroup.traverse((obj) => {
+      if (obj === terrainMesh) return;
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = (obj as THREE.Mesh).material;
+        if (m instanceof THREE.MeshStandardMaterial && !seenRoadMats.has(m)) {
+          seenRoadMats.add(m);
+          this.wetRoadMats.push({ mat: m, baseRough: m.roughness, baseColor: m.color.clone() });
+        }
+      }
+    });
+
     freezeStaticHierarchy(staticTerrainGroup);
     this.scene.add(staticTerrainGroup);
+
+    // Real-time GPU rain, ground splash ripples, storm clouds & synchronized lightning bolts
+    this.weatherSystem = createWeatherSystem3D(this.studio.isSoftwareGl);
+    this.scene.add(this.weatherSystem.group);
+    this.unsubscribeLightning = subscribeLightningStrikes((strike) => {
+      if (this.destroyed || !this.weatherSystem) return;
+      const camWx = to3DX(this.camX);
+      const camWz = to3DZ(this.camY);
+      let wx = to3DX(strike.targetX);
+      let wz = to3DZ(strike.targetY);
+      // If the player is far away (e.g. Jerez vs Alcalá), project bolt to a dramatic visible ridge distance
+      const dx = wx - camWx;
+      const dz = wz - camWz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 135) {
+        const scale = 88 / Math.max(dist, 1);
+        wx = camWx + dx * scale;
+        wz = camWz + dz * scale;
+      }
+      const gy = getTerrainHeight(wx / WORLD_SCALE, wz / WORLD_SCALE);
+      this.weatherSystem.triggerLightning(strike, wx, wz, gy);
+      if (!this.renderPaused) {
+        sfx.thunder(strike.thunderDelayMs, strike.intensity);
+      }
+    });
 
     const fountain = createAlamedaFountain(this.textures);
     this.fountainRing = fountain.waterRing;
@@ -3894,6 +3965,9 @@ export class AlcalaMapEngine {
   public destroy() {
     this.destroyed = true;
     this.unsubscribeGraphics?.();
+    this.unsubscribeLightning?.();
+    stopWorldRainAmbience();
+    this.weatherSystem?.dispose();
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     if (this.swTimerId !== null) clearTimeout(this.swTimerId);
     window.removeEventListener('resize', this.handleResize);
@@ -4087,8 +4161,11 @@ export class AlcalaMapEngine {
 
   private applyWorldDayNight(tx: number, tz: number) {
     const wl = evaluateWorldLighting(getWorldHourFloat(), this.lightingState);
+    const storm = this.curStorm;
+    const clouds = this.curCloudCover;
+    const flash = this.curLightningFlash;
 
-    // 1. Procedural Sky Dome Shader (zenith, mid, horizon, ground, stars, moon, Mie sunset glow, clouds)
+    // 1. Procedural Sky Dome Shader (zenith, mid, horizon, ground, stars, moon, Mie sunset glow, storm clouds & lightning)
     const skyMat = this.skyDome.material as THREE.ShaderMaterial;
     const u = skyMat.uniforms;
     if (u) {
@@ -4104,64 +4181,89 @@ export class AlcalaMapEngine {
       u.uMoonIntensity.value = wl.moonIntensity;
       u.uSunIntensity.value = THREE.MathUtils.clamp(wl.sunIntensity / 2.2, 0, 1.15);
       u.uTime.value = this.elapsed;
+      if (u.uCloudCover) u.uCloudCover.value = clouds;
+      if (u.uStormFactor) u.uStormFactor.value = storm;
+      if (u.uLightningFlash) u.uLightningFlash.value = flash;
     }
 
-    // 2. Background, Atmospheric Fog, Exposure, Hemisphere & Rim Fill
+    // 2. Background, Atmospheric Fog, Exposure, Hemisphere & Rim Fill (modulated smoothly by storm & lightning flash)
+    const fogDim = 1 - clouds * 0.42 - storm * 0.22;
+    const flashBoost = Math.min(1.4, flash * 0.95);
+    const bgR = THREE.MathUtils.clamp(wl.fog.r * fogDim + storm * 0.03 + flashBoost * 0.28, 0, 1);
+    const bgG = THREE.MathUtils.clamp(wl.fog.g * fogDim + storm * 0.04 + flashBoost * 0.34, 0, 1);
+    const bgB = THREE.MathUtils.clamp(wl.fog.b * fogDim + storm * 0.07 + flashBoost * 0.48, 0, 1);
+
     if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
+      this.scene.background.setRGB(bgR, bgG, bgB);
     }
     if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
-      this.scene.fog.density = wl.fogDensity;
+      this.scene.fog.color.setRGB(bgR, bgG, bgB);
+      this.scene.fog.density = wl.fogDensity + this.curRain * 0.0021;
     }
-    this.studio.renderer.toneMappingExposure = wl.exposure;
-    this.hemiLight.color.setRGB(wl.hemiSky.r, wl.hemiSky.g, wl.hemiSky.b);
-    this.hemiLight.groundColor.setRGB(wl.hemiGround.r, wl.hemiGround.g, wl.hemiGround.b);
-    this.hemiLight.intensity = wl.hemiIntensity;
-    this.rimLight.color.setRGB(wl.rimColor.r, wl.rimColor.g, wl.rimColor.b);
-    this.rimLight.intensity = wl.rimIntensity;
+    this.studio.renderer.toneMappingExposure = wl.exposure + flashBoost * 0.16;
+
+    const sunDim = 1 - clouds * 0.62 - storm * 0.18;
+    this.hemiLight.color.setRGB(
+      wl.hemiSky.r * (1 - storm * 0.22) + flashBoost * 0.4,
+      wl.hemiSky.g * (1 - storm * 0.18) + flashBoost * 0.48,
+      wl.hemiSky.b * (1 - storm * 0.06) + flashBoost * 0.68,
+    );
+    this.hemiLight.groundColor.setRGB(wl.hemiGround.r * fogDim, wl.hemiGround.g * fogDim, wl.hemiGround.b * fogDim);
+    this.hemiLight.intensity = wl.hemiIntensity * (1 - clouds * 0.22) + flashBoost * 0.85;
+    this.rimLight.color.setRGB(wl.rimColor.r + flashBoost * 0.35, wl.rimColor.g + flashBoost * 0.42, wl.rimColor.b + flashBoost * 0.62);
+    this.rimLight.intensity = wl.rimIntensity * (1 - clouds * 0.25) + flashBoost * 1.1;
     this.sunLight.color.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b);
-    this.sunLight.intensity = wl.sunIntensity;
+    this.sunLight.intensity = wl.sunIntensity * Math.max(0.18, sunDim) + flashBoost * 0.65;
 
-    // 3. Jerez skyscrapers, apartments, storefronts, Área Sur exterior facade & lamps
-    this.jerezApplyDayNight?.(wl);
-
-    // 4. Alcalá streetlamp heads & additive ground pools
-    if (this.alcalaLampHeadMat) {
-      this.alcalaLampHeadMat.emissiveIntensity = wl.lampFactor * 2.4;
-      this.alcalaLampHeadMat.color.copy(this._lampHeadDay).lerp(this._lampHeadNight, wl.lampFactor);
-    }
-    if (this.alcalaLampPoolMat) {
-      this.alcalaLampPoolMat.opacity = wl.lampFactor * 0.44;
+    // 3. Jerez skyscrapers, apartments, storefronts, Área Sur exterior facade & lamps (throttled when idle)
+    if (flash > 0.02 || this.elapsed - this.lastJerezLightingAt > 0.16) {
+      this.lastJerezLightingAt = this.elapsed;
+      this.jerezApplyDayNight?.(wl);
     }
 
-    // 5. Varied lived-in Alcalá house & landmark windows
-    const wf = wl.windowFactor;
-    const applyWinArr = (arr: typeof this.alcalaStaticNightWindows) => {
-      for (let i = 0; i < arr.length; i++) {
-        const entry = arr[i];
-        if (entry.weight <= 0 || wf <= 0.01) {
-          entry.mat.emissiveIntensity = 0;
-        } else {
-          entry.mat.emissive.copy(entry.warm ? this._warmWinColor : this._coolWinColor);
-          entry.mat.emissiveIntensity = wf * entry.weight * 1.15;
-        }
+    // 4. Alcalá streetlamp heads & additive ground pools (only update when factor changes noticeably; turn on during dark storms!)
+    const stormLampBoost = Math.max(wl.lampFactor, Math.min(0.85, storm * 0.85));
+    if (Math.abs(stormLampBoost - this.lastAppliedLampFactor) > 0.004) {
+      this.lastAppliedLampFactor = stormLampBoost;
+      if (this.alcalaLampHeadMat) {
+        this.alcalaLampHeadMat.emissiveIntensity = stormLampBoost * 2.4;
+        this.alcalaLampHeadMat.color.copy(this._lampHeadDay).lerp(this._lampHeadNight, stormLampBoost);
       }
-    };
-    applyWinArr(this.alcalaStaticNightWindows);
-    applyWinArr(this.alcalaPropNightWindows);
+      if (this.alcalaLampPoolMat) {
+        this.alcalaLampPoolMat.opacity = stormLampBoost * 0.44;
+      }
+    }
+
+    // 5. Varied lived-in Alcalá house & landmark windows (skip redundant material loops when steady!)
+    const wf = Math.max(wl.windowFactor, Math.min(0.65, storm * 0.55));
+    if (Math.abs(wf - this.lastAppliedWindowFactor) > 0.004) {
+      this.lastAppliedWindowFactor = wf;
+      const applyWinArr = (arr: typeof this.alcalaStaticNightWindows) => {
+        for (let i = 0; i < arr.length; i++) {
+          const entry = arr[i];
+          if (entry.weight <= 0 || wf <= 0.01) {
+            entry.mat.emissiveIntensity = 0;
+          } else {
+            entry.mat.emissive.copy(entry.warm ? this._warmWinColor : this._coolWinColor);
+            entry.mat.emissiveIntensity = wf * entry.weight * 1.15;
+          }
+        }
+      };
+      applyWinArr(this.alcalaStaticNightWindows);
+      applyWinArr(this.alcalaPropNightWindows);
+    }
 
     // 6. Pooled real dynamic PointLights attached to the closest active streetlamps around the camera/player
-    if (this.pooledLampLights.length > 0 && this.elapsed - this.lastPoolLightUpdate >= 0.25) {
+    if (this.pooledLampLights.length > 0 && this.elapsed - this.lastPoolLightUpdate >= 0.38) {
       this.lastPoolLightUpdate = this.elapsed;
-      if (wl.lampFactor <= 0.04) {
+      if (stormLampBoost <= 0.04) {
         for (let i = 0; i < this.pooledLampLights.length; i++) {
           this.pooledLampLights[i].intensity = 0;
         }
       } else {
         const buf = this._nearestLampBuf;
         buf.length = 0;
-        const maxRangeSq = 68 * 68;
+        const maxRangeSq = 64 * 64;
         const coords = this.lampWorldCoords;
         for (let i = 0; i < coords.length; i++) {
           const c = coords[i];
@@ -4176,9 +4278,9 @@ export class AlcalaMapEngine {
           const pl = this.pooledLampLights[i];
           if (i < buf.length) {
             const c = coords[buf[i].idx];
-            const fade = Math.max(0, 1 - Math.sqrt(buf[i].dSq) / 68);
+            const fade = Math.max(0, 1 - Math.sqrt(buf[i].dSq) / 64);
             pl.position.set(c[0], c[1], c[2]);
-            pl.intensity = wl.lampFactor * 16 * fade;
+            pl.intensity = stormLampBoost * 16 * fade;
           } else {
             pl.intensity = 0;
           }
@@ -5286,6 +5388,52 @@ export class AlcalaMapEngine {
     this.camera.position.set(finalCamX, finalCamY, finalCamZ);
     this.camera.lookAt(_camTarget);
 
+    // Evaluate server-synced weather every 0.35s & smoothly interpolate visual rain/clouds/wetness
+    if (this.elapsed - this.lastWeatherEvalAt >= 0.35) {
+      this.lastWeatherEvalAt = this.elapsed;
+      const nowMs = getSyncedNowMs();
+      const gDay = getWorldGameDayIndex(nowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+      const gHour = getWorldHourFloat(nowMs);
+      const wEval = evaluateWorldWeather(getWorldWeatherControl(), gDay, gHour, nowMs);
+      this.cachedWeatherCloud = wEval.cloudCover;
+      this.cachedWeatherRain = wEval.rainIntensity;
+      this.cachedWeatherStorm = wEval.stormFactor;
+      this.cachedWeatherWet = wEval.wetness;
+    }
+    this.curCloudCover = THREE.MathUtils.damp(this.curCloudCover, this.cachedWeatherCloud, 1.4, dt);
+    this.curRain = THREE.MathUtils.damp(this.curRain, this.cachedWeatherRain, 1.8, dt);
+    this.curStorm = THREE.MathUtils.damp(this.curStorm, this.cachedWeatherStorm, 1.4, dt);
+    this.curWetness = THREE.MathUtils.damp(this.curWetness, this.cachedWeatherWet, 0.9, dt);
+
+    if (this.weatherSystem) {
+      const { flashIntensity } = this.weatherSystem.update(
+        dt,
+        this.elapsed,
+        tx,
+        ty,
+        tz,
+        this.curCloudCover,
+        this.curRain,
+        this.curStorm,
+      );
+      this.curLightningFlash = flashIntensity;
+    }
+    if (Math.abs(this.curWetness - this.lastAppliedWetness) > 0.008) {
+      this.lastAppliedWetness = this.curWetness;
+      if (this.terrainWetnessUniform) {
+        this.terrainWetnessUniform.value = this.curWetness;
+      }
+      const w = this.curWetness;
+      for (let i = 0; i < this.wetRoadMats.length; i++) {
+        const entry = this.wetRoadMats[i];
+        // Wet asphalt & stone darken cleanly and become sleek/reflective
+        entry.mat.roughness = THREE.MathUtils.lerp(entry.baseRough, 0.16, w);
+        this._wetTmpColor.copy(entry.baseColor).multiplyScalar(1 - w * 0.28);
+        entry.mat.color.copy(this._wetTmpColor);
+      }
+    }
+    setWorldRainAmbience(this.renderPaused ? 0 : this.curRain);
+
     // Keep procedural sky dome & dynamic 2-hour Day/Sunset/Night cycle synced
     this.skyDome.position.set(tx, ty, tz);
     const wl = this.applyWorldDayNight(tx, tz);
@@ -5314,12 +5462,12 @@ export class AlcalaMapEngine {
         );
         this.sunLight.target.updateMatrixWorld();
         this.studio.renderer.shadowMap.needsUpdate = true;
-      } else if (this.frameCounter % 4 === 0) {
+      } else if (this.frameCounter % 16 === 0) {
         this.studio.renderer.shadowMap.needsUpdate = true;
       }
     }
 
-    // Animated environment props & rippling water UVs (distant off-screen biomes safely culled beyond far plane)
+    // Animated environment props & rippling water UVs (distant off-screen biomes strictly culled for max FPS)
     this.textures.water.offset.x = (this.elapsed * 0.035) % 1;
     this.textures.water.offset.y = (this.elapsed * 0.022) % 1;
     this.textures.waterBump.offset.x = (-this.elapsed * 0.045) % 1;
@@ -5331,7 +5479,7 @@ export class AlcalaMapEngine {
       return dx * dx + dz * dz <= maxUnits * maxUnits;
     };
 
-    if (nearView(955, 632, 460)) {
+    if (nearView(955, 632, 220)) {
       if (this.fountainAnimator) {
         this.fountainAnimator(this.elapsed);
       } else {
@@ -5350,25 +5498,25 @@ export class AlcalaMapEngine {
     for (const fn of this.landmarkAnimators) {
       fn(this.elapsed);
     }
-    if (nearView(LAKE_CENTER.x, LAKE_CENTER.y, 480)) {
+    if (nearView(LAKE_CENTER.x, LAKE_CENTER.y, 260)) {
       this.lakeAnimator?.(this.elapsed);
     }
-    if (nearView(HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 490)) {
+    if (nearView(HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 280)) {
       this.forestAnimator?.(this.elapsed);
     }
-    if (Math.abs(tx - to3DX(-575)) < 540) {
+    if (Math.abs(tx - to3DX(-575)) < 290) {
       this.oceanAnimator?.(this.elapsed);
     }
-    if (nearView((UNDERSEA_TUNNEL.westPortalX + UNDERSEA_TUNNEL.eastPortalX) * 0.5, UNDERSEA_TUNNEL.y, 560)) {
+    if (nearView((UNDERSEA_TUNNEL.westPortalX + UNDERSEA_TUNNEL.eastPortalX) * 0.5, UNDERSEA_TUNNEL.y, 320)) {
       this.underseaTunnelAnimator?.(this.elapsed);
     }
-    if (nearView(-2240, 970, 560)) {
+    if (nearView(-2240, 970, 320)) {
       this.jerezAnimator?.(this.elapsed);
     }
-    if (nearView(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 460)) {
+    if (nearView(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 260)) {
       this.lostForestAnimator?.(this.elapsed);
     }
-    if (this.livestockAnimRigs.length > 0 && nearView(-2240, 2520, 520)) {
+    if (this.livestockAnimRigs.length > 0 && nearView(-2240, 2520, 290)) {
       animateLivestockRigs(
         this.livestockAnimRigs,
         this.elapsed,
@@ -6187,12 +6335,12 @@ export class AlcalaMapEngine {
     if (!this.renderPaused) {
       if (!this.studio.isSoftwareGl && rawMs > 0 && rawMs < 200) {
         this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawMs * 0.08;
-        if (this.elapsed > 2.5 && now - this.lastResAdjustAt > 1200 && getGraphicsQualityMode() === 'auto') {
-          const minCrispPr = Math.min(window.devicePixelRatio || 1, 1.5);
+        if (this.elapsed > 2.5 && now - this.lastResAdjustAt > 1100 && getGraphicsQualityMode() === 'auto') {
+          const minCrispPr = 1.0;
           let nextPr = this.currentPixelRatio;
-          if (this.smoothFrameMs > 34 && nextPr > minCrispPr) {
+          if (this.smoothFrameMs > 29 && nextPr > minCrispPr) {
             nextPr = Math.max(minCrispPr, Math.round((nextPr - 0.15) * 100) / 100);
-          } else if (this.smoothFrameMs < 21 && nextPr < this.targetMaxPixelRatio) {
+          } else if (this.smoothFrameMs < 19 && nextPr < this.targetMaxPixelRatio) {
             nextPr = Math.min(this.targetMaxPixelRatio, Math.round((nextPr + 0.15) * 100) / 100);
           }
           if (nextPr !== this.currentPixelRatio) {

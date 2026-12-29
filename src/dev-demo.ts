@@ -226,12 +226,69 @@ import {
   DEFAULT_WORLD_TIME_CONTROL,
   type WorldTimeControlState,
 } from './shared/worldTime.ts';
+import {
+  DEFAULT_WORLD_WEATHER_CONTROL,
+  type WorldWeatherControlState,
+} from './shared/worldWeather.ts';
+
+export interface PlayerActivityOnlinePlayer {
+  userId: number;
+  nickname: string;
+  activity: string | null;
+  roomCode: string;
+}
+
+export interface PlayerActivityStep {
+  id: string;
+  timestamp: string;
+  eventType: 'join' | 'activity' | 'tx' | 'leave';
+  category: string;
+  label: string;
+  detail: string;
+  amountGzc: number | null;
+}
+
+export interface PlayerActivitySummaryPart {
+  category: string;
+  label: string;
+  amountGzc: number | null;
+  count: number;
+}
+
+export interface PlayerActivitySession {
+  id: string;
+  userId: number;
+  nickname: string;
+  startedAt: string;
+  endedAt: string;
+  isLive: boolean;
+  endedByLeave: boolean;
+  totalNetGzc: number;
+  summaryText: string;
+  summaryParts: PlayerActivitySummaryPart[];
+  steps: PlayerActivityStep[];
+}
+
+export interface PlayerActivityResponse {
+  ok: true;
+  hours: number;
+  generatedAt: string;
+  onlineNow: PlayerActivityOnlinePlayer[];
+  sessions: PlayerActivitySession[];
+}
 
 export interface DemoWorldTimeHooks {
   getWorldTime: () => WorldTimeControlState;
   applyWorldTimeAction: (
     payload: unknown,
   ) => Promise<{ ok: true; worldTime: WorldTimeControlState; serverTimeMs: number } | { ok: false; error: string }>;
+  getWorldWeather?: () => WorldWeatherControlState;
+  applyWorldWeatherAction?: (
+    payload: unknown,
+  ) => Promise<
+    { ok: true; worldWeather: WorldWeatherControlState; serverTimeMs: number } | { ok: false; error: string }
+  >;
+  getPlayerActivity?: (params: { userId?: number; hours: number }) => PlayerActivityResponse;
 }
 
 export const DEMO_UID = 'demo-local-user';
@@ -667,6 +724,18 @@ function recordTx(type: string, amount: number, description: string) {
     createdAt: new Date().toISOString(),
   });
   if (demoState.transactions.length > 60) demoState.transactions.length = 60;
+}
+
+export function getDemoTransactions(): {
+  userId: number;
+  nickname: string;
+  transactions: TransactionEntry[];
+} {
+  return {
+    userId: 1,
+    nickname: demoState.profile.nickname || 'Vecino Demo',
+    transactions: demoState.transactions.map((t) => ({ ...t })),
+  };
 }
 
 function demoTotalFunds(): number {
@@ -3771,6 +3840,15 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       demoMarket.earnedToday += rewardGzc;
       if (kind === 'checkout') demoMarket.checkoutsToday += 1;
       else demoMarket.thievesCaughtToday += 1;
+      if (rewardGzc > 0) {
+        recordTx(
+          'supermarket_shift',
+          rewardGzc,
+          kind === 'thief_caught'
+            ? 'Supermercado: ladrón detenido'
+            : `Supermercado: cobro en caja (${itemCount} art.)`,
+        );
+      }
       if (demoMarket.earnedToday >= SUPERMARKET_DAILY_CAP) {
         sess.practice = true;
       }
@@ -4956,6 +5034,55 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       return;
     }
     res.json(result);
+  });
+
+  router.get('/admin/world-weather', (_req, res) => {
+    res.json({
+      ok: true,
+      worldWeather: worldTimeHooks?.getWorldWeather
+        ? worldTimeHooks.getWorldWeather()
+        : { ...DEFAULT_WORLD_WEATHER_CONTROL },
+      serverTimeMs: Date.now(),
+    });
+  });
+
+  router.post('/admin/world-weather', async (req, res) => {
+    if (!worldTimeHooks?.applyWorldWeatherAction) {
+      res.status(503).json({ error: 'Control de clima no inicializado.' });
+      return;
+    }
+    const result = await worldTimeHooks.applyWorldWeatherAction(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  router.get('/admin/player-activity', (req, res) => {
+    const rawHours = Number(req.query.hours ?? 48);
+    const hours = Number.isFinite(rawHours) ? Math.min(168, Math.max(1, Math.round(rawHours))) : 48;
+    const rawUserId = req.query.userId ? Number(req.query.userId) : undefined;
+    const userId =
+      rawUserId !== undefined && Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : undefined;
+    if (worldTimeHooks?.getPlayerActivity) {
+      res.json(worldTimeHooks.getPlayerActivity({ userId, hours }));
+      return;
+    }
+    res.json({
+      ok: true,
+      hours,
+      generatedAt: new Date().toISOString(),
+      onlineNow: [
+        {
+          userId: 1,
+          nickname: demoState.profile.nickname,
+          activity: 'En el mapa',
+          roomCode: 'global',
+        },
+      ],
+      sessions: [],
+    } satisfies PlayerActivityResponse);
   });
 
   router.use((_req, res) => {

@@ -339,6 +339,9 @@ export class LostForestEngine {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private activeTouchId: number | null = null;
+  private lastTouchMs = -10000;
+  private lastPointerType: string = 'mouse';
+  private pointerLockFailed = false;
 
   // Shared particle & arrow assets
   private particleGeo = new THREE.OctahedronGeometry(0.11, 0);
@@ -1842,13 +1845,17 @@ export class LostForestEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
     const dom = this.renderer.domElement;
+    dom.style.touchAction = 'none';
+    dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
     dom.addEventListener('contextmenu', this.onContextMenu);
     dom.addEventListener('touchstart', this.onTouchStart, { passive: true });
     dom.addEventListener('touchmove', this.onTouchMove, { passive: false });
     dom.addEventListener('touchend', this.onTouchEnd, { passive: true });
+    dom.addEventListener('touchcancel', this.onTouchEnd, { passive: true });
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -1883,18 +1890,54 @@ export class LostForestEngine {
     if (k === 'b') this.setBlocking(false);
   };
 
+  private onPointerDown = (e: PointerEvent) => {
+    this.lastPointerType = e.pointerType || 'mouse';
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      this.lastTouchMs = performance.now();
+    }
+  };
+
+  private onPointerLockError = () => {
+    this.pointerLockFailed = true;
+  };
+
   private onMouseDown = (e: MouseEvent) => {
     if (this.paused || this.introActive) return;
+    // Never treat touch/pen taps or synthetic mobile compatibility mouse events as PC mouse pointer-lock clicks
+    const srcCaps = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities;
+    const isTouchLike =
+      this.lastPointerType === 'touch' ||
+      this.lastPointerType === 'pen' ||
+      performance.now() - this.lastTouchMs < 900 ||
+      Boolean(srcCaps?.firesTouchEvents);
+    if (isTouchLike) return;
+
     if (e.button === 2) {
       this.setBlocking(true);
       return;
     }
     if (e.button === 0) {
       const dom = this.renderer.domElement;
-      if (document.pointerLockElement !== dom) {
-        dom.requestPointerLock?.();
-      } else {
+      if (!this.pointerLockFailed && document.pointerLockElement !== dom && typeof dom.requestPointerLock === 'function') {
+        try {
+          const maybePromise = dom.requestPointerLock() as unknown as Promise<void> | undefined;
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            maybePromise.catch(() => {
+              this.pointerLockFailed = true;
+            });
+          }
+        } catch {
+          this.pointerLockFailed = true;
+        }
+      } else if (document.pointerLockElement === dom) {
         this.triggerAttack(false);
+      } else {
+        // Fallback for sandboxed iframes where pointer lock is disallowed
+        this.draggingLook = true;
+        this.mouseDownX = e.clientX;
+        this.mouseDownY = e.clientY;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
       }
     }
   };
@@ -1904,6 +1947,13 @@ export class LostForestEngine {
     if (document.pointerLockElement === this.renderer.domElement) {
       this.yaw -= e.movementX * 0.0024;
       this.pitch = Math.max(-1.05, Math.min(1.05, this.pitch - e.movementY * 0.0022));
+    } else if (this.draggingLook && this.pointerLockFailed && performance.now() - this.lastTouchMs > 900) {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.yaw -= dx * 0.0046;
+      this.pitch = Math.max(-1.05, Math.min(1.05, this.pitch - dy * 0.0038));
     }
   };
 
@@ -1912,6 +1962,11 @@ export class LostForestEngine {
       this.setBlocking(false);
       return;
     }
+    if (this.draggingLook && e.button === 0 && e.target === this.renderer.domElement) {
+      const moved = Math.hypot(e.clientX - this.mouseDownX, e.clientY - this.mouseDownY);
+      if (moved < 6) this.triggerAttack(false);
+    }
+    this.draggingLook = false;
   };
 
   private onContextMenu = (e: MouseEvent) => {
@@ -1919,11 +1974,15 @@ export class LostForestEngine {
   };
 
   private onTouchStart = (e: TouchEvent) => {
+    this.lastTouchMs = performance.now();
+    this.lastPointerType = 'touch';
     if (this.paused || this.introActive) return;
     if (e.target !== this.renderer.domElement) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const lookThresholdX = rect.left + rect.width * 0.25;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
-      if (t.clientX > window.innerWidth * 0.34 && this.activeTouchId === null) {
+      if (t.clientX > lookThresholdX && this.activeTouchId === null) {
         this.activeTouchId = t.identifier;
         this.lastPointerX = t.clientX;
         this.lastPointerY = t.clientY;
@@ -1932,6 +1991,7 @@ export class LostForestEngine {
   };
 
   private onTouchMove = (e: TouchEvent) => {
+    this.lastTouchMs = performance.now();
     if (this.activeTouchId === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
@@ -1948,6 +2008,7 @@ export class LostForestEngine {
   };
 
   private onTouchEnd = (e: TouchEvent) => {
+    this.lastTouchMs = performance.now();
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === this.activeTouchId) {
         this.activeTouchId = null;
@@ -2025,18 +2086,24 @@ export class LostForestEngine {
     const inOverworld = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final';
     if (inOverworld) {
       const wl = evaluateWorldLighting(getWorldHourFloat(), this._worldLighting);
-      // Blend enchanted forest palette softly with global time-of-day (sunlit canopy -> golden dusk -> moonlit mystique)
+      // Preserve the lush emerald woodland fog & occlusion (never bleach to pale midday sky-blue!)
+      // Shift gently only at dusk/night so the forest stays richly verdant like the cinematic.
+      const fogBlend = wl.isNightLight ? 0.28 : wl.sunIntensity < 2.2 ? 0.14 : 0.04;
       this._wlHori.set(rDef.fogColor);
       const tCol = _color.setRGB(wl.fog.r, wl.fog.g, wl.fog.b);
-      this._wlHori.lerp(tCol, 0.56);
+      this._wlHori.lerp(tCol, fogBlend);
+      if (wl.isNightLight) {
+        this._wlHori.multiplyScalar(0.72);
+      }
       this.fog.color.lerp(this._wlHori, 0.08);
-      this.fog.density = THREE.MathUtils.lerp(this.fog.density, rDef.fogDensity * (wl.isNightLight ? 1.12 : 0.96), 0.06);
+      this.fog.density = THREE.MathUtils.lerp(this.fog.density, rDef.fogDensity * (wl.isNightLight ? 1.12 : 1.0), 0.06);
       if (this.scene.background instanceof THREE.Color) {
         this.scene.background.copy(this.fog.color);
       }
       if (this.skyMat) {
-        this._wlTop.copy(this._baseTop).lerp(_color.setRGB(wl.zenith.r, wl.zenith.g, wl.zenith.b), 0.65);
-        this._wlMid.copy(this._baseMid).lerp(_color.setRGB(wl.midSky.r, wl.midSky.g, wl.midSky.b), 0.62);
+        const skyBlend = wl.isNightLight ? 0.34 : wl.sunIntensity < 2.2 ? 0.18 : 0.08;
+        this._wlTop.copy(this._baseTop).lerp(_color.setRGB(wl.zenith.r, wl.zenith.g, wl.zenith.b), skyBlend);
+        this._wlMid.copy(this._baseMid).lerp(_color.setRGB(wl.midSky.r, wl.midSky.g, wl.midSky.b), skyBlend);
         this.skyMat.uniforms.uTop.value.lerp(this._wlTop, 0.08);
         this.skyMat.uniforms.uMid.value.lerp(this._wlMid, 0.08);
         this.skyMat.uniforms.uHorizon.value.copy(this.fog.color);
@@ -2310,16 +2377,23 @@ export class LostForestEngine {
       const inOverworldNow = !this.currentRegion.startsWith('dungeon_') && this.currentRegion !== 'camara_final';
       if (inOverworldNow && this.elapsed - this.lastWorldLightApply >= 0.12) {
         this.lastWorldLightApply = this.elapsed;
-        this._wlSun.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b);
-        this.sunLight.color.lerp(this._wlSun, 0.18);
-        const targetSunI = THREE.MathUtils.clamp(wl.sunIntensity * 0.78, 0.42, 2.05);
-        this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, targetSunI, 0.18);
-        this._wlHemiSky.setRGB(wl.hemiSky.r, wl.hemiSky.g, wl.hemiSky.b).lerp(_color.setHex(0x98d8c8), 0.35);
-        this._wlHemiGnd.setRGB(wl.hemiGround.r, wl.hemiGround.g, wl.hemiGround.b).lerp(_color.setHex(0x2a3322), 0.45);
-        this.hemiLight.color.lerp(this._wlHemiSky, 0.18);
-        this.hemiLight.groundColor.lerp(this._wlHemiGnd, 0.18);
-        this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, 0.52 + wl.hemiIntensity * 0.65, 0.18);
-        this.renderer.toneMappingExposure = THREE.MathUtils.lerp(this.renderer.toneMappingExposure, wl.exposure + 0.08, 0.12);
+        // Anchor forest canopy lighting firmly to the lush green cinematic palette so AO never washes out whitish!
+        const sunMix = wl.isNightLight ? 0.42 : wl.sunIntensity < 2.2 ? 0.28 : 0.08;
+        this._wlSun.setHex(0xffe6b3).lerp(_color.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b), sunMix);
+        this.sunLight.color.lerp(this._wlSun, 0.12);
+        const dayFactor = THREE.MathUtils.clamp((wl.sunIntensity - 0.42) / (2.75 - 0.42), 0, 1);
+        const targetSunI = THREE.MathUtils.lerp(0.68, 1.88, dayFactor);
+        this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, targetSunI, 0.12);
+
+        const hemiMix = wl.isNightLight ? 0.34 : 0.10;
+        this._wlHemiSky.setHex(0x98d8c8).lerp(_color.setRGB(wl.hemiSky.r, wl.hemiSky.g, wl.hemiSky.b), hemiMix);
+        this._wlHemiGnd.setHex(0x2a3322).lerp(_color.setRGB(wl.hemiGround.r, wl.hemiGround.g, wl.hemiGround.b), wl.isNightLight ? 0.18 : 0.05);
+        this.hemiLight.color.lerp(this._wlHemiSky, 0.12);
+        this.hemiLight.groundColor.lerp(this._wlHemiGnd, 0.12);
+        const targetHemiI = THREE.MathUtils.lerp(0.62, 0.94, dayFactor);
+        this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, targetHemiI, 0.12);
+        const targetExposure = THREE.MathUtils.lerp(0.96, 1.08, dayFactor);
+        this.renderer.toneMappingExposure = THREE.MathUtils.lerp(this.renderer.toneMappingExposure, targetExposure, 0.10);
         // Subtle enchanted fairy glow blooms stronger at night!
         if (this.fairyGlowLight) {
           this.fairyGlowLight.intensity = 3.0 + wl.lampFactor * 2.2;
@@ -3186,11 +3260,14 @@ export class LostForestEngine {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
     const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('mousedown', this.onMouseDown);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     dom.removeEventListener('touchstart', this.onTouchStart);
     dom.removeEventListener('touchmove', this.onTouchMove);
     dom.removeEventListener('touchend', this.onTouchEnd);
+    dom.removeEventListener('touchcancel', this.onTouchEnd);
     this.audio.dispose();
     this.textures.dispose();
     this.particleGeo.dispose();

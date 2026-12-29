@@ -122,6 +122,9 @@ export function createSkyDome(radius = 245): THREE.Mesh {
       uMoonIntensity: { value: 0.0 },
       uSunIntensity: { value: 1.0 },
       uTime: { value: 0.0 },
+      uCloudCover: { value: 0.0 },
+      uStormFactor: { value: 0.0 },
+      uLightningFlash: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -143,6 +146,9 @@ export function createSkyDome(radius = 245): THREE.Mesh {
       uniform float uMoonIntensity;
       uniform float uSunIntensity;
       uniform float uTime;
+      uniform float uCloudCover;
+      uniform float uStormFactor;
+      uniform float uLightningFlash;
       varying vec3 vWorldDir;
 
       float hash2(vec2 p) {
@@ -169,8 +175,9 @@ export function createSkyDome(radius = 245): THREE.Mesh {
           sky = mix(uHorizonColor, uGroundColor, smoothstep(0.0, 0.25, -d.y));
         }
 
-        // Crisp procedural night starfield with gentle twinkling
-        if (uStarIntensity > 0.01 && d.y > 0.04) {
+        // Crisp procedural night starfield (fades beneath dense storm clouds)
+        float clearFactor = clamp(1.0 - uCloudCover * 1.15, 0.0, 1.0);
+        if (uStarIntensity * clearFactor > 0.01 && d.y > 0.04) {
           vec2 sp = d.xz / (d.y + 0.35) * 95.0;
           vec2 cell = floor(sp);
           vec2 local = fract(sp) - 0.5;
@@ -182,31 +189,54 @@ export function createSkyDome(radius = 245): THREE.Mesh {
             float twinkle = 0.72 + 0.28 * sin(uTime * (1.6 + rnd * 2.4) + rnd * 40.0);
             float horizonFade = smoothstep(0.04, 0.28, d.y);
             vec3 starCol = mix(vec3(0.84, 0.91, 1.0), vec3(1.0, 0.94, 0.82), fract(rnd * 17.3));
-            sky += starCol * core * twinkle * horizonFade * uStarIntensity * 1.15;
+            sky += starCol * core * twinkle * horizonFade * uStarIntensity * clearFactor * 1.15;
           }
         }
 
-        // Soft wispy high Mediterranean cirrus clouds tinted dynamically by hour
-        if (d.y > 0.04) {
+        // Soft wispy Mediterranean cirrus clouds + heavy overcast storm cumulonimbus deck
+        if (d.y > 0.02) {
           vec2 cuv = d.xz / (d.y + 0.18) * 1.45;
-          float c1 = vnoise(cuv * 1.3 + vec2(2.1 + uTime * 0.002, -0.7));
-          float c2 = vnoise(cuv * 2.9 - vec2(1.4, 3.2 - uTime * 0.001));
-          float cloud = smoothstep(0.56, 0.84, c1 * 0.65 + c2 * 0.35);
-          cloud *= smoothstep(0.04, 0.22, d.y) * smoothstep(0.95, 0.38, d.y);
-          sky = mix(sky, uCloudTint, cloud * (0.28 + 0.16 * uSunIntensity));
+          float drift = uTime * mix(0.002, 0.018, uCloudCover);
+          float c1 = vnoise(cuv * 1.3 + vec2(2.1 + drift, -0.7 + drift * 0.35));
+          float c2 = vnoise(cuv * 2.9 - vec2(1.4 - drift * 0.6, 3.2 - drift * 0.4));
+          float c3 = uCloudCover > 0.05 ? vnoise(cuv * 5.6 + vec2(drift * 1.4, -drift * 0.7)) : 0.5;
+          float cloudVal = c1 * 0.55 + c2 * 0.30 + c3 * 0.15;
+
+          float lowThresh = mix(0.56, 0.16, uCloudCover);
+          float highThresh = mix(0.84, 0.58, uCloudCover);
+          float cloud = smoothstep(lowThresh, highThresh, cloudVal);
+          cloud *= smoothstep(0.02, 0.18, d.y);
+
+          // Day cumulus vs moody brooding storm-slate bellies with silver-blue rim
+          vec3 stormDark = mix(vec3(0.11, 0.14, 0.20), vec3(0.045, 0.06, 0.10), smoothstep(0.4, 0.8, c1));
+          vec3 cloudCol = mix(uCloudTint, stormDark, clamp(uCloudCover * 0.72 + uStormFactor * 0.28, 0.0, 1.0));
+          // Electric sheet-lightning backlighting inside storm cloud bellies
+          if (uLightningFlash > 0.01) {
+            float pocket = smoothstep(0.32, 0.76, cloudVal);
+            cloudCol += vec3(0.62, 0.78, 1.0) * uLightningFlash * (0.45 + pocket * 1.65);
+          }
+
+          float cloudAlpha = cloud * mix(0.28 + 0.16 * uSunIntensity, 0.94, uCloudCover);
+          sky = mix(sky, cloudCol, clamp(cloudAlpha, 0.0, 0.96));
         }
 
-        // Warm Mie sun glow + dynamic sunset horizon scatter + sun disc
+        // Global atmospheric sheet flash on lightning bolt strike
+        if (uLightningFlash > 0.01) {
+          sky += vec3(0.35, 0.48, 0.72) * uLightningFlash * (0.28 + 0.35 * h);
+        }
+
+        // Warm Mie sun glow + dynamic sunset horizon scatter + sun disc (attenuated by overcast clouds)
+        float sunVis = clamp(1.0 - uCloudCover * 0.85, 0.0, 1.0);
         float sunCos = max(dot(d, normalize(uSunDir)), 0.0);
-        sky += uSunGlowColor * pow(sunCos, 6.0) * 0.34 * max(0.08, uSunIntensity);
-        sky += mix(uSunGlowColor, vec3(1.0, 0.96, 0.85), 0.5) * pow(sunCos, 72.0) * 0.55 * uSunIntensity;
-        sky += vec3(1.0, 0.99, 0.94) * smoothstep(0.9982, 0.9995, sunCos) * 1.45 * uSunIntensity;
+        sky += uSunGlowColor * pow(sunCos, 6.0) * 0.34 * max(0.08, uSunIntensity) * sunVis;
+        sky += mix(uSunGlowColor, vec3(1.0, 0.96, 0.85), 0.5) * pow(sunCos, 72.0) * 0.55 * uSunIntensity * sunVis;
+        sky += vec3(1.0, 0.99, 0.94) * smoothstep(0.9982, 0.9995, sunCos) * 1.45 * uSunIntensity * sunVis;
 
         // Soft glowing moon disc & silver halo at night
-        if (uMoonIntensity > 0.01) {
+        if (uMoonIntensity * sunVis > 0.01) {
           float moonCos = max(dot(d, normalize(uMoonDir)), 0.0);
-          sky += vec3(0.45, 0.62, 0.88) * pow(moonCos, 16.0) * 0.18 * uMoonIntensity;
-          sky += vec3(0.86, 0.92, 1.0) * smoothstep(0.9984, 0.9993, moonCos) * 1.15 * uMoonIntensity;
+          sky += vec3(0.45, 0.62, 0.88) * pow(moonCos, 16.0) * 0.18 * uMoonIntensity * sunVis;
+          sky += vec3(0.86, 0.92, 1.0) * smoothstep(0.9984, 0.9993, moonCos) * 1.15 * uMoonIntensity * sunVis;
         }
 
         gl_FragColor = vec4(sky, 1.0);
