@@ -50,6 +50,7 @@ import type {
   PlatformerCoopRoomInfo,
   PropertyInfo,
 } from './shared/types.ts';
+import type { RaceRoomSnapshot } from './shared/raceRooms.ts';
 import {
   COMBAT_KILL_REWARD_GZC,
   getDailyResetWindow,
@@ -184,7 +185,16 @@ export default function App() {
   const coopListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const mineListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const areaSurListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const fishingListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const raceListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const sharkListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const [raceInviteNotice, setRaceInviteNotice] = useState<{
+    id: number;
+    room: RaceRoomSnapshot;
+  } | null>(null);
+  const raceInviteTimerRef = useRef<number | null>(null);
+  const raceInviteSeqRef = useRef(0);
+  const [pendingRaceRoomId, setPendingRaceRoomId] = useState<string | null>(null);
   const latestSharkRef = useRef<OceanSharkState | null>(null);
   const combatListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const presenceMoveListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
@@ -586,6 +596,37 @@ export default function App() {
               for (const cb of areaSurListenersRef.current) {
                 cb(msg);
               }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('fishing:')) {
+              for (const cb of fishingListenersRef.current) {
+                cb(msg);
+              }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('race:')) {
+              if (msg.type === 'race:invite' && msg.room && typeof msg.room === 'object') {
+                const room = msg.room as RaceRoomSnapshot;
+                if (room.hostUid !== activeUid) {
+                  raceInviteSeqRef.current += 1;
+                  const seq = raceInviteSeqRef.current;
+                  setRaceInviteNotice({ id: seq, room });
+                  if (raceInviteTimerRef.current) {
+                    window.clearTimeout(raceInviteTimerRef.current);
+                  }
+                  raceInviteTimerRef.current = window.setTimeout(() => {
+                    setRaceInviteNotice((prev) => (prev?.id === seq ? null : prev));
+                  }, 18000);
+                }
+              } else if (msg.type === 'race:room_closed' && typeof msg.roomId === 'string') {
+                setRaceInviteNotice((prev) => (prev?.room.roomId === msg.roomId ? null : prev));
+              } else if (msg.type === 'race:rooms_updated' && Array.isArray(msg.rooms)) {
+                const openIds = new Set(
+                  (msg.rooms as RaceRoomSnapshot[]).map((r) => r.roomId),
+                );
+                setRaceInviteNotice((prev) =>
+                  prev && !openIds.has(prev.room.roomId) ? null : prev,
+                );
+              }
+              for (const cb of raceListenersRef.current) {
+                cb(msg);
+              }
             } else if (msg.type === 'shark:state' || msg.type === 'shark:bite') {
               if (msg.type === 'shark:state' && msg.shark && typeof msg.shark === 'object') {
                 latestSharkRef.current = msg.shark as OceanSharkState;
@@ -878,6 +919,20 @@ export default function App() {
     areaSurListenersRef.current.add(cb);
     return () => {
       areaSurListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeFishingMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    fishingListenersRef.current.add(cb);
+    return () => {
+      fishingListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeRaceMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    raceListenersRef.current.add(cb);
+    return () => {
+      raceListenersRef.current.delete(cb);
     };
   }, []);
 
@@ -2007,6 +2062,10 @@ export default function App() {
             onSubscribeCoop={subscribeCoopMessages}
             onSubscribeMine={subscribeMineMessages}
             onSubscribeAreaSur={subscribeAreaSurMessages}
+            onSubscribeFishing={subscribeFishingMessages}
+            onSubscribeRace={subscribeRaceMessages}
+            pendingRaceRoomId={pendingRaceRoomId}
+            onClearPendingRaceRoom={() => setPendingRaceRoomId(null)}
             onSubscribeShark={subscribeSharkMessages}
             onBuyProperty={(id) => void handleBuyProperty(id)}
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
@@ -2238,8 +2297,61 @@ export default function App() {
         />
       )}
 
+      {/* Global Carrera Online room invite banner (visible above all modals) */}
+      {raceInviteNotice && (
+        <div
+          key={`race-invite-${raceInviteNotice.id}`}
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[10000] w-[min(92vw,420px)] rounded-2xl border-2 border-emerald-400 bg-slate-950/95 px-3.5 py-2.5 text-white shadow-2xl flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 animate-ping" />
+            <div className="min-w-0">
+              <div className="text-[11px] font-black uppercase tracking-wider text-emerald-300 leading-none">
+                Carrera Online · Sala abierta
+              </div>
+              <div className="text-xs font-bold text-white truncate mt-0.5">
+                <span className="text-amber-300">{raceInviteNotice.room.hostName}</span> te invita ({raceInviteNotice.room.members.length}/{raceInviteNotice.room.maxPlayers})
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                const roomId = raceInviteNotice.room.roomId;
+                setRaceInviteNotice(null);
+                if (raceInviteTimerRef.current) {
+                  window.clearTimeout(raceInviteTimerRef.current);
+                }
+                setTab('mapa');
+                setPendingRaceRoomId(roomId);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] uppercase tracking-wide shadow transition active:scale-95"
+            >
+              Unirse
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRaceInviteNotice(null);
+                if (raceInviteTimerRef.current) {
+                  window.clearTimeout(raceInviteTimerRef.current);
+                }
+              }}
+              className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xs font-bold"
+              aria-label="Cerrar aviso"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Global player-joined notification (visible above all modals for ~3.8s) */}
-      {joinNotice && (
+      {joinNotice && !raceInviteNotice && (
         <div
           key={joinNotice.id}
           role="status"

@@ -212,6 +212,10 @@ interface Props {
   onSubscribeCoop: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onSubscribeMine?: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onSubscribeAreaSur?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeFishing?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onSubscribeRace?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  pendingRaceRoomId?: string | null;
+  onClearPendingRaceRoom?: () => void;
   onSubscribeShark?: (cb: (msg: Record<string, unknown>) => void) => () => void;
   onBuyProperty: (id: number) => void;
   onUpgradeProperty: (id: number) => void;
@@ -536,6 +540,10 @@ export const MapWorkspace: React.FC<Props> = ({
   onSubscribeCoop,
   onSubscribeMine,
   onSubscribeAreaSur,
+  onSubscribeFishing,
+  onSubscribeRace,
+  pendingRaceRoomId,
+  onClearPendingRaceRoom,
   onSubscribeShark,
   onBuyProperty,
   onUpgradeProperty,
@@ -602,6 +610,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [dealershipOpen, setDealershipOpen] = useState(false);
   const [highwayOpen, setHighwayOpen] = useState(false);
+  const [joinRaceRoomId, setJoinRaceRoomId] = useState<string | null>(null);
   const [mineOpen, setMineOpen] = useState(false);
   const [seaPortOpen, setSeaPortOpen] = useState(false);
   const [seaPortMode, setSeaPortMode] = useState<'menu' | 'surf' | 'submarine'>('menu');
@@ -690,11 +699,35 @@ export const MapWorkspace: React.FC<Props> = ({
     );
   };
 
+  useEffect(() => {
+    if (!pendingRaceRoomId) return;
+    setJoinRaceRoomId(pendingRaceRoomId);
+    setPlatformerOpen(false);
+    setFairgroundOpen(false);
+    setChurchOpen(false);
+    setFishingOpen(false);
+    setHuntingOpen(false);
+    setLaCorachaOpen(false);
+    setInventoryOpen(false);
+    setDealershipOpen(false);
+    setMineOpen(false);
+    setSeaPortOpen(false);
+    setSupermarketOpen(false);
+    setBoutiqueOpen(false);
+    setPineTempleOpen(false);
+    setLostForestOpen(false);
+    setAreaSurOpen(false);
+    setRhythmOpen(false);
+    setChatOpen(false);
+    setHighwayOpen(true);
+    onClearPendingRaceRoom?.();
+  }, [pendingRaceRoomId, onClearPendingRaceRoom]);
+
   const tryEnterHighway = () => {
     const driving = vehicleHudRef.current.drivingCar;
     if (!driving) {
       sfx.lose();
-      onNotify?.('Solo puedes entrar a la Autovía conduciendo tu coche en propiedad (no a pie).');
+      onNotify?.('Solo puedes entrar a Carrera Online conduciendo tu coche en propiedad (no a pie).');
       return;
     }
     if (!driving.isOwned || !driving.personalCarId) {
@@ -705,7 +738,7 @@ export const MapWorkspace: React.FC<Props> = ({
     if (!nearHighwayRef.current) {
       sfx.tap();
       engineRef.current?.focusCoordinates(HIGHWAY_SPOT.x, HIGHWAY_SPOT.y);
-      onNotify?.('Conduce tu coche propio hasta la entrada de la Autovía al oeste para salir.');
+      onNotify?.('Conduce tu coche propio hasta la rotonda de entrada de Carrera Online.');
       return;
     }
     sfx.tap();
@@ -873,7 +906,7 @@ export const MapWorkspace: React.FC<Props> = ({
       : mineOpen
         ? 'En la Mina'
         : highwayOpen
-          ? 'En la Autovía'
+          ? 'En Carrera Online'
           : fishingOpen
             ? 'Pescando'
             : huntingOpen
@@ -2345,15 +2378,15 @@ export const MapWorkspace: React.FC<Props> = ({
                   ? 'bg-gradient-to-r from-blue-600 to-emerald-600 hover:brightness-110 border-emerald-300/70'
                   : 'bg-gradient-to-r from-rose-700 to-amber-700 hover:brightness-110 border-amber-300/50'
               }`}
-              title="Autovía de Alcalá · Solo acceso con coche en propiedad (tecla G)"
+              title="Carrera Online · Solo o multijugador hasta 4 jugadores (tecla G)"
             >
               <Gauge className="w-4 h-4 shrink-0" />
               <span>
                 {vehicleHud.drivingCar?.isOwned
-                  ? 'Entrar a la Autovía (+200 km/h)'
+                  ? 'Entrar a Carrera Online (+200 km/h)'
                   : vehicleHud.drivingCar
-                    ? 'Autovía: prohibido coche robado'
-                    : 'Autovía: requiere tu coche propio'}
+                    ? 'Carrera Online: prohibido coche robado'
+                    : 'Carrera Online: requiere tu coche propio'}
               </span>
               {vehicleHud.drivingCar?.isOwned && (
                 <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
@@ -2930,6 +2963,8 @@ export const MapWorkspace: React.FC<Props> = ({
           setLaCorachaOpen(true);
         }}
         onNotify={(text) => onNotify?.(text)}
+        onSendWs={onSendCoopMessage}
+        onSubscribeFishing={onSubscribeFishing}
       />
 
       {/* Pinar de Alcalá (Sistema de Caza 3-5 disparos según escopeta) */}
@@ -3036,15 +3071,23 @@ export const MapWorkspace: React.FC<Props> = ({
         onClose={() => setDealershipOpen(false)}
       />
 
-      {/* Autovía de Alcalá (+200 km/h 3 carriles 1ª persona) */}
+      {/* Carrera Online (Solo / Multijugador hasta 4 jugadores en 1ª persona) */}
       {highwayOpen && (
         <HighwayModal
           drivingCar={vehicleHud.drivingCar}
           ownedCars={cars}
           currentUserId={profile.userId}
-          onClose={() => setHighwayOpen(false)}
+          currentUserUid={myUid}
+          onClose={() => {
+            setHighwayOpen(false);
+            setJoinRaceRoomId(null);
+          }}
           onApplyState={(next) => onApplyState?.(next)}
           onNotify={(text) => onNotify?.(text)}
+          onSendWs={onSendCoopMessage}
+          onSubscribeRace={onSubscribeRace}
+          initialJoinRoomId={joinRaceRoomId}
+          onConsumedJoinRoomId={() => setJoinRaceRoomId(null)}
         />
       )}
 

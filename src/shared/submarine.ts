@@ -54,6 +54,75 @@ export interface SubmarineStateResponse {
   species: AbyssSpeciesDef[];
 }
 
+export type AbyssBossId = 'fauces-abismo' | 'vigia-ojos' | 'leviatan-palido';
+
+export interface AbyssBossDef {
+  id: AbyssBossId;
+  name: string;
+  subtitle: string;
+  maxHp: number;
+  accentHex: string;
+  fogColorHex: string;
+  ambientHex: string;
+}
+
+export const ABYSS_BOSSES: readonly AbyssBossDef[] = [
+  {
+    id: 'fauces-abismo',
+    name: 'Fauces del Abismo',
+    subtitle: 'Coloso acorazado de las fosas',
+    maxHp: 14,
+    accentHex: '#2dd4bf',
+    fogColorHex: '#041a1e',
+    ambientHex: '#0e363c',
+  },
+  {
+    id: 'vigia-ojos',
+    name: 'Vigía de los Mil Ojos',
+    subtitle: 'Horror pálido de las profundidades',
+    maxHp: 15,
+    accentHex: '#7dd3fc',
+    fogColorHex: '#04101f',
+    ambientHex: '#102840',
+  },
+  {
+    id: 'leviatan-palido',
+    name: 'Leviatán Pálido',
+    subtitle: 'Devorador fantasma del océano',
+    maxHp: 16,
+    accentHex: '#99f6e4',
+    fogColorHex: '#061a1a',
+    ambientHex: '#163836',
+  },
+];
+
+export const ABYSS_BOSS_BY_ID = new Map<AbyssBossId, AbyssBossDef>(
+  ABYSS_BOSSES.map((b) => [b.id, b]),
+);
+
+/** El evento del monstruo gigante ocurre una única vez al día cerca del tope diario. */
+export const SUBMARINE_BOSS_TRIGGER_GZC = 3_600;
+
+export interface SubmarineBossTriggerResponse {
+  ok: boolean;
+  allowed: boolean;
+  bossId: AbyssBossId | null;
+  alreadySeenToday: boolean;
+  nextResetIso: string;
+}
+
+export interface SubmarineBossDefeatResponse {
+  ok: boolean;
+  rewardGzc: number;
+  earnedToday: number;
+  dailyCap: number;
+  remainingCap: number;
+  balance: number;
+  xpGained: number;
+  prestigeGained: number;
+  state?: BootstrapResponse;
+}
+
 export interface SubmarineStartResponse {
   ok: boolean;
   sessionId: string;
@@ -62,6 +131,7 @@ export interface SubmarineStartResponse {
   dailyCap: number;
   remainingCap: number;
   nextResetIso: string;
+  bossAvailableToday?: boolean;
 }
 
 export interface SubmarineCaptureResponse {

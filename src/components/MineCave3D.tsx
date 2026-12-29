@@ -99,6 +99,18 @@ const SOLID_TYPES: Exclude<MineBlockType, 'air'>[] = [
   'bedrock',
 ];
 
+const BLOCK_CODE_BY_TYPE = new Map<MineBlockType, number>([['air', 0]]);
+SOLID_TYPES.forEach((t, i) => BLOCK_CODE_BY_TYPE.set(t, i + 1));
+
+const GRID_SX = MINE_BOUNDS.maxX - MINE_BOUNDS.minX + 1;
+const GRID_SY = MINE_BOUNDS.maxY - MINE_BOUNDS.minY + 1;
+const GRID_SZ = MINE_BOUNDS.maxZ - MINE_BOUNDS.minZ + 1;
+const GRID_STRIDE_Y = GRID_SX * GRID_SZ;
+
+function voxelIdx(x: number, y: number, z: number): number {
+  return (y - MINE_BOUNDS.minY) * GRID_STRIDE_Y + (z - MINE_BOUNDS.minZ) * GRID_SX + (x - MINE_BOUNDS.minX);
+}
+
 const _tmpMatrix = new THREE.Matrix4();
 const _tmpOrigin = new THREE.Vector3();
 const _tmpDir = new THREE.Vector3();
@@ -244,19 +256,39 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
       const propPbr = createMinePropPbrSet(maxAnisotropy);
       const blockGeo = new THREE.BoxGeometry(1, 1, 1);
 
-      // Mined block delta set (shared with server)
+      // Mined block delta set (shared with server) + flat O(1) voxel grid for instant load/culling
       const minedSet = new Set<string>();
       for (const [mx, my, mz] of initialMinedRef.current) {
         minedSet.add(mineCoordKey(mx, my, mz));
       }
 
-      const getBlockAt = (x: number, y: number, z: number): MineBlockType => {
-        if (!isMineInBounds(x, y, z)) return 'bedrock';
-        if (minedSet.has(mineCoordKey(x, y, z))) return 'air';
-        return getBaseBlockAt(activeDayKey, x, y, z);
+      const bedrockCode = BLOCK_CODE_BY_TYPE.get('bedrock')!;
+      const voxelGrid = new Uint8Array(GRID_SX * GRID_SY * GRID_SZ);
+      for (let y = MINE_BOUNDS.minY; y <= MINE_BOUNDS.maxY; y++) {
+        const yOff = (y - MINE_BOUNDS.minY) * GRID_STRIDE_Y;
+        for (let z = MINE_BOUNDS.minZ; z <= MINE_BOUNDS.maxZ; z++) {
+          const zOff = yOff + (z - MINE_BOUNDS.minZ) * GRID_SX;
+          for (let x = MINE_BOUNDS.minX; x <= MINE_BOUNDS.maxX; x++) {
+            const b = getBaseBlockAt(activeDayKey, x, y, z);
+            voxelGrid[zOff + (x - MINE_BOUNDS.minX)] = BLOCK_CODE_BY_TYPE.get(b) ?? 0;
+          }
+        }
+      }
+      for (const [mx, my, mz] of initialMinedRef.current) {
+        if (isMineInBounds(mx, my, mz)) voxelGrid[voxelIdx(mx, my, mz)] = 0;
+      }
+
+      const getBlockCode = (x: number, y: number, z: number): number => {
+        if (!isMineInBounds(x, y, z)) return bedrockCode;
+        return voxelGrid[voxelIdx(x, y, z)]!;
       };
 
-      const isSolidAt = (x: number, y: number, z: number): boolean => getBlockAt(x, y, z) !== 'air';
+      const getBlockAt = (x: number, y: number, z: number): MineBlockType => {
+        const code = getBlockCode(x, y, z);
+        return code === 0 ? 'air' : SOLID_TYPES[code - 1]!;
+      };
+
+      const isSolidAt = (x: number, y: number, z: number): boolean => getBlockCode(x, y, z) !== 0;
 
       // InstancedMesh pool per block type (culled to only air-adjacent visible blocks!)
       const MAX_PER_TYPE: Record<Exclude<MineBlockType, 'air'>, number> = {
@@ -275,50 +307,60 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
         bedrock: 4500,
       };
 
+      const instancedMeshes: THREE.InstancedMesh[] = [];
       const instancedByType = new Map<Exclude<MineBlockType, 'air'>, THREE.InstancedMesh>();
+      const maxCaps = new Int32Array(SOLID_TYPES.length);
       const voxelsGroup = new THREE.Group();
-      for (const type of SOLID_TYPES) {
+      SOLID_TYPES.forEach((type, i) => {
         const mesh = new THREE.InstancedMesh(blockGeo, matSet.materials.get(type)!, MAX_PER_TYPE[type]);
         mesh.count = 0;
         mesh.frustumCulled = false;
         instancedByType.set(type, mesh);
+        instancedMeshes.push(mesh);
+        maxCaps[i] = MAX_PER_TYPE[type];
         voxelsGroup.add(mesh);
-      }
+      });
       scene.add(voxelsGroup);
 
+      const rebuildCounts = new Int32Array(SOLID_TYPES.length);
       const rebuildVisibleVoxels = () => {
-        const counts = new Map<Exclude<MineBlockType, 'air'>, number>();
-        for (const t of SOLID_TYPES) counts.set(t, 0);
+        rebuildCounts.fill(0);
 
         for (let y = MINE_BOUNDS.minY; y <= MINE_BOUNDS.maxY; y++) {
+          const yi = y - MINE_BOUNDS.minY;
+          const yOff = yi * GRID_STRIDE_Y;
           for (let z = MINE_BOUNDS.minZ; z <= MINE_BOUNDS.maxZ; z++) {
+            const zi = z - MINE_BOUNDS.minZ;
+            const zOff = yOff + zi * GRID_SX;
             for (let x = MINE_BOUNDS.minX; x <= MINE_BOUNDS.maxX; x++) {
-              const b = getBlockAt(x, y, z);
-              if (b === 'air') continue;
+              const xi = x - MINE_BOUNDS.minX;
+              const idx = zOff + xi;
+              const code = voxelGrid[idx]!;
+              if (code === 0) continue;
 
-              // Neighbor visibility culling: only render blocks touching at least one air block
+              // Fast O(1) neighbor visibility culling (out-of-bounds treated as solid bedrock)
               const exposed =
-                getBlockAt(x + 1, y, z) === 'air' ||
-                getBlockAt(x - 1, y, z) === 'air' ||
-                getBlockAt(x, y + 1, z) === 'air' ||
-                getBlockAt(x, y - 1, z) === 'air' ||
-                getBlockAt(x, y, z + 1) === 'air' ||
-                getBlockAt(x, y, z - 1) === 'air';
+                (xi < GRID_SX - 1 && voxelGrid[idx + 1] === 0) ||
+                (xi > 0 && voxelGrid[idx - 1] === 0) ||
+                (yi < GRID_SY - 1 && voxelGrid[idx + GRID_STRIDE_Y] === 0) ||
+                (yi > 0 && voxelGrid[idx - GRID_STRIDE_Y] === 0) ||
+                (zi < GRID_SZ - 1 && voxelGrid[idx + GRID_SX] === 0) ||
+                (zi > 0 && voxelGrid[idx - GRID_SX] === 0);
               if (!exposed) continue;
 
-              const idx = counts.get(b)!;
-              const maxCap = MAX_PER_TYPE[b];
-              if (idx >= maxCap) continue;
+              const ti = code - 1;
+              const count = rebuildCounts[ti]!;
+              if (count >= maxCaps[ti]!) continue;
               _tmpMatrix.makeTranslation(x + 0.5, y + 0.5, z + 0.5);
-              instancedByType.get(b)!.setMatrixAt(idx, _tmpMatrix);
-              counts.set(b, idx + 1);
+              instancedMeshes[ti]!.setMatrixAt(count, _tmpMatrix);
+              rebuildCounts[ti] = count + 1;
             }
           }
         }
 
-        for (const t of SOLID_TYPES) {
-          const mesh = instancedByType.get(t)!;
-          mesh.count = counts.get(t)!;
+        for (let ti = 0; ti < instancedMeshes.length; ti++) {
+          const mesh = instancedMeshes[ti]!;
+          mesh.count = rebuildCounts[ti]!;
           mesh.instanceMatrix.needsUpdate = true;
         }
       };
@@ -1000,6 +1042,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           const k = mineCoordKey(x, y, z);
           if (minedSet.has(k)) return;
           minedSet.add(k);
+          if (isMineInBounds(x, y, z)) voxelGrid[voxelIdx(x, y, z)] = 0;
           rebuildVisibleVoxels();
           const def = oreType ? MINE_ORES_BY_TYPE.get(oreType as MineOreType) : null;
           spawnBreakBurst(x, y, z, def?.veinColor ?? '#8b8e93');
@@ -1008,6 +1051,10 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
           const k = mineCoordKey(x, y, z);
           if (!minedSet.has(k)) return;
           minedSet.delete(k);
+          if (isMineInBounds(x, y, z)) {
+            const b = getBaseBlockAt(activeDayKey, x, y, z);
+            voxelGrid[voxelIdx(x, y, z)] = BLOCK_CODE_BY_TYPE.get(b) ?? 0;
+          }
           rebuildVisibleVoxels();
         },
         syncRemotePlayers: (players) => {
@@ -1399,6 +1446,7 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
 
                 // Optimistic local removal + neighbor reveal + server claim!
                 minedSet.add(key);
+                if (isMineInBounds(hit.x, hit.y, hit.z)) voxelGrid[voxelIdx(hit.x, hit.y, hit.z)] = 0;
                 rebuildVisibleVoxels();
                 propsRef.current.onAttemptBreak(hit.x, hit.y, hit.z, brokenType);
                 mineProgress = 0;

@@ -109,11 +109,15 @@ import {
   type MinePickaxeSlug,
 } from './shared/mine.ts';
 import {
+  ABYSS_BOSSES,
+  ABYSS_BOSS_BY_ID,
   ABYSS_SPECIES,
   ABYSS_SPECIES_BY_SLUG,
+  SUBMARINE_BOSS_TRIGGER_GZC,
   SUBMARINE_DAILY_CAP,
   SUBMARINE_MAX_DEPTH,
   SUBMARINE_MIN_DEPTH,
+  type AbyssBossId,
 } from './shared/submarine.ts';
 import {
   SUPERMARKET_DAILY_CAP,
@@ -2996,7 +3000,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const ownedCar = demoState.cars.find((c) => c.id === carId);
     if (!ownedCar) {
       res.status(403).json({
-        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+        error: 'Solo puedes entrar a Carrera Online con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
       });
       return;
     }
@@ -3038,7 +3042,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const runToken = String(req.body?.runToken ?? '');
     const run = demoState.highwaySessions.get(runToken);
     if (!run) {
-      res.status(400).json({ error: 'Sesión de Autovía caducada.' });
+      res.status(400).json({ error: 'Sesión de Carrera Online caducada.' });
       return;
     }
     demoState.highwaySessions.delete(runToken);
@@ -3701,7 +3705,9 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     dayKey: '',
     earnedToday: 0,
     totalCatchesToday: 0,
-    sessions: new Map<string, { practice: boolean; lastAt: number; count: number }>(),
+    bossSeenToday: false,
+    bossDefeatedToday: false,
+    sessions: new Map<string, { practice: boolean; lastAt: number; count: number; activeBossId: AbyssBossId | null }>(),
   };
 
   function syncDemoSubmarineDay() {
@@ -3710,6 +3716,8 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       demoSubmarine.dayKey = dayKey;
       demoSubmarine.earnedToday = 0;
       demoSubmarine.totalCatchesToday = 0;
+      demoSubmarine.bossSeenToday = false;
+      demoSubmarine.bossDefeatedToday = false;
     }
     return nextReset.toISOString();
   }
@@ -3734,7 +3742,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
     const sessionId = crypto.randomBytes(20).toString('hex');
     const practice = remainingCap <= 0;
-    demoSubmarine.sessions.set(sessionId, { practice, lastAt: 0, count: 0 });
+    demoSubmarine.sessions.set(sessionId, { practice, lastAt: 0, count: 0, activeBossId: null });
     res.json({
       ok: true,
       sessionId,
@@ -3743,6 +3751,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       dailyCap: SUBMARINE_DAILY_CAP,
       remainingCap,
       nextResetIso,
+      bossAvailableToday: !demoSubmarine.bossSeenToday && remainingCap > 0,
     });
   });
 
@@ -3786,6 +3795,72 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       xpGained: !isPractice && rewardGzc > 0 ? Math.min(45, Math.max(6, Math.round(rewardGzc / 28))) : 0,
       prestigeGained: !isPractice && species.rarity === 'legendario' ? 12 : 0,
       state: !isPractice && rewardGzc > 0 ? buildBootstrap() : undefined,
+    });
+  });
+
+  router.post('/submarine/boss-trigger', (req, res) => {
+    const nextResetIso = syncDemoSubmarineDay();
+    const sessionId = String(req.body?.sessionId ?? '');
+    const sess = demoSubmarine.sessions.get(sessionId);
+    if (!sess) {
+      res.status(403).json({ error: 'Sesión inválida.' });
+      return;
+    }
+    const rem = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    if (demoSubmarine.bossSeenToday || sess.practice || rem <= 0 || demoSubmarine.earnedToday < SUBMARINE_BOSS_TRIGGER_GZC) {
+      res.json({
+        ok: true,
+        allowed: false,
+        bossId: null,
+        alreadySeenToday: demoSubmarine.bossSeenToday,
+        nextResetIso,
+      });
+      return;
+    }
+    const pick = ABYSS_BOSSES[Math.floor(Math.random() * ABYSS_BOSSES.length)];
+    demoSubmarine.bossSeenToday = true;
+    sess.activeBossId = pick.id;
+    res.json({
+      ok: true,
+      allowed: true,
+      bossId: pick.id,
+      alreadySeenToday: false,
+      nextResetIso,
+    });
+  });
+
+  router.post('/submarine/boss-defeat', (req, res) => {
+    syncDemoSubmarineDay();
+    const sessionId = String(req.body?.sessionId ?? '');
+    const bossId = String(req.body?.bossId ?? '') as AbyssBossId;
+    const sess = demoSubmarine.sessions.get(sessionId);
+    const bossDef = ABYSS_BOSS_BY_ID.get(bossId);
+    if (!sess || !bossDef || sess.activeBossId !== bossId) {
+      res.status(403).json({ error: 'Encuentro abisal inválido.' });
+      return;
+    }
+    let rewardGzc = 0;
+    const remBefore = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    if (!demoSubmarine.bossDefeatedToday && remBefore > 0) {
+      rewardGzc = remBefore;
+      demoState.balance += rewardGzc;
+      demoSubmarine.earnedToday += rewardGzc;
+      demoSubmarine.bossSeenToday = true;
+      demoSubmarine.bossDefeatedToday = true;
+    }
+    sess.practice = true;
+    sess.activeBossId = null;
+    const remAfter = Math.max(0, SUBMARINE_DAILY_CAP - demoSubmarine.earnedToday);
+    res.json({
+      ok: true,
+      rewardGzc,
+      earnedToday: demoSubmarine.earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap: remAfter,
+      balance: demoState.balance,
+      xpGained: rewardGzc > 0 ? 80 : 0,
+      prestigeGained: rewardGzc > 0 ? 30 : 0,
+      state: rewardGzc > 0 ? buildBootstrap() : undefined,
     });
   });
 

@@ -4,9 +4,15 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { and, asc, desc, eq, gt, gte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { isValidAvatarEmoteId } from './src/shared/emotes.ts';
+import {
+  RACE_COUNTDOWN_MS,
+  RACE_MAX_PLAYERS,
+  type RaceRoomMember,
+  type RaceRoomSnapshot,
+} from './src/shared/raceRooms.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { db } from './src/db/index.ts';
@@ -211,14 +217,18 @@ import {
   type MinePickaxeSlug,
 } from './src/shared/mine.ts';
 import {
+  ABYSS_BOSSES,
+  ABYSS_BOSS_BY_ID,
   ABYSS_SPECIES,
   ABYSS_SPECIES_BY_SLUG,
+  SUBMARINE_BOSS_TRIGGER_GZC,
   SUBMARINE_DAILY_CAP,
   SUBMARINE_MAX_CAPTURES_PER_SESSION,
   SUBMARINE_MAX_DEPTH,
   SUBMARINE_MIN_CAPTURE_INTERVAL_MS,
   SUBMARINE_MIN_DEPTH,
   SUBMARINE_SESSION_TTL_MS,
+  type AbyssBossId,
 } from './src/shared/submarine.ts';
 import {
   SUPERMARKET_DAILY_CAP,
@@ -303,8 +313,11 @@ import {
   type AreaSurRemotePlayer,
   type AreaSurSaveState,
 } from './src/shared/areaSur.ts';
+import { getLakeBoatSlotTransform } from './src/shared/fishingLake.ts';
 import type {
+  FishingLakeRemotePlayer,
   HighwayLeaderboardEntry,
+  LakeFishingPhase,
   MinePlayerStateInfo,
   MineRemotePlayer,
   MineWeeklyRankingEntry,
@@ -1270,6 +1283,126 @@ function broadcastAreaSur(payload: Record<string, unknown>, excludeUid?: string)
     if (areaSurPlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(data);
     }
+  }
+}
+
+// Active multiplayer anglers inside Lago del Pinar (non-overlapping boats)
+const fishingLakePlayers = new Map<string, FishingLakeRemotePlayer>();
+const ALLOWED_FISHING_PHASES = new Set<LakeFishingPhase>([
+  'idle',
+  'charging',
+  'flying',
+  'waiting',
+  'bite',
+  'reeling',
+  'caught',
+  'escaped',
+]);
+
+function allocateFishingSlot(): number {
+  const used = new Set<number>();
+  for (const fp of fishingLakePlayers.values()) {
+    used.add(fp.slotIndex);
+  }
+  let idx = 0;
+  while (used.has(idx)) idx++;
+  return idx;
+}
+
+function broadcastFishingLake(payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    if (fishingLakePlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+// Server-authoritative 4-player Carrera Online multiplayer rooms
+interface RaceRoomServer {
+  roomId: string;
+  hostUid: string;
+  hostName: string;
+  status: 'lobby' | 'countdown' | 'racing' | 'finished';
+  trafficSeed: number;
+  startAtMs: number;
+  createdAtMs: number;
+  members: Map<string, RaceRoomMember>;
+}
+
+const raceRooms = new Map<string, RaceRoomServer>();
+
+function serializeRaceRoom(room: RaceRoomServer): RaceRoomSnapshot {
+  const members = [...room.members.values()].sort((a, b) => a.slotIndex - b.slotIndex);
+  return {
+    roomId: room.roomId,
+    hostUid: room.hostUid,
+    hostName: room.hostName,
+    status: room.status,
+    maxPlayers: RACE_MAX_PLAYERS,
+    trafficSeed: room.trafficSeed,
+    startAtMs: room.startAtMs,
+    createdAtMs: room.createdAtMs,
+    members,
+  };
+}
+
+function broadcastRaceRoom(room: RaceRoomServer, payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const uid of room.members.keys()) {
+    if (excludeUid && uid === excludeUid) continue;
+    const client = liveClients.get(uid);
+    if (client && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+function listOpenRaceRooms(): RaceRoomSnapshot[] {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  const out: RaceRoomSnapshot[] = [];
+  for (const [id, room] of raceRooms.entries()) {
+    if (room.members.size === 0 || room.createdAtMs < cutoff) {
+      raceRooms.delete(id);
+      continue;
+    }
+    if (room.status === 'lobby' && room.members.size < RACE_MAX_PLAYERS) {
+      out.push(serializeRaceRoom(room));
+    }
+  }
+  return out.sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+function allocateRaceSlot(room: RaceRoomServer): number {
+  const used = new Set<number>();
+  for (const m of room.members.values()) used.add(m.slotIndex);
+  for (let i = 0; i < RACE_MAX_PLAYERS; i++) {
+    if (!used.has(i)) return i;
+  }
+  return 0;
+}
+
+function cleanupPlayerRaceRooms(uid: string) {
+  for (const [id, room] of raceRooms.entries()) {
+    if (!room.members.has(uid)) continue;
+    room.members.delete(uid);
+    if (room.members.size === 0) {
+      raceRooms.delete(id);
+      broadcastGlobal({ type: 'race:room_closed', roomId: id });
+      continue;
+    }
+    if (room.hostUid === uid) {
+      const nextHost = [...room.members.values()].sort((a, b) => a.slotIndex - b.slotIndex)[0];
+      if (nextHost) {
+        room.hostUid = nextHost.uid;
+        room.hostName = nextHost.nickname;
+        nextHost.ready = true;
+      }
+    }
+    const snap = serializeRaceRoom(room);
+    broadcastRaceRoom(room, { type: 'race:room_updated', room: snap });
+    broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
   }
 }
 
@@ -6281,7 +6414,7 @@ app.get('/api/highway/leaderboard', requireAuth, async (req: AuthRequest, res) =
       carBonusPctLabel: carBonus.bonusPctLabel,
     });
   } catch (error) {
-    handleError(res, error, 'No se pudo cargar el ranking de la Autovía.');
+    handleError(res, error, 'No se pudo cargar el ranking de Carrera Online.');
   }
 });
 
@@ -6294,7 +6427,7 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       .safeParse(req.body);
     if (!parsed.success) {
       res.status(403).json({
-        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+        error: 'Solo puedes entrar a Carrera Online con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
       });
       return;
     }
@@ -6308,7 +6441,7 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
 
     if (!ownedCar) {
       res.status(403).json({
-        error: 'Solo puedes entrar a la Autovía con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
+        error: 'Solo puedes entrar a Carrera Online con un coche en propiedad. Los coches robados tienen el acceso prohibido.',
       });
       return;
     }
@@ -6317,19 +6450,19 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
     const curFuel = Math.max(0, Math.min(100, Number(ownedCar.fuelPct ?? 100)));
     if (curCond <= 0 && curFuel <= 0) {
       res.status(400).json({
-        error: 'Tu coche está averiado (0%) y sin gasolina (0%). Repáralo y reposta antes de entrar a la Autovía.',
+        error: 'Tu coche está averiado (0%) y sin gasolina (0%). Repáralo y reposta antes de entrar a Carrera Online.',
       });
       return;
     }
     if (curCond <= 0) {
       res.status(400).json({
-        error: 'Tu coche necesita reparación (0% de estado). Repáralo antes de volver a la Autovía.',
+        error: 'Tu coche necesita reparación (0% de estado). Repáralo antes de volver a Carrera Online.',
       });
       return;
     }
     if (curFuel <= 0) {
       res.status(400).json({
-        error: 'Tu coche se ha quedado sin gasolina (0%). Reposta antes de volver a la Autovía.',
+        error: 'Tu coche se ha quedado sin gasolina (0%). Reposta antes de volver a Carrera Online.',
       });
       return;
     }
@@ -6378,7 +6511,7 @@ app.post('/api/highway/start', requireAuth, async (req: AuthRequest, res) => {
       maxRunReward: carBonus.maxRunReward,
     });
   } catch (error) {
-    handleError(res, error, 'No se pudo iniciar la carrera en la Autovía.');
+    handleError(res, error, 'No se pudo iniciar la Carrera Online.');
   }
 });
 
@@ -6401,7 +6534,7 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
     const user = await loadAccount(req);
     const run = highwayRuns.get(parsed.data.runToken);
     if (!run || run.used || run.userId !== user.id) {
-      res.status(400).json({ error: 'Sesión de Autovía caducada o ya registrada.' });
+      res.status(400).json({ error: 'Sesión de Carrera Online caducada o ya registrada.' });
       return;
     }
     run.used = true;
@@ -6511,7 +6644,7 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
           type: 'highway_reward',
           amount: rewardGzc,
           balanceAfter: updatedWallet.balance,
-          description: `Autovía de Alcalá: ${validatedDistance.toLocaleString('es-ES')} m (${validatedTopSpeed} km/h)`,
+          description: `Carrera Online: ${validatedDistance.toLocaleString('es-ES')} m (${validatedTopSpeed} km/h)`,
           refId: `highway-${modelSlug}`,
         });
       }
@@ -6555,7 +6688,7 @@ app.post('/api/highway/finish', requireAuth, async (req: AuthRequest, res) => {
       state,
     });
   } catch (error) {
-    handleError(res, error, 'Error guardando la marca en la Autovía.');
+    handleError(res, error, 'Error guardando la marca en Carrera Online.');
   }
 });
 
@@ -7222,8 +7355,63 @@ interface SubmarineSession {
   practice: boolean;
   lastCaptureAtMs: number;
   captureCount: number;
+  activeBossId: AbyssBossId | null;
 }
 const submarineSessions = new Map<string, SubmarineSession>();
+const submarineBossSeenByUser = new Map<number, string>();
+const submarineBossDefeatedByUser = new Map<number, string>();
+
+async function hasSeenSubmarineBossToday(
+  userId: number,
+  nextResetIso: string,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<boolean> {
+  if (submarineBossSeenByUser.get(userId) === nextResetIso) return true;
+  const { start } = getDailyResetWindow();
+  const rows = await client
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'submarine_hunt'),
+        inArray(transactions.refId, ['sub-boss-seen', 'sub-boss-victory']),
+        gte(transactions.createdAt, start),
+      ),
+    )
+    .limit(1);
+  if (rows.length > 0) {
+    submarineBossSeenByUser.set(userId, nextResetIso);
+    return true;
+  }
+  return false;
+}
+
+async function hasDefeatedSubmarineBossToday(
+  userId: number,
+  nextResetIso: string,
+  client: Pick<typeof db, 'select'> = db,
+): Promise<boolean> {
+  if (submarineBossDefeatedByUser.get(userId) === nextResetIso) return true;
+  const { start } = getDailyResetWindow();
+  const rows = await client
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'submarine_hunt'),
+        eq(transactions.refId, 'sub-boss-victory'),
+        gte(transactions.createdAt, start),
+      ),
+    )
+    .limit(1);
+  if (rows.length > 0) {
+    submarineBossDefeatedByUser.set(userId, nextResetIso);
+    return true;
+  }
+  return false;
+}
 
 function pruneSubmarineSessions(nowMs = Date.now()) {
   if (submarineSessions.size < 64) return;
@@ -7286,6 +7474,7 @@ app.post('/api/submarine/start', requireAuth, async (req: AuthRequest, res) => {
     const nowMs = Date.now();
     pruneSubmarineSessions(nowMs);
     const { earnedToday, remainingCap, nextResetIso } = await getSubmarineStatsToday(user.id);
+    const seenToday = await hasSeenSubmarineBossToday(user.id, nextResetIso);
     const sessionId = crypto.randomBytes(24).toString('hex');
     const practice = remainingCap <= 0;
     submarineSessions.set(sessionId, {
@@ -7295,6 +7484,7 @@ app.post('/api/submarine/start', requireAuth, async (req: AuthRequest, res) => {
       practice,
       lastCaptureAtMs: 0,
       captureCount: 0,
+      activeBossId: null,
     });
     res.json({
       ok: true,
@@ -7304,6 +7494,7 @@ app.post('/api/submarine/start', requireAuth, async (req: AuthRequest, res) => {
       dailyCap: SUBMARINE_DAILY_CAP,
       remainingCap,
       nextResetIso,
+      bossAvailableToday: !seenToday && remainingCap > 0,
     });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la inmersión del submarino.');
@@ -7429,6 +7620,174 @@ app.post('/api/submarine/capture', requireAuth, async (req: AuthRequest, res) =>
     });
   } catch (error) {
     handleError(res, error, 'Error registrando la captura del arpón.');
+  }
+});
+
+app.post('/api/submarine/boss-trigger', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({ sessionId: z.string().min(16).max(96) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Sesión de inmersión no válida.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const sess = submarineSessions.get(parsed.data.sessionId);
+    const nowMs = Date.now();
+    if (!sess || sess.userId !== user.id || sess.expiresAtMs <= nowMs) {
+      res.status(403).json({ error: 'Sesión de inmersión inválida o caducada.' });
+      return;
+    }
+
+    const { earnedToday, remainingCap, nextResetIso } = await getSubmarineStatsToday(user.id);
+    const seenToday = await hasSeenSubmarineBossToday(user.id, nextResetIso);
+
+    if (seenToday || sess.practice || remainingCap <= 0 || earnedToday < SUBMARINE_BOSS_TRIGGER_GZC) {
+      res.json({
+        ok: true,
+        allowed: false,
+        bossId: null,
+        alreadySeenToday: seenToday,
+        nextResetIso,
+      });
+      return;
+    }
+
+    const pick = ABYSS_BOSSES[Math.floor(Math.random() * ABYSS_BOSSES.length)];
+    const bossId: AbyssBossId = pick.id;
+    submarineBossSeenByUser.set(user.id, nextResetIso);
+    sess.activeBossId = bossId;
+
+    const [walletRow] = await db
+      .select({ balance: wallets.balance })
+      .from(wallets)
+      .where(eq(wallets.userId, user.id))
+      .limit(1);
+    await db.insert(transactions).values({
+      userId: user.id,
+      type: 'submarine_hunt',
+      amount: 0,
+      balanceAfter: walletRow?.balance ?? 0,
+      description: `Avistamiento abisal: ${pick.name}`,
+      refId: 'sub-boss-seen',
+    });
+
+    res.json({
+      ok: true,
+      allowed: true,
+      bossId,
+      alreadySeenToday: false,
+      nextResetIso,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error activando el encuentro abisal.');
+  }
+});
+
+app.post('/api/submarine/boss-defeat', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        sessionId: z.string().min(16).max(96),
+        bossId: z.enum(['fauces-abismo', 'vigia-ojos', 'leviatan-palido']),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Datos de victoria abisal no válidos.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const sess = submarineSessions.get(parsed.data.sessionId);
+    const nowMs = Date.now();
+    if (!sess || sess.userId !== user.id || sess.expiresAtMs <= nowMs) {
+      res.status(403).json({ error: 'Sesión de inmersión inválida o caducada.' });
+      return;
+    }
+
+    const bossDef = ABYSS_BOSS_BY_ID.get(parsed.data.bossId);
+    if (!bossDef || sess.activeBossId !== parsed.data.bossId) {
+      res.status(403).json({ error: 'Este coloso no está activo en tu inmersión.' });
+      return;
+    }
+
+    let rewardGzc = 0;
+    let earnedToday = 0;
+    let remainingCap = 0;
+    let balance = 0;
+    let xpGained = 0;
+    let prestigeGained = 0;
+    let alreadyDefeated = false;
+
+    await db.transaction(async (tx) => {
+      const stats = await getSubmarineStatsToday(user.id, tx);
+      earnedToday = stats.earnedToday;
+      remainingCap = stats.remainingCap;
+      alreadyDefeated = await hasDefeatedSubmarineBossToday(user.id, stats.nextResetIso, tx);
+
+      if (alreadyDefeated || remainingCap <= 0) {
+        sess.practice = true;
+        sess.activeBossId = null;
+        const [w] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.userId, user.id)).limit(1);
+        balance = w?.balance ?? 0;
+        return;
+      }
+
+      rewardGzc = Math.max(0, SUBMARINE_DAILY_CAP - earnedToday);
+      const [updatedWallet] = await tx
+        .update(wallets)
+        .set({
+          balance: sql`${wallets.balance} + ${rewardGzc}`,
+          totalEarned: sql`${wallets.totalEarned} + ${rewardGzc}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(wallets.userId, user.id))
+        .returning();
+
+      balance = updatedWallet.balance;
+      earnedToday += rewardGzc;
+      remainingCap = Math.max(0, SUBMARINE_DAILY_CAP - earnedToday);
+      submarineBossSeenByUser.set(user.id, stats.nextResetIso);
+      submarineBossDefeatedByUser.set(user.id, stats.nextResetIso);
+      sess.practice = true;
+      sess.activeBossId = null;
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'submarine_hunt',
+        amount: rewardGzc,
+        balanceAfter: updatedWallet.balance,
+        description: `Victoria abisal: ${bossDef.name}`,
+        refId: 'sub-boss-victory',
+      });
+    });
+
+    if (!alreadyDefeated && rewardGzc > 0) {
+      xpGained = 80;
+      prestigeGained = 30;
+      await addXpAndPrestige(user.id, xpGained, prestigeGained);
+      await advanceMissionProgress(user.id, 'earn_gzc', rewardGzc);
+    }
+
+    const state = !alreadyDefeated && rewardGzc > 0
+      ? await getBootstrapState(user.uid, user.email)
+      : undefined;
+
+    res.json({
+      ok: true,
+      rewardGzc,
+      earnedToday,
+      dailyCap: SUBMARINE_DAILY_CAP,
+      remainingCap,
+      balance,
+      xpGained,
+      prestigeGained,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error registrando la victoria abisal.');
   }
 });
 
@@ -12471,6 +12830,352 @@ wss.on('connection', (ws, request) => {
         broadcastAreaSur({ type: 'areasur:player_moved', player: ap }, authedUid);
         return;
       }
+
+      if (msg.type === 'fishing:enter') {
+        if (authedUid === DEMO_UID) {
+          const selfSlot = getLakeBoatSlotTransform(0);
+          ws.send(
+            JSON.stringify({
+              type: 'fishing:presence_init',
+              self: {
+                uid: authedUid,
+                nickname: client.player.nickname,
+                shirtColor: client.player.shirtColor,
+                hatStyle: client.player.hatStyle,
+                clanColor: client.player.clanColor ?? null,
+                slotIndex: 0,
+                boatX: selfSlot.x,
+                boatZ: selfSlot.z,
+                boatYaw: selfSlot.yaw,
+                lookYaw: selfSlot.yaw,
+                lookPitch: -0.06,
+                phase: 'idle',
+                rodTier: 1,
+                hookTier: 1,
+                castCharge: 0,
+                castWhipAt: 0,
+                reeling: false,
+                rodBendX: 0,
+                rodBendDown: 0,
+                lineTension: 0,
+                bobberX: selfSlot.x,
+                bobberY: 0,
+                bobberZ: selfSlot.z,
+                hookX: selfSlot.x,
+                hookY: -0.5,
+                hookZ: selfSlot.z,
+                fishSpeciesSlug: null,
+                fishJumpArc: 0,
+                fishSideVel: 0,
+                updatedAt: Date.now(),
+              } satisfies FishingLakeRemotePlayer,
+              players: [],
+            }),
+          );
+          return;
+        }
+        const existing = fishingLakePlayers.get(authedUid);
+        const slotIndex = existing ? existing.slotIndex : allocateFishingSlot();
+        const slot = getLakeBoatSlotTransform(slotIndex);
+        const rodTier =
+          typeof msg.rodTier === 'number' && Number.isFinite(msg.rodTier)
+            ? Math.max(1, Math.min(4, Math.round(msg.rodTier)))
+            : 1;
+        const hookTier =
+          typeof msg.hookTier === 'number' && Number.isFinite(msg.hookTier)
+            ? Math.max(1, Math.min(4, Math.round(msg.hookTier)))
+            : 1;
+        const fp: FishingLakeRemotePlayer = {
+          uid: authedUid,
+          nickname: client.player.nickname,
+          shirtColor: client.player.shirtColor,
+          hatStyle: client.player.hatStyle,
+          clanColor: client.player.clanColor ?? null,
+          slotIndex,
+          boatX: slot.x,
+          boatZ: slot.z,
+          boatYaw: slot.yaw,
+          lookYaw: slot.yaw,
+          lookPitch: -0.06,
+          phase: 'idle',
+          rodTier,
+          hookTier,
+          castCharge: 0,
+          castWhipAt: 0,
+          reeling: false,
+          rodBendX: 0,
+          rodBendDown: 0,
+          lineTension: 0,
+          bobberX: slot.x,
+          bobberY: 0,
+          bobberZ: slot.z,
+          hookX: slot.x,
+          hookY: -0.5,
+          hookZ: slot.z,
+          fishSpeciesSlug: null,
+          fishJumpArc: 0,
+          fishSideVel: 0,
+          updatedAt: Date.now(),
+        };
+        fishingLakePlayers.set(authedUid, fp);
+        ws.send(
+          JSON.stringify({
+            type: 'fishing:presence_init',
+            self: fp,
+            players: [...fishingLakePlayers.values()].filter((p) => p.uid !== authedUid),
+          }),
+        );
+        broadcastFishingLake({ type: 'fishing:player_joined', player: fp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'fishing:leave') {
+        if (fishingLakePlayers.delete(authedUid)) {
+          broadcastFishingLake({ type: 'fishing:player_left', uid: authedUid }, authedUid);
+        }
+        return;
+      }
+
+      if (msg.type === 'fishing:state') {
+        const fp = fishingLakePlayers.get(authedUid);
+        if (!fp) return;
+        const clampNum = (val: unknown, min: number, max: number, fallback: number) =>
+          typeof val === 'number' && Number.isFinite(val)
+            ? Math.max(min, Math.min(max, val))
+            : fallback;
+
+        fp.lookYaw = clampNum(msg.lookYaw, -Math.PI * 16, Math.PI * 16, fp.lookYaw);
+        fp.lookPitch = clampNum(msg.lookPitch, -1.5, 1.5, fp.lookPitch);
+        if (typeof msg.phase === 'string' && ALLOWED_FISHING_PHASES.has(msg.phase as LakeFishingPhase)) {
+          fp.phase = msg.phase as LakeFishingPhase;
+        }
+        fp.rodTier = Math.round(clampNum(msg.rodTier, 1, 4, fp.rodTier));
+        fp.hookTier = Math.round(clampNum(msg.hookTier, 1, 4, fp.hookTier));
+        fp.castCharge = clampNum(msg.castCharge, 0, 1, fp.castCharge);
+        if (typeof msg.castWhipAt === 'number' && Number.isFinite(msg.castWhipAt)) {
+          fp.castWhipAt = Math.max(fp.castWhipAt, msg.castWhipAt);
+        }
+        if (typeof msg.reeling === 'boolean') fp.reeling = msg.reeling;
+        fp.rodBendX = clampNum(msg.rodBendX, -1, 1, fp.rodBendX);
+        fp.rodBendDown = clampNum(msg.rodBendDown, 0, 1, fp.rodBendDown);
+        fp.lineTension = clampNum(msg.lineTension, 0, 1, fp.lineTension);
+        fp.bobberX = clampNum(msg.bobberX, -120, 120, fp.bobberX);
+        fp.bobberY = clampNum(msg.bobberY, -10, 40, fp.bobberY);
+        fp.bobberZ = clampNum(msg.bobberZ, -120, 120, fp.bobberZ);
+        fp.hookX = clampNum(msg.hookX, -120, 120, fp.hookX);
+        fp.hookY = clampNum(msg.hookY, -15, 40, fp.hookY);
+        fp.hookZ = clampNum(msg.hookZ, -120, 120, fp.hookZ);
+        if (msg.fishSpeciesSlug === null) {
+          fp.fishSpeciesSlug = null;
+        } else if (typeof msg.fishSpeciesSlug === 'string' && FISH_SPECIES_BY_SLUG.has(msg.fishSpeciesSlug)) {
+          fp.fishSpeciesSlug = msg.fishSpeciesSlug;
+        }
+        fp.fishJumpArc = clampNum(msg.fishJumpArc, 0, 1, 0);
+        fp.fishSideVel = clampNum(msg.fishSideVel, -30, 30, 0);
+        fp.nickname = client.player.nickname;
+        fp.shirtColor = client.player.shirtColor;
+        fp.hatStyle = client.player.hatStyle;
+        fp.clanColor = client.player.clanColor ?? null;
+        fp.updatedAt = Date.now();
+        broadcastFishingLake({ type: 'fishing:player_updated', player: fp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'fishing:splash') {
+        if (!fishingLakePlayers.has(authedUid)) return;
+        const sx = typeof msg.x === 'number' && Number.isFinite(msg.x) ? Math.max(-110, Math.min(110, msg.x)) : null;
+        const sz = typeof msg.z === 'number' && Number.isFinite(msg.z) ? Math.max(-110, Math.min(110, msg.z)) : null;
+        if (sx === null || sz === null) return;
+        const amp = typeof msg.amp === 'number' && Number.isFinite(msg.amp) ? Math.max(0.2, Math.min(2.5, msg.amp)) : 1.0;
+        const particles =
+          typeof msg.particles === 'number' && Number.isFinite(msg.particles)
+            ? Math.max(0, Math.min(48, Math.round(msg.particles)))
+            : 16;
+        broadcastFishingLake({ type: 'fishing:splash', uid: authedUid, x: sx, z: sz, amp, particles }, authedUid);
+        return;
+      }
+
+      // =========================================================================
+      // CARRERA ONLINE — Real-Time 4-Player Synchronized Highway Rooms
+      // =========================================================================
+      if (msg.type === 'race:list') {
+        ws.send(JSON.stringify({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() }));
+        return;
+      }
+
+      if (msg.type === 'race:create') {
+        cleanupPlayerRaceRooms(authedUid);
+        const carRaw = (msg.car && typeof msg.car === 'object' ? msg.car : {}) as Record<string, unknown>;
+        const roomId = `RACE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const member: RaceRoomMember = {
+          uid: authedUid,
+          userId: client.player.userId,
+          nickname: client.player.nickname,
+          paintColor: typeof carRaw.paintColor === 'string' ? carRaw.paintColor.slice(0, 24) : '#DC2626',
+          neonColor: typeof carRaw.neonColor === 'string' ? carRaw.neonColor.slice(0, 24) : '#38BDF8',
+          carStyle: typeof carRaw.carStyle === 'string' ? carRaw.carStyle.slice(0, 24) : 'coupe',
+          carName: typeof carRaw.carName === 'string' ? carRaw.carName.slice(0, 40) : 'Deportivo',
+          engineLevel:
+            typeof carRaw.engineLevel === 'number' && Number.isFinite(carRaw.engineLevel)
+              ? Math.max(1, Math.min(10, Math.round(carRaw.engineLevel)))
+              : 1,
+          slotIndex: 0,
+          ready: true,
+          lane: 1,
+          x: 0,
+          distanceM: 0,
+          speedKmh: 0,
+          dodged: 0,
+          crashed: false,
+          isBraking: false,
+        };
+        const room: RaceRoomServer = {
+          roomId,
+          hostUid: authedUid,
+          hostName: client.player.nickname,
+          status: 'lobby',
+          trafficSeed: 1,
+          startAtMs: 0,
+          createdAtMs: Date.now(),
+          members: new Map([[authedUid, member]]),
+        };
+        raceRooms.set(roomId, room);
+        const snap = serializeRaceRoom(room);
+        ws.send(JSON.stringify({ type: 'race:joined', room: snap }));
+        // Notify ALL connected players on screen so anyone can click Unirse!
+        broadcastGlobal({ type: 'race:invite', room: snap });
+        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        return;
+      }
+
+      if (msg.type === 'race:join') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        const room = raceRooms.get(roomId);
+        if (!room) {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'La sala ya no existe.' }));
+          return;
+        }
+        if (room.status !== 'lobby') {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'La carrera ya ha comenzado.' }));
+          return;
+        }
+        if (!room.members.has(authedUid) && room.members.size >= RACE_MAX_PLAYERS) {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'La sala ya está llena (4/4).' }));
+          return;
+        }
+        if (!room.members.has(authedUid)) {
+          cleanupPlayerRaceRooms(authedUid);
+        }
+        const carRaw = (msg.car && typeof msg.car === 'object' ? msg.car : {}) as Record<string, unknown>;
+        const existing = room.members.get(authedUid);
+        const member: RaceRoomMember = {
+          uid: authedUid,
+          userId: client.player.userId,
+          nickname: client.player.nickname,
+          paintColor: typeof carRaw.paintColor === 'string' ? carRaw.paintColor.slice(0, 24) : '#2563EB',
+          neonColor: typeof carRaw.neonColor === 'string' ? carRaw.neonColor.slice(0, 24) : '#38BDF8',
+          carStyle: typeof carRaw.carStyle === 'string' ? carRaw.carStyle.slice(0, 24) : 'coupe',
+          carName: typeof carRaw.carName === 'string' ? carRaw.carName.slice(0, 40) : 'Deportivo',
+          engineLevel:
+            typeof carRaw.engineLevel === 'number' && Number.isFinite(carRaw.engineLevel)
+              ? Math.max(1, Math.min(10, Math.round(carRaw.engineLevel)))
+              : 1,
+          slotIndex: existing ? existing.slotIndex : allocateRaceSlot(room),
+          ready: true,
+          lane: 1,
+          x: 0,
+          distanceM: 0,
+          speedKmh: 0,
+          dodged: 0,
+          crashed: false,
+          isBraking: false,
+        };
+        room.members.set(authedUid, member);
+        const snap = serializeRaceRoom(room);
+        ws.send(JSON.stringify({ type: 'race:joined', room: snap }));
+        broadcastRaceRoom(room, { type: 'race:room_updated', room: snap });
+        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        return;
+      }
+
+      if (msg.type === 'race:leave') {
+        cleanupPlayerRaceRooms(authedUid);
+        ws.send(JSON.stringify({ type: 'race:left' }));
+        return;
+      }
+
+      if (msg.type === 'race:ready') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        const room = raceRooms.get(roomId);
+        if (!room) return;
+        const m = room.members.get(authedUid);
+        if (!m) return;
+        m.ready = typeof msg.ready === 'boolean' ? msg.ready : !m.ready;
+        const snap = serializeRaceRoom(room);
+        broadcastRaceRoom(room, { type: 'race:room_updated', room: snap });
+        return;
+      }
+
+      if (msg.type === 'race:start') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        const room = raceRooms.get(roomId);
+        if (!room) return;
+        if (room.hostUid !== authedUid) {
+          ws.send(JSON.stringify({ type: 'race:error', error: 'Solo el anfitrión puede iniciar la carrera.' }));
+          return;
+        }
+        if (room.status !== 'lobby') return;
+        room.trafficSeed = Math.floor(Math.random() * 2147483000) + 1;
+        room.startAtMs = Date.now() + RACE_COUNTDOWN_MS;
+        room.status = 'countdown';
+        for (const m of room.members.values()) {
+          m.distanceM = 0;
+          m.speedKmh = 0;
+          m.dodged = 0;
+          m.crashed = false;
+          m.isBraking = false;
+        }
+        const snap = serializeRaceRoom(room);
+        broadcastRaceRoom(room, { type: 'race:started', room: snap, serverTimeMs: Date.now() });
+        broadcastGlobal({ type: 'race:rooms_updated', rooms: listOpenRaceRooms() });
+        return;
+      }
+
+      if (msg.type === 'race:state') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim().toUpperCase() : '';
+        const room = raceRooms.get(roomId);
+        if (!room) return;
+        const m = room.members.get(authedUid);
+        if (!m) return;
+        if (room.status === 'countdown' && Date.now() >= room.startAtMs) {
+          room.status = 'racing';
+        }
+        if (msg.lane === 0 || msg.lane === 1 || msg.lane === 2) m.lane = msg.lane;
+        if (typeof msg.x === 'number' && Number.isFinite(msg.x)) {
+          m.x = Math.max(-5, Math.min(5, msg.x));
+        }
+        if (typeof msg.distanceM === 'number' && Number.isFinite(msg.distanceM)) {
+          m.distanceM = Math.max(0, Math.min(250000, msg.distanceM));
+        }
+        if (typeof msg.speedKmh === 'number' && Number.isFinite(msg.speedKmh)) {
+          m.speedKmh = Math.max(0, Math.min(460, msg.speedKmh));
+        }
+        if (typeof msg.dodged === 'number' && Number.isFinite(msg.dodged)) {
+          m.dodged = Math.max(0, Math.min(5000, Math.round(msg.dodged)));
+        }
+        if (typeof msg.crashed === 'boolean') m.crashed = msg.crashed;
+        if (typeof msg.isBraking === 'boolean') m.isBraking = msg.isBraking;
+        broadcastRaceRoom(
+          room,
+          {
+            type: 'race:player_updated',
+            roomId,
+            member: m,
+          },
+          authedUid,
+        );
+        return;
+      }
     } catch (error) {
       console.error('WS message handling error:', error);
     }
@@ -12479,11 +13184,15 @@ wss.on('connection', (ws, request) => {
   ws.on('close', () => {
     if (authedUid) {
       cleanupPlayerCoopRooms(authedUid);
+      cleanupPlayerRaceRooms(authedUid);
       if (minePlayers.delete(authedUid)) {
         broadcastMine({ type: 'mine:player_left', uid: authedUid }, authedUid);
       }
       if (areaSurPlayers.delete(authedUid)) {
         broadcastAreaSur({ type: 'areasur:player_left', uid: authedUid }, authedUid);
+      }
+      if (fishingLakePlayers.delete(authedUid)) {
+        broadcastFishingLake({ type: 'fishing:player_left', uid: authedUid }, authedUid);
       }
       const existing = liveClients.get(authedUid);
       if (existing) {

@@ -1,21 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AlertTriangle,
   Award,
   Car,
   ChevronLeft,
   ChevronRight,
+  CloudRain,
   Coins,
   Crown,
   Flame,
+  Flag,
   Fuel,
   Gauge,
+  LogOut,
   MapPin,
+  Moon,
   Play,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
+  Sun,
   Trophy,
+  Users,
   Volume2,
   VolumeX,
   Wrench,
@@ -34,9 +46,50 @@ import type {
   HighwayLeaderboardEntry,
   PlayerCarInfo,
 } from '../shared/types.ts';
+import {
+  RACE_MAX_PLAYERS,
+  RACE_STAGGER_METERS,
+  createSeededRng,
+  type RaceRoomMember,
+  type RaceRoomSnapshot,
+} from '../shared/raceRooms.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { isSoundEnabled, sfx, subscribeAudioSettings } from '../lib/audio.ts';
-import { createSkyDome, createStudioRenderer } from '../game/threeShared.ts';
+import { createStudioRenderer } from '../game/threeShared.ts';
+import {
+  HIGHWAY_QUALITY_PRESETS,
+  HighwayCinematicShader,
+  createHighwaySkyDome,
+  createHighwayTexturePack,
+  createWetAsphaltMaterial,
+  getSavedHighwayQuality,
+  makeGantryPanelTexture,
+  saveHighwayQuality,
+  type HighwayQualityTier,
+} from '../game/highwayPBR3D.ts';
+import {
+  buildPlayerCockpitPBR,
+  createPBRTrafficVehicle,
+  getSharedTrafficCache,
+  type TrafficVehicleHandles,
+  type TrafficVehicleKind,
+} from '../game/highwayVehicles3D.ts';
+import {
+  WORLD_DAY_CYCLE_MS,
+  WORLD_TIME_EPOCH_MS,
+  createWorldLightingState,
+  evaluateWorldLighting,
+  getSyncedNowMs,
+  getWorldHourFloat,
+  subscribeWorldTimeControl,
+} from '../shared/worldTime.ts';
+import {
+  evaluateWorldWeather,
+  getWorldGameDayIndex,
+  getWorldWeatherControl,
+  subscribeLightningStrikes,
+  subscribeWorldWeatherControl,
+} from '../shared/worldWeather.ts';
 
 interface Props {
   drivingCar: {
@@ -49,22 +102,51 @@ interface Props {
   } | null;
   ownedCars: PlayerCarInfo[];
   currentUserId: number;
+  currentUserUid?: string;
   onClose: () => void;
   onApplyState: (next: BootstrapResponse) => void;
   onNotify: (msg: string) => void;
+  onSendWs?: (payload: Record<string, unknown>) => void;
+  onSubscribeRace?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  initialJoinRoomId?: string | null;
+  onConsumedJoinRoomId?: () => void;
 }
 
 type Phase = 'lobby' | 'playing' | 'result';
 
 interface TrafficCarObj {
+  handles: TrafficVehicleHandles;
   group: THREE.Group;
   lane: 0 | 1 | 2;
   x: number;
   z: number;
+  worldZ: number;
   speedKmh: number;
   length: number;
   countedPassed: boolean;
   countedNearMiss: boolean;
+  isBraking: boolean;
+}
+
+interface RivalCarObj {
+  uid: string;
+  slotIndex: number;
+  nickname: string;
+  handles: TrafficVehicleHandles;
+  group: THREE.Group;
+  sprite: THREE.Sprite;
+  badge: {
+    tex: THREE.CanvasTexture;
+    mat: THREE.SpriteMaterial;
+    redraw: (subText: string, crashed: boolean) => void;
+    lastSub: string;
+    lastCrashed: boolean;
+  };
+  x: number;
+  worldDistM: number;
+  speedKmh: number;
+  isBraking: boolean;
+  crashed: boolean;
 }
 
 const LANE_X = [-3.6, 0, 3.6] as const;
@@ -77,167 +159,127 @@ const TRAFFIC_COLORS = [
   0xf59e0b,
   0x334155,
   0xf8fafc,
+  0x1d4ed8,
+  0x475569,
+  0x065f46,
 ];
 
-function createTrafficVehicleMesh(
-  kind: 'sedan' | 'van' | 'coupe' | 'taxi',
-  colorHex: number,
-): THREE.Group {
-  const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: kind === 'taxi' ? 0xfacc15 : kind === 'van' ? 0xf1f5f9 : colorHex,
-    roughness: 0.34,
-    metalness: 0.35,
-  });
-  const cabinMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.14,
-    metalness: 0.55,
-  });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2233 });
-  const amberMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-  const bumperMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+const QUALITY_ORDER: HighwayQualityTier[] = ['low', 'medium', 'high', 'ultra'];
 
-  const isVan = kind === 'van';
-  const isCoupe = kind === 'coupe';
-  const width = isVan ? 2.15 : 1.98;
-  const bodyH = isVan ? 1.48 : isCoupe ? 0.58 : 0.68;
-  const bodyLen = isVan ? 4.85 : isCoupe ? 4.05 : 4.25;
-
-  // Lower chassis
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(width, bodyH, bodyLen), bodyMat);
-  lower.position.y = isVan ? 0.98 : 0.58;
-  lower.castShadow = true;
-  g.add(lower);
-
-  if (!isVan) {
-    // Upper greenhouse cabin
-    const cab = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.82, isCoupe ? 0.44 : 0.52, bodyLen * 0.5),
-      cabinMat,
-    );
-    cab.position.set(0, isCoupe ? 1.04 : 1.12, 0.14);
-    g.add(cab);
-
-    const roof = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.78, 0.08, bodyLen * 0.42),
-      bodyMat,
-    );
-    roof.position.set(0, isCoupe ? 1.28 : 1.4, 0.15);
-    g.add(roof);
-  } else {
-    // Van rear cargo stripe & dark windshield back window
-    const backWin = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.46, 0.08), cabinMat);
-    backWin.position.set(0, 1.34, bodyLen / 2 + 0.01);
-    const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(width + 0.03, 0.2, bodyLen * 0.92),
-      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 }),
-    );
-    stripe.position.set(0, 0.92, 0);
-    g.add(backWin, stripe);
-  }
-
-  // Rear bumper facing camera (+Z)
-  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(width + 0.04, 0.24, 0.16), bumperMat);
-  rearBumper.position.set(0, 0.34, bodyLen / 2);
-  g.add(rearBumper);
-
-  // License plate
-  const plate = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.56, 0.16),
-    new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
-  );
-  plate.position.set(0, 0.56, bodyLen / 2 + 0.02);
-  g.add(plate);
-
-  // Glowing red rear taillights (essential readability at 250 km/h!)
-  const tailGeo = new THREE.BoxGeometry(0.46, 0.17, 0.08);
-  const tailL = new THREE.Mesh(tailGeo, tailMat);
-  tailL.position.set(-width * 0.34, isVan ? 0.8 : 0.68, bodyLen / 2 + 0.02);
-  const tailR = tailL.clone();
-  tailR.position.x = width * 0.34;
-  g.add(tailL, tailR);
-
-  // Side amber indicator pips
-  const indGeo = new THREE.BoxGeometry(0.14, 0.12, 0.08);
-  const indL = new THREE.Mesh(indGeo, amberMat);
-  indL.position.set(-width * 0.45, isVan ? 0.8 : 0.68, bodyLen / 2 + 0.025);
-  const indR = indL.clone();
-  indR.position.x = width * 0.45;
-  g.add(indL, indR);
-
-  // Taxi roof light or Coupe rear spoiler
-  if (kind === 'taxi') {
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.22), amberMat);
-    sign.position.set(0, 1.52, 0.12);
-    g.add(sign);
-  } else if (isCoupe) {
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(width * 0.92, 0.07, 0.24), bodyMat);
-    wing.position.set(0, 0.98, bodyLen / 2 - 0.16);
-    g.add(wing);
-  }
-
-  // 4 Wheels
-  const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.24, 12);
-  wheelGeo.rotateZ(Math.PI / 2);
-  for (const [wx, wz] of [
-    [-width * 0.48, -bodyLen * 0.31],
-    [width * 0.48, -bodyLen * 0.31],
-    [-width * 0.48, bodyLen * 0.31],
-    [width * 0.48, bodyLen * 0.31],
-  ]) {
-    const w = new THREE.Mesh(wheelGeo, tireMat);
-    w.position.set(wx, 0.35, wz);
-    g.add(w);
-  }
-
-  return g;
+function formatWorldHourHHMM(hourFloat: number): string {
+  const h = ((hourFloat % 24) + 24) % 24;
+  const hh = Math.floor(h);
+  const mm = Math.floor((h - hh) * 60 + 0.001) % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
-function makeGantryPanelTexture(kmLabel: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 128;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#0B3B8C';
-  ctx.fillRect(0, 0, 512, 128);
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(6, 6, 500, 116);
+function parseHexColorInt(hex: string | undefined, fallback = 0xdc2626): number {
+  if (!hex || typeof hex !== 'string') return fallback;
+  const clean = hex.replace('#', '').trim();
+  const parsed = Number.parseInt(clean, 16);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
 
-  ctx.fillStyle = '#2563EB';
-  ctx.fillRect(20, 22, 108, 42);
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(20, 22, 108, 42);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 24px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('A-375', 74, 43);
+function mapCarStyleToTrafficKind(style: string): TrafficVehicleKind {
+  if (style === 'van' || style === 'suv') return 'van';
+  if (style === 'sedan' || style === 'hatch') return 'sedan';
+  return 'coupe';
+}
 
-  ctx.textAlign = 'left';
-  ctx.font = 'bold 28px system-ui, sans-serif';
-  ctx.fillText('JEREZ · CÁDIZ', 146, 44);
-
-  ctx.fillStyle = '#FACC15';
-  ctx.font = 'bold 22px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(`AUTOVÍA DE ALCALÁ · ${kmLabel}`, 256, 94);
-
-  const tex = new THREE.CanvasTexture(c);
+function createRivalBadge(
+  slotIndex: number,
+  nickname: string,
+  accentHex: string,
+): {
+  tex: THREE.CanvasTexture;
+  mat: THREE.SpriteMaterial;
+  redraw: (subText: string, crashed: boolean) => void;
+  lastSub: string;
+  lastCrashed: boolean;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 84;
+  const ctx = canvas.getContext('2d')!;
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  tex.needsUpdate = true;
+
+  const draw = (subText: string, crashed: boolean) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Pill card background
+    const r = 16;
+    const x = 10;
+    const y = 8;
+    const w = canvas.width - 20;
+    const h = canvas.height - 16;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fillStyle = crashed ? 'rgba(127,29,29,0.92)' : 'rgba(15,23,42,0.88)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = crashed ? '#fb7185' : accentHex || '#38bdf8';
+    ctx.stroke();
+
+    // Accent dot
+    ctx.fillStyle = crashed ? '#fb7185' : accentHex || '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(34, 32, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Name line
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+    ctx.textBaseline = 'middle';
+    const shortName = nickname.length > 13 ? `${nickname.slice(0, 12)}…` : nickname;
+    ctx.fillText(`P${slotIndex + 1} · ${shortName}`, 49, 32);
+
+    // Distance / status line
+    ctx.fillStyle = crashed ? '#fecdd3' : '#fde047';
+    ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(subText, canvas.width / 2, 58);
+    ctx.textAlign = 'left';
+    tex.needsUpdate = true;
+  };
+
+  draw('EN PARRILLA', false);
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  return {
+    tex,
+    mat,
+    redraw: draw,
+    lastSub: 'EN PARRILLA',
+    lastCrashed: false,
+  };
 }
 
 export const HighwayModal: React.FC<Props> = ({
   drivingCar,
   ownedCars,
   currentUserId,
+  currentUserUid,
   onClose,
   onApplyState,
   onNotify,
+  onSendWs,
+  onSubscribeRace,
+  initialJoinRoomId,
+  onConsumedJoinRoomId,
 }) => {
   const activeOwnedCar = useMemo(() => {
     if (!drivingCar || !drivingCar.isOwned || !drivingCar.personalCarId) return null;
@@ -271,6 +313,30 @@ export const HighwayModal: React.FC<Props> = ({
   const [finishing, setFinishing] = useState(false);
   const [servicing, setServicing] = useState<'repair' | 'refuel' | 'full' | null>(null);
   const [muted, setMuted] = useState(() => !isSoundEnabled());
+  const [qualityTier, setQualityTier] = useState<HighwayQualityTier>(() => getSavedHighwayQuality());
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [worldBadge, setWorldBadge] = useState<{
+    hourLabel: string;
+    phaseLabel: string;
+    isNight: boolean;
+    isRain: boolean;
+  }>(() => {
+    const now = getSyncedNowMs();
+    const h = getWorldHourFloat(now);
+    const l = evaluateWorldLighting(h);
+    const w = evaluateWorldWeather(
+      getWorldWeatherControl(),
+      getWorldGameDayIndex(now, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS),
+      h,
+      now,
+    );
+    return {
+      hourLabel: formatWorldHourHHMM(h),
+      phaseLabel: w.phase !== 'clear' ? w.phaseLabel : l.isNightLight ? 'Noche' : 'Día',
+      isNight: l.isNightLight,
+      isRain: w.rainIntensity > 0.12 || w.phase === 'rain' || w.phase === 'storm',
+    };
+  });
 
   // Live HUD state during gameplay
   const [hudSpeedKmh, setHudSpeedKmh] = useState(160);
@@ -288,7 +354,16 @@ export const HighwayModal: React.FC<Props> = ({
   } | null>(null);
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const qualityTierRef = useRef<HighwayQualityTier>(qualityTier);
+  qualityTierRef.current = qualityTier;
   const runTokenRef = useRef<string | null>(null);
+
+  const handleSelectQuality = useCallback((tier: HighwayQualityTier) => {
+    setQualityTier(tier);
+    qualityTierRef.current = tier;
+    saveHighwayQuality(tier);
+    setShowQualityMenu(false);
+  }, []);
   const liveRunStatsRef = useRef({
     distanceMeters: 0,
     topSpeedKmh: 0,
@@ -305,6 +380,35 @@ export const HighwayModal: React.FC<Props> = ({
   const swipeStartXRef = useRef<number | null>(null);
   const swipeTriggeredRef = useRef(false);
 
+  // Multiplayer Room State (up to 4 players, single-file grid, shared traffic seed)
+  const [openRooms, setOpenRooms] = useState<RaceRoomSnapshot[]>([]);
+  const [mpRoom, setMpRoom] = useState<RaceRoomSnapshot | null>(null);
+  const [mpMembersLive, setMpMembersLive] = useState<RaceRoomMember[]>([]);
+  const [mpStandingsFinal, setMpStandingsFinal] = useState<RaceRoomMember[]>([]);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [mpBusy, setMpBusy] = useState(false);
+  const [countdownLabel, setCountdownLabel] = useState<string | null>(null);
+  const mpRoomRef = useRef<RaceRoomSnapshot | null>(null);
+  mpRoomRef.current = mpRoom;
+  const mpServerOffsetMsRef = useRef<number>(0);
+  const mpLiveRivalsRef = useRef<Map<string, RaceRoomMember>>(new Map());
+  const activeMpRunRef = useRef<{
+    roomId: string;
+    seed: number;
+    startAtMs: number;
+    mySlot: number;
+    maxSlot: number;
+    myUid: string;
+  } | null>(null);
+  const lastRoomMembersRef = useRef<RaceRoomMember[]>([]);
+  const onSendWsRef = useRef(onSendWs);
+  onSendWsRef.current = onSendWs;
+  const currentUserUidRef = useRef(currentUserUid ?? '');
+  currentUserUidRef.current = currentUserUid ?? '';
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  const autoJoinHandledRef = useRef<string | null>(null);
+
   const onApplyStateRef = useRef(onApplyState);
   onApplyStateRef.current = onApplyState;
   const onNotifyRef = useRef(onNotify);
@@ -315,6 +419,18 @@ export const HighwayModal: React.FC<Props> = ({
   activeModelRef.current = activeModel;
   const effectiveStatsRef = useRef(effectiveStats);
   effectiveStatsRef.current = effectiveStats;
+
+  const getMyCarPayload = useCallback(() => {
+    const car = activeOwnedCarRef.current;
+    const mod = activeModelRef.current;
+    return {
+      paintColor: car?.paintColor ?? drivingCar?.color ?? '#DC2626',
+      neonColor: car?.neonColor ?? '#38BDF8',
+      carStyle: mod?.style ?? 'coupe',
+      carName: mod?.name ?? drivingCar?.name ?? 'Deportivo',
+      engineLevel: car?.engineLevel ?? 1,
+    };
+  }, [drivingCar]);
 
   useEffect(() => {
     return subscribeAudioSettings(() => {
@@ -409,7 +525,265 @@ export const HighwayModal: React.FC<Props> = ({
     [activeOwnedCar, onApplyState, onNotify, servicing],
   );
 
+  const startRunInternal = useCallback(
+    async (isMultiplayer: boolean) => {
+      if (!activeOwnedCarRef.current) {
+        onNotifyRef.current(
+          'Solo puedes entrar a Carrera Online con un coche en propiedad (no robado).',
+        );
+        return false;
+      }
+      if (activeOwnedCarRef.current.conditionPct <= 0 || activeOwnedCarRef.current.fuelPct <= 0) {
+        onNotifyRef.current(
+          activeOwnedCarRef.current.conditionPct <= 0 && activeOwnedCarRef.current.fuelPct <= 0
+            ? 'Tu coche está averiado y sin gasolina. Repáralo y reposta antes de entrar.'
+            : activeOwnedCarRef.current.conditionPct <= 0
+              ? 'Tu coche necesita reparación (0% estado) antes de salir a Carrera Online.'
+              : 'Tu coche está sin gasolina (0%). Reposta antes de salir a Carrera Online.',
+        );
+        return false;
+      }
+      setStarting(true);
+      try {
+        const res = await authFetch('/api/highway/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ carId: activeOwnedCarRef.current.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          runToken?: string;
+          earnedToday?: number;
+          dailyCap?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.runToken) {
+          onNotifyRef.current(data.error || 'No se pudo entrar en Carrera Online.');
+          if (!isMultiplayer) return false;
+        } else {
+          runTokenRef.current = data.runToken;
+          if (typeof data.earnedToday === 'number') setEarnedToday(data.earnedToday);
+          if (typeof data.dailyCap === 'number' && data.dailyCap > 0) setDailyCap(data.dailyCap);
+        }
+        liveRunStatsRef.current = {
+          distanceMeters: 0,
+          topSpeedKmh: 0,
+          dodgedCount: 0,
+          nearMissCount: 0,
+        };
+        laneRef.current = 1;
+        setHudLane(1);
+        setHudSpeedKmh(isMultiplayer ? 0 : 165);
+        setHudDistanceM(0);
+        setHudDodged(0);
+        setHudNearMiss(0);
+        setNearMissBanner(null);
+        setFinishResult(null);
+        setLastRunStats(null);
+        if (!isMultiplayer) {
+          activeMpRunRef.current = null;
+          setMpStandingsFinal([]);
+          setCountdownLabel(null);
+        }
+        setPhase('playing');
+        return true;
+      } catch {
+        onNotifyRef.current('Error de conexión al entrar en Carrera Online.');
+        return false;
+      } finally {
+        setStarting(false);
+      }
+    },
+    [],
+  );
+
+  const startRunInternalRef = useRef(startRunInternal);
+  startRunInternalRef.current = startRunInternal;
+
+  // Request open rooms + subscribe to real-time Carrera Online WS events
+  useEffect(() => {
+    if (!onSendWs) return;
+    onSendWs({ type: 'race:list' });
+  }, [onSendWs]);
+
+  useEffect(() => {
+    if (!onSubscribeRace) return;
+    return onSubscribeRace((msg) => {
+      const t = msg.type;
+      if (t === 'race:rooms_updated' && Array.isArray(msg.rooms)) {
+        setOpenRooms(msg.rooms as RaceRoomSnapshot[]);
+      } else if (t === 'race:joined' && msg.room && typeof msg.room === 'object') {
+        const room = msg.room as RaceRoomSnapshot;
+        setMpBusy(false);
+        setMpError(null);
+        setMpRoom(room);
+        lastRoomMembersRef.current = room.members;
+        mpLiveRivalsRef.current.clear();
+        for (const m of room.members) mpLiveRivalsRef.current.set(m.uid, m);
+        setMpMembersLive([...room.members]);
+      } else if (t === 'race:room_updated' && msg.room && typeof msg.room === 'object') {
+        const room = msg.room as RaceRoomSnapshot;
+        if (!mpRoomRef.current || mpRoomRef.current.roomId === room.roomId) {
+          setMpRoom(room);
+          lastRoomMembersRef.current = room.members;
+          for (const m of room.members) {
+            const existing = mpLiveRivalsRef.current.get(m.uid);
+            if (!existing || phaseRef.current !== 'playing') {
+              mpLiveRivalsRef.current.set(m.uid, m);
+            }
+          }
+          // Remove departed members only while still in the pre-race lobby
+          if (room.status === 'lobby') {
+            const memberUids = new Set(room.members.map((m) => m.uid));
+            for (const k of Array.from(mpLiveRivalsRef.current.keys())) {
+              if (!memberUids.has(k)) mpLiveRivalsRef.current.delete(k);
+            }
+          }
+          setMpMembersLive(Array.from(mpLiveRivalsRef.current.values()));
+        }
+      } else if (t === 'race:left' || t === 'race:room_closed') {
+        setMpBusy(false);
+        if (phaseRef.current !== 'playing') {
+          setMpRoom(null);
+          mpLiveRivalsRef.current.clear();
+          setMpMembersLive([]);
+        }
+      } else if (t === 'race:error' && typeof msg.error === 'string') {
+        setMpBusy(false);
+        setMpError(msg.error);
+        onNotifyRef.current(msg.error);
+      } else if (t === 'race:started' && msg.room && typeof msg.room === 'object') {
+        const room = msg.room as RaceRoomSnapshot;
+        const serverNow = typeof msg.serverTimeMs === 'number' ? msg.serverTimeMs : Date.now();
+        mpServerOffsetMsRef.current = serverNow - Date.now();
+        setMpBusy(false);
+        setMpError(null);
+        setMpRoom(room);
+        lastRoomMembersRef.current = room.members;
+        mpLiveRivalsRef.current.clear();
+        for (const m of room.members) mpLiveRivalsRef.current.set(m.uid, m);
+        setMpMembersLive([...room.members]);
+
+        const myUid = currentUserUidRef.current;
+        const me =
+          room.members.find((m) => m.uid === myUid) ??
+          room.members.find((m) => m.userId === currentUserId);
+        const maxSlot = room.members.reduce((acc, m) => Math.max(acc, m.slotIndex), 0);
+        const mySlot = me?.slotIndex ?? maxSlot;
+        activeMpRunRef.current = {
+          roomId: room.roomId,
+          seed: room.trafficSeed,
+          startAtMs: room.startAtMs,
+          mySlot,
+          maxSlot,
+          myUid: me?.uid ?? myUid,
+        };
+        setCountdownLabel('3');
+        void startRunInternalRef.current(true);
+      } else if (t === 'race:player_updated' && msg.member && typeof msg.member === 'object') {
+        const m = msg.member as RaceRoomMember;
+        if (activeMpRunRef.current && msg.roomId === activeMpRunRef.current.roomId) {
+          mpLiveRivalsRef.current.set(m.uid, m);
+        }
+      }
+    });
+  }, [currentUserId, onSubscribeRace]);
+
+  // Auto-join when clicking global invite notification
+  useEffect(() => {
+    if (!initialJoinRoomId || autoJoinHandledRef.current === initialJoinRoomId) return;
+    autoJoinHandledRef.current = initialJoinRoomId;
+    if (!activeOwnedCar || activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
+      setMpError(
+        !activeOwnedCar
+          ? 'Necesitas conducir tu coche en propiedad para unirte a la sala.'
+          : 'Repara o reposta tu coche antes de unirte a la sala.',
+      );
+      onConsumedJoinRoomId?.();
+      return;
+    }
+    if (!onSendWs) {
+      onConsumedJoinRoomId?.();
+      return;
+    }
+    setMpBusy(true);
+    setMpError(null);
+    onSendWs({
+      type: 'race:join',
+      roomId: initialJoinRoomId,
+      car: getMyCarPayload(),
+    });
+    onConsumedJoinRoomId?.();
+  }, [activeOwnedCar, getMyCarPayload, initialJoinRoomId, onConsumedJoinRoomId, onSendWs]);
+
+  // Ensure leaving lobby room if modal unmounts
+  useEffect(() => {
+    return () => {
+      if (mpRoomRef.current && onSendWsRef.current) {
+        onSendWsRef.current({ type: 'race:leave' });
+      }
+    };
+  }, []);
+
+  const handleCreateMpRoom = useCallback(() => {
+    if (!onSendWs) {
+      onNotify('Conexión en tiempo real no disponible ahora mismo.');
+      return;
+    }
+    if (!activeOwnedCar || activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
+      onNotify('Necesitas tu coche propio en buen estado y con gasolina para crear sala.');
+      return;
+    }
+    sfx.tap();
+    setMpBusy(true);
+    setMpError(null);
+    onSendWs({
+      type: 'race:create',
+      car: getMyCarPayload(),
+    });
+    onNotify('Sala creada · Se ha enviado aviso a todos los jugadores conectados.');
+  }, [activeOwnedCar, getMyCarPayload, onNotify, onSendWs]);
+
+  const handleJoinMpRoom = useCallback(
+    (roomId: string) => {
+      if (!onSendWs) return;
+      if (!activeOwnedCar || activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
+        onNotify('Necesitas tu coche propio en buen estado y con gasolina para unirte.');
+        return;
+      }
+      sfx.tap();
+      setMpBusy(true);
+      setMpError(null);
+      onSendWs({
+        type: 'race:join',
+        roomId,
+        car: getMyCarPayload(),
+      });
+    },
+    [activeOwnedCar, getMyCarPayload, onNotify, onSendWs],
+  );
+
+  const handleLeaveMpRoom = useCallback(() => {
+    sfx.tap();
+    if (onSendWs) onSendWs({ type: 'race:leave' });
+    setMpRoom(null);
+    setMpError(null);
+    mpLiveRivalsRef.current.clear();
+    setMpMembersLive([]);
+  }, [onSendWs]);
+
+  const handleStartMpRoom = useCallback(() => {
+    if (!onSendWs || !mpRoom) return;
+    sfx.tap();
+    setMpBusy(true);
+    setMpError(null);
+    onSendWs({ type: 'race:start', roomId: mpRoom.roomId });
+  }, [mpRoom, onSendWs]);
+
   const handleSafeClose = useCallback(() => {
+    if (mpRoomRef.current && onSendWsRef.current) {
+      onSendWsRef.current({ type: 'race:leave' });
+    }
+    activeMpRunRef.current = null;
     const token = runTokenRef.current;
     if (phase === 'playing' && token) {
       runTokenRef.current = null;
@@ -435,63 +809,14 @@ export const HighwayModal: React.FC<Props> = ({
   }, [onClose, phase]);
 
   const handleStartRun = useCallback(async () => {
-    if (!activeOwnedCar) {
-      onNotify('Solo puedes entrar a la Autovía con un coche en propiedad (no robado).');
-      return;
-    }
-    if (activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
-      onNotify(
-        activeOwnedCar.conditionPct <= 0 && activeOwnedCar.fuelPct <= 0
-          ? 'Tu coche está averiado y sin gasolina. Repáralo y reposta antes de entrar.'
-          : activeOwnedCar.conditionPct <= 0
-            ? 'Tu coche necesita reparación (0% estado) antes de salir a la Autovía.'
-            : 'Tu coche está sin gasolina (0%). Reposta antes de salir a la Autovía.',
-      );
-      return;
-    }
     if (starting) return;
-    setStarting(true);
-    try {
-      const res = await authFetch('/api/highway/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ carId: activeOwnedCar.id }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        runToken?: string;
-        earnedToday?: number;
-        dailyCap?: number;
-        error?: string;
-      };
-      if (!res.ok || !data.runToken) {
-        onNotify(data.error || 'No se pudo entrar en la Autovía.');
-        return;
-      }
-      runTokenRef.current = data.runToken;
-      liveRunStatsRef.current = {
-        distanceMeters: 0,
-        topSpeedKmh: 0,
-        dodgedCount: 0,
-        nearMissCount: 0,
-      };
-      if (typeof data.earnedToday === 'number') setEarnedToday(data.earnedToday);
-      if (typeof data.dailyCap === 'number' && data.dailyCap > 0) setDailyCap(data.dailyCap);
-      laneRef.current = 1;
-      setHudLane(1);
-      setHudSpeedKmh(165);
-      setHudDistanceM(0);
-      setHudDodged(0);
-      setHudNearMiss(0);
-      setNearMissBanner(null);
-      setFinishResult(null);
-      setLastRunStats(null);
-      setPhase('playing');
-    } catch {
-      onNotify('Error de conexión al entrar en la Autovía.');
-    } finally {
-      setStarting(false);
+    if (mpRoomRef.current && onSendWsRef.current) {
+      onSendWsRef.current({ type: 'race:leave' });
+      setMpRoom(null);
     }
-  }, [activeOwnedCar, onNotify, starting]);
+    activeMpRunRef.current = null;
+    await startRunInternal(false);
+  }, [startRunInternal, starting]);
 
   const handleCrashFinish = useCallback(
     async (stats: {
@@ -500,6 +825,18 @@ export const HighwayModal: React.FC<Props> = ({
       dodgedCount: number;
       nearMissCount: number;
     }) => {
+      if (activeMpRunRef.current) {
+        const snap = Array.from(mpLiveRivalsRef.current.values()).sort(
+          (a, b) => b.distanceM - a.distanceM,
+        );
+        setMpStandingsFinal(snap);
+        activeMpRunRef.current = null;
+        if (onSendWsRef.current) {
+          onSendWsRef.current({ type: 'race:leave' });
+        }
+        setMpRoom(null);
+      }
+      setCountdownLabel(null);
       setLastRunStats(stats);
       setPhase('result');
       const token = runTokenRef.current;
@@ -530,7 +867,9 @@ export const HighwayModal: React.FC<Props> = ({
             onApplyStateRef.current(data.state);
           }
           if (data.isNewRecord && stats.distanceMeters >= 500) {
-            onNotifyRef.current(`¡Nuevo récord en la Autovía: ${stats.distanceMeters.toLocaleString('es-ES')} m!`);
+            onNotifyRef.current(
+              `¡Nuevo récord en Carrera Online: ${stats.distanceMeters.toLocaleString('es-ES')} m!`,
+            );
           }
         }
       } catch {
@@ -539,7 +878,7 @@ export const HighwayModal: React.FC<Props> = ({
         setFinishing(false);
       }
     },
-    [],
+    [activeCarBonus.dailyCap],
   );
 
   const handleCrashFinishRef = useRef(handleCrashFinish);
@@ -595,7 +934,7 @@ export const HighwayModal: React.FC<Props> = ({
     };
   }, [handleSafeClose, phase, shiftLane]);
 
-  // First-Person Three.js WebGL Highway Simulation (only depends on phase!)
+  // First-Person AAA Hyperrealistic Three.js WebGL Highway Simulation
   useEffect(() => {
     if (phase !== 'playing') return;
     const host = canvasHostRef.current;
@@ -610,274 +949,576 @@ export const HighwayModal: React.FC<Props> = ({
     steerLeftHoldRef.current = false;
     steerRightHoldRef.current = false;
 
+    const initQ = HIGHWAY_QUALITY_PRESETS[qualityTierRef.current];
+
     const studio = createStudioRenderer(host);
     const { renderer, isSoftwareGl, envMap, afterDraw } = studio;
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#C8DFF0');
-    // Push fog far beyond traffic spawn horizon so incoming cars stay crisp & unmistakable!
-    scene.fog = new THREE.Fog('#D3E5F2', 120, 295);
-    scene.environment = envMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = !isSoftwareGl && initQ.shadows;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = true;
 
-    const skyDome = createSkyDome(320);
-    scene.add(skyDome);
+    const maxAnisotropy = isSoftwareGl
+      ? 1
+      : Math.min(8, renderer.capabilities.getMaxAnisotropy?.() ?? 4);
+    const dprNative = Math.min(window.devicePixelRatio || 1, 2);
+    let adaptivePixelRatio = Math.min(dprNative, initQ.maxPixelRatio);
+    renderer.setPixelRatio(adaptivePixelRatio);
 
     const rect = host.getBoundingClientRect();
-    const width = Math.max(280, rect.width || window.innerWidth);
-    const height = Math.max(240, rect.height || window.innerHeight);
+    let viewW = Math.max(280, rect.width || window.innerWidth);
+    let viewH = Math.max(240, rect.height || window.innerHeight);
+    renderer.setSize(viewW, viewH, false);
 
-    const camera = new THREE.PerspectiveCamera(70, width / height, 0.15, 340);
+    // Procedural PBR Texture Pack & Shared Traffic Geometry/Material Cache
+    const texPack = createHighwayTexturePack(maxAnisotropy);
+    const trafficCache = getSharedTrafficCache(texPack, initQ.enableClearcoat);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#8FB8D8');
+    const highwayFog = new THREE.FogExp2('#C2DAEC', 0.0042);
+    scene.fog = highwayFog;
+    scene.environment = envMap;
+
+    const { mesh: skyDomeMesh, material: skyDomeMat } = createHighwaySkyDome();
+    scene.add(skyDomeMesh);
+
+    const camera = new THREE.PerspectiveCamera(70, viewW / viewH, 0.15, 360);
     camera.position.set(0, 1.18, 0);
 
-    // Lighting
-    const hemi = new THREE.HemisphereLight(0xbce0ff, 0x475569, 0.85);
-    const sun = new THREE.DirectionalLight(0xfff4dd, 2.2);
-    sun.position.set(32, 48, 22);
-    scene.add(hemi, sun);
+    // Dynamic World Lighting (Sun by day, Moon by night, synced live with worldTime!)
+    const hemi = new THREE.HemisphereLight(0xbce0ff, 0x3b4936, 0.9);
+    const keyLight = new THREE.DirectionalLight(0xfff4dd, 2.2);
+    keyLight.position.set(32, 48, 22);
+    keyLight.castShadow = !isSoftwareGl && initQ.shadows;
+    keyLight.shadow.mapSize.set(initQ.shadowMapSize, initQ.shadowMapSize);
+    keyLight.shadow.camera.near = 4;
+    keyLight.shadow.camera.far = 160;
+    keyLight.shadow.camera.left = -22;
+    keyLight.shadow.camera.right = 22;
+    keyLight.shadow.camera.top = 34;
+    keyLight.shadow.camera.bottom = -48;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.03;
+    scene.add(hemi, keyLight, keyLight.target);
+    keyLight.target.position.set(0, 0, -24);
+
+    const rimLight = new THREE.DirectionalLight(0xa5d8ff, 0.45);
+    rimLight.position.set(-28, 18, -45);
+    scene.add(rimLight);
+
+    // Optional Post-Processing Composer (half-res Bloom + Cinematic Motion Blur / DoF / Grade)
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let cinematicPass: ShaderPass | null = null;
+    if (!isSoftwareGl) {
+      composer = new EffectComposer(renderer);
+      composer.setPixelRatio(adaptivePixelRatio);
+      composer.setSize(viewW, viewH);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(viewW * 0.5)), Math.max(1, Math.floor(viewH * 0.5))),
+        0.38,
+        0.52,
+        0.88,
+      );
+      bloomPass.enabled = initQ.enableBloom;
+      composer.addPass(bloomPass);
+      cinematicPass = new ShaderPass(HighwayCinematicShader);
+      cinematicPass.enabled = initQ.enableCinematicPass;
+      composer.addPass(cinematicPass);
+      composer.addPass(new OutputPass());
+    }
 
     // =========================================================================
-    // Infinite 3-Lane Spanish Highway Track & Roadside Scenery
+    // Infinite 3-Lane Spanish Highway Track (Wet PBR Asphalt + Scrolling Maps)
     // =========================================================================
     const trackGroup = new THREE.Group();
     scene.add(trackGroup);
 
-    // Wide green countryside shoulders + asphalt roadbed (340m horizon)
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0x4d6b3c, roughness: 0.95 });
-    const groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(200, 340), groundMat);
+    // Configure PBR tiling repeats so maps scroll seamlessly underneath the car
+    const ROAD_LEN = 360;
+    const ROAD_TILE_M = 18;
+    const roadRepeatY = ROAD_LEN / ROAD_TILE_M;
+    for (const tex of [texPack.asphalt.map, texPack.asphalt.normalMap, texPack.asphalt.roughnessMap]) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(1.0, roadRepeatY);
+    }
+
+    const GROUND_LEN = 360;
+    const GROUND_TILE_M = 28;
+    for (const tex of [texPack.ground.map, texPack.ground.normalMap, texPack.ground.roughnessMap]) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(9, GROUND_LEN / GROUND_TILE_M);
+    }
+
+    const RAIL_TILE_M = 12;
+    for (const tex of [
+      texPack.guardrail.map,
+      texPack.guardrail.normalMap,
+      texPack.guardrail.roughnessMap,
+    ]) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(ROAD_LEN / RAIL_TILE_M, 1);
+    }
+    if (texPack.guardrail.metalnessMap) {
+      texPack.guardrail.metalnessMap.wrapS = THREE.RepeatWrapping;
+      texPack.guardrail.metalnessMap.wrapT = THREE.RepeatWrapping;
+      texPack.guardrail.metalnessMap.repeat.set(ROAD_LEN / RAIL_TILE_M, 1);
+    }
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: texPack.ground.map,
+      normalMap: texPack.ground.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: texPack.ground.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.02,
+    });
+    const groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(240, GROUND_LEN), groundMat);
     groundMesh.rotation.x = -Math.PI / 2;
-    groundMesh.position.set(0, -0.04, -150);
+    groundMesh.position.set(0, -0.05, -155);
+    groundMesh.receiveShadow = true;
     trackGroup.add(groundMesh);
 
-    const roadMat = new THREE.MeshStandardMaterial({
-      color: 0x1e222b,
-      roughness: 0.82,
-      metalness: 0.08,
+    // Asphalt shoulder beds (gravel strip between edge line & Armco rail)
+    const shoulderMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3e42,
+      roughness: 0.92,
+      metalness: 0.04,
     });
-    const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 340), roadMat);
+    for (const sx of [-5.88, 5.88]) {
+      const sh = new THREE.Mesh(new THREE.PlaneGeometry(1.05, ROAD_LEN), shoulderMat);
+      sh.rotation.x = -Math.PI / 2;
+      sh.position.set(sx, -0.008, -155);
+      trackGroup.add(sh);
+    }
+
+    const wetAsphalt = createWetAsphaltMaterial(texPack);
+    const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(12.2, ROAD_LEN), wetAsphalt.material);
     roadMesh.rotation.x = -Math.PI / 2;
-    roadMesh.position.set(0, 0, -150);
+    roadMesh.position.set(0, 0, -155);
     roadMesh.receiveShadow = true;
     trackGroup.add(roadMesh);
 
-    // Solid white shoulder edge lines
-    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    // Reflective painted shoulder edge lines
+    const lineMat = new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      emissive: 0x334155,
+      emissiveIntensity: 0.15,
+      roughness: 0.42,
+      metalness: 0.05,
+    });
     for (const sx of [-5.4, 5.4]) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 340), whiteMat);
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.18, ROAD_LEN), lineMat);
       line.rotation.x = -Math.PI / 2;
-      line.position.set(sx, 0.015, -150);
+      line.position.set(sx, 0.015, -155);
       trackGroup.add(line);
     }
 
-    // Armco crash guardrails left & right
+    // Corrugated galvanized Armco crash guardrails left & right
+    const railMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      map: texPack.guardrail.map,
+      normalMap: texPack.guardrail.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: texPack.guardrail.roughnessMap,
+      metalnessMap: texPack.guardrail.metalnessMap,
+      metalness: 0.86,
+      roughness: 0.34,
+    });
     const steelMat = new THREE.MeshStandardMaterial({
       color: 0x94a3b8,
-      metalness: 0.72,
-      roughness: 0.3,
+      metalness: 0.82,
+      roughness: 0.28,
     });
-    const darkPostMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 });
-    for (const gx of [-6.3, 6.3]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, 340), steelMat);
-      rail.position.set(gx, 0.62, -150);
+    const darkPostMat = new THREE.MeshStandardMaterial({
+      color: 0x2f3b4a,
+      roughness: 0.56,
+      metalness: 0.6,
+    });
+    for (const gx of [-6.35, 6.35]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, ROAD_LEN), railMat);
+      rail.position.set(gx, 0.62, -155);
+      rail.receiveShadow = true;
       trackGroup.add(rail);
     }
 
-    // Scrolling dashed lane stripes (2 lane dividers × 22 dashes, wrapping smoothly along Z)
+    // Instanced dashed lane dividers (2 dividers × 24 dashes)
     const dashStep = 14;
-    const dashCount = 22;
-    const dashes: THREE.Mesh[] = [];
-    const dashGeo = new THREE.PlaneGeometry(0.16, 5.6);
+    const dashCountPerLane = 24;
+    const dashTotal = dashCountPerLane * 2;
+    const dashGeo = new THREE.PlaneGeometry(0.16, 5.4);
     dashGeo.rotateX(-Math.PI / 2);
-    for (let i = 0; i < dashCount; i++) {
+    const dashInst = new THREE.InstancedMesh(dashGeo, lineMat, dashTotal);
+    const dashZ = new Float32Array(dashTotal);
+    const dashX = new Float32Array(dashTotal);
+    const _m4 = new THREE.Matrix4();
+    const _pos = new THREE.Vector3();
+    const _quat = new THREE.Quaternion();
+    const _scl = new THREE.Vector3(1, 1, 1);
+    const _euler = new THREE.Euler();
+    const _col = new THREE.Color();
+    for (let i = 0; i < dashCountPerLane; i++) {
       const zPos = 8 - i * dashStep;
-      for (const lx of [-1.8, 1.8]) {
-        const d = new THREE.Mesh(dashGeo, whiteMat);
-        d.position.set(lx, 0.018, zPos);
-        trackGroup.add(d);
-        dashes.push(d);
+      for (let s = 0; s < 2; s++) {
+        const idx = i * 2 + s;
+        dashX[idx] = s === 0 ? -1.8 : 1.8;
+        dashZ[idx] = zPos;
+        _m4.makeTranslation(dashX[idx], 0.018, zPos);
+        dashInst.setMatrixAt(idx, _m4);
       }
     }
+    dashInst.instanceMatrix.needsUpdate = true;
+    dashInst.frustumCulled = false;
+    trackGroup.add(dashInst);
 
-    // Scrolling roadside guardrail posts, streetlights & pine/cork trees
-    const roadsidePosts: THREE.Mesh[] = [];
-    const postGeo = new THREE.BoxGeometry(0.16, 0.78, 0.16);
-    for (let i = 0; i < 24; i++) {
-      const zPos = 10 - i * 9;
-      for (const px of [-6.35, 6.35]) {
-        const p = new THREE.Mesh(postGeo, darkPostMat);
-        p.position.set(px, 0.39, zPos);
-        trackGroup.add(p);
-        roadsidePosts.push(p);
+    // Instanced cat's-eye road reflectors (captafaros — bright guide pins at night!)
+    const catCountPerLine = 26;
+    const catTotal = catCountPerLine * 4;
+    const catGeo = new THREE.BoxGeometry(0.14, 0.04, 0.22);
+    const catMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+    const catInst = new THREE.InstancedMesh(catGeo, catMat, catTotal);
+    const catX = new Float32Array(catTotal);
+    const catZ = new Float32Array(catTotal);
+    const catXs = [-5.4, -1.8, 1.8, 5.4];
+    for (let i = 0; i < catCountPerLine; i++) {
+      const zPos = 10 - i * 11;
+      for (let s = 0; s < 4; s++) {
+        const idx = i * 4 + s;
+        catX[idx] = catXs[s];
+        catZ[idx] = zPos;
+        _m4.makeTranslation(catX[idx], 0.024, zPos);
+        catInst.setMatrixAt(idx, _m4);
+        catInst.setColorAt(idx, _col.setHex(s === 0 || s === 3 ? 0xfbbf24 : 0xe0f2fe));
       }
     }
+    catInst.instanceMatrix.needsUpdate = true;
+    if (catInst.instanceColor) catInst.instanceColor.needsUpdate = true;
+    catInst.frustumCulled = false;
+    trackGroup.add(catInst);
 
-    const roadsideTrees: THREE.Group[] = [];
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f5a31, roughness: 0.85 });
-    const lampPoleGeo = new THREE.CylinderGeometry(0.08, 0.11, 5.4, 8);
-    const lampHeadMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
-    const streetLamps: THREE.Group[] = [];
+    // Instanced guardrail posts (2 sides × 30 posts)
+    const postRows = 30;
+    const postTotal = postRows * 2;
+    const postStep = 9;
+    const postGeo = new THREE.BoxGeometry(0.15, 0.78, 0.14);
+    const postInst = new THREE.InstancedMesh(postGeo, darkPostMat, postTotal);
+    const postX = new Float32Array(postTotal);
+    const postZ = new Float32Array(postTotal);
+    for (let i = 0; i < postRows; i++) {
+      const zPos = 12 - i * postStep;
+      for (let s = 0; s < 2; s++) {
+        const idx = i * 2 + s;
+        postX[idx] = s === 0 ? -6.42 : 6.42;
+        postZ[idx] = zPos;
+        _m4.makeTranslation(postX[idx], 0.39, zPos);
+        postInst.setMatrixAt(idx, _m4);
+      }
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    postInst.frustumCulled = false;
+    trackGroup.add(postInst);
 
-    for (let i = 0; i < 16; i++) {
-      const zPos = 6 - i * 14;
+    // Instanced Mediterranean Olive & Pine Trees (trunk + 2-lobe organic canopy)
+    const MAX_TREES = 64;
+    const treeSpan = 288;
+    const treeX = new Float32Array(MAX_TREES);
+    const treeZ = new Float32Array(MAX_TREES);
+    const treeScale = new Float32Array(MAX_TREES);
+    const treeRot = new Float32Array(MAX_TREES);
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 1.9, 7);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.94 });
+    const canopyGeoA = new THREE.DodecahedronGeometry(1.55, 1);
+    canopyGeoA.scale(1.18, 0.85, 1.12);
+    const canopyGeoB = new THREE.DodecahedronGeometry(1.12, 1);
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, MAX_TREES);
+    const canopyInstA = new THREE.InstancedMesh(canopyGeoA, canopyMat, MAX_TREES);
+    const canopyInstB = new THREE.InstancedMesh(canopyGeoB, canopyMat, MAX_TREES);
+    const oliveTones = [0x355c32, 0x456b38, 0x2b4d2b, 0x516e3a, 0x3b633c];
+    for (let i = 0; i < MAX_TREES; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.6, 7), trunkMat);
-      trunk.position.y = 0.8;
-      const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 0), leafMat);
-      canopy.position.y = 2.55;
-      tree.add(trunk, canopy);
-      tree.position.set(side * (10.5 + (i % 3) * 3.8), 0, zPos);
-      trackGroup.add(tree);
-      roadsideTrees.push(tree);
-
-      if (i % 2 === 0) {
-        const lamp = new THREE.Group();
-        const pole = new THREE.Mesh(lampPoleGeo, darkPostMat);
-        pole.position.y = 2.7;
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.12), darkPostMat);
-        arm.position.set(-side * 0.7, 5.35, 0);
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 0.22), lampHeadMat);
-        bulb.position.set(-side * 1.25, 5.26, 0);
-        lamp.add(pole, arm, bulb);
-        lamp.position.set(side * 7.0, 0, zPos);
-        trackGroup.add(lamp);
-        streetLamps.push(lamp);
-      }
+      const hash = Math.sin(i * 127.1 + 31.7) * 43758.5453;
+      const rnd = hash - Math.floor(hash);
+      treeX[i] = side * (10.5 + rnd * 28.0);
+      treeZ[i] = 16 - (i / MAX_TREES) * treeSpan;
+      treeScale[i] = 0.8 + rnd * 0.72;
+      treeRot[i] = rnd * Math.PI * 2;
+      _col.setHex(oliveTones[i % oliveTones.length]);
+      canopyInstA.setColorAt(i, _col);
+      _col.multiplyScalar(1.14);
+      canopyInstB.setColorAt(i, _col);
     }
+    if (canopyInstA.instanceColor) canopyInstA.instanceColor.needsUpdate = true;
+    if (canopyInstB.instanceColor) canopyInstB.instanceColor.needsUpdate = true;
+    trunkInst.count = initQ.treeCount;
+    canopyInstA.count = initQ.treeCount;
+    canopyInstB.count = initQ.treeCount;
+    trunkInst.frustumCulled = false;
+    canopyInstA.frustumCulled = false;
+    canopyInstB.frustumCulled = false;
+    trackGroup.add(trunkInst, canopyInstA, canopyInstB);
 
-    // Overhead Spanish Highway Gantry Sign scrolling cleanly in distance
+    // Instanced Rolling Andalusian Hills framing horizon beyond shoulders
+    const MAX_HILLS = 30;
+    const hillSpan = 340;
+    const hillGeo = new THREE.SphereGeometry(28, 12, 8);
+    hillGeo.scale(1.8, 0.42, 1.35);
+    const hillMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const hillInst = new THREE.InstancedMesh(hillGeo, hillMat, MAX_HILLS);
+    const hillX = new Float32Array(MAX_HILLS);
+    const hillZ = new Float32Array(MAX_HILLS);
+    const hillSX = new Float32Array(MAX_HILLS);
+    const hillSY = new Float32Array(MAX_HILLS);
+    const hillColors = [0x4c6838, 0x5c723f, 0x677544, 0x456034];
+    for (let i = 0; i < MAX_HILLS; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const hash = Math.sin(i * 91.7 + 12.3) * 18423.2;
+      const rnd = hash - Math.floor(hash);
+      hillX[i] = side * (62 + rnd * 46);
+      hillZ[i] = 20 - (i / MAX_HILLS) * hillSpan;
+      hillSX[i] = 0.8 + rnd * 0.95;
+      hillSY[i] = 0.55 + rnd * 0.78;
+      _col.setHex(hillColors[i % hillColors.length]);
+      hillInst.setColorAt(i, _col);
+    }
+    if (hillInst.instanceColor) hillInst.instanceColor.needsUpdate = true;
+    hillInst.count = initQ.hillCount;
+    hillInst.frustumCulled = false;
+    trackGroup.add(hillInst);
+
+    // Instanced Streetlamps (pole + arm + emissive bulb + additive wet ground light pool!)
+    const MAX_LAMPS = 28;
+    const lampSpan = 280;
+    const lampSide = new Int8Array(MAX_LAMPS);
+    const lampZ = new Float32Array(MAX_LAMPS);
+    const lampPoleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 8);
+    const lampArmGeo = new THREE.BoxGeometry(1.9, 0.1, 0.12);
+    const lampBulbGeo = new THREE.BoxGeometry(0.56, 0.09, 0.28);
+    const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    const lampPoolGeo = new THREE.PlaneGeometry(9.6, 12.5);
+    lampPoolGeo.rotateX(-Math.PI / 2);
+    const lampPoolMat = new THREE.MeshBasicMaterial({
+      map: texPack.lightPool,
+      color: 0xffdca0,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const lampPoleInst = new THREE.InstancedMesh(lampPoleGeo, darkPostMat, MAX_LAMPS);
+    const lampArmInst = new THREE.InstancedMesh(lampArmGeo, darkPostMat, MAX_LAMPS);
+    const lampBulbInst = new THREE.InstancedMesh(lampBulbGeo, lampBulbMat, MAX_LAMPS);
+    const lampPoolInst = new THREE.InstancedMesh(lampPoolGeo, lampPoolMat, MAX_LAMPS);
+    for (let i = 0; i < MAX_LAMPS; i++) {
+      lampSide[i] = i % 2 === 0 ? -1 : 1;
+      lampZ[i] = 10 - (i / MAX_LAMPS) * lampSpan;
+    }
+    lampPoleInst.count = initQ.lampCount;
+    lampArmInst.count = initQ.lampCount;
+    lampBulbInst.count = initQ.lampCount;
+    lampPoolInst.count = initQ.lampCount;
+    lampPoleInst.frustumCulled = false;
+    lampArmInst.frustumCulled = false;
+    lampBulbInst.frustumCulled = false;
+    lampPoolInst.frustumCulled = false;
+    trackGroup.add(lampPoleInst, lampArmInst, lampBulbInst, lampPoolInst);
+
+    const updateTreeMatrices = (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const s = treeScale[i];
+        _pos.set(treeX[i], 0.95 * s, treeZ[i]);
+        _euler.set(0, treeRot[i], 0);
+        _quat.setFromEuler(_euler);
+        _scl.set(s, s, s);
+        _m4.compose(_pos, _quat, _scl);
+        trunkInst.setMatrixAt(i, _m4);
+
+        _pos.set(treeX[i], 2.55 * s, treeZ[i]);
+        _m4.compose(_pos, _quat, _scl);
+        canopyInstA.setMatrixAt(i, _m4);
+
+        _pos.set(treeX[i] + 0.6 * s, 3.05 * s, treeZ[i] - 0.35 * s);
+        _m4.compose(_pos, _quat, _scl);
+        canopyInstB.setMatrixAt(i, _m4);
+      }
+      trunkInst.count = count;
+      canopyInstA.count = count;
+      canopyInstB.count = count;
+      trunkInst.instanceMatrix.needsUpdate = true;
+      canopyInstA.instanceMatrix.needsUpdate = true;
+      canopyInstB.instanceMatrix.needsUpdate = true;
+    };
+
+    const updateHillMatrices = (count: number) => {
+      _quat.identity();
+      for (let i = 0; i < count; i++) {
+        _pos.set(hillX[i], -2.2, hillZ[i]);
+        _scl.set(hillSX[i], hillSY[i], hillSX[i]);
+        _m4.compose(_pos, _quat, _scl);
+        hillInst.setMatrixAt(i, _m4);
+      }
+      hillInst.count = count;
+      hillInst.instanceMatrix.needsUpdate = true;
+    };
+
+    const updateLampMatrices = (count: number) => {
+      _quat.identity();
+      _scl.set(1, 1, 1);
+      for (let i = 0; i < count; i++) {
+        const s = lampSide[i];
+        const lx = s * 7.15;
+        const lz = lampZ[i];
+        _pos.set(lx, 3.1, lz);
+        _m4.compose(_pos, _quat, _scl);
+        lampPoleInst.setMatrixAt(i, _m4);
+
+        _pos.set(lx - s * 0.85, 6.14, lz);
+        _m4.compose(_pos, _quat, _scl);
+        lampArmInst.setMatrixAt(i, _m4);
+
+        _pos.set(lx - s * 1.55, 6.06, lz);
+        _m4.compose(_pos, _quat, _scl);
+        lampBulbInst.setMatrixAt(i, _m4);
+
+        _pos.set(lx - s * 2.95, 0.032, lz);
+        _m4.compose(_pos, _quat, _scl);
+        lampPoolInst.setMatrixAt(i, _m4);
+      }
+      lampPoleInst.count = count;
+      lampArmInst.count = count;
+      lampBulbInst.count = count;
+      lampPoolInst.count = count;
+      lampPoleInst.instanceMatrix.needsUpdate = true;
+      lampArmInst.instanceMatrix.needsUpdate = true;
+      lampBulbInst.instanceMatrix.needsUpdate = true;
+      lampPoolInst.instanceMatrix.needsUpdate = true;
+    };
+
+    updateTreeMatrices(initQ.treeCount);
+    updateHillMatrices(initQ.hillCount);
+    updateLampMatrices(initQ.lampCount);
+
+    // Overhead Spanish Highway Gantry Sign (backlit cleanly at night!)
     const gantry = new THREE.Group();
-    const gColL = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 5.8, 10), steelMat);
-    gColL.position.set(-6.75, 2.9, 0);
+    const gColL = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 6.2, 10), steelMat);
+    gColL.position.set(-6.85, 3.1, 0);
     const gColR = gColL.clone();
-    gColR.position.x = 6.75;
-    const gSpan = new THREE.Mesh(new THREE.BoxGeometry(14.2, 0.34, 0.34), steelMat);
-    gSpan.position.set(0, 5.75, 0);
+    gColR.position.x = 6.85;
+    const gSpan = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.4, 0.4), steelMat);
+    gSpan.position.set(0, 6.12, 0);
     const gTex = makeGantryPanelTexture('SIN LÍMITE');
-    const gBoard = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.8, 1.75),
-      new THREE.MeshBasicMaterial({ map: gTex }),
-    );
-    gBoard.position.set(0, 5.2, 0.24);
+    const gBoardMat = new THREE.MeshStandardMaterial({
+      map: gTex,
+      emissiveMap: gTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.25,
+      roughness: 0.35,
+      metalness: 0.15,
+    });
+    const gBoard = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.85), gBoardMat);
+    gBoard.position.set(0, 5.42, 0.26);
     gantry.add(gColL, gColR, gSpan, gBoard);
     gantry.position.set(0, 0, -145);
     trackGroup.add(gantry);
 
     // =========================================================================
-    // First-Person Owned Car Cockpit & Hood (matches Paint, Tint & Neon!)
+    // Atmospheric Particles: 3D Slanted Rain, Dust Motes & Tire Spray Puffs
     // =========================================================================
-    const cockpitGroup = new THREE.Group();
-    scene.add(cockpitGroup);
+    const MAX_RAIN = 1200;
+    const rainPos = new Float32Array(MAX_RAIN * 3);
+    const rainSpd = new Float32Array(MAX_RAIN);
+    for (let i = 0; i < MAX_RAIN; i++) {
+      rainPos[i * 3] = (Math.random() - 0.5) * 28;
+      rainPos[i * 3 + 1] = Math.random() * 14;
+      rainPos[i * 3 + 2] = -Math.random() * 44;
+      rainSpd[i] = 16 + Math.random() * 11;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    const rainMat = new THREE.PointsMaterial({
+      map: texPack.rainStreak,
+      color: 0xcbe5ff,
+      size: 0.85,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const rainPoints = new THREE.Points(rainGeo, rainMat);
+    rainPoints.frustumCulled = false;
+    scene.add(rainPoints);
 
+    const MAX_DUST = 190;
+    const dustPos = new Float32Array(MAX_DUST * 3);
+    for (let i = 0; i < MAX_DUST; i++) {
+      dustPos[i * 3] = (Math.random() - 0.5) * 26;
+      dustPos[i * 3 + 1] = 0.5 + Math.random() * 6.5;
+      dustPos[i * 3 + 2] = -Math.random() * 62;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: 0xffe8b5,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const dustPoints = new THREE.Points(dustGeo, dustMat);
+    dustPoints.frustumCulled = false;
+    scene.add(dustPoints);
+
+    const MAX_SPRAY = 96;
+    const sprayPos = new Float32Array(MAX_SPRAY * 3);
+    for (let i = 0; i < MAX_SPRAY; i++) {
+      sprayPos[i * 3] = 0;
+      sprayPos[i * 3 + 1] = -20;
+      sprayPos[i * 3 + 2] = 0;
+    }
+    const sprayGeo = new THREE.BufferGeometry();
+    sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+    const sprayMat = new THREE.PointsMaterial({
+      map: texPack.sprayPuff,
+      color: 0xd9e8f5,
+      size: 1.65,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+    });
+    const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
+    sprayPoints.frustumCulled = false;
+    scene.add(sprayPoints);
+
+    // =========================================================================
+    // First-Person Owned Car Cockpit & Hood (Hyperrealistic PBR + Wipers + Lights)
+    // =========================================================================
     const paintColorHex = simOwnedCar?.paintColor ?? '#DC2626';
     const neonColorHex = simOwnedCar?.neonColor ?? '#38BDF8';
     const tintLevel = simOwnedCar?.tintLevel ?? 0;
     const carStyle = simModel?.style ?? 'coupe';
 
-    const hoodMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(paintColorHex),
-      roughness: 0.24,
-      metalness: 0.42,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.12,
+    const playerCockpit = buildPlayerCockpitPBR({
+      paintColorHex,
+      neonColorHex,
+      tintLevel,
+      carStyle,
+      texPack,
+      useClearcoat: initQ.enableClearcoat,
+      isSoftwareGl,
     });
-    const dashMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      roughness: 0.72,
-      metalness: 0.2,
-    });
-    const neonDashMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(neonColorHex),
-    });
-    const mirrorMat = new THREE.MeshStandardMaterial({
-      color: tintLevel >= 1 ? 0x090d16 : new THREE.Color(paintColorHex),
-      roughness: 0.25,
-      metalness: 0.45,
-    });
-
-    // Sculpted car hood extending ahead of the windshield
-    const hoodWidth = carStyle === 'supercar' ? 1.88 : 1.78;
-    const hoodLen = carStyle === 'supercar' ? 1.85 : carStyle === 'compact' ? 1.45 : 1.7;
-    const hoodMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(hoodWidth, 0.18, hoodLen),
-      hoodMat,
-    );
-    hoodMesh.position.set(0, 0.67, -1.68);
-    hoodMesh.rotation.x = carStyle === 'supercar' ? 0.1 : 0.06;
-    cockpitGroup.add(hoodMesh);
-
-    // Subtle sporty hood ridge / power dome
-    const hoodRidge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.62, 0.06, hoodLen * 0.78),
-      hoodMat,
-    );
-    hoodRidge.position.set(0, 0.76, -1.62);
-    hoodRidge.rotation.x = hoodMesh.rotation.x;
-    cockpitGroup.add(hoodRidge);
-
-    // Windshield A-pillars framing left & right edges slightly
-    const pillarGeo = new THREE.BoxGeometry(0.09, 0.92, 0.12);
-    const pillarL = new THREE.Mesh(pillarGeo, dashMat);
-    pillarL.position.set(-1.02, 1.18, -0.78);
-    pillarL.rotation.set(0.32, 0, -0.18);
-    const pillarR = new THREE.Mesh(pillarGeo, dashMat);
-    pillarR.position.set(1.02, 1.18, -0.78);
-    pillarR.rotation.set(0.32, 0, 0.18);
-    cockpitGroup.add(pillarL, pillarR);
-
-    // Side mirrors (darken dynamically if player bought window/mirror tint!)
-    for (const side of [-1, 1]) {
-      const mHousing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.15, 0.18), mirrorMat);
-      mHousing.position.set(side * 1.14, 0.9, -0.92);
-      const mGlass = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.22, 0.11),
-        new THREE.MeshBasicMaterial({ color: 0x94a3b8 }),
-      );
-      mGlass.position.set(side * 1.14, 0.9, -0.825);
-      cockpitGroup.add(mHousing, mGlass);
-    }
-
-    // Upper windshield tinted sun-strip
-    const tintOpacity = tintLevel === 2 ? 0.52 : tintLevel === 1 ? 0.34 : 0.14;
-    const sunVisor = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.15, 0.24),
-      new THREE.MeshBasicMaterial({
-        color: 0x050811,
-        transparent: true,
-        opacity: tintOpacity,
-        depthWrite: false,
-      }),
-    );
-    sunVisor.position.set(0, 1.54, -0.86);
-    cockpitGroup.add(sunVisor);
-
-    // Dashboard cowling + glowing neon accent trim
-    const dashBody = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.34, 0.52), dashMat);
-    dashBody.position.set(0, 0.65, -0.72);
-    const dashTrim = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.025, 0.03), neonDashMat);
-    dashTrim.position.set(0, 0.81, -0.52);
-    cockpitGroup.add(dashBody, dashTrim);
-
-    // Rotating steering wheel with paint-colored 12-o'clock race stripe
-    const wheelPivot = new THREE.Group();
-    wheelPivot.position.set(0, 0.84, -0.5);
-    wheelPivot.rotation.x = 0.25;
-    const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.028, 10, 24), dashMat);
-    const topBand = new THREE.Mesh(
-      new THREE.BoxGeometry(0.045, 0.055, 0.06),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(paintColorHex) }),
-    );
-    topBand.position.set(0, 0.2, 0);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.04, 14), dashMat);
-    hub.rotation.x = Math.PI / 2;
-    const spokeL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.035, 0.025), steelMat);
-    spokeL.position.set(-0.11, -0.02, 0);
-    const spokeR = spokeL.clone();
-    spokeR.position.x = 0.11;
-    const spokeB = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.025), steelMat);
-    spokeB.position.set(0, -0.11, 0);
-    wheelPivot.add(wheelRim, topBand, hub, spokeL, spokeR, spokeB);
-    cockpitGroup.add(wheelPivot);
+    scene.add(playerCockpit.root);
 
     // =========================================================================
     // Traffic Fleet & Gameplay State
@@ -886,23 +1527,107 @@ export const HighwayModal: React.FC<Props> = ({
     scene.add(trafficGroup);
     const traffic: TrafficCarObj[] = [];
 
+    // Multiplayer setup: deterministic shared traffic PRNG + single-file grid stagger + 3D PBR rival vehicles
+    const mpRun = activeMpRunRef.current;
+    const isMp = Boolean(mpRun);
+    const trafficRng = mpRun ? createSeededRng(mpRun.seed) : Math.random;
+    const startOffsetM = mpRun ? (mpRun.maxSlot - mpRun.mySlot) * RACE_STAGGER_METERS : 0;
+    const frontStartM = mpRun ? mpRun.maxSlot * RACE_STAGGER_METERS : 0;
+    let waveIdx = 0;
+
+    const rivalsGroup = new THREE.Group();
+    scene.add(rivalsGroup);
+    const rivalObjs = new Map<string, RivalCarObj>();
+    if (mpRun) {
+      for (const member of lastRoomMembersRef.current) {
+        if (member.uid === mpRun.myUid) continue;
+        const kind = mapCarStyleToTrafficKind(member.carStyle);
+        const colInt = parseHexColorInt(member.paintColor);
+        const handles = createPBRTrafficVehicle(
+          kind,
+          colInt,
+          texPack,
+          initQ.enableClearcoat,
+          initQ.enableTrafficBeams && initQ.enableVolumetrics,
+        );
+        const badge = createRivalBadge(member.slotIndex, member.nickname, member.paintColor);
+        const sprite = new THREE.Sprite(badge.mat);
+        sprite.scale.set(3.2, 1.05, 1);
+        sprite.position.set(0, 2.35, 0);
+        sprite.renderOrder = 10;
+        handles.group.add(sprite);
+
+        const initWorldDist = (mpRun.maxSlot - member.slotIndex) * RACE_STAGGER_METERS;
+        handles.group.position.set(LANE_X[1], 0, -(initWorldDist - startOffsetM));
+        rivalsGroup.add(handles.group);
+        rivalObjs.set(member.uid, {
+          uid: member.uid,
+          slotIndex: member.slotIndex,
+          nickname: member.nickname,
+          handles,
+          group: handles.group,
+          sprite,
+          badge,
+          x: LANE_X[1],
+          worldDistM: initWorldDist,
+          speedKmh: 0,
+          isBraking: false,
+          crashed: false,
+        });
+      }
+    }
+
     const engineBonusKmh = Math.max(0, (simOwnedCar?.engineLevel ?? 1) - 1) * 9;
     const modelBaseBonusKmh = simModel ? Math.round((simModel.displayKmh - 125) * 0.18) : 0;
 
     let playerX = LANE_X[1];
     let distanceMeters = 0;
+    let localWorldDist = startOffsetM;
     let dodgedCount = 0;
     let nearMissCount = 0;
-    let topSpeedKmh = 200;
-    let currentSpeedKmh = 196;
+    let topSpeedKmh = isMp ? 0 : 200;
+    let currentSpeedKmh = isMp ? 0 : 196;
     let elapsedSec = 0;
     let nextWaveDistM = 46;
+    let nextWaveWorldDist = frontStartM + 196;
     let hudSyncAccum = 0;
+    let mpEmitAccum = 0;
+    let weatherBadgeAccum = 0;
+    let lastCountdownShown: string | null = isMp ? '3' : null;
     holdSteerCooldownRef.current = 0;
     let prevOpenLanes: number[] = [0, 1, 2];
     let crashed = false;
     let crashTimer = 0;
     let nearMissBannerTimer = 0;
+    let rebufoPulse = 0;
+    let lightningFlash = 0;
+    let crashFlash = 0;
+    let currentLampFactor = 0;
+    let currentWetness = 0;
+    let wiperPhase = 0;
+
+    // Live world time & weather state subscriptions (zero-delay sync with Admin/World!)
+    const lightingState = createWorldLightingState();
+    const _sunDirVec = new THREE.Vector3();
+    const _tmpSkyReflect = new THREE.Color();
+    const _tmpFogCol = new THREE.Color();
+    const _tmpZenith = new THREE.Color();
+    const _tmpMid = new THREE.Color();
+    const _tmpHorizon = new THREE.Color();
+    const _tmpSunCol = new THREE.Color();
+    const _tmpSunGlow = new THREE.Color();
+    const _tmpCloudTint = new THREE.Color();
+    const _tmpGradeTint = new THREE.Color(1, 1, 1);
+
+    const unsubTime = subscribeWorldTimeControl(() => {
+      weatherBadgeAccum = 10;
+    });
+    const unsubWeather = subscribeWorldWeatherControl(() => {
+      weatherBadgeAccum = 10;
+    });
+    const unsubLightning = subscribeLightningStrikes(() => {
+      lightningFlash = 1.0;
+    });
 
     // Optional synthesized engine hum via Web Audio
     let audioCtx: AudioContext | null = null;
@@ -954,71 +1679,114 @@ export const HighwayModal: React.FC<Props> = ({
       }
     };
 
-    const spawnTrafficWave = (curSpeedKmh: number, overrideZ?: number) => {
-      // Decide 1 or 2 cars, always keeping at least one reachable escape lane!
-      const speedFactor = Math.min(1, Math.max(0, (curSpeedKmh - 200) / 140));
-      const twoCars = Math.random() < 0.44 + speedFactor * 0.34;
-      // Pick one guaranteed open lane reachable from previous wave
+    const spawnTrafficWave = (curSpeedKmh: number, overrideZ?: number, overrideWorldZ?: number) => {
+      const q = HIGHWAY_QUALITY_PRESETS[qualityTierRef.current];
+      const speedFactor = isMp
+        ? Math.min(1, waveIdx / 35)
+        : Math.min(1, Math.max(0, (curSpeedKmh - 200) / 140));
+      waveIdx += 1;
+      const twoCars = trafficRng() < 0.44 + speedFactor * 0.34;
       const reachable = [0, 1, 2].filter((l) =>
         prevOpenLanes.some((prevL) => Math.abs(l - prevL) <= 1),
       );
       const escapeLane = (
         reachable.length > 0
-          ? reachable[Math.floor(Math.random() * reachable.length)]
+          ? reachable[Math.floor(trafficRng() * reachable.length)]
           : 1
       ) as 0 | 1 | 2;
       const blockedCandidates = ([0, 1, 2] as const).filter((l) => l !== escapeLane);
       const chosen: (0 | 1 | 2)[] = twoCars
         ? [...blockedCandidates]
-        : [blockedCandidates[Math.floor(Math.random() * blockedCandidates.length)]];
+        : [blockedCandidates[Math.floor(trafficRng() * blockedCandidates.length)]];
       prevOpenLanes = ([0, 1, 2] as const).filter((l) => !chosen.includes(l));
 
       const baseZ = overrideZ ?? -195;
+      const baseWorldZ = overrideWorldZ ?? localWorldDist + 195;
 
       for (let idx = 0; idx < chosen.length; idx++) {
         const lane = chosen[idx];
-        const roll = Math.random();
-        const kind: 'sedan' | 'van' | 'coupe' | 'taxi' =
+        const roll = trafficRng();
+        const kind: TrafficVehicleKind =
           roll < 0.22 ? 'van' : roll < 0.44 ? 'coupe' : roll < 0.56 ? 'taxi' : 'sedan';
-        const col = TRAFFIC_COLORS[Math.floor(Math.random() * TRAFFIC_COLORS.length)];
-        const mesh = createTrafficVehicleMesh(kind, col);
-        const zJitter = idx === 1 ? -(5 + Math.random() * 7) : 0;
-        // Traffic cruises smoothly 72..106 km/h so player at 205..320+ km/h always rushes past fast!
-        const speedKmh = 72 + Math.random() * 34;
-        const length = kind === 'van' ? 4.85 : kind === 'coupe' ? 4.05 : 4.25;
-        mesh.position.set(LANE_X[lane], 0, baseZ + zJitter);
-        trafficGroup.add(mesh);
+        const col = TRAFFIC_COLORS[Math.floor(trafficRng() * TRAFFIC_COLORS.length)];
+        const handles = createPBRTrafficVehicle(
+          kind,
+          col,
+          texPack,
+          q.enableClearcoat,
+          q.enableTrafficBeams && q.enableVolumetrics,
+        );
+        const zJitter = idx === 1 ? -(5 + trafficRng() * 7) : 0;
+        const speedKmh = 72 + trafficRng() * 34;
+        const length = kind === 'van' ? 4.92 : kind === 'coupe' ? 4.15 : 4.35;
+        const isBraking = trafficRng() < 0.2;
+        handles.setLightingMood(currentLampFactor, currentWetness, isBraking);
+        const spawnWorldZ = baseWorldZ - zJitter;
+        const relZ = isMp ? -(spawnWorldZ - localWorldDist) : baseZ + zJitter;
+        handles.group.position.set(LANE_X[lane], 0, relZ);
+        trafficGroup.add(handles.group);
 
         traffic.push({
-          group: mesh,
+          handles,
+          group: handles.group,
           lane,
           x: LANE_X[lane],
-          z: baseZ + zJitter,
+          z: relZ,
+          worldZ: spawnWorldZ,
           speedKmh,
           length,
           countedPassed: false,
           countedNearMiss: false,
+          isBraking,
         });
       }
     };
 
-    // Pre-seed 3 staggered waves down the highway so incoming traffic flows right past from second 1
-    spawnTrafficWave(200, -58);
-    spawnTrafficWave(200, -104);
-    spawnTrafficWave(200, -150);
+    if (isMp) {
+      spawnTrafficWave(200, undefined, frontStartM + 58);
+      spawnTrafficWave(200, undefined, frontStartM + 104);
+      spawnTrafficWave(200, undefined, frontStartM + 150);
+    } else {
+      spawnTrafficWave(200, -58);
+      spawnTrafficWave(200, -104);
+      spawnTrafficWave(200, -150);
+    }
 
     let disposed = false;
     let rafId = 0;
     let lastTime = performance.now();
+    let emaFrameMs = 16.6;
+    let adaptAccum = 0;
+    let lastQualityTier = qualityTierRef.current;
+
+    const applyQualityChange = (tier: HighwayQualityTier) => {
+      const q = HIGHWAY_QUALITY_PRESETS[tier];
+      adaptivePixelRatio = Math.min(dprNative, q.maxPixelRatio);
+      renderer.setPixelRatio(adaptivePixelRatio);
+      renderer.setSize(viewW, viewH, false);
+      renderer.shadowMap.enabled = !isSoftwareGl && q.shadows;
+      keyLight.castShadow = !isSoftwareGl && q.shadows;
+      if (composer) {
+        composer.setPixelRatio(adaptivePixelRatio);
+        composer.setSize(viewW, viewH);
+      }
+      if (bloomPass) bloomPass.enabled = q.enableBloom;
+      if (cinematicPass) cinematicPass.enabled = q.enableCinematicPass;
+      updateTreeMatrices(q.treeCount);
+      updateHillMatrices(q.hillCount);
+      updateLampMatrices(q.lampCount);
+      lastQualityTier = tier;
+    };
 
     const onResize = () => {
       if (disposed) return;
       const r = host.getBoundingClientRect();
-      const nw = Math.max(280, r.width || window.innerWidth);
-      const nh = Math.max(240, r.height || window.innerHeight);
-      camera.aspect = nw / nh;
+      viewW = Math.max(280, r.width || window.innerWidth);
+      viewH = Math.max(240, r.height || window.innerHeight);
+      camera.aspect = viewW / viewH;
       camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh, false);
+      renderer.setSize(viewW, viewH, false);
+      if (composer) composer.setSize(viewW, viewH);
     };
     window.addEventListener('resize', onResize);
 
@@ -1041,10 +1809,214 @@ export const HighwayModal: React.FC<Props> = ({
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
-      const dt = Math.min(0.085, Math.max(0.004, (now - lastTime) / 1000));
+      const rawMs = Math.max(2, now - lastTime);
+      const dt = Math.min(0.085, Math.max(0.004, rawMs / 1000));
       lastTime = now;
 
+      const activeTier = qualityTierRef.current;
+      if (activeTier !== lastQualityTier) applyQualityChange(activeTier);
+      const q = HIGHWAY_QUALITY_PRESETS[activeTier];
+
+      // Adaptive dynamic resolution scaler (smoothly holds 60-120 FPS without flicker)
+      if (!isSoftwareGl && rawMs < 120) {
+        emaFrameMs = emaFrameMs * 0.92 + rawMs * 0.08;
+        adaptAccum += dt;
+        if (adaptAccum > 1.2) {
+          adaptAccum = 0;
+          const maxDpr = Math.min(dprNative, q.maxPixelRatio);
+          if (emaFrameMs > 23 && adaptivePixelRatio > q.minPixelRatio + 0.05) {
+            adaptivePixelRatio = Math.max(q.minPixelRatio, adaptivePixelRatio - 0.12);
+            renderer.setPixelRatio(adaptivePixelRatio);
+            if (composer) composer.setPixelRatio(adaptivePixelRatio);
+          } else if (emaFrameMs < 15.2 && adaptivePixelRatio < maxDpr - 0.05) {
+            adaptivePixelRatio = Math.min(maxDpr, adaptivePixelRatio + 0.08);
+            renderer.setPixelRatio(adaptivePixelRatio);
+            if (composer) composer.setPixelRatio(adaptivePixelRatio);
+          }
+        }
+      }
+
+      // Live World Time & Weather evaluation (synced to Alcalá main map)
+      const syncedNowMs = getSyncedNowMs();
+      const hourFloat = getWorldHourFloat(syncedNowMs);
+      evaluateWorldLighting(hourFloat, lightingState);
+      const gameDayIdx = getWorldGameDayIndex(syncedNowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+      const weather = evaluateWorldWeather(getWorldWeatherControl(), gameDayIdx, hourFloat, syncedNowMs);
+
+      const rainAmt = q.enableRain ? weather.rainIntensity : 0;
+      const wetness = q.enableWetReflections ? weather.wetness : weather.wetness * 0.25;
+      const stormDark = weather.stormFactor * 0.42 + weather.cloudCover * 0.22;
+      const lampFactor = THREE.MathUtils.clamp(
+        Math.max(lightingState.lampFactor, weather.rainIntensity * 0.65, weather.stormFactor * 0.85),
+        0,
+        1,
+      );
+      currentLampFactor = lampFactor;
+      currentWetness = wetness;
+
+      lightningFlash = Math.max(0, lightningFlash - dt * 3.8);
+      crashFlash = Math.max(0, crashFlash - dt * 2.5);
+      rebufoPulse = Math.max(0, rebufoPulse - dt * 2.2);
+
+      // Update Sky Dome Shader Uniforms
+      _tmpZenith.setRGB(lightingState.zenith.r, lightingState.zenith.g, lightingState.zenith.b);
+      _tmpMid.setRGB(lightingState.midSky.r, lightingState.midSky.g, lightingState.midSky.b);
+      _tmpHorizon.setRGB(lightingState.horizon.r, lightingState.horizon.g, lightingState.horizon.b);
+      _tmpFogCol.setRGB(lightingState.fog.r, lightingState.fog.g, lightingState.fog.b);
+      _tmpSunCol.setRGB(lightingState.sunColor.r, lightingState.sunColor.g, lightingState.sunColor.b);
+      _tmpSunGlow.setRGB(lightingState.sunGlow.r, lightingState.sunGlow.g, lightingState.sunGlow.b);
+      _tmpCloudTint.setRGB(lightingState.cloudTint.r, lightingState.cloudTint.g, lightingState.cloudTint.b);
+
+      if (stormDark > 0.01) {
+        const slate = 0.2 + (1 - stormDark) * 0.22;
+        _tmpSkyReflect.setRGB(slate * 0.88, slate * 0.96, slate * 1.12);
+        _tmpZenith.lerp(_tmpSkyReflect, stormDark * 0.78);
+        _tmpMid.lerp(_tmpSkyReflect, stormDark * 0.72);
+        _tmpHorizon.lerp(_tmpSkyReflect, stormDark * 0.62);
+        _tmpFogCol.lerp(_tmpSkyReflect, stormDark * 0.68);
+        _tmpCloudTint.lerp(_tmpSkyReflect, stormDark * 0.85);
+      }
+
+      skyDomeMat.uniforms.uTime.value = elapsedSec;
+      skyDomeMat.uniforms.uZenithColor.value.copy(_tmpZenith);
+      skyDomeMat.uniforms.uMidSkyColor.value.copy(_tmpMid);
+      skyDomeMat.uniforms.uHorizonColor.value.copy(_tmpHorizon);
+      _sunDirVec.set(lightingState.sunDir.x, lightingState.sunDir.y, lightingState.sunDir.z).normalize();
+      skyDomeMat.uniforms.uSunDir.value.copy(_sunDirVec);
+      skyDomeMat.uniforms.uSunColor.value.copy(_tmpSunCol);
+      skyDomeMat.uniforms.uSunGlowColor.value.copy(_tmpSunGlow);
+      skyDomeMat.uniforms.uSunIntensity.value =
+        lightingState.sunIntensity * Math.max(0.12, 1 - weather.cloudCover * 0.78);
+      skyDomeMat.uniforms.uStarIntensity.value =
+        lightingState.starIntensity * Math.max(0, 1 - weather.cloudCover * 0.9);
+      skyDomeMat.uniforms.uCloudCover.value = THREE.MathUtils.clamp(0.18 + weather.cloudCover * 0.8, 0, 1);
+      skyDomeMat.uniforms.uCloudTint.value.copy(_tmpCloudTint);
+      skyDomeMat.uniforms.uLightningFlash.value = lightningFlash;
+
+      // Sync Fog, Background & Hemisphere / Key / Rim Lights
+      highwayFog.color.copy(_tmpFogCol);
+      highwayFog.density =
+        THREE.MathUtils.clamp(
+          lightingState.fogDensity * 0.62 + weather.rainIntensity * 0.0042 + weather.stormFactor * 0.0025,
+          0.0026,
+          0.0115,
+        );
+      (scene.background as THREE.Color).copy(_tmpFogCol);
+
+      hemi.color.setRGB(lightingState.hemiSky.r, lightingState.hemiSky.g, lightingState.hemiSky.b);
+      hemi.groundColor.setRGB(
+        lightingState.hemiGround.r,
+        lightingState.hemiGround.g,
+        lightingState.hemiGround.b,
+      );
+      hemi.intensity = Math.max(0.28, lightingState.hemiIntensity * (1 - stormDark * 0.35)) + lightningFlash * 1.4;
+
+      keyLight.color.copy(_tmpSunCol);
+      keyLight.position.set(
+        playerX + lightingState.lightDir.x * 46,
+        Math.max(14, lightingState.lightDir.y * 54),
+        -18 + lightingState.lightDir.z * 42,
+      );
+      keyLight.target.position.set(playerX, 0, -28);
+      const baseKey = lightingState.isNightLight
+        ? Math.max(0.32, lightingState.moonIntensity * 0.95)
+        : Math.max(0.45, lightingState.sunIntensity * (1 - weather.cloudCover * 0.65));
+      keyLight.intensity = baseKey + lightningFlash * 3.6;
+
+      rimLight.color.setRGB(lightingState.rimColor.r, lightingState.rimColor.g, lightingState.rimColor.b);
+      rimLight.intensity = 0.28 + lampFactor * 0.25;
+
+      renderer.toneMappingExposure = THREE.MathUtils.clamp(
+        lightingState.exposure * (lightingState.isNightLight ? 1.08 : 1.0) + lightningFlash * 0.28,
+        0.82,
+        1.42,
+      );
+
+      // Wet Asphalt shader uniforms & Streetlamp / Gantry night glow
+      wetAsphalt.uniforms.uWetness.value = wetness;
+      wetAsphalt.uniforms.uTime.value = elapsedSec;
+      wetAsphalt.uniforms.uSkyReflect.value.copy(_tmpHorizon).lerp(_tmpZenith, 0.35);
+
+      lampPoolMat.opacity = lampFactor * (0.28 + wetness * 0.28);
+      lampBulbMat.color.setHex(lampFactor > 0.12 ? 0xfff1c4 : 0x94a3b8);
+      gBoardMat.emissiveIntensity = 0.14 + lampFactor * 0.85;
+      lineMat.emissiveIntensity = 0.08 + lampFactor * 0.55;
+      catMat.color.setHex(lampFactor > 0.15 ? 0xfef08a : 0x94a3b8);
+
+      // Update Player Headlights & Volumetric Cones
+      const hlIntensity = q.enableVolumetrics ? lampFactor * 6.5 : lampFactor * 4.5;
+      playerCockpit.headlightL.intensity = hlIntensity;
+      playerCockpit.headlightR.intensity = hlIntensity;
+      const showBeams = q.enableVolumetrics && lampFactor > 0.14;
+      playerCockpit.beamGroup.visible = showBeams;
+      if (showBeams) {
+        const beamOp = lampFactor * (0.09 + rainAmt * 0.07);
+        playerCockpit.beamMatL.uniforms.uOpacity.value = beamOp;
+        playerCockpit.beamMatR.uniforms.uOpacity.value = beamOp;
+      }
+
+      // Windshield droplets & articulated wipers
+      playerCockpit.wetGlass.visible = rainAmt > 0.06;
+      if (rainAmt > 0.06) {
+        playerCockpit.wetGlassMat.opacity = Math.min(0.45, rainAmt * 0.42);
+        wiperPhase += dt * (4.2 + rainAmt * 3.0);
+        const sweep = (Math.sin(wiperPhase) * 0.5 + 0.5) * 1.15;
+        playerCockpit.wiperL.rotation.z = -sweep;
+        playerCockpit.wiperR.rotation.z = -sweep * 0.96;
+      } else {
+        playerCockpit.wiperL.rotation.z *= 0.88;
+        playerCockpit.wiperR.rotation.z *= 0.88;
+      }
+
+      // Check synchronized multiplayer countdown before launching!
+      const serverNowForRace = Date.now() + mpServerOffsetMsRef.current;
+      const inCountdown = Boolean(mpRun && serverNowForRace < mpRun.startAtMs);
+      if (mpRun) {
+        const msLeft = mpRun.startAtMs - serverNowForRace;
+        const nextCd =
+          msLeft > 2000 ? '3' : msLeft > 1000 ? '2' : msLeft > 0 ? '1' : msLeft > -650 ? '¡YA!' : null;
+        if (nextCd !== lastCountdownShown) {
+          lastCountdownShown = nextCd;
+          setCountdownLabel(nextCd);
+          if (!mutedRef.current && nextCd) {
+            if (nextCd === '¡YA!') sfx.buy();
+            else sfx.tap();
+          }
+        }
+      }
+
       if (!crashed) {
+        if (inCountdown) {
+          // Idle smoothly on single-file grid while rivals are visible ahead/behind
+          const vibIdle = Math.sin(performance.now() * 0.04) * 0.0022;
+          camera.position.set(playerX, 1.18 + vibIdle, 0);
+          camera.lookAt(playerX * 0.96, 1.06, -46);
+          playerCockpit.root.position.set(playerX, vibIdle * 0.6, 0);
+          if (engineOsc && engineGain && audioCtx) {
+            engineOsc.frequency.setTargetAtTime(66 + Math.sin(performance.now() * 0.015) * 8, audioCtx.currentTime, 0.06);
+            engineGain.gain.setTargetAtTime(mutedRef.current ? 0 : 0.032, audioCtx.currentTime, 0.05);
+          }
+          // Render rivals on starting grid
+          for (const [uid, rv] of rivalObjs.entries()) {
+            const relZ = -(rv.worldDistM - localWorldDist);
+            rv.group.position.set(rv.x, 0, relZ);
+            rv.group.visible = relZ > -260 && relZ < 22;
+            rv.handles.setLightingMood(lampFactor, wetness, false);
+            const live = mpLiveRivalsRef.current.get(uid);
+            if (live) rv.x += (live.x - rv.x) * Math.min(1, dt * 8);
+          }
+          for (const tc of traffic) {
+            tc.handles.setLightingMood(lampFactor, wetness, tc.isBraking);
+          }
+          if (composer && q.enableComposer) {
+            composer.render();
+          } else {
+            renderer.render(scene, camera);
+          }
+          scheduleNext();
+          return;
+        }
+
         elapsedSec += dt;
 
         // Smooth held-button or held-arrow lane repeat
@@ -1076,6 +2048,21 @@ export const HighwayModal: React.FC<Props> = ({
         const speedMps = currentSpeedKmh / 3.6;
         const dzWorld = speedMps * dt;
         distanceMeters += dzWorld;
+        localWorldDist = startOffsetM + distanceMeters;
+
+        // Scroll PBR Asphalt, Countryside Ground & Armco Guardrail textures in sync!
+        texPack.asphalt.map.offset.y += dzWorld / ROAD_TILE_M;
+        texPack.asphalt.normalMap.offset.y = texPack.asphalt.map.offset.y;
+        texPack.asphalt.roughnessMap.offset.y = texPack.asphalt.map.offset.y;
+        texPack.ground.map.offset.y += dzWorld / GROUND_TILE_M;
+        texPack.ground.normalMap.offset.y = texPack.ground.map.offset.y;
+        texPack.ground.roughnessMap.offset.y = texPack.ground.map.offset.y;
+        texPack.guardrail.map.offset.x -= dzWorld / RAIL_TILE_M;
+        texPack.guardrail.normalMap.offset.x = texPack.guardrail.map.offset.x;
+        texPack.guardrail.roughnessMap.offset.x = texPack.guardrail.map.offset.x;
+        if (texPack.guardrail.metalnessMap) {
+          texPack.guardrail.metalnessMap.offset.x = texPack.guardrail.map.offset.x;
+        }
 
         // Update engine pitch smoothly
         if (engineOsc && engineGain && audioCtx) {
@@ -1094,7 +2081,7 @@ export const HighwayModal: React.FC<Props> = ({
         playerX += (targetX - playerX) * steerLerp;
         const lateralVel = (playerX - prevX) / Math.max(0.001, dt);
 
-        // Camera & cockpit positioning + speed FOV sensation
+        // Camera & cockpit positioning + dynamic speed FOV
         const vib = Math.sin(elapsedSec * 36) * 0.0032 * Math.min(1.6, currentSpeedKmh / 200);
         camera.position.set(playerX, 1.18 + vib, 0);
         camera.lookAt(playerX * 0.94 + lateralVel * 0.014, 1.04, -46);
@@ -1106,49 +2093,150 @@ export const HighwayModal: React.FC<Props> = ({
           camera.updateProjectionMatrix();
         }
 
-        cockpitGroup.position.set(playerX, vib * 0.7, 0);
-        cockpitGroup.rotation.z = camera.rotation.z * 0.65;
-        wheelPivot.rotation.z = THREE.MathUtils.clamp(-lateralVel * 0.045, -0.65, 0.65);
+        playerCockpit.root.position.set(playerX, vib * 0.7, 0);
+        playerCockpit.root.rotation.z = camera.rotation.z * 0.65;
+        playerCockpit.wheelPivot.rotation.z = THREE.MathUtils.clamp(-lateralVel * 0.045, -0.65, 0.65);
 
-        // Scroll dashed lane dividers, posts, trees, streetlights & gantry
-        const totalDashSpan = dashCount * dashStep;
-        for (const d of dashes) {
-          d.position.z += dzWorld;
-          if (d.position.z > 16) d.position.z -= totalDashSpan;
+        // Scroll instanced dashes, cat's-eyes, posts, trees, hills & streetlamps
+        const dashSpan = dashCountPerLane * dashStep;
+        _quat.identity();
+        _scl.set(1, 1, 1);
+        for (let i = 0; i < dashTotal; i++) {
+          dashZ[i] += dzWorld;
+          if (dashZ[i] > 16) dashZ[i] -= dashSpan;
+          _m4.makeTranslation(dashX[i], 0.018, dashZ[i]);
+          dashInst.setMatrixAt(i, _m4);
         }
-        const totalPostSpan = 24 * 9;
-        for (const p of roadsidePosts) {
-          p.position.z += dzWorld;
-          if (p.position.z > 14) p.position.z -= totalPostSpan;
+        dashInst.instanceMatrix.needsUpdate = true;
+
+        const catSpan = catCountPerLine * 11;
+        for (let i = 0; i < catTotal; i++) {
+          catZ[i] += dzWorld;
+          if (catZ[i] > 14) catZ[i] -= catSpan;
+          _m4.makeTranslation(catX[i], 0.024, catZ[i]);
+          catInst.setMatrixAt(i, _m4);
         }
-        const totalTreeSpan = 16 * 14;
-        for (const t of roadsideTrees) {
-          t.position.z += dzWorld;
-          if (t.position.z > 16) t.position.z -= totalTreeSpan;
+        catInst.instanceMatrix.needsUpdate = true;
+
+        const postSpan = postRows * postStep;
+        for (let i = 0; i < postTotal; i++) {
+          postZ[i] += dzWorld;
+          if (postZ[i] > 14) postZ[i] -= postSpan;
+          _m4.makeTranslation(postX[i], 0.39, postZ[i]);
+          postInst.setMatrixAt(i, _m4);
         }
-        for (const l of streetLamps) {
-          l.position.z += dzWorld;
-          if (l.position.z > 16) l.position.z -= totalTreeSpan;
+        postInst.instanceMatrix.needsUpdate = true;
+
+        for (let i = 0; i < q.treeCount; i++) {
+          treeZ[i] += dzWorld;
+          if (treeZ[i] > 18) treeZ[i] -= treeSpan;
         }
+        updateTreeMatrices(q.treeCount);
+
+        for (let i = 0; i < q.hillCount; i++) {
+          hillZ[i] += dzWorld * 0.65;
+          if (hillZ[i] > 38) hillZ[i] -= hillSpan;
+        }
+        updateHillMatrices(q.hillCount);
+
+        for (let i = 0; i < q.lampCount; i++) {
+          lampZ[i] += dzWorld;
+          if (lampZ[i] > 18) lampZ[i] -= lampSpan;
+        }
+        updateLampMatrices(q.lampCount);
+
         gantry.position.z += dzWorld;
-        if (gantry.position.z > 18) {
-          gantry.position.z = -240;
+        if (gantry.position.z > 18) gantry.position.z = -255;
+
+        // Update 3D slanted Rain Streaks
+        rainMat.opacity = rainAmt * 0.58;
+        rainGeo.setDrawRange(0, Math.floor(q.rainCount * Math.min(1, rainAmt * 1.15)));
+        if (rainAmt > 0.04 && q.rainCount > 0) {
+          const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
+          const arr = posAttr.array as Float32Array;
+          const activeCount = Math.floor(q.rainCount * Math.min(1, rainAmt * 1.15));
+          for (let i = 0; i < activeCount; i++) {
+            const o = i * 3;
+            arr[o + 1] -= rainSpd[i] * dt;
+            arr[o + 2] += dzWorld * 0.92;
+            if (arr[o + 1] < 0 || arr[o + 2] > 2) {
+              arr[o] = playerX + (Math.random() - 0.5) * 26;
+              arr[o + 1] = 8 + Math.random() * 8;
+              arr[o + 2] = -Math.random() * 42;
+            }
+          }
+          posAttr.needsUpdate = true;
         }
 
-        // Spawn next traffic wave cleanly spaced by distance & reaction time
-        nextWaveDistM -= dzWorld;
-        if (nextWaveDistM <= 0) {
-          spawnTrafficWave(currentSpeedKmh);
-          const minWaveGap = Math.max(28, 42 - (currentSpeedKmh - 200) * 0.05);
-          nextWaveDistM = minWaveGap + Math.random() * 14;
+        // Ambient Dust Motes
+        dustGeo.setDrawRange(0, q.dustCount);
+        dustMat.opacity = (1 - rainAmt * 0.8) * (lightingState.isNightLight ? 0.14 : 0.24);
+        {
+          const dAttr = dustGeo.getAttribute('position') as THREE.BufferAttribute;
+          const arr = dAttr.array as Float32Array;
+          for (let i = 0; i < q.dustCount; i++) {
+            const o = i * 3;
+            arr[o + 2] += dzWorld * 0.72;
+            if (arr[o + 2] > 2) {
+              arr[o] = playerX + (Math.random() - 0.5) * 26;
+              arr[o + 1] = 0.5 + Math.random() * 6.5;
+              arr[o + 2] = -50 - Math.random() * 14;
+            }
+          }
+          dAttr.needsUpdate = true;
         }
 
-        // Update traffic positions & check passes / near misses / crashes
+        // Spawn next traffic wave (100% deterministic world coordinates in multiplayer!)
+        if (isMp) {
+          while (localWorldDist + 196 >= nextWaveWorldDist) {
+            spawnTrafficWave(200, undefined, nextWaveWorldDist);
+            const detGap = Math.max(29, 43 - waveIdx * 0.25);
+            nextWaveWorldDist += detGap + trafficRng() * 12;
+          }
+        } else {
+          nextWaveDistM -= dzWorld;
+          if (nextWaveDistM <= 0) {
+            spawnTrafficWave(currentSpeedKmh);
+            const minWaveGap = Math.max(28, 42 - (currentSpeedKmh - 200) * 0.05);
+            nextWaveDistM = minWaveGap + Math.random() * 14;
+          }
+        }
+
+        // Update traffic cars, spinning wheels, dynamic brake/night moods & tire spray
+        const sprayAttr = sprayGeo.getAttribute('position') as THREE.BufferAttribute;
+        const sArr = sprayAttr.array as Float32Array;
+        let sprayIdx = 0;
+        const emitSpray = q.enableTireSpray && wetness > 0.18;
+        sprayMat.opacity = emitSpray ? Math.min(0.42, wetness * 0.4) : 0;
+
         for (let i = traffic.length - 1; i >= 0; i--) {
           const tc = traffic[i];
-          const relMps = Math.max(12, (currentSpeedKmh - tc.speedKmh) / 3.6);
-          tc.z += relMps * dt;
+          if (isMp) {
+            tc.worldZ += (tc.speedKmh / 3.6) * dt;
+            tc.z = -(tc.worldZ - localWorldDist);
+          } else {
+            const relMps = Math.max(12, (currentSpeedKmh - tc.speedKmh) / 3.6);
+            tc.z += relMps * dt;
+          }
           tc.group.position.z = tc.z;
+
+          // Spin all 4 wheels realistically
+          const wheelSpin = ((tc.speedKmh / 3.6) / 0.35) * dt;
+          for (let w = 0; w < tc.handles.wheels.length; w++) {
+            tc.handles.wheels[w].rotation.x -= wheelSpin;
+          }
+          tc.handles.setLightingMood(lampFactor, wetness, tc.isBraking);
+
+          // Spawn tire spray puffs behind close wet vehicles
+          if (emitSpray && tc.z > -65 && tc.z < 1 && sprayIdx < MAX_SPRAY - 4) {
+            for (const wx of [-0.95, 0.95]) {
+              const o = sprayIdx * 3;
+              sArr[o] = tc.x + wx + (Math.random() - 0.5) * 0.35;
+              sArr[o + 1] = 0.25 + Math.random() * 0.55;
+              sArr[o + 2] = tc.z + tc.length * 0.52 + Math.random() * 1.4;
+              sprayIdx++;
+            }
+          }
 
           // Collision detection with player cockpit front
           const halfLen = tc.length * 0.5;
@@ -1159,6 +2247,26 @@ export const HighwayModal: React.FC<Props> = ({
           ) {
             crashed = true;
             crashTimer = 0.45;
+            crashFlash = 0.85;
+            if (mpRun && onSendWsRef.current) {
+              const myRec = mpLiveRivalsRef.current.get(mpRun.myUid);
+              if (myRec) {
+                myRec.crashed = true;
+                myRec.distanceM = Math.round(localWorldDist);
+                myRec.speedKmh = 0;
+              }
+              onSendWsRef.current({
+                type: 'race:state',
+                roomId: mpRun.roomId,
+                lane: laneRef.current,
+                x: playerX,
+                distanceM: localWorldDist,
+                speedKmh: 0,
+                dodged: dodgedCount,
+                crashed: true,
+                isBraking: true,
+              });
+            }
             if (!mutedRef.current) {
               sfx.carBump();
               sfx.hurt();
@@ -1178,6 +2286,7 @@ export const HighwayModal: React.FC<Props> = ({
               tc.countedNearMiss = true;
               nearMissCount += 1;
               nearMissBannerTimer = 1.0;
+              rebufoPulse = 1.0;
               setNearMissBanner(`¡REBUFO! ${Math.round(currentSpeedKmh)} km/h`);
               playWhoosh();
             }
@@ -1186,6 +2295,75 @@ export const HighwayModal: React.FC<Props> = ({
           if (tc.z > 16) {
             trafficGroup.remove(tc.group);
             traffic.splice(i, 1);
+          }
+        }
+        sprayGeo.setDrawRange(0, sprayIdx);
+        sprayAttr.needsUpdate = true;
+
+        // Update 3D PBR rival vehicles + floating nameplates + emit throttled race:state
+        if (mpRun) {
+          for (const [uid, rv] of rivalObjs.entries()) {
+            const live = mpLiveRivalsRef.current.get(uid);
+            if (!live) {
+              rv.group.visible = false;
+              continue;
+            }
+            const targetDist = Math.max(rv.worldDistM, live.distanceM);
+            // Smooth forward prediction when racing to keep rival silky at 60-120fps
+            const predictedDist = live.crashed
+              ? live.distanceM
+              : targetDist + (live.speedKmh / 3.6) * dt * 0.65;
+            rv.worldDistM += (predictedDist - rv.worldDistM) * Math.min(1, dt * 8);
+            rv.x += (live.x - rv.x) * Math.min(1, dt * 11);
+            rv.speedKmh = live.speedKmh;
+            rv.isBraking = live.isBraking;
+            rv.crashed = live.crashed;
+
+            const relZ = -(rv.worldDistM - localWorldDist);
+            rv.group.position.set(rv.x, 0, relZ);
+            rv.group.visible = relZ > -265 && relZ < 24;
+            const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
+            for (let w = 0; w < rv.handles.wheels.length; w++) {
+              rv.handles.wheels[w].rotation.x -= wheelSpin;
+            }
+            rv.handles.setLightingMood(lampFactor, wetness, rv.isBraking || rv.crashed);
+
+            const deltaM = Math.round(rv.worldDistM - localWorldDist);
+            const sub = rv.crashed
+              ? 'CHOQUE'
+              : deltaM >= 0
+                ? `+${deltaM} m`
+                : `${deltaM} m`;
+            if (sub !== rv.badge.lastSub || rv.crashed !== rv.badge.lastCrashed) {
+              rv.badge.lastSub = sub;
+              rv.badge.lastCrashed = rv.crashed;
+              rv.badge.redraw(sub, rv.crashed);
+            }
+          }
+
+          mpEmitAccum += dt;
+          if (mpEmitAccum >= 0.085) {
+            mpEmitAccum = 0;
+            const myRec = mpLiveRivalsRef.current.get(mpRun.myUid);
+            if (myRec) {
+              myRec.lane = laneRef.current;
+              myRec.x = playerX;
+              myRec.distanceM = Math.round(localWorldDist);
+              myRec.speedKmh = Math.round(currentSpeedKmh);
+              myRec.dodged = dodgedCount;
+              myRec.isBraking = brakeHoldRef.current;
+            }
+            onSendWsRef.current?.({
+              type: 'race:state',
+              roomId: mpRun.roomId,
+              lane: laneRef.current,
+              x: playerX,
+              distanceM: localWorldDist,
+              speedKmh: currentSpeedKmh,
+              dodged: dodgedCount,
+              crashed: false,
+              isBraking: brakeHoldRef.current,
+            });
           }
         }
 
@@ -1208,13 +2386,36 @@ export const HighwayModal: React.FC<Props> = ({
           setHudDistanceM(Math.round(distanceMeters));
           setHudDodged(dodgedCount);
           setHudNearMiss(nearMissCount);
+          if (mpRun) {
+            setMpMembersLive(
+              Array.from(mpLiveRivalsRef.current.values()).sort(
+                (a, b) => b.distanceM - a.distanceM,
+              ),
+            );
+          }
+        }
+
+        weatherBadgeAccum += dt;
+        if (weatherBadgeAccum >= 1.0) {
+          weatherBadgeAccum = 0;
+          setWorldBadge({
+            hourLabel: formatWorldHourHHMM(hourFloat),
+            phaseLabel:
+              weather.phase !== 'clear'
+                ? weather.phaseLabel
+                : lightingState.isNightLight
+                  ? 'Noche'
+                  : 'Día',
+            isNight: lightingState.isNightLight,
+            isRain: weather.rainIntensity > 0.12 || weather.phase === 'rain' || weather.phase === 'storm',
+          });
         }
       } else {
         // Dramatic short impact shake before showing crash summary + ranking
         crashTimer -= dt;
-        camera.position.x = playerX + (Math.random() - 0.5) * 0.32;
-        camera.position.y = 1.16 + (Math.random() - 0.5) * 0.22;
-        cockpitGroup.position.x = camera.position.x;
+        camera.position.x = playerX + (Math.random() - 0.5) * 0.34;
+        camera.position.y = 1.16 + (Math.random() - 0.5) * 0.24;
+        playerCockpit.root.position.x = camera.position.x;
         if (crashTimer <= 0) {
           disposed = true;
           void handleCrashFinishRef.current({
@@ -1227,7 +2428,36 @@ export const HighwayModal: React.FC<Props> = ({
         }
       }
 
-      renderer.render(scene, camera);
+      // Sync Cinematic Post-Processing Shader Uniforms
+      if (cinematicPass && cinematicPass.enabled) {
+        const speedNorm = THREE.MathUtils.clamp((currentSpeedKmh - 185) / 185, 0, 1);
+        cinematicPass.uniforms.uTime.value = elapsedSec;
+        cinematicPass.uniforms.uSpeedBlur.value = speedNorm * 0.85;
+        cinematicPass.uniforms.uRainAmount.value = rainAmt;
+        cinematicPass.uniforms.uVignette.value = 0.22 + lampFactor * 0.12;
+        if (lightingState.isNightLight) {
+          _tmpGradeTint.setRGB(0.94, 0.98, 1.06);
+        } else if (weather.stormFactor > 0.25) {
+          _tmpGradeTint.setRGB(0.91, 0.95, 1.03);
+        } else if (lightingState.phase === 'sunset' || lightingState.phase === 'dawn') {
+          _tmpGradeTint.setRGB(1.06, 0.97, 0.9);
+        } else {
+          _tmpGradeTint.setRGB(1.01, 1.01, 0.99);
+        }
+        cinematicPass.uniforms.uTint.value.copy(_tmpGradeTint);
+        cinematicPass.uniforms.uFlash.value.setRGB(
+          lightningFlash * 0.32 + crashFlash * 0.45,
+          lightningFlash * 0.36 + crashFlash * 0.12,
+          lightningFlash * 0.46 + crashFlash * 0.1,
+        );
+        cinematicPass.uniforms.uPulse.value = rebufoPulse;
+      }
+
+      if (composer && q.enableComposer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
       scheduleNext();
     };
 
@@ -1235,6 +2465,9 @@ export const HighwayModal: React.FC<Props> = ({
 
     return () => {
       disposed = true;
+      unsubTime();
+      unsubWeather();
+      unsubLightning();
       window.removeEventListener('resize', onResize);
       if (isSoftwareGl) {
         window.clearTimeout(rafId);
@@ -1247,15 +2480,48 @@ export const HighwayModal: React.FC<Props> = ({
       } catch {
         // ignore
       }
+      for (const rv of rivalObjs.values()) {
+        rv.badge.tex.dispose();
+        rv.badge.mat.dispose();
+      }
       gTex.dispose();
+      composer?.dispose();
+      trafficCache.dispose();
+      texPack.dispose();
+      for (const m of [
+        groundMat,
+        shoulderMat,
+        wetAsphalt.material,
+        lineMat,
+        railMat,
+        steelMat,
+        darkPostMat,
+        catMat,
+        trunkMat,
+        canopyMat,
+        hillMat,
+        lampBulbMat,
+        lampPoolMat,
+        gBoardMat,
+        rainMat,
+        dustMat,
+        sprayMat,
+      ]) {
+        m.dispose();
+      }
+      rainGeo.dispose();
+      dustGeo.dispose();
+      sprayGeo.dispose();
       scene.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
-          m.geometry?.dispose();
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          for (const mat of mats) mat?.dispose();
+          if (!m.userData.__shared) {
+            m.geometry?.dispose();
+          }
         }
       });
+      skyDomeMat.dispose();
+      skyDomeMesh.geometry.dispose();
       envMap.dispose();
       renderer.dispose();
       host.innerHTML = '';
@@ -1281,17 +2547,17 @@ export const HighwayModal: React.FC<Props> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-bold text-base sm:text-lg text-white leading-tight truncate">
-                Autovía de Alcalá · A-375
+                Carrera Online · A-375
               </h2>
               <p className="text-xs text-slate-400 truncate">
-                3 carriles en 1ª persona · +200 km/h · Solo coche propio
+                Solo o Multijugador (4 jug.) · 3 carriles 1ª persona · Coche propio
               </p>
             </div>
           </div>
           <button
             onClick={handleSafeClose}
             className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center transition-colors shrink-0"
-            aria-label="Salir de la Autovía"
+            aria-label="Salir de Carrera Online"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1312,12 +2578,12 @@ export const HighwayModal: React.FC<Props> = ({
                     </div>
                     <div>
                       <h3 className="text-lg font-extrabold text-red-200">
-                        Acceso denegado a la Autovía
+                        Acceso denegado a Carrera Online
                       </h3>
                       <p className="text-sm text-red-100/90 mt-1 leading-relaxed">
                         {drivingCar && !drivingCar.isOwned
-                          ? `Estás conduciendo un coche robado (${drivingCar.name}). En la Autovía de Alcalá solo se permite entrar con un coche comprado en propiedad.`
-                          : 'No puedes entrar a la Autovía a pie ni con coches robados de la calle.'}
+                          ? `Estás conduciendo un coche robado (${drivingCar.name}). En Carrera Online solo se permite entrar con un coche comprado en propiedad.`
+                          : 'No puedes entrar a Carrera Online a pie ni con coches robados de la calle.'}
                       </p>
                     </div>
                   </div>
@@ -1325,7 +2591,7 @@ export const HighwayModal: React.FC<Props> = ({
                     <div className="font-bold text-amber-300">¿Cómo entrar correctamente?</div>
                     <p>1. Compra un coche propio en el Concesionario de Alcalá (al sur de la Feria).</p>
                     <p>2. Abre tu Mochila (Inventario) y pulsa &quot;Generar coche&quot;.</p>
-                    <p>3. Sube al volante de tu coche propio y vuelve al acceso de la Autovía.</p>
+                    <p>3. Sube al volante de tu coche propio y vuelve a la entrada de Carrera Online.</p>
                   </div>
                   <button
                     onClick={onClose}
@@ -1494,10 +2760,10 @@ export const HighwayModal: React.FC<Props> = ({
                         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                         <span>
                           {carConditionPct <= 0 && carFuelPct <= 0
-                            ? 'El coche está averiado y sin combustible. Repara y reposta abajo para volver a la Autovía.'
+                            ? 'El coche está averiado y sin combustible. Repara y reposta abajo para volver a Carrera Online.'
                             : carConditionPct <= 0
-                              ? 'Motor y chasis agotados (0%). Repara el coche para poder salir a la Autovía.'
-                              : 'Depósito vacío (0%). Echa gasolina para poder salir a la Autovía.'}
+                              ? 'Motor y chasis agotados (0%). Repara el coche para poder salir a Carrera Online.'
+                              : 'Depósito vacío (0%). Echa gasolina para poder salir a Carrera Online.'}
                         </span>
                       </div>
                     )}
@@ -1552,6 +2818,148 @@ export const HighwayModal: React.FC<Props> = ({
                     )}
                   </div>
 
+                  {/* Multiplayer Room Section (up to 4 players in single-file grid) */}
+                  <div className="rounded-xl bg-slate-950/90 border border-emerald-500/35 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                        <Users className="w-4 h-4" />
+                        <span>Multijugador (hasta {RACE_MAX_PLAYERS} jugadores)</span>
+                      </div>
+                      {mpRoom && (
+                        <span className="text-[11px] font-mono-num font-bold text-slate-300">
+                          {mpRoom.roomId} · {mpRoom.members.length}/{RACE_MAX_PLAYERS}
+                        </span>
+                      )}
+                    </div>
+
+                    {mpError && (
+                      <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200">
+                        {mpError}
+                      </div>
+                    )}
+
+                    {!mpRoom ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleCreateMpRoom}
+                          disabled={mpBusy || !canDriveCar || !onSendWs}
+                          className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:brightness-110 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Users className="w-4 h-4" />
+                          <span>
+                            {mpBusy ? 'Creando sala...' : 'Crear Sala Multijugador (avisa a todos)'}
+                          </span>
+                        </button>
+
+                        {openRooms.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Salas abiertas ahora
+                            </div>
+                            {openRooms.map((r) => (
+                              <div
+                                key={r.roomId}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-white truncate">
+                                    Sala de {r.hostName}
+                                  </span>
+                                  <span className="text-slate-400 ml-1.5 tabular-nums">
+                                    {r.members.length}/{r.maxPlayers}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={mpBusy || !canDriveCar || r.members.length >= r.maxPlayers}
+                                  onClick={() => handleJoinMpRoom(r.roomId)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] disabled:opacity-50"
+                                >
+                                  Unirse
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {[0, 1, 2, 3].map((slot) => {
+                            const mem = mpRoom.members.find((m) => m.slotIndex === slot);
+                            const isHost = mem && mem.uid === mpRoom.hostUid;
+                            const isSelf =
+                              mem && (mem.uid === currentUserUid || mem.userId === currentUserId);
+                            return (
+                              <div
+                                key={slot}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs ${
+                                  mem
+                                    ? isSelf
+                                      ? 'bg-emerald-950/60 border-emerald-500/50'
+                                      : 'bg-slate-900 border-slate-700'
+                                    : 'bg-slate-900/40 border-dashed border-slate-800 text-slate-500'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-6 h-6 rounded-md bg-slate-800 text-amber-300 font-black text-[10px] flex items-center justify-center shrink-0">
+                                    P{slot + 1}
+                                  </span>
+                                  {mem ? (
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-white truncate flex items-center gap-1">
+                                        <span
+                                          className="w-2 h-2 rounded-full shrink-0 border border-white/30"
+                                          style={{ backgroundColor: mem.paintColor }}
+                                        />
+                                        <span className="truncate">{mem.nickname}</span>
+                                        {isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 truncate">
+                                        {mem.carName}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] italic">Esperando piloto...</span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {mpRoom.hostUid === currentUserUid ||
+                          mpRoom.members.find((m) => m.uid === mpRoom.hostUid)?.userId ===
+                            currentUserId ? (
+                            <button
+                              type="button"
+                              onClick={handleStartMpRoom}
+                              disabled={mpBusy || !canDriveCar}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg transition disabled:opacity-50"
+                            >
+                              <Flag className="w-4 h-4" />
+                              <span>{mpBusy ? 'Arrancando...' : 'Listo y Jugar'}</span>
+                            </button>
+                          ) : (
+                            <div className="flex-1 py-2 px-3 rounded-xl bg-slate-900 border border-slate-700 text-center text-[11px] font-bold text-amber-300">
+                              Esperando a que el anfitrión pulse «Listo y Jugar»...
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleLeaveMpRoom}
+                            className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Salir</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 text-xs text-slate-300 space-y-1">
                     <div className="font-bold text-slate-100">Controles en 1ª persona</div>
                     <p>
@@ -1574,7 +2982,7 @@ export const HighwayModal: React.FC<Props> = ({
                       ? 'Entrando al carril...'
                       : !canDriveCar
                         ? 'Repara y echa gasolina para conducir'
-                        : '¡Pisar a fondo en la Autovía!'}
+                        : 'Jugar en Solitario (+200 km/h)'}
                   </button>
                 </div>
               )}
@@ -1585,7 +2993,7 @@ export const HighwayModal: React.FC<Props> = ({
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
                   <Trophy className="w-5 h-5 text-amber-400" />
-                  <h3 className="font-bold text-sm text-white">Ranking Autovía (Más lejos)</h3>
+                  <h3 className="font-bold text-sm text-white">Ranking Carrera Online</h3>
                 </div>
                 <span className="text-[11px] text-slate-400">Top distancia</span>
               </div>
@@ -1683,63 +3091,110 @@ export const HighwayModal: React.FC<Props> = ({
           {/* Isolated WebGL Canvas Container (No backdrop-blur overlays!) */}
           <div ref={canvasHostRef} className="absolute inset-0 w-full h-full touch-none" />
 
-          {/* Top Compact Digital Cockpit HUD */}
-          <div className="absolute top-3 left-3 right-3 z-10 flex items-start justify-between gap-2 pointer-events-none">
-            <div className="flex items-center gap-2 pointer-events-auto">
+          {/* Top Compact Responsive Digital Cockpit HUD (zero clipping on all screens!) */}
+          <div className="absolute top-2.5 left-2.5 right-2.5 z-10 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
+            <div className="order-1 flex items-center gap-1.5 pointer-events-auto relative shrink-0">
               <button
                 onClick={handleSafeClose}
-                className="w-10 h-10 rounded-xl bg-slate-950/90 border border-slate-700 text-white flex items-center justify-center shadow-lg"
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-950/90 border border-slate-700 text-white flex items-center justify-center shadow-lg"
                 aria-label="Salir"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
               <button
                 onClick={() => setMuted((m) => !m)}
-                className="w-10 h-10 rounded-xl bg-slate-950/90 border border-slate-700 text-slate-200 flex items-center justify-center shadow-lg"
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-950/90 border border-slate-700 text-slate-200 flex items-center justify-center shadow-lg"
                 aria-label={muted ? 'Activar sonido' : 'Silenciar'}
               >
                 {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
+              <button
+                onClick={() => setShowQualityMenu((v) => !v)}
+                className="h-9 sm:h-10 px-2.5 rounded-xl bg-slate-950/90 border border-slate-700 text-slate-100 flex items-center gap-1.5 shadow-lg text-xs font-bold"
+                aria-label="Calidad gráfica"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+                <span className="hidden sm:inline">{HIGHWAY_QUALITY_PRESETS[qualityTier].label}</span>
+              </button>
+              <div className="hidden lg:flex items-center gap-1.5 h-10 px-2.5 rounded-xl bg-slate-950/90 border border-slate-700 text-[11px] font-bold text-slate-200 shadow-lg tabular-nums">
+                {worldBadge.isRain ? (
+                  <CloudRain className="w-3.5 h-3.5 text-sky-400" />
+                ) : worldBadge.isNight ? (
+                  <Moon className="w-3.5 h-3.5 text-indigo-300" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-amber-300" />
+                )}
+                <span>{worldBadge.hourLabel}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300 truncate max-w-[90px]">{worldBadge.phaseLabel}</span>
+              </div>
+
+              {showQualityMenu && (
+                <div className="absolute top-11 left-0 z-20 w-44 rounded-xl bg-slate-950/95 border border-slate-700 p-1.5 shadow-2xl">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Calidad gráfica
+                  </div>
+                  {QUALITY_ORDER.map((tier) => {
+                    const active = tier === qualityTier;
+                    return (
+                      <button
+                        key={tier}
+                        onClick={() => handleSelectQuality(tier)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-between transition-colors ${
+                          active
+                            ? 'bg-sky-600 text-white'
+                            : 'text-slate-200 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{HIGHWAY_QUALITY_PRESETS[tier].label}</span>
+                        {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {/* Central Digital Speedometer & Distance Readout */}
-            <div className="flex items-center gap-3 px-3.5 py-2 rounded-2xl bg-slate-950/90 border border-slate-700 shadow-xl">
-              <div className="text-center pr-3 border-r border-slate-800">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Distancia
+            {/* Central Digital Speedometer, Distance & Esquivados (ALWAYS visible!) */}
+            <div className="order-3 sm:order-2 w-full sm:w-auto flex justify-center">
+              <div className="inline-flex items-center gap-2.5 sm:gap-3.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-slate-950/92 border border-slate-700 shadow-xl max-w-full">
+                <div className="text-center pr-2.5 sm:pr-3.5 border-r border-slate-800 shrink-0">
+                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Distancia
+                  </div>
+                  <div className="text-sm sm:text-lg font-extrabold text-white tabular-nums leading-tight">
+                    {hudDistanceM.toLocaleString('es-ES')} m
+                  </div>
                 </div>
-                <div className="text-base sm:text-lg font-extrabold text-white tabular-nums">
-                  {hudDistanceM.toLocaleString('es-ES')} m
+                <div className="text-center pr-2.5 sm:pr-3.5 border-r border-slate-800 shrink-0">
+                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Velocidad
+                  </div>
+                  <div
+                    className={`text-base sm:text-2xl font-black tabular-nums leading-none ${
+                      hudSpeedKmh >= 260
+                        ? 'text-rose-400'
+                        : speedAbove200
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                    }`}
+                  >
+                    {hudSpeedKmh} <span className="text-[10px] sm:text-xs font-bold">km/h</span>
+                  </div>
                 </div>
-              </div>
-              <div className="text-center pr-3 border-r border-slate-800">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Velocidad
-                </div>
-                <div
-                  className={`text-lg sm:text-2xl font-black tabular-nums leading-none ${
-                    hudSpeedKmh >= 260
-                      ? 'text-rose-400'
-                      : speedAbove200
-                        ? 'text-amber-300'
-                        : 'text-emerald-400'
-                  }`}
-                >
-                  {hudSpeedKmh} <span className="text-xs font-bold">km/h</span>
-                </div>
-              </div>
-              <div className="text-center">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Esquivados
-                </div>
-                <div className="text-base sm:text-lg font-extrabold text-sky-300 tabular-nums">
-                  {hudDodged}
+                <div className="text-center shrink-0">
+                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                    Esquivados
+                  </div>
+                  <div className="text-sm sm:text-lg font-extrabold text-sky-300 tabular-nums leading-tight">
+                    {hudDodged}
+                  </div>
                 </div>
               </div>
             </div>
 
             {/* Compact Condition, Fuel & Lane indicator */}
-            <div className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-slate-950/90 border border-slate-700 text-[11px] font-bold tabular-nums">
+            <div className="order-2 sm:order-3 flex items-center gap-2 h-9 sm:h-10 px-2.5 rounded-xl bg-slate-950/90 border border-slate-700 text-[11px] font-bold tabular-nums shrink-0 shadow-lg">
               <span
                 className={`flex items-center gap-1 ${
                   carConditionPct <= 25 ? 'text-rose-400' : 'text-sky-300'
@@ -1769,9 +3224,53 @@ export const HighwayModal: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Live Multiplayer Race Standings Strip */}
+          {activeMpRunRef.current && mpMembersLive.length > 0 && (
+            <div className="absolute top-[102px] sm:top-16 right-2.5 z-10 pointer-events-none flex flex-col gap-1 items-end">
+              {mpMembersLive.slice(0, 4).map((m, idx) => {
+                const isSelf = m.uid === currentUserUid || m.userId === currentUserId;
+                return (
+                  <div
+                    key={m.uid}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold tabular-nums shadow-md ${
+                      isSelf
+                        ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-100'
+                        : 'bg-slate-950/88 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <span className="text-amber-300 font-black">{idx + 1}º</span>
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: m.paintColor }}
+                    />
+                    <span className="max-w-[78px] truncate">{m.nickname}</span>
+                    {m.crashed ? (
+                      <span className="text-rose-400 font-black">CHOQUE</span>
+                    ) : (
+                      <span className="text-sky-300">{Math.round(m.distanceM)} m</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Synchronized Multiplayer Countdown Overlay (3 · 2 · 1 · ¡YA!) */}
+          {countdownLabel && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+              <div
+                className={`text-6xl sm:text-8xl font-black tracking-tight drop-shadow-[0_6px_28px_rgba(0,0,0,0.9)] ${
+                  countdownLabel === '¡YA!' ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {countdownLabel}
+              </div>
+            </div>
+          )}
+
           {/* Near-Miss Rebufo Callout */}
           {nearMissBanner && (
-            <div className="absolute top-20 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+            <div className="absolute top-28 sm:top-20 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
               <div className="px-4 py-1.5 rounded-xl bg-amber-500 text-slate-950 font-black text-sm shadow-lg flex items-center gap-1.5">
                 <Flame className="w-4 h-4" />
                 {nearMissBanner}
@@ -1943,6 +3442,33 @@ export const HighwayModal: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
+              {mpStandingsFinal.length > 0 && (
+                <div className="rounded-xl bg-indigo-950/50 border border-indigo-500/40 p-3 space-y-1.5">
+                  <div className="text-xs font-extrabold text-indigo-200 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-emerald-400" />
+                    Resultado de la sala Carrera Online
+                  </div>
+                  {mpStandingsFinal.map((m, idx) => (
+                    <div
+                      key={m.uid}
+                      className="flex items-center justify-between text-xs px-2 py-1 rounded-lg bg-slate-950/70"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 font-bold text-white">
+                        <span className="text-amber-300 font-black">{idx + 1}º</span>
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: m.paintColor }}
+                        />
+                        <span className="truncate">{m.nickname}</span>
+                      </span>
+                      <span className="font-mono-num text-sky-300 font-bold">
+                        {Math.round(m.distanceM).toLocaleString('es-ES')} m
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {finishResult && (
                 <div className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-xs text-emerald-200">

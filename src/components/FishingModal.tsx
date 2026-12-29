@@ -17,6 +17,7 @@ import {
   ShoppingBag,
   Sparkles,
   Trophy,
+  Users,
   Waves,
   Wrench,
   X,
@@ -39,6 +40,7 @@ import type {
   BootstrapResponse,
   EffectiveFishingDifficulty,
   FishSpeciesDef,
+  FishingLakeRemotePlayer,
   PlayerFishingGearState,
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
@@ -48,6 +50,7 @@ import {
   LAKE_RADIUS,
   LAKE_SUN_DIR,
   createFishingLakeEnvironment,
+  getLakeShoreRadius,
   sampleLakeWave,
 } from '../game/fishingLake3D.ts';
 import {
@@ -57,6 +60,7 @@ import {
   type FishModel3D,
 } from '../game/fishingFish3D.ts';
 import { createFishingRig3D } from '../game/fishingGear3D.ts';
+import { createRemoteLakeAnglersManager } from '../game/fishingRemote3D.ts';
 import {
   getTensionSweetZone,
   rollTotalFatigueRounds,
@@ -117,6 +121,8 @@ interface FishingModalProps {
   onGearStateSync?: (gear: PlayerFishingGearState) => void;
   onOpenGearShop?: () => void;
   onNotify: (msg: string) => void;
+  onSendWs?: (payload: Record<string, unknown>) => void;
+  onSubscribeFishing?: (cb: (msg: Record<string, unknown>) => void) => () => void;
 }
 
 export function FishingModal({
@@ -128,6 +134,8 @@ export function FishingModal({
   onGearStateSync,
   onOpenGearShop,
   onNotify,
+  onSendWs,
+  onSubscribeFishing,
 }: FishingModalProps) {
   const gear = fishingGear ?? createDefaultFishingGearState();
   const equippedRodDef = FISHING_RODS_BY_SLUG.get(gear.equippedRodSlug) ?? FISHING_RODS[0];
@@ -148,8 +156,9 @@ export function FishingModal({
   const [showHint, setShowHint] = useState(true);
   const [showGearDrawer, setShowGearDrawer] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
-  const [loadingProgress, setLoadingProgress] = useState(14);
-  const [loadingStage, setLoadingStage] = useState('Preparando el embarcadero…');
+  const [loadingProgress, setLoadingProgress] = useState(35);
+  const [loadingStage, setLoadingStage] = useState('Entrando al lago…');
+  const [anglerCount, setAnglerCount] = useState(1);
 
   // Synced 60fps->~18fps HUD readouts for Power Cast & Multi-Round Fatigue Reel Fight
   const [powerUi, setPowerUi] = useState(0);
@@ -175,6 +184,10 @@ export function FishingModal({
   rodTierRef.current = equippedRodDef.tier;
   const hookTierRef = useRef(equippedHookDef.tier);
   hookTierRef.current = equippedHookDef.tier;
+  const onSendWsRef = useRef(onSendWs);
+  onSendWsRef.current = onSendWs;
+  const onSubscribeFishingRef = useRef(onSubscribeFishing);
+  onSubscribeFishingRef.current = onSubscribeFishing;
   const rolledRef = useRef<RolledCatchResponse | null>(null);
   const activeTokenRef = useRef<string | null>(null);
   const lastTokenRef = useRef<string | null>(null);
@@ -183,9 +196,20 @@ export function FishingModal({
   const nibbleTimerRef = useRef<number | null>(null);
 
   const simRef = useRef({
+    boatX: 0,
+    boatZ: 0,
+    boatYaw: 0,
+    slotIndex: 0,
+    userLooked: false,
     yaw: 0, // 360° free look horizontal angle
     prevYaw: 0,
     yawVel: 0,
+    castWhipAt: 0,
+    lastSyncEmit: 0,
+    lastSyncedPhase: 'idle' as FishingPhase,
+    lastRodBendX: 0,
+    lastRodBendDown: 0,
+    lastReelingAnim: false,
     pitch: -0.14, // gentle view looking out over boat bow & lake
     chargeHeld: false,
     chargeVal: 0, // 0..1
@@ -240,7 +264,7 @@ export function FishingModal({
     spawnHookedFish: (_species: FishSpeciesDef) => {},
     spawnCaughtFish: (_species: FishSpeciesDef) => {},
     clearSpecialFish: () => {},
-    triggerSplash: (_x: number, _z: number, _amp?: number, _particles?: number) => {},
+    triggerSplash: (_x: number, _z: number, _amp?: number, _particles?: number, _sync?: boolean) => {},
     triggerLineSnap: (_breakPoint?: THREE.Vector3) => {},
   });
 
@@ -457,22 +481,35 @@ export function FishingModal({
     window.setTimeout(() => setPerfectCastMsg(''), 1400);
 
     sim.castWhip = 1.0;
-    const castDist = 9 + pwr * 31; // 9m .. 40m (safely inside LAKE_RADIUS = 56!)
+    sim.castWhipAt = Date.now();
+    const castDist = 9 + pwr * 31; // 9m .. 40m (clamped inside curved shore!)
     const dirX = -Math.sin(sim.yaw);
     const dirZ = -Math.cos(sim.yaw);
-    sim.flyStart.set(dirX * 1.4, 2.2, dirZ * 1.4);
-    sim.flyTarget.set(dirX * castDist, 0.0, dirZ * castDist);
+    const seatX = sim.boatX + Math.sin(sim.boatYaw) * 0.35;
+    const seatZ = sim.boatZ + Math.cos(sim.boatYaw) * 0.35;
+    let targetX = seatX + dirX * castDist;
+    let targetZ = seatZ + dirZ * castDist;
+    const shoreLimit = getLakeShoreRadius(targetX, targetZ) - 2.6;
+    const targetDistFromCenter = Math.hypot(targetX, targetZ);
+    if (targetDistFromCenter > shoreLimit && targetDistFromCenter > 0.001) {
+      const clampScale = shoreLimit / targetDistFromCenter;
+      targetX *= clampScale;
+      targetZ *= clampScale;
+    }
+    const clampedCastDist = Math.max(6, Math.hypot(targetX - sim.boatX, targetZ - sim.boatZ));
+    sim.flyStart.set(seatX + dirX * 1.4, 2.2, seatZ + dirZ * 1.4);
+    sim.flyTarget.set(targetX, 0.0, targetZ);
     sim.flyTime = 0;
     sim.flyDur = 0.55 + pwr * 0.45;
     sim.bobberPos.copy(sim.flyStart);
     sim.hookPos.copy(sim.flyStart);
     sim.nibbleDip = 0;
     sim.bitePlunge = 0;
-    sim.fishMaxDist = castDist;
-    sim.fishDist = castDist;
+    sim.fishMaxDist = clampedCastDist;
+    sim.fishDist = clampedCastDist;
     sim.fishAngleOffset = 0;
-    setMaxDistUi(Math.round(castDist));
-    setDistanceUi(Math.round(castDist));
+    setMaxDistUi(Math.round(clampedCastDist));
+    setDistanceUi(Math.round(clampedCastDist));
     setShowHint(false);
     setPhase('flying');
     sfx.waterCast();
@@ -505,7 +542,7 @@ export function FishingModal({
       nibbleTimerRef.current = window.setTimeout(() => {
         if (phaseRef.current === 'waiting') {
           simRef.current.nibbleDip = 0.28;
-          sceneCallbacksRef.current.triggerSplash(simRef.current.bobberPos.x, simRef.current.bobberPos.z, 0.45, 5);
+          sceneCallbacksRef.current.triggerSplash(simRef.current.bobberPos.x, simRef.current.bobberPos.z, 0.45, 5, true);
         }
       }, waitMs * 0.52);
 
@@ -518,6 +555,7 @@ export function FishingModal({
           simRef.current.bobberPos.z,
           isBossRoll ? 2.2 : 1.35,
           isBossRoll ? 24 : 14,
+          true,
         );
         if (isBossRoll) sfx.megalodonAlert();
         else sfx.waterBite();
@@ -618,7 +656,7 @@ export function FishingModal({
     sim.pullRight = false;
 
     sceneCallbacksRef.current.spawnHookedFish(cur.species);
-    sceneCallbacksRef.current.triggerSplash(sim.bobberPos.x, sim.bobberPos.z, cur.isMegalodon ? 2.4 : 1.5, 18);
+    sceneCallbacksRef.current.triggerSplash(sim.bobberPos.x, sim.bobberPos.z, cur.isMegalodon ? 2.4 : 1.5, 18, true);
     sfx.tap();
 
     setTensionUi(36);
@@ -689,12 +727,19 @@ export function FishingModal({
     if (!mount) return;
 
     setSceneReady(false);
-    setLoadingProgress(18);
-    setLoadingStage('Preparando el agua y la luz del lago…');
+    setLoadingProgress(48);
+    setLoadingStage('Entrando al lago…');
+    setAnglerCount(1);
+    simRef.current.boatX = 0;
+    simRef.current.boatZ = 0;
+    simRef.current.boatYaw = 0;
+    simRef.current.slotIndex = 0;
+    simRef.current.userLooked = false;
+    simRef.current.lastSyncEmit = 0;
+    simRef.current.lastSyncedPhase = 'idle';
 
     let destroyed = false;
     let bootRafId: number | null = null;
-    let bootTimerId: number | null = null;
     let sceneCleanup: (() => void) | null = null;
 
     const initScene = () => {
@@ -753,6 +798,73 @@ export function FishingModal({
       splashes.emit(_tmpSplash.set(sx, 0.12, sz), 8, 2.2, 3.6, 0.36, 0.5);
     });
 
+    const remoteAnglers = createRemoteLakeAnglersManager(
+      scene,
+      lake.boatAssets,
+      isSoftwareGl,
+      maxAnisotropy,
+      (boats) => lake.setRemoteBoats(boats),
+    );
+
+    const clampToLakeWater = (x: number, z: number): [number, number] => {
+      const sr = getLakeShoreRadius(x, z) - 2.6;
+      const d = Math.hypot(x, z);
+      if (d > sr && d > 0.001) {
+        const s = sr / d;
+        return [x * s, z * s];
+      }
+      return [x, z];
+    };
+
+    // Subscribe to live multiplayer lake events & announce our arrival
+    const unsubFishing = onSubscribeFishingRef.current?.((msg) => {
+      if (destroyed) return;
+      if (msg.type === 'fishing:presence_init') {
+        const self = msg.self as FishingLakeRemotePlayer | undefined;
+        if (self && typeof self.boatX === 'number' && typeof self.boatZ === 'number') {
+          const s = simRef.current;
+          s.slotIndex = self.slotIndex;
+          s.boatX = self.boatX;
+          s.boatZ = self.boatZ;
+          s.boatYaw = self.boatYaw;
+          lake.setBoatAnchor(self.boatX, self.boatZ, self.boatYaw);
+          if (!s.userLooked && phaseRef.current === 'idle') {
+            s.yaw = self.boatYaw;
+            s.prevYaw = self.boatYaw;
+          }
+        }
+        if (Array.isArray(msg.players)) {
+          remoteAnglers.setAll(msg.players as FishingLakeRemotePlayer[]);
+          setAnglerCount(1 + remoteAnglers.getCount());
+        }
+      } else if (msg.type === 'fishing:player_joined' && msg.player) {
+        remoteAnglers.upsert(msg.player as FishingLakeRemotePlayer);
+        setAnglerCount(1 + remoteAnglers.getCount());
+      } else if (msg.type === 'fishing:player_updated' && msg.player) {
+        remoteAnglers.upsert(msg.player as FishingLakeRemotePlayer);
+      } else if (msg.type === 'fishing:player_left' && typeof msg.uid === 'string') {
+        remoteAnglers.remove(msg.uid);
+        setAnglerCount(1 + remoteAnglers.getCount());
+      } else if (
+        msg.type === 'fishing:splash' &&
+        typeof msg.x === 'number' &&
+        typeof msg.z === 'number'
+      ) {
+        const amp = typeof msg.amp === 'number' ? msg.amp : 1.0;
+        const pCount = typeof msg.particles === 'number' ? msg.particles : 12;
+        lake.addRipple(msg.x, msg.z, amp);
+        if (pCount > 0) {
+          splashes.emit(_tmpSplash.set(msg.x, 0.14, msg.z), pCount, 2.5 + amp, 4.0 + amp * 1.2, 0.4, 0.55);
+        }
+      }
+    });
+
+    onSendWsRef.current?.({
+      type: 'fishing:enter',
+      rodTier: rodTierRef.current,
+      hookTier: hookTierRef.current,
+    });
+
     const rig = createFishingRig3D(scene, camera, maxAnisotropy, rodTierRef.current, hookTierRef.current);
 
     // 3D Target Reticle Ring hovering gently on the water where the cast will land!
@@ -802,9 +914,12 @@ export function FishingModal({
         camera.add(caughtModel.group);
       },
       clearSpecialFish,
-      triggerSplash: (sx, sz, amp = 1.1, pCount = 12) => {
+      triggerSplash: (sx, sz, amp = 1.1, pCount = 12, sync = false) => {
         lake.addRipple(sx, sz, amp);
         splashes.emit(_tmpSplash.set(sx, 0.14, sz), pCount, 2.8 + amp, 4.2 + amp * 1.4, 0.42, 0.58);
+        if (sync) {
+          onSendWsRef.current?.({ type: 'fishing:splash', x: sx, z: sz, amp, particles: pCount });
+        }
       },
       triggerLineSnap: (breakPoint?: THREE.Vector3) => {
         rig.triggerLineSnap(breakPoint);
@@ -846,6 +961,7 @@ export function FishingModal({
       const dy = e.clientY - lastPy;
       lastPx = e.clientX;
       lastPy = e.clientY;
+      simRef.current.userLooked = true;
       simRef.current.yaw -= dx * 0.0052;
       simRef.current.pitch = THREE.MathUtils.clamp(simRef.current.pitch - dy * 0.0042, -0.58, 0.62);
       if (Math.abs(dx) > 4) setShowHint(false);
@@ -926,10 +1042,16 @@ export function FishingModal({
         }
       }
 
-      // Position camera smoothly inside the bobbing wooden rowboat (free 360° yaw & pitch!)
+      // Position camera smoothly inside the player's assigned bobbing wooden rowboat (free 360° yaw & pitch!)
       const shakeX = sim.camShake > 0 ? Math.sin(elapsed * 55) * 0.045 * sim.camShake : 0;
       const shakeY = sim.camShake > 0 ? Math.cos(elapsed * 63) * 0.038 * sim.camShake : 0;
-      camera.position.set(shakeX, lake.boatGroup.position.y + 1.92 + shakeY, 0.35);
+      const seatOffsetX = Math.sin(sim.boatYaw) * 0.35;
+      const seatOffsetZ = Math.cos(sim.boatYaw) * 0.35;
+      camera.position.set(
+        sim.boatX + seatOffsetX + shakeX,
+        lake.boatGroup.position.y + 1.92 + shakeY,
+        sim.boatZ + seatOffsetZ,
+      );
       camera.rotation.y = sim.yaw;
       camera.rotation.x = sim.pitch;
 
@@ -959,8 +1081,10 @@ export function FishingModal({
         const previewDist = curPhase === 'charging' ? 9 + sim.chargeVal * 31 : 20;
         const dx = -Math.sin(sim.yaw);
         const dz = -Math.cos(sim.yaw);
-        const tx = dx * previewDist;
-        const tz = dz * previewDist;
+        const [tx, tz] = clampToLakeWater(
+          sim.boatX + seatOffsetX + dx * previewDist,
+          sim.boatZ + seatOffsetZ + dz * previewDist,
+        );
         const twy = sampleLakeWave(tx, tz, elapsed, sim.bossAmt);
         targetRing.visible = true;
         targetRing.position.set(tx, twy + 0.08, tz);
@@ -989,6 +1113,13 @@ export function FishingModal({
           sim.bobberPos.y = wy;
           lake.addRipple(sim.flyTarget.x, sim.flyTarget.z, 1.35);
           splashes.emit(_tmpSplash.set(sim.flyTarget.x, wy + 0.1, sim.flyTarget.z), 12, 2.5, 4.0, 0.38, 0.55);
+          onSendWsRef.current?.({
+            type: 'fishing:splash',
+            x: sim.flyTarget.x,
+            z: sim.flyTarget.z,
+            amp: 1.35,
+            particles: 12,
+          });
           setPhase('waiting');
         }
       } else if (curPhase === 'waiting' || curPhase === 'bite') {
@@ -1071,10 +1202,13 @@ export function FishingModal({
             sim.jumpActive = false;
             sim.tension = Math.min(sim.tension, sweetMax - 2);
             sim.roundEnergy = 0;
-            const fxT = -Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
-            const fzT = -Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+            const [fxT, fzT] = clampToLakeWater(
+              sim.boatX - Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist,
+              sim.boatZ - Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist,
+            );
             lake.addRipple(fxT, fzT, 1.5);
             splashes.emit(_tmpSplash.set(fxT, 0.14, fzT), 10, 2.6, 3.6, 0.38, 0.52);
+            onSendWsRef.current?.({ type: 'fishing:splash', x: fxT, z: fzT, amp: 1.5, particles: 10 });
             sfx.tap();
             setBehaviorUi('tired');
             setRoundBannerMsg('¡CANSADO! ¡PULSA EL DEL MEDIO (RECOGER)!');
@@ -1109,10 +1243,13 @@ export function FishingModal({
               sim.lastDartDir = nextDir;
               sim.behaviorTimer = 1.3 + Math.random() * 0.6;
               sim.camShake = Math.max(sim.camShake, 0.24);
-              const fxN = -Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
-              const fzN = -Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+              const [fxN, fzN] = clampToLakeWater(
+                sim.boatX - Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist,
+                sim.boatZ - Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist,
+              );
               lake.addRipple(fxN, fzN, 1.4);
               splashes.emit(_tmpSplash.set(fxN, 0.12, fzN), 12, 3.0, 4.2, 0.4, 0.55);
+              onSendWsRef.current?.({ type: 'fishing:splash', x: fxN, z: fzN, amp: 1.4, particles: 12 });
               setBehaviorUi(nextDir);
               setRoundBannerMsg(`¡Ronda ${sim.roundsCompleted}/${sim.totalRounds} lista! Cambia de lado`);
               sim.snapBannerTimer = 1.6;
@@ -1141,10 +1278,12 @@ export function FishingModal({
         if (sim.tension <= 3) sim.slackTime += dt;
         else sim.slackTime = Math.max(0, sim.slackTime - dt * 2.0);
 
-        // Compute world position of fish (also used as snap break origin!)
+        // Check fish position anchored to player's boat slot (clamped strictly inside lake water!)
         const fightYaw = sim.yaw + sim.fishAngleOffset;
-        const fx = -Math.sin(fightYaw) * sim.fishDist;
-        const fz = -Math.cos(fightYaw) * sim.fishDist;
+        const [fx, fz] = clampToLakeWater(
+          sim.boatX - Math.sin(fightYaw) * sim.fishDist,
+          sim.boatZ - Math.cos(fightYaw) * sim.fishDist,
+        );
         const wy = sampleLakeWave(fx, fz, elapsed, sim.bossAmt);
 
         let fy = wy - 0.18;
@@ -1154,6 +1293,7 @@ export function FishingModal({
             sim.jumpActive = false;
             lake.addRipple(fx, fz, 1.85);
             splashes.emit(_tmpSplash.set(fx, wy + 0.1, fz), 16, 3.6, 5.4, 0.48, 0.65);
+            onSendWsRef.current?.({ type: 'fishing:splash', x: fx, z: fz, amp: 1.85, particles: 16 });
           } else {
             fy = wy + Math.sin(sim.jumpArc * Math.PI) * (isMega ? 3.8 : 2.2);
           }
@@ -1171,7 +1311,7 @@ export function FishingModal({
           sim.pullLeft = false;
           sim.pullRight = false;
           sceneCallbacksRef.current.triggerLineSnap(sim.bobberPos);
-          sceneCallbacksRef.current.triggerSplash(fx, fz, 1.8, 18);
+          sceneCallbacksRef.current.triggerSplash(fx, fz, 1.8, 18, true);
           sfx.fishEscape();
           setOverReelingUi(false);
           setCounterBonusUi(false);
@@ -1257,7 +1397,48 @@ export function FishingModal({
         }
       }
 
+      sim.lastRodBendX = rodBendX;
+      sim.lastRodBendDown = rodBendDown;
+      sim.lastReelingAnim = reelingAnim;
+
+      // Sync multiplayer live state (~14 Hz + instant on phase change) so remote players see EVERY move!
+      const phaseChanged = curPhase !== sim.lastSyncedPhase;
+      if (phaseChanged || now - sim.lastSyncEmit >= 70) {
+        sim.lastSyncEmit = now;
+        sim.lastSyncedPhase = curPhase;
+        const activeFishSlug =
+          curPhase === 'reeling'
+            ? sim.hookedSpecies?.slug ?? null
+            : curPhase === 'caught'
+              ? sim.caughtSpecies?.slug ?? null
+              : null;
+        onSendWsRef.current?.({
+          type: 'fishing:state',
+          lookYaw: Math.round(sim.yaw * 1000) / 1000,
+          lookPitch: Math.round(sim.pitch * 1000) / 1000,
+          phase: curPhase,
+          rodTier: rodTierRef.current,
+          hookTier: hookTierRef.current,
+          castCharge: Math.round(sim.chargeVal * 1000) / 1000,
+          castWhipAt: sim.castWhipAt,
+          reeling: reelingAnim,
+          rodBendX: Math.round(rodBendX * 1000) / 1000,
+          rodBendDown: Math.round(rodBendDown * 1000) / 1000,
+          lineTension: Math.round((sim.tension / 100) * 1000) / 1000,
+          bobberX: Math.round(sim.bobberPos.x * 100) / 100,
+          bobberY: Math.round(sim.bobberPos.y * 100) / 100,
+          bobberZ: Math.round(sim.bobberPos.z * 100) / 100,
+          hookX: Math.round(sim.hookPos.x * 100) / 100,
+          hookY: Math.round(sim.hookPos.y * 100) / 100,
+          hookZ: Math.round(sim.hookPos.z * 100) / 100,
+          fishSpeciesSlug: activeFishSlug,
+          fishJumpArc: sim.jumpActive ? Math.round(sim.jumpArc * 100) / 100 : 0,
+          fishSideVel: Math.round(sim.fishSideVel * 100) / 100,
+        });
+      }
+
       lake.update(elapsed, camera.position);
+      remoteAnglers.update(dt, elapsed, sim.bossAmt);
       ambientFish.update(dt, elapsed, sim.bossAmt);
       splashes.update(dt);
 
@@ -1271,22 +1452,21 @@ export function FishingModal({
       }
     };
 
-      // Mark scene ready after the very first painted lake frame
-      if (isSoftwareGl) {
-        studio.afterDraw(tick, (id) => { swTimerId = id; });
-      } else {
-        rafId = requestAnimationFrame(tick);
-      }
+      // Paint the very first lake frame synchronously and reveal immediately (no slow wait!)
+      tick();
 
       sceneCleanup = () => {
         if (rafId !== null) cancelAnimationFrame(rafId);
         if (swTimerId !== null) clearTimeout(swTimerId);
+        unsubFishing?.();
+        onSendWsRef.current?.({ type: 'fishing:leave' });
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerEnd);
         window.removeEventListener('pointercancel', onPointerEnd);
         window.removeEventListener('resize', onResize);
         clearSpecialFish();
+        remoteAnglers.dispose();
         rig.dispose();
         ambientFish.dispose();
         splashes.dispose();
@@ -1300,26 +1480,16 @@ export function FishingModal({
       };
 
       setLoadingProgress(100);
-      setLoadingStage('¡Listo para lanzar!');
-      bootRafId = requestAnimationFrame(() => {
-        if (!destroyed) setSceneReady(true);
-      });
+      setLoadingStage('¡Listo!');
+      setSceneReady(true);
     };
 
-    // Defer heavy WebGL scene creation so the loading screen paints immediately
-    bootRafId = requestAnimationFrame(() => {
-      bootTimerId = window.setTimeout(() => {
-        if (destroyed) return;
-        setLoadingProgress(62);
-        setLoadingStage('Construyendo el lago, el barco y la caña…');
-        bootTimerId = window.setTimeout(initScene, 16);
-      }, 16);
-    });
+    // Mount immediately after a single paint frame so the transition into the lake is instant!
+    bootRafId = requestAnimationFrame(initScene);
 
     return () => {
       destroyed = true;
       if (bootRafId !== null) cancelAnimationFrame(bootRafId);
-      if (bootTimerId !== null) window.clearTimeout(bootTimerId);
       sceneCleanup?.();
     };
   }, [open, nearPier]);
@@ -1390,6 +1560,14 @@ export function FishingModal({
                 <Wrench className="h-3.5 w-3.5" />
                 Equipo · Nv.{gear.effectiveTier}
               </button>
+
+              <div
+                className="flex items-center gap-1.5 rounded-xl bg-slate-950/92 border border-white/15 px-3 py-2 text-[11px] font-bold text-cyan-200 shadow-lg"
+                title="Pescadores en el lago"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span className="font-mono-num">{anglerCount}</span>
+              </div>
             </div>
 
             <button

@@ -994,6 +994,7 @@ export function createWestBeachAndOceanBiome(
       ? getWestOceanShoreX(py) - 130 - rand() * 135
       : getOceanShoreX(py) + 145 + rand() * 145;
     if (Math.hypot(px - HIGHWAY_SPOT.x, py - HIGHWAY_SPOT.y) < 130) continue;
+    if (Math.hypot(px - 118, py - 970) < 130) continue;
     if (Math.hypot(px - OCEAN_PIER_LAND.x, py - OCEAN_PIER_LAND.y) < 42) continue;
     if (Math.abs(py - UNDERSEA_TUNNEL.y) < 76 && px > -1290 && px < 140) continue;
     const gy = getTerrainHeight(px, py);
@@ -1037,6 +1038,7 @@ export function createWestBeachAndOceanBiome(
       : getOceanShoreX(py) + (rand() - 0.5) * 65;
     if (Math.hypot(px - OCEAN_PIER_LAND.x, py - OCEAN_PIER_LAND.y) < 55) continue;
     if (Math.hypot(px - HIGHWAY_SPOT.x, py - HIGHWAY_SPOT.y) < 120) continue;
+    if (Math.hypot(px - 118, py - 970) < 120) continue;
     if (Math.abs(py - UNDERSEA_TUNNEL.y) < 86 && px > -1260 && px < 140) continue;
     const gy = getTerrainHeight(px, py);
     dummy.position.set(to3DX(px), gy + 0.08, to3DZ(py));

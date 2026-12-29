@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import {
   createGodRayMaterial,
-  createHuntingMaterials,
   createHuntingSkyDome,
-  type HuntingMaterialLibrary,
+  createLakeEnvironmentMaterials,
+  type LakeEnvironmentMaterials,
 } from './huntingPBR3D.ts';
+import { MAX_LAKE_SHADER_BOATS } from '../shared/fishingLake.ts';
 
 /** Daytime sun direction sweeping golden reflections across the mountain pine lake. */
 export const LAKE_SUN_DIR = new THREE.Vector3(0.46, 0.34, -0.82).normalize();
@@ -108,64 +109,75 @@ function buildUmbrellaCrownGeo(radius: number, heightScale: number, seed: number
   return geo;
 }
 
+const cachedWoodPlankCanvases = new Map<
+  string,
+  { aC: HTMLCanvasElement; bC: HTMLCanvasElement; rC: HTMLCanvasElement }
+>();
+
 function createWoodPlankTextures(maxAnisotropy: number, baseHex: string, darkHex: string) {
-  const size = 512;
-  const rand = mulberry32(3194);
-  const aC = document.createElement('canvas');
-  aC.width = aC.height = size;
-  const aCtx = aC.getContext('2d')!;
-  const bC = document.createElement('canvas');
-  bC.width = bC.height = size;
-  const bCtx = bC.getContext('2d')!;
-  const rC = document.createElement('canvas');
-  rC.width = rC.height = size;
-  const rCtx = rC.getContext('2d')!;
+  const key = `${baseHex}|${darkHex}`;
+  let canvases = cachedWoodPlankCanvases.get(key);
+  if (!canvases) {
+    const size = 512;
+    const rand = mulberry32(3194);
+    const aC = document.createElement('canvas');
+    aC.width = aC.height = size;
+    const aCtx = aC.getContext('2d')!;
+    const bC = document.createElement('canvas');
+    bC.width = bC.height = size;
+    const bCtx = bC.getContext('2d')!;
+    const rC = document.createElement('canvas');
+    rC.width = rC.height = size;
+    const rCtx = rC.getContext('2d')!;
 
-  aCtx.fillStyle = baseHex;
-  aCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = 'rgb(128,128,128)';
-  bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = 'rgb(165,165,165)';
-  rCtx.fillRect(0, 0, size, size);
+    aCtx.fillStyle = baseHex;
+    aCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = 'rgb(128,128,128)';
+    bCtx.fillRect(0, 0, size, size);
+    rCtx.fillStyle = 'rgb(165,165,165)';
+    rCtx.fillRect(0, 0, size, size);
 
-  // Subtle plank seams & baked crevice AO
-  const plankCount = 6;
-  const ph = size / plankCount;
-  for (let p = 0; p < plankCount; p++) {
-    const py = p * ph;
-    aCtx.fillStyle = `rgba(${p % 2 === 0 ? '255,235,200,0.06' : '25,15,5,0.08'})`;
-    aCtx.fillRect(0, py, size, ph);
+    // Subtle plank seams & baked crevice AO
+    const plankCount = 6;
+    const ph = size / plankCount;
+    for (let p = 0; p < plankCount; p++) {
+      const py = p * ph;
+      aCtx.fillStyle = `rgba(${p % 2 === 0 ? '255,235,200,0.06' : '25,15,5,0.08'})`;
+      aCtx.fillRect(0, py, size, ph);
 
-    // Rich wood grain fibers
-    for (let g = 0; g < 65; g++) {
-      const gy = py + rand() * ph;
-      aCtx.strokeStyle = rand() > 0.45 ? 'rgba(65,38,18,0.16)' : 'rgba(218,176,128,0.12)';
-      aCtx.lineWidth = 1 + rand() * 1.8;
-      aCtx.beginPath();
-      aCtx.moveTo(0, gy);
-      aCtx.bezierCurveTo(
-        size * 0.33,
-        gy + (rand() - 0.5) * 6,
-        size * 0.66,
-        gy + (rand() - 0.5) * 6,
-        size,
-        gy + (rand() - 0.5) * 4,
-      );
-      aCtx.stroke();
+      // Rich wood grain fibers
+      for (let g = 0; g < 65; g++) {
+        const gy = py + rand() * ph;
+        aCtx.strokeStyle = rand() > 0.45 ? 'rgba(65,38,18,0.16)' : 'rgba(218,176,128,0.12)';
+        aCtx.lineWidth = 1 + rand() * 1.8;
+        aCtx.beginPath();
+        aCtx.moveTo(0, gy);
+        aCtx.bezierCurveTo(
+          size * 0.33,
+          gy + (rand() - 0.5) * 6,
+          size * 0.66,
+          gy + (rand() - 0.5) * 6,
+          size,
+          gy + (rand() - 0.5) * 4,
+        );
+        aCtx.stroke();
+      }
+
+      // Dark plank seam crease + AO shadow band
+      const seamG = aCtx.createLinearGradient(0, py, 0, py + 12);
+      seamG.addColorStop(0, darkHex);
+      seamG.addColorStop(0.35, 'rgba(30,18,10,0.4)');
+      seamG.addColorStop(1, 'rgba(30,18,10,0)');
+      aCtx.fillStyle = seamG;
+      aCtx.fillRect(0, py, size, 12);
+
+      bCtx.fillStyle = 'rgb(40,40,40)';
+      bCtx.fillRect(0, py, size, 4);
+      rCtx.fillStyle = 'rgb(235,235,235)';
+      rCtx.fillRect(0, py, size, 6);
     }
-
-    // Dark plank seam crease + AO shadow band
-    const seamG = aCtx.createLinearGradient(0, py, 0, py + 12);
-    seamG.addColorStop(0, darkHex);
-    seamG.addColorStop(0.35, 'rgba(30,18,10,0.4)');
-    seamG.addColorStop(1, 'rgba(30,18,10,0)');
-    aCtx.fillStyle = seamG;
-    aCtx.fillRect(0, py, size, 12);
-
-    bCtx.fillStyle = 'rgb(40,40,40)';
-    bCtx.fillRect(0, py, size, 4);
-    rCtx.fillStyle = 'rgb(235,235,235)';
-    rCtx.fillRect(0, py, size, 6);
+    canvases = { aC, bC, rC };
+    cachedWoodPlankCanvases.set(key, canvases);
   }
 
   const setup = (c: HTMLCanvasElement, isColor: boolean) => {
@@ -177,10 +189,300 @@ function createWoodPlankTextures(maxAnisotropy: number, baseHex: string, darkHex
     return t;
   };
   return {
-    map: setup(aC, true),
-    bumpMap: setup(bC, false),
-    roughnessMap: setup(rC, false),
+    map: setup(canvases.aC, true),
+    bumpMap: setup(canvases.bC, false),
+    roughnessMap: setup(canvases.rC, false),
   };
+}
+
+export interface PbrRowboatAssets {
+  boatHullMat: THREE.MeshPhysicalMaterial;
+  boatTrimMat: THREE.MeshPhysicalMaterial;
+  boatKeelMat: THREE.MeshPhysicalMaterial;
+  brassMat: THREE.MeshPhysicalMaterial;
+  boatAoMat: THREE.MeshBasicMaterial;
+  tackleMat: THREE.MeshPhysicalMaterial;
+  ropeMat: THREE.MeshStandardMaterial;
+  hullWallsGeo: THREE.BufferGeometry;
+  railGeo: THREE.BufferGeometry;
+  floorGeo: THREE.BufferGeometry;
+  lowerHullGeo: THREE.BufferGeometry;
+  keelGeo: THREE.BufferGeometry;
+  thwartGeos: Array<{ geo: THREE.BufferGeometry; aoGeo: THREE.BufferGeometry; tz: number }>;
+  lockGeo: THREE.BufferGeometry;
+  oarShaftGeo: THREE.BufferGeometry;
+  oarBladeGeo: THREE.BufferGeometry;
+  tackleBoxGeo: THREE.BufferGeometry;
+  latchGeo: THREE.BufferGeometry;
+  coilGeos: THREE.BufferGeometry[];
+  bowCleatGeo: THREE.BufferGeometry;
+  waterAoGeo: THREE.BufferGeometry;
+  dispose: () => void;
+}
+
+/** Build shared PBR materials & beveled geometries once for both local and remote lake rowboats. */
+export function createPbrRowboatAssets(maxAnisotropy: number): PbrRowboatAssets {
+  const boatTex = createWoodPlankTextures(maxAnisotropy, '#7c5332', '#26160a');
+  const gunwaleTex = createWoodPlankTextures(maxAnisotropy, '#4d321c', '#1a0f06');
+  const texs = [
+    boatTex.map, boatTex.bumpMap, boatTex.roughnessMap,
+    gunwaleTex.map, gunwaleTex.bumpMap, gunwaleTex.roughnessMap,
+  ];
+
+  const boatHullMat = new THREE.MeshPhysicalMaterial({
+    map: boatTex.map,
+    bumpMap: boatTex.bumpMap,
+    roughnessMap: boatTex.roughnessMap,
+    bumpScale: 0.06,
+    roughness: 0.68,
+    clearcoat: 0.34,
+    clearcoatRoughness: 0.38,
+  });
+  const boatTrimMat = new THREE.MeshPhysicalMaterial({
+    map: gunwaleTex.map,
+    bumpMap: gunwaleTex.bumpMap,
+    roughness: 0.56,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.32,
+  });
+  const boatKeelMat = new THREE.MeshPhysicalMaterial({
+    map: gunwaleTex.map,
+    bumpMap: gunwaleTex.bumpMap,
+    color: 0x3b2615,
+    roughness: 0.34,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.24,
+  });
+  const brassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd4a44d,
+    metalness: 0.92,
+    roughness: 0.24,
+    clearcoat: 0.4,
+  });
+  const boatAoMat = new THREE.MeshBasicMaterial({
+    color: 0x0b0704,
+    transparent: true,
+    opacity: 0.38,
+    depthWrite: false,
+  });
+  const tackleMat = new THREE.MeshPhysicalMaterial({ color: 0xb91c1c, roughness: 0.36, clearcoat: 0.55 });
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0xc2a878, roughness: 0.92 });
+
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(0, -2.55); // bow (-Z)
+  hullShape.bezierCurveTo(1.18, -1.7, 1.38, 0.2, 1.12, 1.75);
+  hullShape.quadraticCurveTo(0, 2.38, -1.12, 1.75); // stern (+Z)
+  hullShape.bezierCurveTo(-1.38, 0.2, -1.18, -1.7, 0, -2.55);
+
+  const innerHole = new THREE.Path();
+  innerHole.moveTo(0, -2.28);
+  innerHole.bezierCurveTo(0.98, -1.5, 1.16, 0.2, 0.92, 1.56);
+  innerHole.quadraticCurveTo(0, 2.12, -0.92, 1.56);
+  innerHole.bezierCurveTo(-1.16, 0.2, -0.98, -1.5, 0, -2.28);
+  hullShape.holes.push(innerHole);
+
+  const hullWallsGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.92,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  hullWallsGeo.rotateX(Math.PI / 2);
+
+  const railGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.08,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.025,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  railGeo.rotateX(Math.PI / 2);
+
+  const floorShape = new THREE.Shape();
+  floorShape.moveTo(0, -2.26);
+  floorShape.bezierCurveTo(0.98, -1.5, 1.16, 0.2, 0.92, 1.56);
+  floorShape.quadraticCurveTo(0, 2.12, -0.92, 1.56);
+  floorShape.bezierCurveTo(-1.16, 0.2, -0.98, -1.5, 0, -2.26);
+  const floorGeo = new THREE.ShapeGeometry(floorShape, 20);
+  floorGeo.rotateX(Math.PI / 2);
+
+  // Solid outer underwater hull shell below floorboards so zero gap shows from other players' boats!
+  const lowerShape = new THREE.Shape();
+  lowerShape.moveTo(0, -2.48);
+  lowerShape.bezierCurveTo(1.14, -1.66, 1.33, 0.2, 1.08, 1.7);
+  lowerShape.quadraticCurveTo(0, 2.32, -1.08, 1.7);
+  lowerShape.bezierCurveTo(-1.33, 0.2, -1.14, -1.66, 0, -2.48);
+  const lowerHullGeo = new THREE.ExtrudeGeometry(lowerShape, {
+    depth: 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  lowerHullGeo.rotateX(Math.PI / 2);
+
+  const keelGeo = new THREE.BoxGeometry(0.14, 0.22, 4.1);
+
+  const thwartSpecs: Array<[number, number, number]> = [
+    [-1.42, 1.55, 0.34],
+    [0.12, 2.02, 0.38],
+    [1.36, 1.66, 0.42],
+  ];
+  const thwartGeos = thwartSpecs.map(([tz, tw, td]) => {
+    const aoGeo = new THREE.PlaneGeometry(tw * 0.94, td * 0.95);
+    aoGeo.rotateX(-Math.PI / 2);
+    return {
+      geo: new THREE.BoxGeometry(tw, 0.065, td),
+      aoGeo,
+      tz,
+    };
+  });
+
+  const lockGeo = new THREE.TorusGeometry(0.06, 0.015, 8, 12, Math.PI * 1.4);
+  const oarShaftGeo = new THREE.CylinderGeometry(0.025, 0.028, 2.5, 8);
+  const oarBladeGeo = new THREE.BoxGeometry(0.14, 0.022, 0.58);
+  const tackleBoxGeo = new THREE.BoxGeometry(0.46, 0.22, 0.26);
+  const latchGeo = new THREE.BoxGeometry(0.05, 0.06, 0.03);
+  const coilGeos = [0, 1, 2].map((i) => new THREE.TorusGeometry(0.14 + i * 0.045, 0.022, 8, 18));
+  const bowCleatGeo = new THREE.TorusGeometry(0.055, 0.014, 8, 14);
+  const waterAoGeo = new THREE.PlaneGeometry(3.4, 5.6);
+  waterAoGeo.rotateX(-Math.PI / 2);
+
+  const allGeos: THREE.BufferGeometry[] = [
+    hullWallsGeo, railGeo, floorGeo, lowerHullGeo, keelGeo,
+    lockGeo, oarShaftGeo, oarBladeGeo, tackleBoxGeo, latchGeo,
+    ...coilGeos, bowCleatGeo, waterAoGeo,
+    ...thwartGeos.flatMap((t) => [t.geo, t.aoGeo]),
+  ];
+  const allMats: THREE.Material[] = [
+    boatHullMat, boatTrimMat, boatKeelMat, brassMat, boatAoMat, tackleMat, ropeMat,
+  ];
+
+  return {
+    boatHullMat,
+    boatTrimMat,
+    boatKeelMat,
+    brassMat,
+    boatAoMat,
+    tackleMat,
+    ropeMat,
+    hullWallsGeo,
+    railGeo,
+    floorGeo,
+    lowerHullGeo,
+    keelGeo,
+    thwartGeos,
+    lockGeo,
+    oarShaftGeo,
+    oarBladeGeo,
+    tackleBoxGeo,
+    latchGeo,
+    coilGeos,
+    bowCleatGeo,
+    waterAoGeo,
+    dispose: () => {
+      allGeos.forEach((g) => g.dispose());
+      allMats.forEach((m) => m.dispose());
+      texs.forEach((t) => t.dispose());
+    },
+  };
+}
+
+/** Instantiate an ultra-detailed PBR oak wooden fishing rowboat using shared assets. */
+export function buildPbrRowboatMesh(assets: PbrRowboatAssets, isSoftwareGl: boolean): THREE.Group {
+  const boatGroup = new THREE.Group();
+
+  const hullWalls = new THREE.Mesh(assets.hullWallsGeo, assets.boatHullMat);
+  hullWalls.position.y = 0.72;
+  hullWalls.castShadow = !isSoftwareGl;
+  hullWalls.receiveShadow = true;
+  boatGroup.add(hullWalls);
+
+  const railMesh = new THREE.Mesh(assets.railGeo, assets.boatTrimMat);
+  railMesh.position.y = 0.78;
+  railMesh.scale.set(1.03, 1, 1.02);
+  boatGroup.add(railMesh);
+
+  // Solid raised interior floorboards (always safely dry above lake waves!)
+  const floorMesh = new THREE.Mesh(assets.floorGeo, assets.boatHullMat);
+  floorMesh.position.y = 0.14;
+  floorMesh.receiveShadow = true;
+  boatGroup.add(floorMesh);
+
+  const floorAo = new THREE.Mesh(assets.floorGeo, assets.boatAoMat);
+  floorAo.position.y = 0.152;
+  floorAo.scale.set(0.99, 1, 0.99);
+  boatGroup.add(floorAo);
+
+  // Solid wet lower hull & keel reaching underneath the waterline
+  const lowerHull = new THREE.Mesh(assets.lowerHullGeo, assets.boatKeelMat);
+  lowerHull.position.y = 0.08;
+  lowerHull.receiveShadow = true;
+  boatGroup.add(lowerHull);
+
+  const keel = new THREE.Mesh(assets.keelGeo, assets.boatKeelMat);
+  keel.position.set(0, -0.32, -0.1);
+  boatGroup.add(keel);
+
+  for (const t of assets.thwartGeos) {
+    const bench = new THREE.Mesh(t.geo, assets.boatTrimMat);
+    bench.position.set(0, 0.48, t.tz);
+    bench.castShadow = !isSoftwareGl;
+    bench.receiveShadow = true;
+    boatGroup.add(bench);
+
+    const ao = new THREE.Mesh(t.aoGeo, assets.boatAoMat);
+    ao.position.set(0, 0.158, t.tz);
+    boatGroup.add(ao);
+  }
+
+  for (const s of [-1, 1]) {
+    const lock = new THREE.Mesh(assets.lockGeo, assets.brassMat);
+    lock.position.set(s * 1.24, 0.84, -0.05);
+    lock.rotation.z = s * 0.25;
+    boatGroup.add(lock);
+
+    const oarShaft = new THREE.Mesh(assets.oarShaftGeo, assets.boatTrimMat);
+    oarShaft.rotation.x = Math.PI / 2;
+    oarShaft.position.set(s * 0.94, 0.54, 0.15);
+    oarShaft.rotation.y = s * -0.06;
+    boatGroup.add(oarShaft);
+
+    const oarBlade = new THREE.Mesh(assets.oarBladeGeo, assets.boatHullMat);
+    oarBlade.position.set(s * 0.86, 0.54, 1.45);
+    boatGroup.add(oarBlade);
+  }
+
+  const tackleBox = new THREE.Mesh(assets.tackleBoxGeo, assets.tackleMat);
+  tackleBox.position.set(0.36, 0.62, -1.42);
+  tackleBox.rotation.y = -0.28;
+  boatGroup.add(tackleBox);
+  for (const ls of [-0.12, 0.12]) {
+    const latch = new THREE.Mesh(assets.latchGeo, assets.brassMat);
+    latch.position.set(0.36 + ls * 0.95, 0.63, -1.42 + 0.13);
+    boatGroup.add(latch);
+  }
+
+  assets.coilGeos.forEach((coilGeo, i) => {
+    const coil = new THREE.Mesh(coilGeo, assets.ropeMat);
+    coil.rotation.x = Math.PI / 2;
+    coil.position.set(-0.34, 0.535 + (i % 2) * 0.012, -1.42);
+    boatGroup.add(coil);
+  });
+
+  const bowCleat = new THREE.Mesh(assets.bowCleatGeo, assets.brassMat);
+  bowCleat.position.set(0, 0.82, -2.35);
+  boatGroup.add(bowCleat);
+
+  const boatWaterAo = new THREE.Mesh(assets.waterAoGeo, assets.boatAoMat);
+  boatWaterAo.position.y = -0.09;
+  boatGroup.add(boatWaterAo);
+
+  return boatGroup;
 }
 
 function createLakeSplashSpriteTex(): THREE.CanvasTexture {
@@ -203,10 +505,13 @@ function createLakeSplashSpriteTex(): THREE.CanvasTexture {
 export interface FishingLakeEnvironment {
   group: THREE.Group;
   boatGroup: THREE.Group;
-  huntingMats: HuntingMaterialLibrary;
+  boatAssets: PbrRowboatAssets;
+  huntingMats: LakeEnvironmentMaterials;
   splashTex: THREE.CanvasTexture;
   addRipple: (x: number, z: number, amp?: number) => void;
   setBossAtmosphere: (amount: number) => void;
+  setBoatAnchor: (x: number, z: number, yaw: number) => void;
+  setRemoteBoats: (boats: Array<{ x: number; z: number; yaw: number }>) => void;
   update: (elapsed: number, cameraPos: THREE.Vector3) => void;
   dispose: () => void;
 }
@@ -215,10 +520,10 @@ export interface FishingLakeEnvironment {
  * Full 360° Ray-Traced-Look Daytime Pine-Forest Lake Environment:
  * - Sky dome (reused from Caza del Pinar) + layered distant pine hills + rocky cove
  * - Real-time GLSL lake water with Fresnel 360° sky & pine-ring reflections, underwater sunlit caustics,
- *   ACES HDR sun glitter sparkles, and 8 live interactive expanding splash ripples!
+ *   ACES HDR sun glitter sparkles, 8 live interactive expanding splash ripples, AND interior boat hull cutouts!
  * - Dense instanced Mediterranean Stone Pines, lakeside boulders, reeds, lily pads, weathered pier
  * - Volumetric crepuscular god-ray shafts + drifting sunlit mist/pollen motes + soaring forest birds
- * - Detailed PBR oak wooden rowboat with damp floorboards, crevice AO, brass oarlocks, stowed oars, tackle box & net
+ * - Detailed PBR oak wooden rowboat with dry floorboards, solid lower keel, brass oarlocks, stowed oars, tackle box & net
  */
 export function createFishingLakeEnvironment(
   isSoftwareGl: boolean,
@@ -231,7 +536,8 @@ export function createFishingLakeEnvironment(
   const trackGeo = <T extends THREE.BufferGeometry>(g: T) => { geos.push(g); return g; };
   const trackMat = <T extends THREE.Material>(m: T) => { mats.push(m); return m; };
 
-  const huntingMats = createHuntingMaterials(maxAnisotropy);
+  const huntingMats = createLakeEnvironmentMaterials(maxAnisotropy);
+  const boatAssets = createPbrRowboatAssets(maxAnisotropy);
   const splashTex = createLakeSplashSpriteTex();
   texs.push(splashTex);
 
@@ -289,12 +595,19 @@ export function createFishingLakeEnvironment(
 
   const waterGeo = trackGeo(new THREE.CircleGeometry(LAKE_RADIUS + 14, isSoftwareGl ? 48 : 80));
   waterGeo.rotateX(-Math.PI / 2);
+  const boatCutoutData = Array.from(
+    { length: MAX_LAKE_SHADER_BOATS },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  );
+  boatCutoutData[0].set(0, 0, 0, 1);
+
   const waterUniforms = {
     uTime: { value: 0 },
     uCamPos: { value: new THREE.Vector3(0, 1.8, 0) },
     uSunDir: { value: LAKE_SUN_DIR.clone() },
     uBossAmt: { value: 0 },
     uRipples: { value: rippleData },
+    uBoats: { value: boatCutoutData },
     uFogColor: { value: new THREE.Color(0xcde2ec) },
   };
 
@@ -329,6 +642,7 @@ export function createFishingLakeEnvironment(
       uniform vec3 uSunDir;
       uniform float uBossAmt;
       uniform vec4 uRipples[${MAX_LAKE_RIPPLES}];
+      uniform vec4 uBoats[${MAX_LAKE_SHADER_BOATS}];
       uniform vec3 uFogColor;
 
       varying vec3 vWorldPos;
@@ -355,6 +669,25 @@ export function createFishingLakeEnvironment(
       }
 
       void main() {
+        // Strictly carve out the interior oval of EVERY active rowboat so waves never enter ANY hull!
+        for (int b = 0; b < ${MAX_LAKE_SHADER_BOATS}; b++) {
+          vec4 bt = uBoats[b];
+          if (bt.w > 0.5) {
+            vec2 rel = vWorldPos.xz - bt.xy;
+            float cs = cos(bt.z);
+            float sn = sin(bt.z);
+            vec2 lp = vec2(rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs);
+            // Match exact tapered wooden rowboat interior (bow at -Z = -2.35, stern at +Z = +2.18)
+            float bowTaper = lp.y < 0.0 ? mix(1.0, 0.24, clamp(-lp.y / 2.35, 0.0, 1.0)) : mix(1.0, 0.62, clamp(lp.y / 2.18, 0.0, 1.0));
+            float halfW = 1.18 * bowTaper;
+            float nz = (lp.y + 0.08) / 2.26;
+            float nx = lp.x / max(0.18, halfW);
+            if (nx * nx + nz * nz < 0.96) {
+              discard;
+            }
+          }
+        }
+
         vec3 V = normalize(uCamPos - vWorldPos);
         vec3 L = normalize(uSunDir);
         float camDist = length(uCamPos - vWorldPos);
@@ -686,179 +1019,34 @@ export function createFishingLakeEnvironment(
   }
 
   // 6. Ultra-Detailed PBR Wooden Fishing Rowboat encircling the player in 360°!
-  const boatTex = createWoodPlankTextures(maxAnisotropy, '#7c5332', '#26160a');
-  const gunwaleTex = createWoodPlankTextures(maxAnisotropy, '#4d321c', '#1a0f06');
-  texs.push(boatTex.map, boatTex.bumpMap, boatTex.roughnessMap, gunwaleTex.map, gunwaleTex.bumpMap, gunwaleTex.roughnessMap);
-
-  const boatHullMat = trackMat(new THREE.MeshPhysicalMaterial({
-    map: boatTex.map,
-    bumpMap: boatTex.bumpMap,
-    roughnessMap: boatTex.roughnessMap,
-    bumpScale: 0.06,
-    roughness: 0.68,
-    clearcoat: 0.34, // weathered marine varnish
-    clearcoatRoughness: 0.38,
-  }));
-  const boatTrimMat = trackMat(new THREE.MeshPhysicalMaterial({
-    map: gunwaleTex.map,
-    bumpMap: gunwaleTex.bumpMap,
-    roughness: 0.56,
-    clearcoat: 0.45,
-    clearcoatRoughness: 0.32,
-  }));
-  const brassMat = trackMat(new THREE.MeshPhysicalMaterial({
-    color: 0xd4a44d,
-    metalness: 0.92,
-    roughness: 0.24,
-    clearcoat: 0.4,
-  }));
-  const boatAoMat = trackMat(new THREE.MeshBasicMaterial({
-    color: 0x0b0704,
-    transparent: true,
-    opacity: 0.38,
-    depthWrite: false,
-  }));
-  const tackleMat = trackMat(new THREE.MeshPhysicalMaterial({ color: 0xb91c1c, roughness: 0.36, clearcoat: 0.55 }));
-  const ropeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc2a878, roughness: 0.92 }));
-
-  const boatGroup = new THREE.Group();
-
-  // Outer sculpted oval hull rim (hollow interior so looking down shows slatted floorboards & water edges!)
-  const hullShape = new THREE.Shape();
-  hullShape.moveTo(0, -2.55); // bow (-Z)
-  hullShape.bezierCurveTo(1.18, -1.7, 1.38, 0.2, 1.12, 1.75);
-  hullShape.quadraticCurveTo(0, 2.38, -1.12, 1.75); // stern (+Z)
-  hullShape.bezierCurveTo(-1.38, 0.2, -1.18, -1.7, 0, -2.55);
-
-  const innerHole = new THREE.Path();
-  innerHole.moveTo(0, -2.28);
-  innerHole.bezierCurveTo(0.98, -1.5, 1.16, 0.2, 0.92, 1.56);
-  innerHole.quadraticCurveTo(0, 2.12, -0.92, 1.56);
-  innerHole.bezierCurveTo(-1.16, 0.2, -0.98, -1.5, 0, -2.28);
-  hullShape.holes.push(innerHole);
-
-  const hullWallsGeo = trackGeo(new THREE.ExtrudeGeometry(hullShape, {
-    depth: 0.72,
-    bevelEnabled: true,
-    bevelThickness: 0.05,
-    bevelSize: 0.04,
-    bevelSegments: 2,
-    curveSegments: 20,
-  }));
-  hullWallsGeo.rotateX(Math.PI / 2);
-  const hullWalls = new THREE.Mesh(hullWallsGeo, boatHullMat);
-  hullWalls.position.y = 0.68;
-  hullWalls.castShadow = !isSoftwareGl;
-  hullWalls.receiveShadow = true;
-  boatGroup.add(hullWalls);
-
-  // Solid varnished teak gunwale rail cap ringing the rim
-  const railGeo = trackGeo(new THREE.ExtrudeGeometry(hullShape, {
-    depth: 0.08,
-    bevelEnabled: true,
-    bevelThickness: 0.025,
-    bevelSize: 0.025,
-    bevelSegments: 2,
-    curveSegments: 20,
-  }));
-  railGeo.rotateX(Math.PI / 2);
-  const railMesh = new THREE.Mesh(railGeo, boatTrimMat);
-  railMesh.position.y = 0.74;
-  railMesh.scale.set(1.03, 1, 1.02);
-  boatGroup.add(railMesh);
-
-  // Boat floorboards + dark crevice AO plane under benches
-  const floorShape = new THREE.Shape();
-  floorShape.moveTo(0, -2.25);
-  floorShape.bezierCurveTo(0.96, -1.48, 1.14, 0.2, 0.9, 1.54);
-  floorShape.quadraticCurveTo(0, 2.1, -0.9, 1.54);
-  floorShape.bezierCurveTo(-1.14, 0.2, -0.96, -1.48, 0, -2.25);
-  const floorGeo = trackGeo(new THREE.ShapeGeometry(floorShape, 20));
-  floorGeo.rotateX(Math.PI / 2);
-  const floorMesh = new THREE.Mesh(floorGeo, boatHullMat);
-  floorMesh.position.y = 0.06;
-  floorMesh.receiveShadow = true;
-  boatGroup.add(floorMesh);
-
-  // Baked inner floor AO shadow strip along bottom walls
-  const floorAo = new THREE.Mesh(floorGeo, boatAoMat);
-  floorAo.position.y = 0.072;
-  floorAo.scale.set(0.99, 1, 0.99);
-  boatGroup.add(floorAo);
-
-  // Wooden bench thwarts (bow, middle & stern)
-  const thwartSpecs: Array<[number, number, number]> = [
-    [-1.42, 1.55, 0.34],
-    [0.12, 2.02, 0.38],
-    [1.36, 1.66, 0.42],
-  ];
-  for (const [tz, tw, td] of thwartSpecs) {
-    const bench = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(tw, 0.065, td)), boatTrimMat);
-    bench.position.set(0, 0.44, tz);
-    bench.castShadow = !isSoftwareGl;
-    bench.receiveShadow = true;
-    boatGroup.add(bench);
-
-    // Subtle bench underside contact AO
-    const ao = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(tw * 0.94, td * 0.95)), boatAoMat);
-    ao.rotation.x = -Math.PI / 2;
-    ao.position.set(0, 0.078, tz);
-    boatGroup.add(ao);
-  }
-
-  // Brass oarlocks + stowed wooden oars resting cleanly inside both gunwales!
-  for (const s of [-1, 1]) {
-    const lock = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.06, 0.015, 8, 12, Math.PI * 1.4)), brassMat);
-    lock.position.set(s * 1.24, 0.80, -0.05);
-    lock.rotation.z = s * 0.25;
-    boatGroup.add(lock);
-
-    const oarShaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.025, 0.028, 2.5, 8)), boatTrimMat);
-    oarShaft.rotation.x = Math.PI / 2;
-    oarShaft.position.set(s * 0.94, 0.50, 0.15);
-    oarShaft.rotation.y = s * -0.06;
-    boatGroup.add(oarShaft);
-
-    const oarBlade = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.022, 0.58)), boatHullMat);
-    oarBlade.position.set(s * 0.86, 0.50, 1.45);
-    boatGroup.add(oarBlade);
-  }
-
-  // Red painted metal tackle box with brass latches resting on the bow bench!
-  const tackleBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.22, 0.26)), tackleMat);
-  tackleBox.position.set(0.36, 0.58, -1.42);
-  tackleBox.rotation.y = -0.28;
-  boatGroup.add(tackleBox);
-  for (const ls of [-0.12, 0.12]) {
-    const latch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.06, 0.03)), brassMat);
-    latch.position.set(0.36 + ls * 0.95, 0.59, -1.42 + 0.13);
-    boatGroup.add(latch);
-  }
-
-  // Coiled mooring rope on the bow deck
-  for (let i = 0; i < 3; i++) {
-    const coil = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.14 + i * 0.045, 0.022, 8, 18)), ropeMat);
-    coil.rotation.x = Math.PI / 2;
-    coil.position.set(-0.34, 0.495 + (i % 2) * 0.012, -1.42);
-    boatGroup.add(coil);
-  }
-
-  // Brass bow cleat ring
-  const bowCleat = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.055, 0.014, 8, 14)), brassMat);
-  bowCleat.position.set(0, 0.78, -2.35);
-  boatGroup.add(bowCleat);
-
-  // Soft outer water contact AO shadow hugging the boat hull
-  const boatWaterAo = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(3.4, 5.6)), boatAoMat);
-  boatWaterAo.rotation.x = -Math.PI / 2;
-  boatWaterAo.position.y = 0.01;
-  boatGroup.add(boatWaterAo);
-
+  const boatGroup = buildPbrRowboatMesh(boatAssets, isSoftwareGl);
   group.add(boatGroup);
 
   const addRipple = (x: number, z: number, amp = 1.0) => {
     rippleData[rippleCursor].set(x, z, lastElapsed, amp);
     rippleCursor = (rippleCursor + 1) % MAX_LAKE_RIPPLES;
+  };
+
+  let boatAnchorX = 0;
+  let boatAnchorZ = 0;
+  let boatAnchorYaw = 0;
+
+  const setBoatAnchor = (x: number, z: number, yaw: number) => {
+    boatAnchorX = x;
+    boatAnchorZ = z;
+    boatAnchorYaw = yaw;
+    boatGroup.position.x = x;
+    boatGroup.position.z = z;
+    boatGroup.rotation.y = yaw;
+    boatCutoutData[0].set(x, z, yaw, 1);
+  };
+
+  const setRemoteBoats = (boats: Array<{ x: number; z: number; yaw: number }>) => {
+    for (let i = 1; i < MAX_LAKE_SHADER_BOATS; i++) {
+      const b = boats[i - 1];
+      if (b) boatCutoutData[i].set(b.x, b.z, b.yaw, 1);
+      else boatCutoutData[i].set(0, 0, 0, 0);
+    }
   };
 
   let targetBoss = 0;
@@ -869,9 +1057,12 @@ export function createFishingLakeEnvironment(
   return {
     group,
     boatGroup,
+    boatAssets,
     huntingMats,
     splashTex,
     addRipple,
+    setBoatAnchor,
+    setRemoteBoats,
     setBossAtmosphere: (amount: number) => {
       targetBoss = THREE.MathUtils.clamp(amount, 0, 1);
     },
@@ -890,11 +1081,15 @@ export function createFishingLakeEnvironment(
       godRayMat.uniforms.uTime.value = elapsed;
       godRayMat.uniforms.uIntensity.value = 0.12 * (1 - curBoss * 0.85);
 
-      // Gentle buoyant wooden rowboat bobbing + pitching across lake ripples
-      const boatY = sampleLakeWave(0, 0, elapsed, curBoss);
-      boatGroup.position.y = boatY - 0.18;
-      boatGroup.rotation.z = Math.sin(elapsed * 1.15) * (0.018 + curBoss * 0.032);
-      boatGroup.rotation.x = Math.cos(elapsed * 0.92 + 0.5) * (0.014 + curBoss * 0.025);
+      // Gentle buoyant wooden rowboat bobbing + pitching across lake ripples (raised dry floorboards!)
+      const boatY = sampleLakeWave(boatAnchorX, boatAnchorZ, elapsed, curBoss);
+      boatGroup.position.x = boatAnchorX;
+      boatGroup.position.z = boatAnchorZ;
+      boatGroup.position.y = boatY + 0.09;
+      boatGroup.rotation.order = 'YXZ';
+      boatGroup.rotation.y = boatAnchorYaw;
+      boatGroup.rotation.z = Math.sin(elapsed * 1.15) * (0.016 + curBoss * 0.028);
+      boatGroup.rotation.x = Math.cos(elapsed * 0.92 + 0.5) * (0.012 + curBoss * 0.022);
 
       // Gently animate distant circling birds
       for (const b of birds) {
@@ -909,6 +1104,7 @@ export function createFishingLakeEnvironment(
     dispose: () => {
       sky.dispose();
       huntingMats.dispose();
+      boatAssets.dispose();
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
       texs.forEach((t) => t.dispose());

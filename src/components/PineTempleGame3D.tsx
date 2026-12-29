@@ -379,12 +379,11 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
     if (!container) return;
 
     setSceneReady(false);
-    setLoadingProgress(18);
-    setLoadingStage('Preparando las ruinas y el cielo del pinar…');
+    setLoadingProgress(48);
+    setLoadingStage('Entrando al sendero…');
 
     let disposed = false;
     let bootRafId = 0;
-    let bootTimerId = 0;
     let sceneCleanup: (() => void) | null = null;
 
     const initScene = () => {
@@ -2296,30 +2295,19 @@ export const PineTempleGame3D: React.FC<PineTempleGame3DProps> = ({
 
       setLoadingProgress(100);
       setLoadingStage('¡A correr!');
-      bootRafId = requestAnimationFrame(() => {
-        if (disposed) return;
-        startedAtMsRef.current = Date.now();
-        setSceneReady(true);
-        if (statusRef.current === 'starting') {
-          setRunStatus('running');
-        }
-      });
+      startedAtMsRef.current = Date.now();
+      setSceneReady(true);
+      if (statusRef.current === 'starting') {
+        setRunStatus('running');
+      }
     };
 
-    // Defer heavy WebGL scene creation so the loading screen paints immediately
-    bootRafId = requestAnimationFrame(() => {
-      bootTimerId = window.setTimeout(() => {
-        if (disposed) return;
-        setLoadingProgress(58);
-        setLoadingStage('Construyendo antorchas, pinos y trampas…');
-        bootTimerId = window.setTimeout(initScene, 16);
-      }, 16);
-    });
+    // Start immediately on next paint frame without artificial timeout stall
+    bootRafId = requestAnimationFrame(initScene);
 
     return () => {
       disposed = true;
       if (bootRafId) cancelAnimationFrame(bootRafId);
-      if (bootTimerId) window.clearTimeout(bootTimerId);
       sceneCleanup?.();
     };
   }, [hatStyle, retryToken, shirtColor, submitRunResult]);

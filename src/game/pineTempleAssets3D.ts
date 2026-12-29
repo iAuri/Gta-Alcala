@@ -949,20 +949,147 @@ export interface PineTempleMaterialLibrary {
   dispose: () => void;
 }
 
+interface CachedPinePbrSet {
+  mapCanvas: HTMLCanvasElement;
+  normalCanvas: HTMLCanvasElement;
+  roughnessCanvas: HTMLCanvasElement;
+}
+
+interface CachedPineTempleCanvases {
+  dry: CachedPinePbrSet;
+  moss: CachedPinePbrSet;
+  cave: CachedPinePbrSet;
+  wood: CachedPinePbrSet;
+  cracked: CachedPinePbrSet;
+  bark: CachedPinePbrSet;
+  needles: CachedPinePbrSet;
+  floor: CachedPinePbrSet;
+  rope: CachedPinePbrSet;
+  iron: CachedPinePbrSet;
+  waterNormalCanvas: HTMLCanvasElement;
+  shadowCanvas: HTMLCanvasElement;
+}
+
+let cachedPineTempleCanvases: CachedPineTempleCanvases | null = null;
+
+function capturePinePbr(set: PBRMapSet): CachedPinePbrSet {
+  return {
+    mapCanvas: set.map.image as HTMLCanvasElement,
+    normalCanvas: set.normalMap.image as HTMLCanvasElement,
+    roughnessCanvas: set.roughnessMap.image as HTMLCanvasElement,
+  };
+}
+
+function hydratePinePbr(
+  cached: CachedPinePbrSet,
+  maxAnisotropy: number,
+  repeatX: number,
+  repeatY: number,
+): PBRMapSet {
+  const wrap = (canvas: HTMLCanvasElement, isColor: boolean) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = maxAnisotropy;
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  return {
+    map: wrap(cached.mapCanvas, true),
+    normalMap: wrap(cached.normalCanvas, false),
+    roughnessMap: wrap(cached.roughnessCanvas, false),
+  };
+}
+
+function hydrateSingleCanvasTex(
+  canvas: HTMLCanvasElement,
+  maxAnisotropy: number,
+  opts?: { repeatX?: number; repeatY?: number; isColor?: boolean; wrap?: boolean },
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  if (opts?.wrap !== false) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+  }
+  if (opts?.repeatX !== undefined && opts?.repeatY !== undefined) {
+    tex.repeat.set(opts.repeatX, opts.repeatY);
+  }
+  tex.anisotropy = maxAnisotropy;
+  if (opts?.isColor) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createPineTempleMaterials(maxAnisotropy: number): PineTempleMaterialLibrary {
-  const dry = makeDryStonePBR(maxAnisotropy, false, 1.8, 2.2);
-  const moss = makeDryStonePBR(maxAnisotropy, true, 2.0, 2.0);
-  const cave = makeCaveRockPBR(maxAnisotropy, 3.2, 2.0);
-  const caveVault = makeCaveRockPBR(maxAnisotropy, 4.0, 2.2);
-  const wood = makeAncientWoodPBR(maxAnisotropy, false);
-  const cracked = makeAncientWoodPBR(maxAnisotropy, true);
-  const bark = makePineBarkPBR(maxAnisotropy);
-  const needles = makePineNeedlesPBR(maxAnisotropy);
-  const floor = makeForestFloorPBR(maxAnisotropy);
-  const rope = makeRopePBR(maxAnisotropy);
-  const iron = makeForgedIronPBR(maxAnisotropy);
-  const waterNormalTex = makeWaterNormalTexture(maxAnisotropy);
-  const shadowTex = makeRadialShadowTexture();
+  let dry: PBRMapSet;
+  let moss: PBRMapSet;
+  let cave: PBRMapSet;
+  let caveVault: PBRMapSet;
+  let wood: PBRMapSet;
+  let cracked: PBRMapSet;
+  let bark: PBRMapSet;
+  let needles: PBRMapSet;
+  let floor: PBRMapSet;
+  let rope: PBRMapSet;
+  let iron: PBRMapSet;
+  let waterNormalTex: THREE.CanvasTexture;
+  let shadowTex: THREE.CanvasTexture;
+
+  if (!cachedPineTempleCanvases) {
+    dry = makeDryStonePBR(maxAnisotropy, false, 1.8, 2.2);
+    moss = makeDryStonePBR(maxAnisotropy, true, 2.0, 2.0);
+    cave = makeCaveRockPBR(maxAnisotropy, 3.2, 2.0);
+    wood = makeAncientWoodPBR(maxAnisotropy, false);
+    cracked = makeAncientWoodPBR(maxAnisotropy, true);
+    bark = makePineBarkPBR(maxAnisotropy);
+    needles = makePineNeedlesPBR(maxAnisotropy);
+    floor = makeForestFloorPBR(maxAnisotropy);
+    rope = makeRopePBR(maxAnisotropy);
+    iron = makeForgedIronPBR(maxAnisotropy);
+    waterNormalTex = makeWaterNormalTexture(maxAnisotropy);
+    shadowTex = makeRadialShadowTexture();
+    cachedPineTempleCanvases = {
+      dry: capturePinePbr(dry),
+      moss: capturePinePbr(moss),
+      cave: capturePinePbr(cave),
+      wood: capturePinePbr(wood),
+      cracked: capturePinePbr(cracked),
+      bark: capturePinePbr(bark),
+      needles: capturePinePbr(needles),
+      floor: capturePinePbr(floor),
+      rope: capturePinePbr(rope),
+      iron: capturePinePbr(iron),
+      waterNormalCanvas: waterNormalTex.image as HTMLCanvasElement,
+      shadowCanvas: shadowTex.image as HTMLCanvasElement,
+    };
+    // Reuse cave rock canvases directly for the vault with denser repeat tiling (saves a full procedural bake!)
+    caveVault = hydratePinePbr(cachedPineTempleCanvases.cave, maxAnisotropy, 4.0, 2.2);
+  } else {
+    const c = cachedPineTempleCanvases;
+    dry = hydratePinePbr(c.dry, maxAnisotropy, 1.8, 2.2);
+    moss = hydratePinePbr(c.moss, maxAnisotropy, 2.0, 2.0);
+    cave = hydratePinePbr(c.cave, maxAnisotropy, 3.2, 2.0);
+    caveVault = hydratePinePbr(c.cave, maxAnisotropy, 4.0, 2.2);
+    wood = hydratePinePbr(c.wood, maxAnisotropy, 1, 1);
+    cracked = hydratePinePbr(c.cracked, maxAnisotropy, 1, 1);
+    bark = hydratePinePbr(c.bark, maxAnisotropy, 1, 1);
+    needles = hydratePinePbr(c.needles, maxAnisotropy, 1, 1);
+    floor = hydratePinePbr(c.floor, maxAnisotropy, 1, 1);
+    rope = hydratePinePbr(c.rope, maxAnisotropy, 1, 1);
+    iron = hydratePinePbr(c.iron, maxAnisotropy, 1, 1);
+    waterNormalTex = hydrateSingleCanvasTex(c.waterNormalCanvas, maxAnisotropy, {
+      repeatX: 4,
+      repeatY: 4,
+      isColor: false,
+      wrap: true,
+    });
+    shadowTex = hydrateSingleCanvasTex(c.shadowCanvas, 1, {
+      isColor: true,
+      wrap: false,
+    });
+  }
 
   const dryStoneMat = new THREE.MeshStandardMaterial({
     map: dry.map,

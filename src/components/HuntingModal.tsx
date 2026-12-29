@@ -487,12 +487,11 @@ export function HuntingModal({
 
     setSceneReady(false);
     setWebglError(false);
-    setLoadingProgress(18);
-    setLoadingStage('Preparando el claro y la luz del pinar…');
+    setLoadingProgress(48);
+    setLoadingStage('Entrando al pinar…');
 
     let disposed = false;
     let bootRafId = 0;
-    let bootTimerId = 0;
     let sceneCleanup: (() => void) | null = null;
 
     const initScene = () => {
@@ -916,25 +915,15 @@ export function HuntingModal({
 
       setLoadingProgress(100);
       setLoadingStage('¡Listo para cazar!');
-      bootRafId = requestAnimationFrame(() => {
-        if (!disposed) setSceneReady(true);
-      });
+      setSceneReady(true);
     };
 
-    // Defer heavy WebGL scene creation so the loading screen paints immediately
-    bootRafId = requestAnimationFrame(() => {
-      bootTimerId = window.setTimeout(() => {
-        if (disposed) return;
-        setLoadingProgress(62);
-        setLoadingStage('Cargando árboles, sombras y escopeta…');
-        bootTimerId = window.setTimeout(initScene, 16);
-      }, 16);
-    });
+    // Start immediately on next paint frame without artificial timeout stall
+    bootRafId = requestAnimationFrame(initScene);
 
     return () => {
       disposed = true;
       if (bootRafId) cancelAnimationFrame(bootRafId);
-      if (bootTimerId) window.clearTimeout(bootTimerId);
       sceneCleanup?.();
     };
   }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity, spawnGhostBurst]);

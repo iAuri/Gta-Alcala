@@ -97,6 +97,7 @@ import {
   type PropertyVisualHandles,
 } from './alcalaModels3D.ts';
 import { createAtmosphericMistLayer, createHyperRealMeadowGrass } from './alcalaRealism3D.ts';
+import { createCarreraOnlineEntranceGroup } from './carreraOnlineEntrance3D.ts';
 import {
   createJerezCityGroup,
   JEREZ_BUILDING_ROOF_HEIGHTS,
@@ -800,6 +801,7 @@ export class AlcalaMapEngine {
   private clanChestHandle: { chest: ClanChestInfo; group: THREE.Group; bodyGroup: THREE.Group; halo: THREE.Mesh } | null = null;
   private portalHandle: { coin: THREE.Mesh; glowRing: THREE.Mesh };
   private portalAnimator: ((elapsed: number) => void) | null = null;
+  private carreraEntranceAnimator: ((elapsed: number, nightFactor: number) => void) | null = null;
   private fairgroundAnimator: ((elapsed: number) => void) | null = null;
   private fountainRing: THREE.Mesh;
   private fountainAnimator: ((elapsed: number) => void) | null = null;
@@ -1155,6 +1157,24 @@ export class AlcalaMapEngine {
     this.portalAnimator = portal.animate;
     this.scene.add(portal.group);
     this.staticClickables.push(portal.hitProxy);
+
+    // Realistic PBR Carrera Online Entrance Arch on the upper highway roundabout (-85, 778)
+    const carreraLm = LANDMARKS.find((l) => l.id === 'autovia-a375') ?? {
+      id: 'autovia-a375',
+      name: 'Carrera Online',
+      zone: 'zona-natural',
+      x: HIGHWAY_SPOT.x,
+      y: HIGHWAY_SPOT.y,
+      humor: 'Asfalto a más de 200 km/h en solo o multijugador hasta 4 jugadores.',
+    };
+    const carreraEntrance = createCarreraOnlineEntranceGroup(
+      HIGHWAY_SPOT,
+      carreraLm as unknown as Record<string, unknown>,
+      this.studio.isSoftwareGl,
+    );
+    this.carreraEntranceAnimator = carreraEntrance.animate;
+    this.scene.add(carreraEntrance.group);
+    this.staticClickables.push(carreraEntrance.hitProxy);
 
     const fairground = createFairgroundGroup(this.textures, this.studio.isSoftwareGl);
     this.fairgroundAnimator = fairground.animate;
@@ -5638,6 +5658,7 @@ export class AlcalaMapEngine {
 
     // Portal medallion, swirling vortex & glow pulse
     this.portalAnimator?.(this.elapsed);
+    this.carreraEntranceAnimator?.(this.elapsed, this.lightingState.lampFactor);
     this.portalHandle.coin.rotation.z = this.elapsed * 3.4;
     this.portalHandle.coin.position.y = 6.75 + Math.sin(this.elapsed * 3.2) * 0.35;
     (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =

@@ -79,7 +79,7 @@ export const SceneLoadingScreen: React.FC<SceneLoadingScreenProps> = ({
       role="status"
       aria-live="polite"
       aria-hidden={!visible}
-      className={`fixed inset-0 z-[70] flex flex-col items-center justify-center p-6 text-white select-none transition-opacity duration-300 motion-reduce:transition-none ${
+      className={`fixed inset-0 z-[70] flex flex-col items-center justify-center p-6 text-white select-none transition-opacity duration-150 motion-reduce:transition-none ${
         cfg.bgClass
       } ${visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
     >

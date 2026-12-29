@@ -1026,39 +1026,226 @@ export interface HuntingMaterialLibrary {
   dispose: () => void;
 }
 
+interface CachedCanvasTexMeta {
+  canvas: HTMLCanvasElement;
+  wrapS: THREE.Wrapping;
+  wrapT: THREE.Wrapping;
+  repeatX: number;
+  repeatY: number;
+  isColor: boolean;
+}
+
+function captureTexMeta(tex: THREE.CanvasTexture): CachedCanvasTexMeta {
+  return {
+    canvas: tex.image as HTMLCanvasElement,
+    wrapS: tex.wrapS,
+    wrapT: tex.wrapT,
+    repeatX: tex.repeat.x,
+    repeatY: tex.repeat.y,
+    isColor: tex.colorSpace === THREE.SRGBColorSpace,
+  };
+}
+
+function hydrateTexMeta(meta: CachedCanvasTexMeta, maxAnisotropy: number): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(meta.canvas);
+  tex.wrapS = meta.wrapS;
+  tex.wrapT = meta.wrapT;
+  tex.repeat.set(meta.repeatX, meta.repeatY);
+  tex.anisotropy = maxAnisotropy;
+  if (meta.isColor) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface CachedHuntingCanvases {
+  ground: CachedLakeCanvasSet;
+  pineBark: CachedLakeCanvasSet;
+  corkBark: CachedLakeCanvasSet;
+  foliage: CachedLakeCanvasSet;
+  blindWood: CachedLakeCanvasSet;
+  walnut: CachedLakeCanvasSet;
+  camoNet: CachedCanvasTexMeta;
+  gunmetalNormal: CachedCanvasTexMeta;
+  gunmetalRough: CachedCanvasTexMeta;
+  rock: CachedLakeCanvasSet;
+  grassMap: CachedCanvasTexMeta;
+  grassNormal: CachedCanvasTexMeta;
+  fernMap: CachedCanvasTexMeta;
+  fernNormal: CachedCanvasTexMeta;
+  ghostDress: CachedLakeCanvasSet;
+  squirrelFur: CachedLakeCanvasSet;
+  rabbitFur: CachedLakeCanvasSet;
+  hareFur: CachedLakeCanvasSet;
+  foxFur: CachedLakeCanvasSet;
+  boarFur: CachedLakeCanvasSet;
+  wolfFur: CachedLakeCanvasSet;
+  deerFur: CachedLakeCanvasSet;
+  lynxFur: CachedLakeCanvasSet;
+  bearFur: CachedLakeCanvasSet;
+  auroraFur: CachedLakeCanvasSet;
+  stormFur: CachedLakeCanvasSet;
+  owlFeather: CachedLakeCanvasSet;
+  partridgeFeather: CachedLakeCanvasSet;
+  smokeTex: CachedCanvasTexMeta;
+  muzzleTex: CachedCanvasTexMeta;
+  dustTex: CachedCanvasTexMeta;
+  contactShadowTex: CachedCanvasTexMeta;
+}
+
+let cachedHuntingCanvases: CachedHuntingCanvases | null = null;
+
 export function createHuntingMaterials(maxAnisotropy: number): HuntingMaterialLibrary {
-  const ground = makeForestGroundPBR(maxAnisotropy);
-  const pineBark = makeBarkPBR(maxAnisotropy, false);
-  const corkBark = makeBarkPBR(maxAnisotropy, true);
-  const foliage = makeFoliagePBR(maxAnisotropy);
-  const blindWood = makeWoodGrainPBR(maxAnisotropy, false, 1.8, 1.8);
-  const walnut = makeWoodGrainPBR(maxAnisotropy, true, 1.4, 1.2);
-  const camoNet = makeCamoNetCanvasTexture(maxAnisotropy);
-  const gunmetal = makeGunmetalPBR(maxAnisotropy);
-  const rock = makeGranitePBR(maxAnisotropy);
+  let ground: PBRSet;
+  let pineBark: PBRSet;
+  let corkBark: PBRSet;
+  let foliage: PBRSet;
+  let blindWood: PBRSet;
+  let walnut: PBRSet;
+  let camoNet: THREE.CanvasTexture;
+  let gunmetal: { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture };
+  let rock: PBRSet;
+  let grassClump: { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture };
+  let fernFrond: { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture };
+  let ghostDress: PBRSet;
+  let squirrelFur: PBRSet;
+  let rabbitFur: PBRSet;
+  let hareFur: PBRSet;
+  let foxFur: PBRSet;
+  let boarFur: PBRSet;
+  let wolfFur: PBRSet;
+  let deerFur: PBRSet;
+  let lynxFur: PBRSet;
+  let bearFur: PBRSet;
+  let auroraFur: PBRSet;
+  let stormFur: PBRSet;
+  let owlFeather: PBRSet;
+  let partridgeFeather: PBRSet;
+  let smokeTex: THREE.CanvasTexture;
+  let muzzleTex: THREE.CanvasTexture;
+  let dustTex: THREE.CanvasTexture;
+  let contactShadowTex: THREE.CanvasTexture;
 
-  const grassClump = makeGrassClumpPBR(maxAnisotropy);
-  const fernFrond = makeFernFrondPBR(maxAnisotropy);
-  const ghostDress = makeGhostDressPBR(maxAnisotropy);
+  if (!cachedHuntingCanvases) {
+    if (cachedLakePbrCanvases) {
+      ground = hydratePbrSet(cachedLakePbrCanvases.ground, maxAnisotropy);
+      pineBark = hydratePbrSet(cachedLakePbrCanvases.pineBark, maxAnisotropy);
+      foliage = hydratePbrSet(cachedLakePbrCanvases.foliage, maxAnisotropy);
+      rock = hydratePbrSet(cachedLakePbrCanvases.rock, maxAnisotropy);
+    } else {
+      ground = makeForestGroundPBR(maxAnisotropy);
+      pineBark = makeBarkPBR(maxAnisotropy, false);
+      foliage = makeFoliagePBR(maxAnisotropy);
+      rock = makeGranitePBR(maxAnisotropy);
+      cachedLakePbrCanvases = {
+        ground: capturePbrCanvases(ground),
+        pineBark: capturePbrCanvases(pineBark),
+        foliage: capturePbrCanvases(foliage),
+        rock: capturePbrCanvases(rock),
+      };
+    }
+    corkBark = makeBarkPBR(maxAnisotropy, true);
+    blindWood = makeWoodGrainPBR(maxAnisotropy, false, 1.8, 1.8);
+    walnut = makeWoodGrainPBR(maxAnisotropy, true, 1.4, 1.2);
+    camoNet = makeCamoNetCanvasTexture(maxAnisotropy);
+    gunmetal = makeGunmetalPBR(maxAnisotropy);
+    grassClump = makeGrassClumpPBR(maxAnisotropy);
+    fernFrond = makeFernFrondPBR(maxAnisotropy);
+    ghostDress = makeGhostDressPBR(maxAnisotropy);
 
-  const squirrelFur = makeFurDetailPBR(maxAnisotropy, '#b45324', '#6b280d', '#e58e52', 101, 0.78);
-  const rabbitFur = makeFurDetailPBR(maxAnisotropy, '#8f795e', '#594732', '#c8b69d', 202, 0.82);
-  const hareFur = makeFurDetailPBR(maxAnisotropy, '#a98a5f', '#6b502c', '#e0c79e', 255, 0.78);
-  const foxFur = makeFurDetailPBR(maxAnisotropy, '#c45a22', '#7a2e0b', '#f2a15e', 303, 0.74);
-  const boarFur = makeFurDetailPBR(maxAnisotropy, '#3a2d24', '#1a120d', '#6e5a49', 404, 0.9);
-  const wolfFur = makeFurDetailPBR(maxAnisotropy, '#7a756c', '#3d3a35', '#cfc9be', 505, 0.78);
-  const deerFur = makeFurDetailPBR(maxAnisotropy, '#8b5732', '#52301a', '#cca178', 606, 0.76);
-  const lynxFur = makeLynxFurPBR(maxAnisotropy);
-  const bearFur = makeFurDetailPBR(maxAnisotropy, '#462c1c', '#21130a', '#7c5940', 707, 0.88);
-  const auroraFur = makeFurDetailPBR(maxAnisotropy, '#0e7490', '#1e1b4b', '#5eead4', 777, 0.56);
-  const stormFur = makeFurDetailPBR(maxAnisotropy, '#334155', '#0f172a', '#93c5fd', 888, 0.6);
-  const owlFeather = makeFurDetailPBR(maxAnisotropy, '#7d5f3e', '#382615', '#c8aa82', 808, 0.82);
-  const partridgeFeather = makeFurDetailPBR(maxAnisotropy, '#8c7d65', '#4a3f2f', '#d5c7ae', 909, 0.8);
+    squirrelFur = makeFurDetailPBR(maxAnisotropy, '#b45324', '#6b280d', '#e58e52', 101, 0.78);
+    rabbitFur = makeFurDetailPBR(maxAnisotropy, '#8f795e', '#594732', '#c8b69d', 202, 0.82);
+    hareFur = makeFurDetailPBR(maxAnisotropy, '#a98a5f', '#6b502c', '#e0c79e', 255, 0.78);
+    foxFur = makeFurDetailPBR(maxAnisotropy, '#c45a22', '#7a2e0b', '#f2a15e', 303, 0.74);
+    boarFur = makeFurDetailPBR(maxAnisotropy, '#3a2d24', '#1a120d', '#6e5a49', 404, 0.9);
+    wolfFur = makeFurDetailPBR(maxAnisotropy, '#7a756c', '#3d3a35', '#cfc9be', 505, 0.78);
+    deerFur = makeFurDetailPBR(maxAnisotropy, '#8b5732', '#52301a', '#cca178', 606, 0.76);
+    lynxFur = makeLynxFurPBR(maxAnisotropy);
+    bearFur = makeFurDetailPBR(maxAnisotropy, '#462c1c', '#21130a', '#7c5940', 707, 0.88);
+    auroraFur = makeFurDetailPBR(maxAnisotropy, '#0e7490', '#1e1b4b', '#5eead4', 777, 0.56);
+    stormFur = makeFurDetailPBR(maxAnisotropy, '#334155', '#0f172a', '#93c5fd', 888, 0.6);
+    owlFeather = makeFurDetailPBR(maxAnisotropy, '#7d5f3e', '#382615', '#c8aa82', 808, 0.82);
+    partridgeFeather = makeFurDetailPBR(maxAnisotropy, '#8c7d65', '#4a3f2f', '#d5c7ae', 909, 0.8);
 
-  const smokeTex = makeSoftParticleTexture('rgba(215, 212, 204, 0.7)');
-  const muzzleTex = makeSoftParticleTexture('rgba(255, 214, 118, 0.96)');
-  const dustTex = makeSoftParticleTexture('rgba(255, 238, 178, 0.85)');
-  const contactShadowTex = makeSoftParticleTexture('rgba(12, 10, 8, 0.62)');
+    smokeTex = makeSoftParticleTexture('rgba(215, 212, 204, 0.7)');
+    muzzleTex = makeSoftParticleTexture('rgba(255, 214, 118, 0.96)');
+    dustTex = makeSoftParticleTexture('rgba(255, 238, 178, 0.85)');
+    contactShadowTex = makeSoftParticleTexture('rgba(12, 10, 8, 0.62)');
+
+    cachedHuntingCanvases = {
+      ground: cachedLakePbrCanvases.ground,
+      pineBark: cachedLakePbrCanvases.pineBark,
+      corkBark: capturePbrCanvases(corkBark),
+      foliage: cachedLakePbrCanvases.foliage,
+      blindWood: capturePbrCanvases(blindWood),
+      walnut: capturePbrCanvases(walnut),
+      camoNet: captureTexMeta(camoNet),
+      gunmetalNormal: captureTexMeta(gunmetal.normalMap),
+      gunmetalRough: captureTexMeta(gunmetal.roughnessMap),
+      rock: cachedLakePbrCanvases.rock,
+      grassMap: captureTexMeta(grassClump.map),
+      grassNormal: captureTexMeta(grassClump.normalMap),
+      fernMap: captureTexMeta(fernFrond.map),
+      fernNormal: captureTexMeta(fernFrond.normalMap),
+      ghostDress: capturePbrCanvases(ghostDress),
+      squirrelFur: capturePbrCanvases(squirrelFur),
+      rabbitFur: capturePbrCanvases(rabbitFur),
+      hareFur: capturePbrCanvases(hareFur),
+      foxFur: capturePbrCanvases(foxFur),
+      boarFur: capturePbrCanvases(boarFur),
+      wolfFur: capturePbrCanvases(wolfFur),
+      deerFur: capturePbrCanvases(deerFur),
+      lynxFur: capturePbrCanvases(lynxFur),
+      bearFur: capturePbrCanvases(bearFur),
+      auroraFur: capturePbrCanvases(auroraFur),
+      stormFur: capturePbrCanvases(stormFur),
+      owlFeather: capturePbrCanvases(owlFeather),
+      partridgeFeather: capturePbrCanvases(partridgeFeather),
+      smokeTex: captureTexMeta(smokeTex),
+      muzzleTex: captureTexMeta(muzzleTex),
+      dustTex: captureTexMeta(dustTex),
+      contactShadowTex: captureTexMeta(contactShadowTex),
+    };
+  } else {
+    const c = cachedHuntingCanvases;
+    ground = hydratePbrSet(c.ground, maxAnisotropy);
+    pineBark = hydratePbrSet(c.pineBark, maxAnisotropy);
+    corkBark = hydratePbrSet(c.corkBark, maxAnisotropy);
+    foliage = hydratePbrSet(c.foliage, maxAnisotropy);
+    blindWood = hydratePbrSet(c.blindWood, maxAnisotropy);
+    walnut = hydratePbrSet(c.walnut, maxAnisotropy);
+    camoNet = hydrateTexMeta(c.camoNet, maxAnisotropy);
+    gunmetal = {
+      normalMap: hydrateTexMeta(c.gunmetalNormal, maxAnisotropy),
+      roughnessMap: hydrateTexMeta(c.gunmetalRough, maxAnisotropy),
+    };
+    rock = hydratePbrSet(c.rock, maxAnisotropy);
+    grassClump = {
+      map: hydrateTexMeta(c.grassMap, maxAnisotropy),
+      normalMap: hydrateTexMeta(c.grassNormal, maxAnisotropy),
+    };
+    fernFrond = {
+      map: hydrateTexMeta(c.fernMap, maxAnisotropy),
+      normalMap: hydrateTexMeta(c.fernNormal, maxAnisotropy),
+    };
+    ghostDress = hydratePbrSet(c.ghostDress, maxAnisotropy);
+    squirrelFur = hydratePbrSet(c.squirrelFur, maxAnisotropy);
+    rabbitFur = hydratePbrSet(c.rabbitFur, maxAnisotropy);
+    hareFur = hydratePbrSet(c.hareFur, maxAnisotropy);
+    foxFur = hydratePbrSet(c.foxFur, maxAnisotropy);
+    boarFur = hydratePbrSet(c.boarFur, maxAnisotropy);
+    wolfFur = hydratePbrSet(c.wolfFur, maxAnisotropy);
+    deerFur = hydratePbrSet(c.deerFur, maxAnisotropy);
+    lynxFur = hydratePbrSet(c.lynxFur, maxAnisotropy);
+    bearFur = hydratePbrSet(c.bearFur, maxAnisotropy);
+    auroraFur = hydratePbrSet(c.auroraFur, maxAnisotropy);
+    stormFur = hydratePbrSet(c.stormFur, maxAnisotropy);
+    owlFeather = hydratePbrSet(c.owlFeather, maxAnisotropy);
+    partridgeFeather = hydratePbrSet(c.partridgeFeather, maxAnisotropy);
+    smokeTex = hydrateTexMeta(c.smokeTex, 1);
+    muzzleTex = hydrateTexMeta(c.muzzleTex, 1);
+    dustTex = hydrateTexMeta(c.dustTex, 1);
+    contactShadowTex = hydrateTexMeta(c.contactShadowTex, 1);
+  }
 
   const groundMat = new THREE.MeshStandardMaterial({
     map: ground.map,
@@ -1609,6 +1796,143 @@ export function createHuntingMaterials(maxAnisotropy: number): HuntingMaterialLi
     chitinEmeraldMat, chitinGoldMat, mantisMat, mothWingMat, fireflyGlowMat, translucentWingMat,
     smokeTex, muzzleTex, dustTex,
     textures, materials,
+    dispose: () => {
+      materials.forEach((m) => m.dispose());
+      textures.forEach((t) => t.dispose());
+    },
+  };
+}
+
+export interface LakeEnvironmentMaterials {
+  groundMat: THREE.MeshStandardMaterial;
+  pineBarkMat: THREE.MeshStandardMaterial;
+  foliageMat: THREE.MeshStandardMaterial;
+  rockMat: THREE.MeshStandardMaterial;
+  dispose: () => void;
+}
+
+interface CachedLakeCanvasSet {
+  mapCanvas: HTMLCanvasElement;
+  normalCanvas: HTMLCanvasElement;
+  roughnessCanvas: HTMLCanvasElement;
+  repeatX: number;
+  repeatY: number;
+}
+
+let cachedLakePbrCanvases: {
+  ground: CachedLakeCanvasSet;
+  pineBark: CachedLakeCanvasSet;
+  foliage: CachedLakeCanvasSet;
+  rock: CachedLakeCanvasSet;
+} | null = null;
+
+function capturePbrCanvases(set: PBRSet): CachedLakeCanvasSet {
+  return {
+    mapCanvas: set.map.image as HTMLCanvasElement,
+    normalCanvas: set.normalMap.image as HTMLCanvasElement,
+    roughnessCanvas: set.roughnessMap.image as HTMLCanvasElement,
+    repeatX: set.map.repeat.x,
+    repeatY: set.map.repeat.y,
+  };
+}
+
+function hydratePbrSet(cached: CachedLakeCanvasSet, maxAnisotropy: number): PBRSet {
+  const wrap = (canvas: HTMLCanvasElement, isColor: boolean) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(cached.repeatX, cached.repeatY);
+    tex.anisotropy = maxAnisotropy;
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  return {
+    map: wrap(cached.mapCanvas, true),
+    normalMap: wrap(cached.normalCanvas, false),
+    roughnessMap: wrap(cached.roughnessCanvas, false),
+  };
+}
+
+/**
+ * Fast cached PBR material builder exclusively for Lago del Pinar.
+ * Generates the exact same procedural albedo/normal/roughness PBR maps for ground,
+ * pine bark, foliage, and granite boulders — without building 65+ unused hunting textures.
+ */
+export function createLakeEnvironmentMaterials(maxAnisotropy: number): LakeEnvironmentMaterials {
+  let ground: PBRSet;
+  let pineBark: PBRSet;
+  let foliage: PBRSet;
+  let rock: PBRSet;
+
+  if (!cachedLakePbrCanvases) {
+    ground = makeForestGroundPBR(maxAnisotropy);
+    pineBark = makeBarkPBR(maxAnisotropy, false);
+    foliage = makeFoliagePBR(maxAnisotropy);
+    rock = makeGranitePBR(maxAnisotropy);
+    cachedLakePbrCanvases = {
+      ground: capturePbrCanvases(ground),
+      pineBark: capturePbrCanvases(pineBark),
+      foliage: capturePbrCanvases(foliage),
+      rock: capturePbrCanvases(rock),
+    };
+  } else {
+    ground = hydratePbrSet(cachedLakePbrCanvases.ground, maxAnisotropy);
+    pineBark = hydratePbrSet(cachedLakePbrCanvases.pineBark, maxAnisotropy);
+    foliage = hydratePbrSet(cachedLakePbrCanvases.foliage, maxAnisotropy);
+    rock = hydratePbrSet(cachedLakePbrCanvases.rock, maxAnisotropy);
+  }
+
+  const groundMat = new THREE.MeshStandardMaterial({
+    map: ground.map,
+    normalMap: ground.normalMap,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: ground.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.02,
+  });
+
+  const pineBarkMat = new THREE.MeshStandardMaterial({
+    map: pineBark.map,
+    normalMap: pineBark.normalMap,
+    normalScale: new THREE.Vector2(1.5, 1.5),
+    roughnessMap: pineBark.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.02,
+  });
+
+  const foliageMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: foliage.map,
+    normalMap: foliage.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: foliage.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+
+  const rockMat = new THREE.MeshStandardMaterial({
+    map: rock.map,
+    normalMap: rock.normalMap,
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    roughnessMap: rock.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.04,
+  });
+
+  const textures = [
+    ground.map, ground.normalMap, ground.roughnessMap,
+    pineBark.map, pineBark.normalMap, pineBark.roughnessMap,
+    foliage.map, foliage.normalMap, foliage.roughnessMap,
+    rock.map, rock.normalMap, rock.roughnessMap,
+  ];
+  const materials = [groundMat, pineBarkMat, foliageMat, rockMat];
+
+  return {
+    groundMat,
+    pineBarkMat,
+    foliageMat,
+    rockMat,
     dispose: () => {
       materials.forEach((m) => m.dispose());
       textures.forEach((t) => t.dispose());

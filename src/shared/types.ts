@@ -684,6 +684,49 @@ export interface MineRemotePlayer {
   swingAt?: number;
 }
 
+export type LakeFishingPhase =
+  | 'idle'
+  | 'charging'
+  | 'flying'
+  | 'waiting'
+  | 'bite'
+  | 'reeling'
+  | 'caught'
+  | 'escaped';
+
+export interface FishingLakeRemotePlayer {
+  uid: string;
+  nickname: string;
+  shirtColor: string;
+  hatStyle: string;
+  clanColor: string | null;
+  slotIndex: number;
+  boatX: number;
+  boatZ: number;
+  boatYaw: number;
+  lookYaw: number;
+  lookPitch: number;
+  phase: LakeFishingPhase;
+  rodTier: number;
+  hookTier: number;
+  castCharge: number;
+  castWhipAt: number;
+  reeling: boolean;
+  rodBendX: number;
+  rodBendDown: number;
+  lineTension: number;
+  bobberX: number;
+  bobberY: number;
+  bobberZ: number;
+  hookX: number;
+  hookY: number;
+  hookZ: number;
+  fishSpeciesSlug: string | null;
+  fishJumpArc: number;
+  fishSideVel: number;
+  updatedAt: number;
+}
+
 export interface MineWeeklyRankingEntry {
   rank: number;
   userId: number;

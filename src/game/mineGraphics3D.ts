@@ -362,38 +362,95 @@ function getPickaxePbrCache(): PickaxePbrCache {
   return cachedPickaxePbr;
 }
 
+interface CachedDataTexRaw {
+  data: Uint8Array;
+  size: number;
+}
+
+function captureDataTexRaw(tex: THREE.DataTexture): CachedDataTexRaw {
+  return {
+    data: tex.image.data as Uint8Array,
+    size: tex.image.width as number,
+  };
+}
+
+function hydrateDataTexRaw(raw: CachedDataTexRaw, maxAnisotropy: number, repeat = 1): THREE.DataTexture {
+  const tex = new THREE.DataTexture(raw.data, raw.size, raw.size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function hydratePixelCanvas(canvas: HTMLCanvasElement, maxAnisotropy: number): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+let cachedMinePropRaw: {
+  oakCanvas: HTMLCanvasElement;
+  oakNormal: CachedDataTexRaw;
+  oakRough: CachedDataTexRaw;
+  ironCanvas: HTMLCanvasElement;
+  ironNormal: CachedDataTexRaw;
+  ironRough: CachedDataTexRaw;
+} | null = null;
+
 /**
  * Generates PBR timber & forged iron materials for the safe-zone beams, stalls, and lanterns.
  */
 export function createMinePropPbrSet(maxAnisotropy: number): MinePropPbrSet {
   const owned: THREE.Texture[] = [];
 
-  const grid = 32;
-  const oak = buildVoxelWoodData(grid, 211, '#7a5130', 4);
-  const oakMap = new THREE.CanvasTexture(oak.canvas);
-  oakMap.colorSpace = THREE.SRGBColorSpace;
-  oakMap.magFilter = THREE.NearestFilter;
-  oakMap.minFilter = THREE.LinearMipmapLinearFilter;
-  oakMap.wrapS = THREE.RepeatWrapping;
-  oakMap.wrapT = THREE.RepeatWrapping;
-  oakMap.anisotropy = maxAnisotropy;
-  oakMap.needsUpdate = true;
-  const oakNormal = buildNormalTexture(oak.height, grid, 3.0, maxAnisotropy);
-  const oakRough = buildLinearDataTexture(oak.rough, grid, maxAnisotropy);
-  owned.push(oakMap, oakNormal, oakRough);
+  let oakMap: THREE.CanvasTexture;
+  let oakNormal: THREE.DataTexture;
+  let oakRough: THREE.DataTexture;
+  let ironMap: THREE.CanvasTexture;
+  let ironNormal: THREE.DataTexture;
+  let ironRough: THREE.DataTexture;
 
-  const iron = buildVoxelIronData(grid, 613, '#4c5561', true);
-  const ironMap = new THREE.CanvasTexture(iron.canvas);
-  ironMap.colorSpace = THREE.SRGBColorSpace;
-  ironMap.magFilter = THREE.NearestFilter;
-  ironMap.minFilter = THREE.LinearMipmapLinearFilter;
-  ironMap.wrapS = THREE.RepeatWrapping;
-  ironMap.wrapT = THREE.RepeatWrapping;
-  ironMap.anisotropy = maxAnisotropy;
-  ironMap.needsUpdate = true;
-  const ironNormal = buildNormalTexture(iron.height, grid, 2.8, maxAnisotropy);
-  const ironRough = buildLinearDataTexture(iron.rough, grid, maxAnisotropy);
-  owned.push(ironMap, ironNormal, ironRough);
+  if (!cachedMinePropRaw) {
+    const grid = 32;
+    const oak = buildVoxelWoodData(grid, 211, '#7a5130', 4);
+    oakMap = hydratePixelCanvas(oak.canvas, maxAnisotropy);
+    oakNormal = buildNormalTexture(oak.height, grid, 3.0, maxAnisotropy);
+    oakRough = buildLinearDataTexture(oak.rough, grid, maxAnisotropy);
+
+    const iron = buildVoxelIronData(grid, 613, '#4c5561', true);
+    ironMap = hydratePixelCanvas(iron.canvas, maxAnisotropy);
+    ironNormal = buildNormalTexture(iron.height, grid, 2.8, maxAnisotropy);
+    ironRough = buildLinearDataTexture(iron.rough, grid, maxAnisotropy);
+
+    cachedMinePropRaw = {
+      oakCanvas: oak.canvas,
+      oakNormal: captureDataTexRaw(oakNormal),
+      oakRough: captureDataTexRaw(oakRough),
+      ironCanvas: iron.canvas,
+      ironNormal: captureDataTexRaw(ironNormal),
+      ironRough: captureDataTexRaw(ironRough),
+    };
+  } else {
+    oakMap = hydratePixelCanvas(cachedMinePropRaw.oakCanvas, maxAnisotropy);
+    oakNormal = hydrateDataTexRaw(cachedMinePropRaw.oakNormal, maxAnisotropy);
+    oakRough = hydrateDataTexRaw(cachedMinePropRaw.oakRough, maxAnisotropy);
+    ironMap = hydratePixelCanvas(cachedMinePropRaw.ironCanvas, maxAnisotropy);
+    ironNormal = hydrateDataTexRaw(cachedMinePropRaw.ironNormal, maxAnisotropy);
+    ironRough = hydrateDataTexRaw(cachedMinePropRaw.ironRough, maxAnisotropy);
+  }
+  owned.push(oakMap, oakNormal, oakRough, ironMap, ironNormal, ironRough);
 
   const timberMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
@@ -698,17 +755,48 @@ function buildVoxelBlockPbr(
   return { map, normalMap, roughnessMap, metalnessMap, emissiveMap };
 }
 
+interface CachedBlockPbrRaw {
+  colCanvas: HTMLCanvasElement;
+  normal: CachedDataTexRaw;
+  rough: CachedDataTexRaw;
+  metal: CachedDataTexRaw;
+  emCanvas?: HTMLCanvasElement;
+}
+
+const cachedMineBlockRaw = new Map<Exclude<MineBlockType, 'air'>, CachedBlockPbrRaw>();
+let cachedMineCrackCanvases: HTMLCanvasElement[] | null = null;
+
 export function createMineMaterialSet(maxAnisotropy: number): MineMaterialSet {
   const ownedTextures: THREE.Texture[] = [];
   const materials = new Map<Exclude<MineBlockType, 'air'>, THREE.MeshStandardMaterial>();
 
   const registerPbr = (
     type: Exclude<MineBlockType, 'air'>,
-    pbr: ReturnType<typeof buildVoxelBlockPbr>,
+    build: () => ReturnType<typeof buildVoxelBlockPbr>,
     emissiveHex?: string,
     emissiveIntensity = 0,
     isCrystal = false,
   ) => {
+    let pbr: ReturnType<typeof buildVoxelBlockPbr>;
+    const cached = cachedMineBlockRaw.get(type);
+    if (cached) {
+      pbr = {
+        map: hydratePixelCanvas(cached.colCanvas, maxAnisotropy),
+        normalMap: hydrateDataTexRaw(cached.normal, maxAnisotropy),
+        roughnessMap: hydrateDataTexRaw(cached.rough, maxAnisotropy),
+        metalnessMap: hydrateDataTexRaw(cached.metal, maxAnisotropy),
+        emissiveMap: cached.emCanvas ? hydratePixelCanvas(cached.emCanvas, maxAnisotropy) : undefined,
+      };
+    } else {
+      pbr = build();
+      cachedMineBlockRaw.set(type, {
+        colCanvas: pbr.map.image as HTMLCanvasElement,
+        normal: captureDataTexRaw(pbr.normalMap),
+        rough: captureDataTexRaw(pbr.roughnessMap),
+        metal: captureDataTexRaw(pbr.metalnessMap),
+        emCanvas: pbr.emissiveMap ? (pbr.emissiveMap.image as HTMLCanvasElement) : undefined,
+      });
+    }
     ownedTextures.push(pbr.map, pbr.normalMap, pbr.roughnessMap, pbr.metalnessMap);
     if (pbr.emissiveMap) ownedTextures.push(pbr.emissiveMap);
 
@@ -742,13 +830,11 @@ export function createMineMaterialSet(maxAnisotropy: number): MineMaterialSet {
     materials.set(type, mat);
   };
 
-  registerPbr(
-    'bedrock',
+  registerPbr('bedrock', () =>
     buildVoxelBlockPbr({ baseHex: '#1f2228', seed: 11, contrast: 24, isBedrock: true }, maxAnisotropy),
   );
 
-  registerPbr(
-    'safe_stone',
+  registerPbr('safe_stone', () =>
     buildVoxelBlockPbr({ baseHex: '#635a50', seed: 23, contrast: 15, isAshlar: true }, maxAnisotropy),
   );
 
@@ -778,66 +864,77 @@ export function createMineMaterialSet(maxAnisotropy: number): MineMaterialSet {
 
     registerPbr(
       oreType,
-      buildVoxelBlockPbr(
-        {
-          baseHex: def.color,
-          seed: 40 + idx * 17,
-          contrast: oreType === 'deepslate' ? 16 : 22,
-          veinHex: oreType !== 'stone' && oreType !== 'deepslate' ? def.veinColor : undefined,
-          crystalline,
-          metallic,
-          emissiveHex: def.emissiveIntensity > 0 ? def.emissive : crystalline ? def.veinColor : undefined,
-          emissiveStrength: def.emissiveIntensity,
-        },
-        maxAnisotropy,
-      ),
+      () =>
+        buildVoxelBlockPbr(
+          {
+            baseHex: def.color,
+            seed: 40 + idx * 17,
+            contrast: oreType === 'deepslate' ? 16 : 22,
+            veinHex: oreType !== 'stone' && oreType !== 'deepslate' ? def.veinColor : undefined,
+            crystalline,
+            metallic,
+            emissiveHex: def.emissiveIntensity > 0 ? def.emissive : crystalline ? def.veinColor : undefined,
+            emissiveStrength: def.emissiveIntensity,
+          },
+          maxAnisotropy,
+        ),
       def.emissiveIntensity > 0 ? def.emissive : crystalline ? def.veinColor : undefined,
       def.emissiveIntensity > 0 ? Math.max(0.85, def.emissiveIntensity * 1.15) : crystalline ? 0.55 : 0,
       crystalline,
     );
   });
 
-  // Crisp 10-stage pixelated fracture crack overlays (128x128)
+  // Crisp 10-stage pixelated fracture crack overlays (128x128), cached after first build
   const crackTextures: THREE.CanvasTexture[] = [];
-  for (let stage = 0; stage < 10; stage++) {
-    const tex = makeColorTexture(
-      (ctx, size) => {
-        const rays = 3 + Math.floor((stage / 9) * 10);
-        const reach = (0.16 + (stage / 9) * 0.44) * size;
-        const cx = size * 0.5;
-        const cy = size * 0.5;
+  if (!cachedMineCrackCanvases) {
+    cachedMineCrackCanvases = [];
+    for (let stage = 0; stage < 10; stage++) {
+      const tex = makeColorTexture(
+        (ctx, size) => {
+          const rays = 3 + Math.floor((stage / 9) * 10);
+          const reach = (0.16 + (stage / 9) * 0.44) * size;
+          const cx = size * 0.5;
+          const cy = size * 0.5;
 
-        for (let r = 0; r < rays; r++) {
-          const angle = (r / rays) * Math.PI * 2 + hash2D(r, stage, 303) * 0.5;
-          const midX = cx + Math.cos(angle + 0.2) * (reach * 0.5);
-          const midY = cy + Math.sin(angle + 0.2) * (reach * 0.5);
-          const endX = cx + Math.cos(angle) * reach;
-          const endY = cy + Math.sin(angle) * reach;
+          for (let r = 0; r < rays; r++) {
+            const angle = (r / rays) * Math.PI * 2 + hash2D(r, stage, 303) * 0.5;
+            const midX = cx + Math.cos(angle + 0.2) * (reach * 0.5);
+            const midY = cy + Math.sin(angle + 0.2) * (reach * 0.5);
+            const endX = cx + Math.cos(angle) * reach;
+            const endY = cy + Math.sin(angle) * reach;
 
-          // Subtle pale fractured stone lip next to dark crack
-          ctx.strokeStyle = `rgba(255, 255, 255, ${0.14 + stage * 0.015})`;
-          ctx.lineWidth = 4.2 + (stage / 9) * 3.0;
-          ctx.beginPath();
-          ctx.moveTo(cx + 2, cy + 2);
-          ctx.lineTo(midX + 2, midY + 2);
-          ctx.lineTo(endX + 2, endY + 2);
-          ctx.stroke();
+            // Subtle pale fractured stone lip next to dark crack
+            ctx.strokeStyle = `rgba(255, 255, 255, ${0.14 + stage * 0.015})`;
+            ctx.lineWidth = 4.2 + (stage / 9) * 3.0;
+            ctx.beginPath();
+            ctx.moveTo(cx + 2, cy + 2);
+            ctx.lineTo(midX + 2, midY + 2);
+            ctx.lineTo(endX + 2, endY + 2);
+            ctx.stroke();
 
-          ctx.strokeStyle = `rgba(8, 8, 10, ${0.58 + stage * 0.04})`;
-          ctx.lineWidth = 3.2 + (stage / 9) * 2.8;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(midX, midY);
-          ctx.lineTo(endX, endY);
-          ctx.stroke();
-        }
-      },
-      maxAnisotropy,
-      128,
-      true,
-    );
-    crackTextures.push(tex);
-    ownedTextures.push(tex);
+            ctx.strokeStyle = `rgba(8, 8, 10, ${0.58 + stage * 0.04})`;
+            ctx.lineWidth = 3.2 + (stage / 9) * 2.8;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(midX, midY);
+            ctx.lineTo(endX, endY);
+            ctx.stroke();
+          }
+        },
+        maxAnisotropy,
+        128,
+        true,
+      );
+      cachedMineCrackCanvases.push(tex.image as HTMLCanvasElement);
+      crackTextures.push(tex);
+      ownedTextures.push(tex);
+    }
+  } else {
+    for (const canvas of cachedMineCrackCanvases) {
+      const tex = hydratePixelCanvas(canvas, maxAnisotropy);
+      crackTextures.push(tex);
+      ownedTextures.push(tex);
+    }
   }
 
   return {

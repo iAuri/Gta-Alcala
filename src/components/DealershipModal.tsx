@@ -161,7 +161,7 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
                   <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
                     <div className="text-slate-400 flex items-center gap-1 text-[11px]">
                       <TrendingUp className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
-                      <span>Autovía</span>
+                      <span>Carrera Online</span>
                     </div>
                     <div
                       className={`font-mono-num font-bold text-xs sm:text-sm mt-0.5 ${
@@ -313,7 +313,7 @@ export const DealershipModal: React.FC<DealershipModalProps> = ({
                               : 'text-slate-300 font-bold'
                         }
                       >
-                        Autovía: {itemBonus.bonusPctLabel}
+                        Carrera Online: {itemBonus.bonusPctLabel}
                       </span>
                       <span>Tope {itemBonus.dailyCap.toLocaleString('es-ES')}/día</span>
                     </div>

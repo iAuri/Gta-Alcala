@@ -312,8 +312,8 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
       },
       {
         key: 'autovia',
-        name: 'Autovía (+200 km/h)',
-        subtitle: 'Solo coche propio',
+        name: 'Carrera Online',
+        subtitle: 'Solo / Multi · Coche propio',
         x: HIGHWAY_SPOT.x,
         y: HIGHWAY_SPOT.y,
         current: caps.highway?.earned,

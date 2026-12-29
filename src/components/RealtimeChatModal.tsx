@@ -12,7 +12,7 @@ export interface RealtimeChatModalProps {
 const QUICK_PHRASES = [
   '¡Hola vecino! ¿Cómo va el día por Alcalá?',
   '¿Quién se apunta a buscar cofres o pescar en el lago?',
-  '¡Menuda velocidad por la Autovía A-375!',
+  '¡Quién se apunta a una Carrera Online A-375!',
   '¡Cuidado con el viento de levante!',
   'Nos vemos en la Plaza Alameda para tomar un café y un mollete.',
 ];

@@ -2931,7 +2931,7 @@ function makeHighwayGantryTexture(): THREE.CanvasTexture {
     // Top destination label
     ctx.textAlign = 'left';
     ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText('AUTOVÍA DE ALCALÁ', 154, 44);
+    ctx.fillText('CARRERA ONLINE', 154, 44);
 
     // Divider bar
     ctx.fillStyle = '#FACC15';

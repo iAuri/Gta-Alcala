@@ -105,7 +105,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
 
   const rankTabs: { id: RankTab; label: string }[] = [
     { id: 'richest', label: 'Más rico' },
-    { id: 'highwayTop', label: 'Autovía' },
+    { id: 'highwayTop', label: 'Carrera Online' },
     { id: 'mostProps', label: 'Propiedades' },
     { id: 'topClans', label: 'Clanes' },
     { id: 'highestLevel', label: 'Nivel' },
@@ -200,7 +200,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
               <div className="divide-y divide-[#F0EAE0]">
                 {(!rankings.highwayTop || rankings.highwayTop.length === 0) ? (
                   <div className="p-8 text-center text-sm text-[#6B5B45]">
-                    Todavía nadie ha marcado distancia en la Autovía de Alcalá. ¡Conduce tu coche propio por el acceso oeste!
+                    Todavía nadie ha marcado distancia en Carrera Online. ¡Conduce tu coche propio por la rotonda de entrada!
                   </div>
                 ) : (
                   rankings.highwayTop.map((row) => {
