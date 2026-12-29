@@ -4,6 +4,7 @@ import {
   Coins,
   Crosshair,
   Eye,
+  Hand,
   RotateCcw,
   ShoppingBag,
   Sparkles,
@@ -27,7 +28,7 @@ import type {
   HuntSpeciesDef,
   PlayerHuntingGearState,
 } from '../shared/types.ts';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch, isDemoSessionActive } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import { GAME_ASSETS, getHuntPhotoUrl } from '../lib/assets.ts';
 import { AnimalIllustration } from './AnimalIllustration.tsx';
@@ -36,10 +37,12 @@ import { createHuntingMaterials, type HuntingMaterialLibrary } from '../game/hun
 import {
   createHuntingForestWorld,
   huntingGroundHeightAt,
+  type HuntingAtmosphereMode,
   type HuntingForestRig,
 } from '../game/huntingForest3D.ts';
 import { createHuntingShotgunRig, type ShotgunRig } from '../game/huntingShotgun3D.ts';
 import { createHuntAnimal3D, type HuntAnimalRig } from '../game/huntingAnimals3D.ts';
+import { createHorrorGirl3D, type HorrorGirlRig } from '../game/huntingHorrorGirl3D.ts';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
   const res = await authFetch(url, {
@@ -54,6 +57,31 @@ async function postJson<T>(url: string, payload?: Record<string, unknown>): Prom
 }
 
 type HuntPhase = 'idle' | 'spotting' | 'aiming' | 'caught' | 'escaped';
+
+const HUNT_SWIPE_HINT_COUNT_KEY = 'alcala_hunt_swipe_hint_count';
+
+function readHuntSwipeCount(): number {
+  try {
+    const raw = window.localStorage.getItem(HUNT_SWIPE_HINT_COUNT_KEY);
+    const n = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function shouldShowHuntSwipeHint(count: number): boolean {
+  return count === 0 || count % 10 === 0;
+}
+
+function bumpHuntSwipeCount(): void {
+  try {
+    const next = readHuntSwipeCount() + 1;
+    window.localStorage.setItem(HUNT_SWIPE_HINT_COUNT_KEY, String(next));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface RolledHuntResponse {
   token: string;
@@ -138,13 +166,20 @@ export function HuntingModal({
   const [missReason, setMissReason] = useState<string>('El animal se adentró en el pinar y huyó.');
   const [submitting, setSubmitting] = useState(false);
   const [huntRemaining, setHuntRemaining] = useState<number>(HUNT_DAILY_SELL_CAP);
+  const [huntInventoryValue, setHuntInventoryValue] = useState<number>(0);
   const [huntCapReady, setHuntCapReady] = useState(false);
+  const [huntStatusLoaded, setHuntStatusLoaded] = useState(false);
   const [loadedAmmoUi, setLoadedAmmoUi] = useState(HUNT_MAX_SHOTS);
   const [shotsLeftUi, setShotsLeftUi] = useState(HUNT_MAX_SHOTS);
   const [hitmarkerUi, setHitmarkerUi] = useState<'none' | 'hit' | 'miss'>('none');
   const [lastShotLabel, setLastShotLabel] = useState<string | null>(null);
   const [adsUi, setAdsUi] = useState(false);
   const [webglError, setWebglError] = useState(false);
+  const [horrorStageUi, setHorrorStageUi] = useState<'none' | 'panic_drop' | 'reloading' | 'ready'>('none');
+  const [horrorReloadPctUi, setHorrorReloadPctUi] = useState(0);
+  const [horrorFlashUi, setHorrorFlashUi] = useState(false);
+  const [horrorHitsUi, setHorrorHitsUi] = useState<{ done: number; needed: number }>({ done: 0, needed: 2 });
+  const [showSwipeHint, setShowSwipeHint] = useState(false);
 
   const isCapDone = huntRemaining <= 0;
   const isPracticeMode = isCapDone || huntCapReady;
@@ -207,7 +242,24 @@ export function HuntingModal({
     changeMaxSec: number;
     spookBoost: number;
   }>({ changeMinSec: 0.7, changeMaxSec: 1.5, spookBoost: 1.4 });
-  const mythicMixTargetRef = useRef(0);
+  const atmosphereModeRef = useRef<HuntingAtmosphereMode>('day');
+  const horrorGirlRef = useRef<HorrorGirlRig | null>(null);
+  const horrorStageRef = useRef<'none' | 'panic_drop' | 'reloading' | 'ready' | 'lunge'>('none');
+  const horrorStartZRef = useRef(-44);
+  const horrorReloadZRef = useRef(-24);
+  const horrorSpeedRef = useRef(5.6);
+  const horrorReloadTotalRef = useRef(1.4);
+  const horrorReloadElapsedRef = useRef(0);
+  const horrorHeartbeatTimerRef = useRef(0);
+  const horrorLungeRef = useRef(0);
+  const horrorLastPctRef = useRef(-1);
+  const horrorHitsDoneRef = useRef(0);
+  const horrorHitsNeededRef = useRef(2);
+  const horrorPhaseFlashRef = useRef(0);
+  const horrorTeleportTimerRef = useRef(0);
+  const horrorTeleportTargetRef = useRef({ x: 0, z: -26 });
+  const horrorPrevHitPositionsRef = useRef<Array<{ x: number; z: number }>>([]);
+  const horrorSpeedMultAfterHitRef = useRef(1.0);
 
   const clearTimers = useCallback(() => {
     if (spotTimerRef.current !== null) {
@@ -226,6 +278,24 @@ export function HuntingModal({
       animalRef.current.dispose();
       animalRef.current = null;
     }
+    if (horrorGirlRef.current) {
+      horrorGirlRef.current.group.parent?.remove(horrorGirlRef.current.group);
+      horrorGirlRef.current.dispose();
+      horrorGirlRef.current = null;
+    }
+    horrorStageRef.current = 'none';
+    horrorLungeRef.current = 0;
+    horrorHitsDoneRef.current = 0;
+    horrorHitsNeededRef.current = 2;
+    horrorPhaseFlashRef.current = 0;
+    horrorTeleportTimerRef.current = 0;
+    horrorPrevHitPositionsRef.current = [];
+    horrorSpeedMultAfterHitRef.current = 1.0;
+    shotgunRef.current?.setHorrorTremor(0);
+    setHorrorStageUi('none');
+    setHorrorReloadPctUi(0);
+    setHorrorFlashUi(false);
+    setHorrorHitsUi({ done: 0, needed: 2 });
   }, []);
 
   const spawnImpactBurst = useCallback((worldPos: THREE.Vector3, isHit: boolean) => {
@@ -258,6 +328,38 @@ export function HuntingModal({
     }
   }, []);
 
+  const spawnGhostBurst = useCallback((worldPos: THREE.Vector3) => {
+    const parent = effectsGroupRef.current;
+    const mats = matsRef.current;
+    if (!parent || !mats) return;
+    const count = 20;
+    for (let i = 0; i < count; i++) {
+      const sMat = new THREE.SpriteMaterial({
+        map: i % 3 === 0 ? mats.dustTex : mats.smokeTex,
+        color: i % 3 === 0 ? 0xe0f2fe : i % 2 === 0 ? 0x99f6e4 : 0xffffff,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(sMat);
+      sp.position.set(
+        worldPos.x + (Math.random() - 0.5) * 0.7,
+        worldPos.y + (Math.random() - 0.5) * 1.1,
+        worldPos.z + (Math.random() - 0.5) * 0.5,
+      );
+      sp.scale.setScalar(0.55 + Math.random() * 0.85);
+      parent.add(sp);
+      const speed = 2.4 + Math.random() * 5.8;
+      const theta = Math.random() * Math.PI * 2;
+      burstsRef.current.push({
+        mesh: sp,
+        vel: new THREE.Vector3(Math.cos(theta) * speed, 1.8 + Math.random() * 4.5, Math.sin(theta) * speed),
+        life: 0,
+        maxLife: 0.42 + Math.random() * 0.36,
+      });
+    }
+  }, []);
+
   const pickNew3DVelocity = useCallback((speed: number, isAerial: boolean) => {
     const angle = (Math.random() - 0.5) * Math.PI * 2;
     let vx = Math.cos(angle) * speed;
@@ -284,6 +386,8 @@ export function HuntingModal({
   useEffect(() => {
     let cancelled = false;
     if (open) {
+      setShowSwipeHint(shouldShowHuntSwipeHint(readHuntSwipeCount()));
+      setHuntStatusLoaded(false);
       void authFetch('/api/hunting/sell-status')
         .then(async (res) => {
           if (!res.ok || cancelled) return;
@@ -291,15 +395,22 @@ export function HuntingModal({
             earnedToday?: number;
             dailyCap?: number;
             remaining?: number;
+            inventoryValue?: number;
             capReadyToSell?: boolean;
           };
           if (cancelled) return;
           const dailyCap = Number(data.dailyCap ?? HUNT_DAILY_SELL_CAP);
           const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
-          setHuntRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
-          setHuntCapReady(Boolean(data.capReadyToSell));
+          const rem = Math.max(0, Number(data.remaining ?? dailyCap - earnedToday));
+          const invVal = Math.max(0, Number(data.inventoryValue ?? 0));
+          setHuntRemaining(rem);
+          setHuntInventoryValue(invVal);
+          setHuntCapReady(Boolean(data.capReadyToSell) || (rem > 0 && invVal >= rem));
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setHuntStatusLoaded(true);
+        });
     } else {
       const token = activeTokenRef.current;
       const fired = shotsFiredRef.current;
@@ -326,7 +437,7 @@ export function HuntingModal({
       setLoadedAmmoUi(shotgunCapacityRef.current);
       setShotsLeftUi(shotgunCapacityRef.current);
       shotsFiredRef.current = 0;
-      mythicMixTargetRef.current = 0;
+      atmosphereModeRef.current = 'day';
     }
     return () => {
       cancelled = true;
@@ -356,16 +467,29 @@ export function HuntingModal({
     const scene = new THREE.Scene();
     scene.environment = envMap;
     const dayFogColor = new THREE.Color(0xc2d5cb);
-    const mythicFogColor = new THREE.Color(0x3a2048);
     const fog = new THREE.FogExp2(dayFogColor.getHex(), 0.0092);
     scene.fog = fog;
     sceneRef.current = scene;
 
+    const getViewTuning = (aspect: number) => {
+      // On narrow portrait phones, Three.js vertical FOV shrinks horizontal vision drastically.
+      // Pull the camera slightly further back inside the blind and widen vertical FOV smoothly
+      // so players clearly see where animals run without fisheye distortion.
+      const portraitT = THREE.MathUtils.clamp((1.05 - aspect) / 0.58, 0, 1);
+      return {
+        baseFov: THREE.MathUtils.lerp(56, 84, portraitT),
+        adsFov: THREE.MathUtils.lerp(34, 54, portraitT),
+        camY: THREE.MathUtils.lerp(4.18, 4.24, portraitT),
+        camZ: THREE.MathUtils.lerp(-0.78, -0.34, portraitT),
+      };
+    };
+
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    const camera = new THREE.PerspectiveCamera(56, width / height, 0.08, 360);
+    let viewTuning = getViewTuning(width / height);
+    const camera = new THREE.PerspectiveCamera(viewTuning.baseFov, width / height, 0.08, 360);
     // Seated comfortably inside the elevated wooden blind (*Puesto de Caza*)
-    camera.position.set(0, 4.18, -0.78);
+    camera.position.set(0, viewTuning.camY, viewTuning.camZ);
     camera.rotation.order = 'YXZ';
     scene.add(camera);
     cameraRef.current = camera;
@@ -381,7 +505,7 @@ export function HuntingModal({
     scene.add(effectsGroup);
     effectsGroupRef.current = effectsGroup;
 
-    const shotgun = createHuntingShotgunRig(mats);
+    const shotgun = createHuntingShotgunRig(mats, maxAnisotropy);
     shotgun.setTier(shotgunTierRef.current);
     camera.add(shotgun.root);
     shotgunRef.current = shotgun;
@@ -393,7 +517,11 @@ export function HuntingModal({
       if (!container) return;
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
-      camera.aspect = w / h;
+      const aspect = w / h;
+      viewTuning = getViewTuning(aspect);
+      camera.aspect = aspect;
+      camera.position.y = viewTuning.camY;
+      camera.position.z = viewTuning.camZ;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
@@ -420,26 +548,29 @@ export function HuntingModal({
       elapsed += dt;
       frameCount++;
 
-      // Smooth damped camera look from hunting blind (framed neatly inside side curtains)
+      // Smooth damped camera look from hunting blind + nervous horror tremor during Blood Moon
       curYawRef.current = THREE.MathUtils.damp(curYawRef.current, targetYawRef.current, 10, dt);
       curPitchRef.current = THREE.MathUtils.damp(curPitchRef.current, targetPitchRef.current, 10, dt);
       const breathPitch = Math.sin(elapsed * 1.15) * (adsRef.current ? 0.0012 : 0.0038);
-      camera.rotation.y = curYawRef.current;
-      camera.rotation.x = curPitchRef.current + breathPitch;
+      const girlActive = horrorGirlRef.current && horrorStageRef.current !== 'none';
+      const fearCam = girlActive
+        ? THREE.MathUtils.clamp((horrorGirlRef.current!.group.position.z - horrorStartZRef.current) / Math.max(1, -6.0 - horrorStartZRef.current), 0.25, 1.0)
+        : 0;
+      const shakeYaw = girlActive ? Math.sin(elapsed * 29) * 0.011 * fearCam + Math.cos(elapsed * 43) * 0.006 * fearCam : 0;
+      const shakePitch = girlActive ? Math.cos(elapsed * 33) * 0.01 * fearCam : 0;
+      camera.rotation.y = curYawRef.current + shakeYaw;
+      camera.rotation.x = curPitchRef.current + breathPitch + shakePitch;
 
-      // Smooth ADS zoom FOV + crisp gunshot recoil punch
+      // Smooth ADS zoom FOV + crisp gunshot recoil punch (preserves wider portrait view on mobile)
       fovKickRef.current = THREE.MathUtils.damp(fovKickRef.current, 0, 14, dt);
-      const targetFov = (adsRef.current ? 34 : 56) + fovKickRef.current;
+      const targetFov = (adsRef.current ? viewTuning.adsFov : viewTuning.baseFov) + fovKickRef.current;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 13, dt);
         camera.updateProjectionMatrix();
       }
 
-      // Update sky, volumetric god rays, sun/hemi colors, pollen motes, and distant raptors
-      forest.updateAtmosphere(elapsed, dt, mythicMixTargetRef.current);
-      const mix = forest.skyDome.uniforms.uMythicMix.value;
-      fog.color.lerpColors(dayFogColor, mythicFogColor, mix);
-      fog.density = THREE.MathUtils.lerp(0.0092, 0.0145, mix);
+      // Update sky, volumetric god rays, multi-event atmospheres, fog, drifting mist, embers & raptors
+      forest.updateAtmosphere(elapsed, dt, atmosphereModeRef.current, fog);
 
       // Update 1st-person PBR shotgun (sway, recoil, muzzle flash, pump, reload, shell physics)
       shotgun.update(
@@ -543,6 +674,122 @@ export function HuntingModal({
         }
       }
 
+      // Update flagship Blood Moon horror girl encounter ("La Niña de la Luna de Sangre")
+      const girl = horrorGirlRef.current;
+      if (girl && horrorStageRef.current !== 'none') {
+        const stopZ = -6.0;
+        const fear = THREE.MathUtils.clamp(
+          (girl.group.position.z - horrorStartZRef.current) /
+            Math.max(1, stopZ - horrorStartZRef.current),
+          0.18,
+          1.0,
+        );
+        shotgun.setHorrorTremor(fear * (horrorSpeedMultAfterHitRef.current > 1 ? 1.25 : 1.0));
+
+        // Decay spectral ghost phase flash
+        if (horrorPhaseFlashRef.current > 0) {
+          horrorPhaseFlashRef.current = Math.max(0, horrorPhaseFlashRef.current - dt * 2.8);
+        }
+
+        // Handle ultra-fast phantom teleport vanish -> blink -> reappear!
+        if (horrorTeleportTimerRef.current > 0) {
+          horrorTeleportTimerRef.current = Math.max(0, horrorTeleportTimerRef.current - dt);
+          girl.setGhostPhase(0.08, 1.0);
+          if (horrorTeleportTimerRef.current === 0) {
+            const dest = horrorTeleportTargetRef.current;
+            const oldPos = girl.group.position.clone();
+            oldPos.y += 1.05;
+            spawnGhostBurst(oldPos);
+
+            const gyNew = huntingGroundHeightAt(dest.x, dest.z);
+            girl.group.position.set(dest.x, gyNew, dest.z);
+            girl.group.rotation.y = Math.atan2(-dest.x, 0 - dest.z);
+            const newPos = girl.group.position.clone();
+            newPos.y += 1.05;
+            spawnGhostBurst(newPos);
+
+            horrorSpeedMultAfterHitRef.current = 1.38;
+            horrorPhaseFlashRef.current = 1.0;
+            girl.setGhostPhase(0.95, 1.0);
+            sfx.ghostTeleport();
+          }
+        } else {
+          girl.setGhostPhase(1.0 - horrorPhaseFlashRef.current * 0.4, horrorPhaseFlashRef.current);
+        }
+
+        // Accelerating dread heartbeat pulse as she gets closer
+        if (!resolvingRef.current && horrorStageRef.current !== 'lunge') {
+          horrorHeartbeatTimerRef.current -= dt;
+          if (horrorHeartbeatTimerRef.current <= 0) {
+            sfx.heartbeatPulse(fear);
+            horrorHeartbeatTimerRef.current = THREE.MathUtils.lerp(0.98, 0.36, fear);
+          }
+        }
+
+        if (!resolvingRef.current && phaseRef.current === 'aiming' && horrorTeleportTimerRef.current === 0) {
+          const speedMult = (horrorStageRef.current === 'ready' ? 1.18 : 1.0) * horrorSpeedMultAfterHitRef.current;
+          girl.group.position.z += horrorSpeedRef.current * speedMult * dt;
+          // After first hit she aggressively glides inward toward the player from her new flank!
+          if (horrorSpeedMultAfterHitRef.current > 1.0) {
+            girl.group.position.x = THREE.MathUtils.damp(girl.group.position.x, Math.sin(elapsed * 2.2) * 1.1, 1.6, dt);
+          } else {
+            girl.group.position.x = Math.sin(elapsed * 1.1) * 0.48;
+          }
+          const gy = huntingGroundHeightAt(girl.group.position.x, girl.group.position.z);
+          girl.group.position.y = gy;
+          girl.group.rotation.y = Math.atan2(-girl.group.position.x, 0 - girl.group.position.z);
+
+          if (horrorStageRef.current === 'panic_drop' && girl.group.position.z >= horrorReloadZRef.current) {
+            horrorStageRef.current = 'reloading';
+            horrorReloadElapsedRef.current = 0;
+            horrorLastPctRef.current = 0;
+            setHorrorStageUi('reloading');
+            setHorrorReloadPctUi(0);
+            shotgun.triggerFastReload(loadedAmmoRef.current, horrorReloadTotalRef.current);
+          } else if (horrorStageRef.current === 'reloading') {
+            horrorReloadElapsedRef.current += dt;
+            const pct = Math.min(100, Math.round((horrorReloadElapsedRef.current / horrorReloadTotalRef.current) * 100));
+            if (Math.abs(pct - horrorLastPctRef.current) >= 4 || pct === 100) {
+              horrorLastPctRef.current = pct;
+              setHorrorReloadPctUi(pct);
+            }
+            if (horrorReloadElapsedRef.current >= horrorReloadTotalRef.current) {
+              horrorStageRef.current = 'ready';
+              setHorrorStageUi('ready');
+              setLastShotLabel('¡DISPARA!');
+              sfx.shotgunPump();
+            }
+          }
+
+          // Reached the wooden hunting blind -> brief terrifying lunge + jumpscare miss!
+          if (girl.group.position.z >= stopZ) {
+            resolvingRef.current = true;
+            horrorStageRef.current = 'lunge';
+            setHorrorFlashUi(true);
+            sfx.horrorJumpscare();
+            fovKickRef.current = -14;
+            spotTimerRef.current = window.setTimeout(() => {
+              void finishMiss(
+                '¡No llegaste a disparar a tiempo! La Niña de la Luna de Sangre alcanzó tu puesto entre la niebla roja.',
+              );
+            }, 520);
+          }
+        } else if (horrorStageRef.current === 'lunge') {
+          horrorLungeRef.current = Math.min(1, horrorLungeRef.current + dt * 3.8);
+          girl.group.position.z += dt * 4.5;
+        } else if (resolvingRef.current && phaseRef.current === 'aiming') {
+          // Struck with killing shot! Recoil backwards and dissolve into the crimson fog
+          horrorLungeRef.current = Math.max(-0.8, horrorLungeRef.current - dt * 3.0);
+          girl.group.position.z -= dt * 3.5;
+          girl.setGhostPhase(Math.max(0.08, 1.0 - Math.abs(horrorLungeRef.current) * 1.1), 1.0);
+        }
+
+        girl.updateAnim(elapsed, fear, Math.max(0, horrorLungeRef.current));
+        if (!isSoftwareGl && frameCount % 2 === 0) {
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
       // Simulate 3D impact sparks / feather / dust bursts
       for (let i = burstsRef.current.length - 1; i >= 0; i--) {
         const bp = burstsRef.current[i];
@@ -602,7 +849,7 @@ export function HuntingModal({
       shotgunRef.current = null;
       effectsGroupRef.current = null;
     };
-  }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity]);
+  }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity, spawnGhostBurst]);
 
   // Keyboard shortcuts: Shift = hold ADS, R = preview fast reload in idle, Esc = close
   useEffect(() => {
@@ -669,11 +916,15 @@ export function HuntingModal({
         practice?: boolean;
         capReadyToSell?: boolean;
         remaining?: number;
+        inventoryValue?: number;
         huntingGear?: PlayerHuntingGearState;
         state?: BootstrapResponse;
       }>('/api/hunting/complete', { token, shotsFired: Math.max(1, shotsFiredRef.current) });
       const species = HUNT_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
       const isPractice = Boolean(res.practice);
+      if (typeof res.inventoryValue === 'number') {
+        setHuntInventoryValue(Math.max(0, res.inventoryValue));
+      }
       if (typeof res.capReadyToSell === 'boolean') {
         setHuntCapReady(res.capReadyToSell);
       }
@@ -732,6 +983,61 @@ export function HuntingModal({
 
       disposeActiveAnimal();
 
+      const loaded = Math.max(1, catchData.loadedAmmo ?? shotgunCapacityRef.current);
+      loadedAmmoRef.current = loaded;
+      shotsLeftRef.current = loaded;
+      shotsFiredRef.current = 0;
+      resolvingRef.current = false;
+
+      setLoadedAmmoUi(loaded);
+      setShotsLeftUi(loaded);
+      setHitmarkerUi('none');
+      setLastShotLabel(null);
+
+      // Flagship Blood Moon horror girl encounter!
+      if (catchData.species.slug === 'nina-luna-sangre') {
+        const girl = createHorrorGirl3D(mats);
+        // Random distance variant: 'far' | 'mid' | 'close'
+        const vRoll = Math.random();
+        const startZ = vRoll < 0.34 ? -56 : vRoll < 0.68 ? -43 : -31;
+        const speed = vRoll < 0.34 ? 6.4 : vRoll < 0.68 ? 5.2 : 4.2;
+        const gy = huntingGroundHeightAt(0, startZ);
+        girl.group.position.set(0, gy, startZ);
+        girl.group.rotation.y = 0; // faces +Z straight at the player blind!
+        scene.add(girl.group);
+        horrorGirlRef.current = girl;
+
+        horrorStartZRef.current = startZ;
+        // Mid-way reload trigger + randomized nervous reload duration!
+        horrorReloadZRef.current = startZ * (0.46 + Math.random() * 0.16);
+        horrorSpeedRef.current = speed;
+        horrorReloadTotalRef.current = 0.95 + Math.random() * 1.15;
+        horrorReloadElapsedRef.current = 0;
+        horrorHeartbeatTimerRef.current = 0.25;
+        horrorLungeRef.current = 0;
+        horrorLastPctRef.current = -1;
+        horrorStageRef.current = 'panic_drop';
+        const neededHits = loaded >= 2 ? 2 : 1;
+        horrorHitsDoneRef.current = 0;
+        horrorHitsNeededRef.current = neededHits;
+        horrorPhaseFlashRef.current = 0;
+        horrorTeleportTimerRef.current = 0;
+        horrorSpeedMultAfterHitRef.current = 1.0;
+        girl.setGhostPhase(1, 0);
+        setHorrorStageUi('panic_drop');
+        setHorrorReloadPctUi(0);
+        setHorrorFlashUi(false);
+        setHorrorHitsUi({ done: 0, needed: neededHits });
+
+        // Character panics and physically drops live shells onto the blind ledge!
+        shotgunRef.current?.triggerPanicFumble(Math.min(5, loaded + 2));
+        shotgunRef.current?.setHorrorTremor(0.55);
+        sfx.shellSpill();
+
+        setPhase('aiming');
+        return;
+      }
+
       const params = getHuntTargetParams(catchData.species);
       // Map existing 2D percentage speed cleanly to exciting 3D clearing meters/second
       const baseSpeed3D = THREE.MathUtils.clamp(params.speedPctPerSec * 0.24, 5.2, 20.5);
@@ -763,16 +1069,6 @@ export function HuntingModal({
         params.changeMinSec + Math.random() * (params.changeMaxSec - params.changeMinSec);
       spookTimerRef.current = 0;
 
-      const loaded = Math.max(1, catchData.loadedAmmo ?? shotgunCapacityRef.current);
-      loadedAmmoRef.current = loaded;
-      shotsLeftRef.current = loaded;
-      shotsFiredRef.current = 0;
-      resolvingRef.current = false;
-
-      setLoadedAmmoUi(loaded);
-      setShotsLeftUi(loaded);
-      setHitmarkerUi('none');
-      setLastShotLabel(null);
       setPhase('aiming');
     },
     [disposeActiveAnimal, pickNew3DVelocity],
@@ -792,8 +1088,17 @@ export function HuntingModal({
 
       const camera = cameraRef.current;
       const animal = animalRef.current;
+      const girl = horrorGirlRef.current;
       const shotgun = shotgunRef.current;
-      if (!camera || !animal || !shotgun) return;
+      if (!camera || !shotgun || (!animal && !girl)) return;
+
+      // During Blood Moon panic fumble or randomized reload, trigger is locked!
+      if (girl && horrorStageRef.current !== 'ready') {
+        sfx.tap();
+        return;
+      }
+
+      const activeProxy = girl ? girl.hitProxy : animal!.hitProxy;
 
       // In desktop/touch click-to-shoot, fire straight down the reticle where the user clicked/centered
       const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -803,19 +1108,19 @@ export function HuntingModal({
       raycaster.layers.set(1);
       raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
 
-      const hits = raycaster.intersectObject(animal.hitProxy, false);
+      const hits = horrorTeleportTimerRef.current > 0 && girl ? [] : raycaster.intersectObject(activeProxy, false);
       let isHit = hits.length > 0;
       let hitPoint = isHit ? hits[0].point.clone() : new THREE.Vector3();
 
-      // Generous optical buckshot spread tolerance for blazing fast legendary/mythic animals
-      if (!isHit) {
+      // Tightened optical buckshot spread tolerance so rare/mythic events feel rewarding & challenging
+      if (!isHit && !(girl && horrorTeleportTimerRef.current > 0)) {
         const proxyWorld = new THREE.Vector3();
-        animal.hitProxy.getWorldPosition(proxyWorld);
+        activeProxy.getWorldPosition(proxyWorld);
         const projected = proxyWorld.clone().project(camera);
         if (projected.z < 1) {
           const distNdc = Math.hypot(projected.x - ndcX, (projected.y - ndcY) * (rect.height / rect.width));
           const params = getHuntTargetParams(currentRolled.species);
-          const spreadTol = Math.max(0.085, Math.min(0.175, params.hitRadiusPct * 0.0145));
+          const spreadTol = girl ? 0.095 : Math.max(0.068, Math.min(0.145, params.hitRadiusPct * 0.0125));
           if (distNdc <= spreadTol) {
             isHit = true;
             hitPoint.copy(proxyWorld);
@@ -836,9 +1141,75 @@ export function HuntingModal({
 
       if (hitmarkerTimerRef.current !== null) window.clearTimeout(hitmarkerTimerRef.current);
 
+      if (isHit && girl) {
+        horrorHitsDoneRef.current += 1;
+        const done = horrorHitsDoneRef.current;
+        const needed = horrorHitsNeededRef.current;
+        setHorrorHitsUi({ done, needed });
+
+        if (done < needed) {
+          // First shot phases through her like a ghost and blinks her to another flank!
+          spawnImpactBurst(hitPoint, true);
+          spawnGhostBurst(hitPoint);
+          sfx.ghostHitPhased();
+          horrorPhaseFlashRef.current = 1.0;
+          horrorTeleportTimerRef.current = 0.16;
+          // Record exact spot where she was shot so she NEVER reappears near prior shot positions
+          horrorPrevHitPositionsRef.current.push({
+            x: girl.group.position.x,
+            z: girl.group.position.z,
+          });
+          const prevs = horrorPrevHitPositionsRef.current;
+          let bestX = 0;
+          let bestZ = -30;
+          let bestMinDist = -1;
+          for (let attempt = 0; attempt < 40; attempt++) {
+            const candX = (Math.random() * 2 - 1) * 13.5;
+            const candZ = -18 - Math.random() * 26;
+            let minDist = Infinity;
+            let minAbsDx = Infinity;
+            for (const p of prevs) {
+              const d = Math.hypot(candX - p.x, candZ - p.z);
+              const dx = Math.abs(candX - p.x);
+              if (d < minDist) minDist = d;
+              if (dx < minAbsDx) minAbsDx = dx;
+            }
+            if (minDist > bestMinDist) {
+              bestMinDist = minDist;
+              bestX = candX;
+              bestZ = candZ;
+            }
+            if (minDist >= 9.5 && minAbsDx >= 5.5) {
+              bestX = candX;
+              bestZ = candZ;
+              break;
+            }
+          }
+          horrorTeleportTargetRef.current = { x: bestX, z: bestZ };
+
+          setHitmarkerUi('hit');
+          setLastShotLabel('¡FANTASMA! ¡OTRA VEZ!');
+          hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 300);
+
+          if (nextShots <= 0) {
+            resolvingRef.current = true;
+            spotTimerRef.current = window.setTimeout(() => {
+              void finishMiss(
+                '¡Solo la rozaste! La Niña de la Luna de Sangre se desmaterializó y se esfumó entre la niebla al agotarte las balas.',
+              );
+            }, 460);
+          }
+          return;
+        }
+      }
+
       if (isHit) {
         resolvingRef.current = true;
         spawnImpactBurst(hitPoint, true);
+        if (girl) {
+          spawnGhostBurst(hitPoint);
+          horrorPhaseFlashRef.current = 1.0;
+        }
         sfx.huntHit();
         setHitmarkerUi('hit');
         setLastShotLabel('¡IMPACTO CERTERO!');
@@ -861,8 +1232,10 @@ export function HuntingModal({
       hitmarkerTimerRef.current = window.setTimeout(() => setHitmarkerUi('none'), 220);
 
       spookTimerRef.current = 0.85;
-      const p = animalParamsRef.current;
-      pickNew3DVelocity(animalBaseSpeedRef.current * p.spookBoost, animal.isAerial);
+      if (animal) {
+        const p = animalParamsRef.current;
+        pickNew3DVelocity(animalBaseSpeedRef.current * p.spookBoost, animal.isAerial);
+      }
       setLastShotLabel(
         nextShots > 0
           ? `¡FALLO! Quedan ${nextShots} disparo${nextShots === 1 ? '' : 's'}`
@@ -886,25 +1259,29 @@ export function HuntingModal({
         }, 460);
       }
     },
-    [spawnImpactBurst, pickNew3DVelocity, finishCaught, finishMiss],
+    [spawnImpactBurst, spawnGhostBurst, pickNew3DVelocity, finishCaught, finishMiss],
   );
 
-  const handleStartHunt = useCallback(async () => {
+  const handleStartHunt = useCallback(async (forceSlug?: string) => {
     if (!nearCabin || submitting) return;
-    if (isPracticeMode) {
+    const isForcedDemo = Boolean(forceSlug && isDemoSessionActive());
+    if (!isForcedDemo && isPracticeMode) {
       onNotify(
         huntCapReady
-          ? 'Ya tienes suficientes piezas para llegar a 10.000 GZC. Véndelas en La Coracha antes de volver a cazar.'
+          ? `Ya tienes suficientes piezas para llegar a ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelas en La Coracha antes de volver a cazar.`
           : `Cupo diario de caza completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00.`,
       );
       return;
     }
-    if (huntGear.ammo <= 0) {
+    if (!isForcedDemo && huntGear.ammo <= 0) {
       onNotify(
         `No tienes balas. Compra cartuchos (${HUNTING_AMMO_UNIT_PRICE} GZC/bala) en la Armería de La Coracha.`,
       );
       return;
     }
+    // Dismiss swipe hint immediately as soon as the player taps Cargar y Acechar
+    setShowSwipeHint(false);
+    bumpHuntSwipeCount();
     clearTimers();
     disposeActiveAnimal();
     setPhase('spotting');
@@ -914,11 +1291,14 @@ export function HuntingModal({
     shotsFiredRef.current = 0;
     setLastShotLabel(null);
     setHitmarkerUi('none');
-    mythicMixTargetRef.current = 0;
+    atmosphereModeRef.current = 'day';
     sfx.tap();
 
     try {
-      const started = await postJson<RolledHuntResponse>('/api/hunting/start');
+      const started = await postJson<RolledHuntResponse>(
+        '/api/hunting/start',
+        isForcedDemo ? { forceSlug } : undefined,
+      );
       activeTokenRef.current = started.token;
       rolledRef.current = started;
       setRolled(started);
@@ -938,33 +1318,78 @@ export function HuntingModal({
       setLoadedAmmoUi(loaded);
       setShotsLeftUi(loaded);
 
-      // Play snappy rapid 3D shotgun reload animation during the 1.55s spotting phase!
-      shotgunRef.current?.triggerFastReload(loaded);
-      sfx.bushRustle();
-
+      const slug = started.species.slug;
+      const isBloodMoon = slug === 'nina-luna-sangre';
+      const isEclipse = slug === 'fenix-ceniza';
+      const isAurora = slug === 'aurora-zorro';
+      const isStorm = slug === 'tormenta-lobo';
+      const isGolden = slug === 'ciervo-volante-oro';
+      const isSpirit = slug === 'espiritu-alcornocal';
+      const isFrost = slug === 'ciervo-albino';
+      const isFirefly = slug === 'luciernaga-astral';
       const isMythicSpawn = started.species.rarity === 'mitico';
-      mythicMixTargetRef.current = isMythicSpawn ? 1 : 0;
-      if (isMythicSpawn) {
+
+      if (isBloodMoon) {
+        atmosphereModeRef.current = 'blood_moon';
+        sfx.bloodMoonOmen();
+      } else if (isEclipse) {
+        atmosphereModeRef.current = 'eclipse';
+        sfx.eclipseChime();
+      } else if (isAurora) {
+        atmosphereModeRef.current = 'aurora';
+        sfx.auroraShimmer();
+      } else if (isStorm) {
+        atmosphereModeRef.current = 'storm';
+        sfx.thunderCrack();
+      } else if (isGolden) {
+        atmosphereModeRef.current = 'golden';
+        sfx.eclipseChime();
+      } else if (isSpirit) {
+        atmosphereModeRef.current = 'spirit';
         sfx.megalodonAlert();
+      } else if (isFrost) {
+        atmosphereModeRef.current = 'frost';
+        sfx.auroraShimmer();
+      } else if (isFirefly) {
+        atmosphereModeRef.current = 'firefly';
+        sfx.auroraShimmer();
+      } else {
+        atmosphereModeRef.current = isMythicSpawn ? 'mythic' : 'day';
+        if (isMythicSpawn) sfx.megalodonAlert();
+      }
+
+      // Skip normal calm reload for Blood Moon — she forces panic drop during aiming!
+      if (!isBloodMoon) {
+        shotgunRef.current?.triggerFastReload(loaded);
+        sfx.bushRustle();
       }
 
       // 1.55s spotting delay clears server anti-cheat timing cleanly (1400ms)
       spotTimerRef.current = window.setTimeout(() => {
-        if (!isMythicSpawn) {
+        if (!isMythicSpawn && !isStorm) {
           sfx.waterBite();
         }
         beginAiming3D(started);
       }, 1550);
     } catch (e) {
       setPhase('idle');
-      mythicMixTargetRef.current = 0;
+      atmosphereModeRef.current = 'day';
       onNotify(e instanceof Error ? e.message : 'No se pudo iniciar la cacería');
       void authFetch('/api/hunting/sell-status')
         .then(async (r) => {
           if (!r.ok) return;
-          const d = (await r.json()) as { remaining?: number; capReadyToSell?: boolean };
-          if (typeof d.remaining === 'number') setHuntRemaining(Math.max(0, d.remaining));
-          setHuntCapReady(Boolean(d.capReadyToSell));
+          const d = (await r.json()) as {
+            remaining?: number;
+            inventoryValue?: number;
+            capReadyToSell?: boolean;
+          };
+          const rem = typeof d.remaining === 'number' ? Math.max(0, d.remaining) : null;
+          const invVal = typeof d.inventoryValue === 'number' ? Math.max(0, d.inventoryValue) : null;
+          if (rem !== null) setHuntRemaining(rem);
+          if (invVal !== null) setHuntInventoryValue(invVal);
+          setHuntCapReady(
+            Boolean(d.capReadyToSell) || (rem !== null && invVal !== null && rem > 0 && invVal >= rem),
+          );
         })
         .catch(() => {});
     }
@@ -1125,11 +1550,15 @@ export function HuntingModal({
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          background: adsUi
-            ? 'radial-gradient(circle at 50% 50%, transparent 32%, rgba(4,9,6,0.72) 100%)'
-            : isActiveMythic
-              ? 'radial-gradient(circle at 50% 48%, transparent 45%, rgba(28,6,36,0.62) 100%)'
-              : 'radial-gradient(circle at 50% 48%, transparent 56%, rgba(4,10,6,0.44) 100%)',
+          background: horrorFlashUi
+            ? 'radial-gradient(circle at 50% 50%, rgba(185,28,28,0.58) 0%, rgba(90,6,12,0.92) 100%)'
+            : activeSpecies?.slug === 'nina-luna-sangre'
+              ? 'radial-gradient(circle at 50% 48%, transparent 34%, rgba(110,12,24,0.72) 100%)'
+              : adsUi
+                ? 'radial-gradient(circle at 50% 50%, transparent 32%, rgba(4,9,6,0.72) 100%)'
+                : isActiveMythic
+                  ? 'radial-gradient(circle at 50% 48%, transparent 45%, rgba(28,6,36,0.62) 100%)'
+                  : 'radial-gradient(circle at 50% 48%, transparent 56%, rgba(4,10,6,0.44) 100%)',
         }}
       />
 
@@ -1200,8 +1629,46 @@ export function HuntingModal({
         </div>
       )}
 
+      {/* Blood Moon Panic / Randomized Reload Status Bar (no blinking dots!) */}
+      {phase === 'aiming' && horrorStageUi !== 'none' && (
+        <div className="pointer-events-none absolute left-1/2 top-28 -translate-x-1/2 flex flex-col items-center gap-1.5 w-60 max-w-[82vw]">
+          <div className="w-full rounded-xl border border-red-400/65 bg-[#1b0509]/92 px-3.5 py-2 text-center shadow-[0_8px_28px_rgba(127,29,29,0.55)]">
+            <p className="text-xs sm:text-sm font-black tracking-widest text-red-100 uppercase">
+              {horrorStageUi === 'panic_drop'
+                ? '¡Se te caen las balas!'
+                : horrorStageUi === 'reloading'
+                  ? 'Recargando'
+                  : `¡Dispara! · ${horrorHitsUi.done}/${horrorHitsUi.needed}`}
+            </p>
+            {horrorStageUi === 'reloading' && (
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-red-950/90 border border-red-500/35">
+                <div
+                  className="h-full bg-gradient-to-r from-red-600 via-amber-400 to-red-100 transition-[width] duration-75"
+                  style={{ width: `${horrorReloadPctUi}%` }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Subtle camera swipe gesture hint: shown on first visit, then once every 10 hunts, dismissed immediately on start */}
+      {phase === 'idle' && showSwipeHint && (
+        <div className="pointer-events-none absolute inset-x-0 top-[42%] -translate-y-1/2 flex flex-col items-center gap-1.5">
+          <div className="relative flex h-11 w-32 items-center justify-center rounded-full border border-white/18 bg-[#08120c]/55 shadow-lg">
+            <div className="absolute h-[2px] w-16 rounded-full bg-gradient-to-r from-transparent via-amber-200/75 to-transparent" />
+            <div className="animate-hunt-swipe-hand text-amber-100 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+              <Hand className="h-6 w-6 stroke-[2]" />
+            </div>
+          </div>
+          <p className="rounded-lg bg-[#08120c]/60 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-50/90 drop-shadow">
+            Desliza para mover la cámara
+          </p>
+        </div>
+      )}
+
       {/* Unobstructed Optical Mildot Reticle (tracks exact cursor on desktop for zero bullet-crosshair mismatch!) */}
-      {phase === 'aiming' && (
+      {phase === 'aiming' && (horrorStageUi === 'none' || horrorStageUi === 'ready') && (
         <div
           ref={reticleRef}
           className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
@@ -1257,9 +1724,11 @@ export function HuntingModal({
         <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 flex flex-col items-center text-center">
           <div
             className={`rounded-xl border px-4 py-2 shadow-xl ${
-              isActiveMythic
-                ? 'border-fuchsia-400/75 bg-[#230930]/90 text-amber-200'
-                : 'border-white/20 bg-[#0a140e]/85 text-white'
+              activeSpecies?.slug === 'nina-luna-sangre'
+                ? 'border-red-500/80 bg-[#1d0408]/94 text-red-100'
+                : isActiveMythic
+                  ? 'border-fuchsia-400/75 bg-[#230930]/90 text-amber-200'
+                  : 'border-white/20 bg-[#0a140e]/85 text-white'
             }`}
           >
             <p className="text-xs sm:text-sm font-bold tracking-wide">
@@ -1268,7 +1737,9 @@ export function HuntingModal({
                 : 'Recargando y rastreando el claro...'}
             </p>
             <p className="mt-0.5 text-[10px] sm:text-[11px] text-emerald-100/85">
-              {loadedAmmoUi} {loadedAmmoUi === 1 ? 'cartucho cargado' : 'cartuchos cargados'}
+              {activeSpecies?.slug === 'nina-luna-sangre'
+                ? 'El sol se tiñe de sangre... algo avanza entre la niebla.'
+                : `${loadedAmmoUi} ${loadedAmmoUi === 1 ? 'cartucho cargado' : 'cartuchos cargados'}`}
             </p>
           </div>
         </div>
@@ -1290,12 +1761,39 @@ export function HuntingModal({
       {/* Sleek Bottom Hunting Blind Dock (idle / aiming — solid dark timber, NO backdrop-blur) */}
       {(phase === 'idle' || phase === 'aiming') && (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3 sm:p-4">
+          {phase === 'idle' && isDemoSessionActive() && (
+            <div className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center justify-center gap-1.5 rounded-xl border border-amber-400/35 bg-[#0b150f]/90 px-2.5 py-2 shadow-lg">
+              <span className="w-full text-center text-[10px] font-bold uppercase tracking-wider text-amber-300/90">
+                Modo Demo · Probar Eventos
+              </span>
+              {[
+                { slug: 'nina-luna-sangre', label: 'Luna de Sangre', cls: 'border-red-500/70 bg-red-950/90 text-red-100 hover:bg-red-900' },
+                { slug: 'fenix-ceniza', label: 'Eclipse Solar', cls: 'border-orange-400/70 bg-orange-950/90 text-orange-100 hover:bg-orange-900' },
+                { slug: 'aurora-zorro', label: 'Aurora Boreal', cls: 'border-teal-400/70 bg-teal-950/90 text-teal-100 hover:bg-teal-900' },
+                { slug: 'tormenta-lobo', label: 'Tormenta', cls: 'border-blue-400/70 bg-blue-950/90 text-blue-100 hover:bg-blue-900' },
+                { slug: 'espiritu-alcornocal', label: 'Espíritu', cls: 'border-rose-400/60 bg-rose-950/90 text-rose-100 hover:bg-rose-900' },
+                { slug: 'ciervo-albino', label: 'Albino', cls: 'border-slate-300/60 bg-slate-900/90 text-slate-100 hover:bg-slate-800' },
+                { slug: 'ciervo-volante-oro', label: 'Ciervo Oro', cls: 'border-amber-400/60 bg-amber-950/90 text-amber-100 hover:bg-amber-900' },
+                { slug: 'luciernaga-astral', label: 'Luciérnaga', cls: 'border-fuchsia-400/60 bg-fuchsia-950/90 text-fuchsia-100 hover:bg-fuchsia-900' },
+              ].map((ev) => (
+                <button
+                  key={ev.slug}
+                  type="button"
+                  onClick={() => void handleStartHunt(ev.slug)}
+                  className={`rounded-lg border px-2 py-1 text-[10px] sm:text-[11px] font-bold transition ${ev.cls}`}
+                >
+                  {ev.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {phase === 'idle' && isPracticeMode && (
             <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-amber-400/50 bg-[#2a1a07]/94 px-3 py-2 text-[11px] text-amber-100 shadow-lg">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
               <span>
                 {huntCapReady
-                  ? 'Ya llevas suficientes piezas para llegar a 10.000 GZC hoy. Véndelas en La Coracha.'
+                  ? `Ya llevas suficientes piezas para llegar a ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha.`
                   : `Cupo diario completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`}
               </span>
             </div>
@@ -1345,18 +1843,20 @@ export function HuntingModal({
                 )}
                 <button
                   type="button"
-                  disabled={isPracticeMode || huntGear.ammo <= 0}
+                  disabled={!huntStatusLoaded || isPracticeMode || huntGear.ammo <= 0}
                   onClick={() => void handleStartHunt()}
                   className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-300/35 bg-gradient-to-b from-[#3F6B36] to-[#2B4B24] hover:from-[#4A7D40] hover:to-[#345B2C] px-4 sm:px-5 text-xs sm:text-sm font-bold text-white shadow transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
                 >
                   <Crosshair className="h-4 w-4" />
-                  {huntCapReady
-                    ? 'Cupo listo'
-                    : isCapDone
-                      ? 'Cupo lleno'
-                      : huntGear.ammo <= 0
-                        ? 'Sin balas'
-                        : 'Cargar y Acechar'}
+                  {!huntStatusLoaded
+                    ? 'Comprobando...'
+                    : huntCapReady
+                      ? 'Cupo listo'
+                      : isCapDone
+                        ? 'Cupo lleno'
+                        : huntGear.ammo <= 0
+                          ? 'Sin balas'
+                          : 'Cargar y Acechar'}
                 </button>
               </div>
             ) : (
@@ -1462,6 +1962,16 @@ export function HuntingModal({
                   )}
                 </div>
               </div>
+              {isPracticeMode && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-950/65 px-3 py-2 text-[11px] text-amber-100">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                  <span>
+                    {huntCapReady
+                      ? `Ya llevas ${huntInventoryValue.toLocaleString('es-ES')} GZC para vender (máx. ${huntRemaining.toLocaleString('es-ES')} GZC restantes hoy). Véndelas en La Coracha.`
+                      : `Cupo diario completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00 h.`}
+                  </span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
@@ -1472,18 +1982,45 @@ export function HuntingModal({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || isPracticeMode || huntGear.ammo <= 0}
                   onClick={() => void handleStartHunt()}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold text-white transition ${
-                    rolled.practice
-                      ? 'border-amber-300/40 bg-amber-600 hover:bg-amber-500'
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-slate-800 disabled:text-slate-400 ${
+                    isPracticeMode
+                      ? 'border-amber-300/40 bg-amber-600'
                       : 'border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833]'
                   }`}
                 >
                   <Sparkles className="h-4 w-4" />
-                  Otra cacería
+                  {huntCapReady
+                    ? 'Cupo lleno'
+                    : isCapDone
+                      ? 'Cupo lleno'
+                      : huntGear.ammo <= 0
+                        ? 'Sin balas'
+                        : 'Otra cacería'}
                 </button>
               </div>
+              {isDemoSessionActive() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearTimers();
+                    disposeActiveAnimal();
+                    activeTokenRef.current = null;
+                    rolledRef.current = null;
+                    setRolled(null);
+                    resolvingRef.current = false;
+                    setLastShotLabel(null);
+                    setHitmarkerUi('none');
+                    atmosphereModeRef.current = 'day';
+                    setShowSwipeHint(shouldShowHuntSwipeHint(readHuntSwipeCount()));
+                    setPhase('idle');
+                  }}
+                  className="w-full rounded-xl border border-amber-400/45 bg-amber-950/60 hover:bg-amber-900/75 py-2 text-xs font-bold text-amber-200 transition"
+                >
+                  Probar otro evento (Demo)
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1517,13 +2054,39 @@ export function HuntingModal({
               </button>
               <button
                 type="button"
+                disabled={isPracticeMode || huntGear.ammo <= 0}
                 onClick={() => void handleStartHunt()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833] py-2.5 text-sm font-bold text-white transition"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300/30 bg-[#32572B] hover:bg-[#3C6833] py-2.5 text-sm font-bold text-white transition disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-slate-800 disabled:text-slate-400"
               >
                 <RotateCcw className="h-4 w-4" />
-                Reintentar
+                {huntCapReady || isCapDone
+                  ? 'Cupo lleno'
+                  : huntGear.ammo <= 0
+                    ? 'Sin balas'
+                    : 'Reintentar'}
               </button>
             </div>
+            {isDemoSessionActive() && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearTimers();
+                  disposeActiveAnimal();
+                  activeTokenRef.current = null;
+                  rolledRef.current = null;
+                  setRolled(null);
+                  resolvingRef.current = false;
+                  setLastShotLabel(null);
+                  setHitmarkerUi('none');
+                  atmosphereModeRef.current = 'day';
+                  setShowSwipeHint(shouldShowHuntSwipeHint(readHuntSwipeCount()));
+                  setPhase('idle');
+                }}
+                className="w-full rounded-xl border border-amber-400/45 bg-amber-950/60 hover:bg-amber-900/75 py-2 text-xs font-bold text-amber-200 transition"
+              >
+                Probar otro evento (Demo)
+              </button>
+            )}
           </div>
         </div>
       )}

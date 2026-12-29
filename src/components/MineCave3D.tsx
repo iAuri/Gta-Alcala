@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   MINE_BOUNDS,
+  MINE_DAILY_SELL_CAP,
   MINE_ORES_BY_TYPE,
   MINE_SPAWN_POS,
   MINE_STALL_POS,
@@ -528,7 +529,12 @@ export const MineCave3D = React.forwardRef<MineCave3DHandle, MineCave3DProps>(
         sideShard.rotation.set(0.28, gz + 1.2, -0.32);
         sellGroup.add(sideShard);
       }
-      const sellSignTex = makeMineSignTexture('VENTA MINERALES', 'TOPE 10.000 GZC · [V]', '#064e3b', '#34d399');
+      const sellSignTex = makeMineSignTexture(
+        'VENTA MINERALES',
+        `TOPE ${MINE_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC · [V]`,
+        '#064e3b',
+        '#34d399',
+      );
       ownedExtraTextures.push(sellSignTex);
       const sellSign = new THREE.Mesh(
         new THREE.PlaneGeometry(2.8, 0.88),

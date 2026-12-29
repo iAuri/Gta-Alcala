@@ -196,6 +196,27 @@
   animation: water-caustic-drift 6.5s ease-in-out infinite;
 }
 
+@keyframes hunt-swipe-hand {
+  0%, 100% {
+    transform: translate3d(-26px, 0, 0) rotate(-10deg);
+    opacity: 0.72;
+  }
+  20% {
+    opacity: 0.98;
+  }
+  50% {
+    transform: translate3d(26px, 0, 0) rotate(10deg);
+    opacity: 0.98;
+  }
+  80% {
+    opacity: 0.95;
+  }
+}
+
+.animate-hunt-swipe-hand {
+  animation: hunt-swipe-hand 2.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-plant-sway,
   .animate-water-drop,
@@ -207,7 +228,8 @@
   .animate-lupa-border-blink,
   .animate-fish-bubble,
   .animate-bobber-drift,
-  .animate-water-caustic {
+  .animate-water-caustic,
+  .animate-hunt-swipe-hand {
     animation: none !important;
   }
 }

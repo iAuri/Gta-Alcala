@@ -94,6 +94,101 @@ function buildBoulderGeo(seed: number): THREE.BufferGeometry {
   return geo;
 }
 
+/** Merges simple indexed/non-indexed BufferGeometries with position/normal/uv attributes cleanly. */
+function mergeSimpleGeos(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (const g of parts) {
+    totalVerts += g.attributes.position.count;
+    totalIdx += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint32Array(totalIdx);
+  let vOff = 0;
+  let iOff = 0;
+  for (const g of parts) {
+    const p = g.attributes.position;
+    const n = g.attributes.normal;
+    const uv = g.attributes.uv;
+    for (let i = 0; i < p.count; i++) {
+      positions[(vOff + i) * 3] = p.getX(i);
+      positions[(vOff + i) * 3 + 1] = p.getY(i);
+      positions[(vOff + i) * 3 + 2] = p.getZ(i);
+      normals[(vOff + i) * 3] = n ? n.getX(i) : 0;
+      normals[(vOff + i) * 3 + 1] = n ? n.getY(i) : 1;
+      normals[(vOff + i) * 3 + 2] = n ? n.getZ(i) : 0;
+      uvs[(vOff + i) * 2] = uv ? uv.getX(i) : 0;
+      uvs[(vOff + i) * 2 + 1] = uv ? uv.getY(i) : 0;
+    }
+    if (g.index) {
+      const idx = g.index;
+      for (let i = 0; i < idx.count; i++) indices[iOff + i] = idx.getX(i) + vOff;
+      iOff += idx.count;
+    } else {
+      for (let i = 0; i < p.count; i++) indices[iOff + i] = i + vOff;
+      iOff += p.count;
+    }
+    vOff += p.count;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  return merged;
+}
+
+/** Realistic crossed curved-blade grass tuft geometry grounded at y = 0 (uv.y = 0 at roots for wind sway). */
+function buildGrassTuftGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const cardCount = 3;
+  for (let c = 0; c < cardCount; c++) {
+    const plane = new THREE.PlaneGeometry(0.95, 0.72, 1, 3);
+    plane.translate(0, 0.36, 0);
+    const p = plane.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i);
+      const t = Math.max(0, y / 0.72);
+      // Graceful outward curve toward tips
+      p.setZ(i, p.getZ(i) + t * t * 0.14);
+    }
+    plane.rotateY((c / cardCount) * Math.PI + (c === 1 ? 0.15 : -0.08));
+    plane.computeVertexNormals();
+    parts.push(plane);
+  }
+  return mergeSimpleGeos(parts);
+}
+
+/** Lush Mediterranean arched 7-frond fern rosette grounded flush at y = 0. */
+function buildFernRosetteGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const frondCount = 7;
+  for (let f = 0; f < frondCount; f++) {
+    const angle = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.18;
+    const len = 0.88 + (f % 3) * 0.12;
+    const frond = new THREE.PlaneGeometry(0.56, len, 2, 4);
+    frond.translate(0, len * 0.5, 0);
+    const p = frond.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const t = Math.max(0, y / len);
+      // Classic fern arch: rises outward from crown then droops gracefully
+      const archY = Math.sin(t * Math.PI * 0.76) * 0.44 - t * t * 0.16;
+      const archZ = t * len * 0.96;
+      const cup = Math.abs(x) * 0.18;
+      p.setXYZ(i, x, archY + cup, archZ);
+    }
+    frond.rotateY(angle);
+    frond.computeVertexNormals();
+    parts.push(frond);
+  }
+  return mergeSimpleGeos(parts);
+}
+
 /** Builds the detailed elevated wooden hunting blind (*Puesto de Caza*) framing the camera view. */
 function createHuntingBlind3D(
   mats: HuntingMaterialLibrary,
@@ -258,6 +353,18 @@ function createHuntingBlind3D(
   return { group, ledgeY, dispose: () => geos.forEach((g) => g.dispose()) };
 }
 
+export type HuntingAtmosphereMode =
+  | 'day'
+  | 'mythic'
+  | 'blood_moon'
+  | 'eclipse'
+  | 'aurora'
+  | 'storm'
+  | 'golden'
+  | 'spirit'
+  | 'frost'
+  | 'firefly';
+
 export interface HuntingForestRig {
   group: THREE.Group;
   blindLedgeY: number;
@@ -266,7 +373,12 @@ export interface HuntingForestRig {
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   bounceLight: THREE.DirectionalLight;
-  updateAtmosphere: (elapsed: number, dt: number, mythicMix: number) => void;
+  updateAtmosphere: (
+    elapsed: number,
+    dt: number,
+    modeOrMix: HuntingAtmosphereMode | number,
+    fog?: THREE.FogExp2,
+  ) => void;
   dispose: () => void;
 }
 
@@ -409,21 +521,22 @@ export function createHuntingForestWorld(
   crownSubInst.computeBoundingSphere();
   group.add(trunkInst, crownMainInst, crownSubInst);
 
-  // 5. Instanced Ferns, Shrubs, Dry Grass Tufts & Granite Boulders in the Clearing & Understory
-  const fernGeo = trackGeo(new THREE.ConeGeometry(0.68, 0.72, 5));
-  const fernCount = 190;
+  // 5. Realistic Instanced Ferns (arched 7-frond rosettes) & Crossed Curved Grass Tufts
+  const fernGeo = trackGeo(buildFernRosetteGeo());
+  const fernCount = 240;
   const fernInst = new THREE.InstancedMesh(fernGeo, mats.fernMat, fernCount);
+  fernInst.receiveShadow = true;
   for (let i = 0; i < fernCount; i++) {
-    const x = (rand() - 0.5) * 86;
-    const z = -6 - rand() * 88;
+    const x = (rand() - 0.5) * 84;
+    const z = -6 - rand() * 86;
     const y = huntingGroundHeightAt(x, z);
-    const sc = 0.7 + rand() * 1.15;
-    dummy.position.set(x, y + 0.14 * sc, z);
-    dummy.rotation.set(Math.PI, rand() * Math.PI * 2, 0);
-    dummy.scale.set(sc * 1.35, sc * 0.65, sc * 1.35);
+    const sc = 0.72 + rand() * 0.92;
+    dummy.position.set(x, y - 0.04, z);
+    dummy.rotation.set((rand() - 0.5) * 0.14, rand() * Math.PI * 2, (rand() - 0.5) * 0.14);
+    dummy.scale.set(sc * (0.9 + rand() * 0.28), sc * (0.85 + rand() * 0.35), sc * (0.9 + rand() * 0.28));
     dummy.updateMatrix();
     fernInst.setMatrixAt(i, dummy.matrix);
-    color.setHSL(0.24 + rand() * 0.08, 0.38, 0.28 + rand() * 0.16);
+    color.setHSL(0.24 + rand() * 0.06, 0.28 + rand() * 0.12, 0.62 + rand() * 0.22);
     fernInst.setColorAt(i, color);
   }
   fernInst.instanceMatrix.needsUpdate = true;
@@ -431,20 +544,22 @@ export function createHuntingForestWorld(
   fernInst.computeBoundingSphere();
   group.add(fernInst);
 
-  const grassGeo = trackGeo(new THREE.ConeGeometry(0.14, 0.68, 4));
-  const grassCount = 320;
+  const grassGeo = trackGeo(buildGrassTuftGeo());
+  const grassCount = 680;
   const grassInst = new THREE.InstancedMesh(grassGeo, mats.grassMat, grassCount);
+  grassInst.receiveShadow = true;
   for (let i = 0; i < grassCount; i++) {
-    const x = (rand() - 0.5) * 64;
-    const z = -7 - rand() * 64;
+    const x = (rand() - 0.5) * 68;
+    const z = -5.5 - rand() * 68;
     const y = huntingGroundHeightAt(x, z);
-    const sc = 0.6 + rand() * 1.1;
-    dummy.position.set(x, y + 0.25 * sc, z);
-    dummy.rotation.set((rand() - 0.5) * 0.28, rand() * Math.PI * 2, (rand() - 0.5) * 0.28);
-    dummy.scale.set(sc, sc, sc);
+    const sc = 0.58 + rand() * 1.12;
+    dummy.position.set(x, y - 0.05, z);
+    dummy.rotation.set((rand() - 0.5) * 0.14, rand() * Math.PI * 2, (rand() - 0.5) * 0.14);
+    dummy.scale.set(sc * (0.85 + rand() * 0.45), sc * (0.75 + rand() * 0.65), sc * (0.85 + rand() * 0.45));
     dummy.updateMatrix();
     grassInst.setMatrixAt(i, dummy.matrix);
-    color.setHSL(0.16 + rand() * 0.08, 0.38, 0.34 + rand() * 0.18);
+    // Natural Mediterranean olive/straw/emerald meadow variation (multiplies grass card texture)
+    color.setHSL(0.15 + rand() * 0.12, 0.22 + rand() * 0.16, 0.72 + rand() * 0.26);
     grassInst.setColorAt(i, color);
   }
   grassInst.instanceMatrix.needsUpdate = true;
@@ -568,12 +683,216 @@ export function createHuntingForestWorld(
   const blind = createHuntingBlind3D(mats, !isSoftwareGl);
   group.add(blind.group);
 
+  // 9. Low-ground drifting reddish-white mist banks (visible during Blood Moon horror event)
+  const mistMat = new THREE.MeshBasicMaterial({
+    map: mats.smokeTex,
+    color: 0xe8c4c7,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  localMats.push(mistMat);
+  const mistPlaneGeo = trackGeo(new THREE.PlaneGeometry(24, 9));
+  const mistBanks: Array<{ mesh: THREE.Mesh; baseX: number; speed: number; phase: number }> = [];
+  for (let i = 0; i < 12; i++) {
+    const mx = (rand() - 0.5) * 52;
+    const mz = -12 - rand() * 48;
+    const my = huntingGroundHeightAt(mx, mz) + 1.55 + rand() * 1.6;
+    const mesh = new THREE.Mesh(mistPlaneGeo, mistMat);
+    mesh.position.set(mx, my, mz);
+    mesh.rotation.y = (rand() - 0.5) * 0.5;
+    mesh.scale.setScalar(0.85 + rand() * 0.65);
+    group.add(mesh);
+    mistBanks.push({ mesh, baseX: mx, speed: 0.45 + rand() * 0.55, phase: rand() * Math.PI * 2 });
+  }
+
+  // Rising crimson/ash embers during Blood Moon & Eclipse events
+  const emberCount = 90;
+  const emberPos = new Float32Array(emberCount * 3);
+  for (let i = 0; i < emberCount; i++) {
+    emberPos[i * 3] = (rand() - 0.5) * 46;
+    emberPos[i * 3 + 1] = 0.6 + rand() * 16;
+    emberPos[i * 3 + 2] = -6 - rand() * 52;
+  }
+  const emberGeo = trackGeo(new THREE.BufferGeometry());
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  const emberMat = new THREE.PointsMaterial({
+    map: mats.dustTex,
+    color: 0xff5a5f,
+    size: 0.34,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  localMats.push(emberMat);
+  const embers = new THREE.Points(emberGeo, emberMat);
+  group.add(embers);
+
+  // Golden Sparkle Dust (Ciervo Volante de Oro)
+  const goldCount = 135;
+  const goldPos = new Float32Array(goldCount * 3);
+  for (let i = 0; i < goldCount; i++) {
+    goldPos[i * 3] = (rand() - 0.5) * 44;
+    goldPos[i * 3 + 1] = 0.8 + rand() * 14;
+    goldPos[i * 3 + 2] = -6 - rand() * 48;
+  }
+  const goldGeo = trackGeo(new THREE.BufferGeometry());
+  goldGeo.setAttribute('position', new THREE.BufferAttribute(goldPos, 3));
+  const goldMat = new THREE.PointsMaterial({
+    map: mats.dustTex,
+    color: 0xffd54f,
+    size: 0.42,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  localMats.push(goldMat);
+  const goldDust = new THREE.Points(goldGeo, goldMat);
+  group.add(goldDust);
+
+  // Bioluminescent Firefly Swarm (Luciérnaga Astral)
+  const ffCount = 140;
+  const ffBase = new Float32Array(ffCount * 3);
+  const ffPos = new Float32Array(ffCount * 3);
+  const ffCol = new Float32Array(ffCount * 3);
+  const ffPalette = [
+    new THREE.Color(0x5eead4),
+    new THREE.Color(0xfde047),
+    new THREE.Color(0xe879f9),
+  ];
+  for (let i = 0; i < ffCount; i++) {
+    ffBase[i * 3] = (rand() - 0.5) * 40;
+    ffBase[i * 3 + 1] = 0.9 + rand() * 9.5;
+    ffBase[i * 3 + 2] = -6 - rand() * 42;
+    ffPos[i * 3] = ffBase[i * 3];
+    ffPos[i * 3 + 1] = ffBase[i * 3 + 1];
+    ffPos[i * 3 + 2] = ffBase[i * 3 + 2];
+    const cc = ffPalette[i % ffPalette.length];
+    ffCol[i * 3] = cc.r;
+    ffCol[i * 3 + 1] = cc.g;
+    ffCol[i * 3 + 2] = cc.b;
+  }
+  const ffGeo = trackGeo(new THREE.BufferGeometry());
+  const ffAttr = new THREE.BufferAttribute(ffPos, 3);
+  ffGeo.setAttribute('position', ffAttr);
+  ffGeo.setAttribute('color', new THREE.BufferAttribute(ffCol, 3));
+  const ffMat = new THREE.PointsMaterial({
+    map: mats.dustTex,
+    vertexColors: true,
+    size: 0.52,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  localMats.push(ffMat);
+  const fireflySwarm = new THREE.Points(ffGeo, ffMat);
+  group.add(fireflySwarm);
+
+  // Silver Frost / Moon Crystal Motes (Ciervo Albino)
+  const frostCount = 120;
+  const frostPos = new Float32Array(frostCount * 3);
+  for (let i = 0; i < frostCount; i++) {
+    frostPos[i * 3] = (rand() - 0.5) * 46;
+    frostPos[i * 3 + 1] = 0.6 + rand() * 16;
+    frostPos[i * 3 + 2] = -6 - rand() * 48;
+  }
+  const frostGeo = trackGeo(new THREE.BufferGeometry());
+  frostGeo.setAttribute('position', new THREE.BufferAttribute(frostPos, 3));
+  const frostMat = new THREE.PointsMaterial({
+    map: mats.dustTex,
+    color: 0xe0f2fe,
+    size: 0.34,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  localMats.push(frostMat);
+  const frostMotes = new THREE.Points(frostGeo, frostMat);
+  group.add(frostMotes);
+
+  // Falling slanted rain streaks during Electric Storm event (Lobo de la Tempestad)
+  const rainCount = 260;
+  const rainVerts = new Float32Array(rainCount * 6);
+  for (let i = 0; i < rainCount; i++) {
+    const rx = (rand() - 0.5) * 48;
+    const ry = rand() * 20;
+    const rz = -3 - rand() * 42;
+    rainVerts[i * 6] = rx;
+    rainVerts[i * 6 + 1] = ry;
+    rainVerts[i * 6 + 2] = rz;
+    rainVerts[i * 6 + 3] = rx - 0.24;
+    rainVerts[i * 6 + 4] = ry - 1.35;
+    rainVerts[i * 6 + 5] = rz;
+  }
+  const rainGeo = trackGeo(new THREE.BufferGeometry());
+  const rainAttr = new THREE.BufferAttribute(rainVerts, 3);
+  rainGeo.setAttribute('position', rainAttr);
+  const rainMat = new THREE.LineBasicMaterial({
+    color: 0xcbd5e1,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  localMats.push(rainMat);
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  group.add(rainLines);
+
+  // Target lighting / fog palettes per event atmosphere
   const daySunCol = new THREE.Color(0xffe4b3);
   const mythSunCol = new THREE.Color(0xe8a8ff);
+  const bloodSunCol = new THREE.Color(0xff4c5b);
+  const eclipseSunCol = new THREE.Color(0xff9b42);
+  const auroraSunCol = new THREE.Color(0x7dd3fc);
+  const stormSunCol = new THREE.Color(0x94a3b8);
+  const goldenSunCol = new THREE.Color(0xffcf54);
+  const spiritSunCol = new THREE.Color(0xff8e3c);
+  const frostSunCol = new THREE.Color(0xdbeafe);
+  const fireflySunCol = new THREE.Color(0xa78bfa);
+
   const dayHemiSky = new THREE.Color(0xbde0ff);
   const mythHemiSky = new THREE.Color(0x8864b8);
+  const bloodHemiSky = new THREE.Color(0xd19a9e); // eerie whitish-red sky bounce
+  const eclipseHemiSky = new THREE.Color(0x4b2a1e);
+  const auroraHemiSky = new THREE.Color(0x34d399);
+  const stormHemiSky = new THREE.Color(0x475569);
+  const goldenHemiSky = new THREE.Color(0xfcd34d);
+  const spiritHemiSky = new THREE.Color(0xc2410c);
+  const frostHemiSky = new THREE.Color(0x93c5fd);
+  const fireflyHemiSky = new THREE.Color(0x4c1d95);
+
   const dayRayCol = new THREE.Color(0xffe7ad);
   const mythRayCol = new THREE.Color(0xe082ff);
+  const bloodRayCol = new THREE.Color(0xff5252);
+  const eclipseRayCol = new THREE.Color(0xffb454);
+  const auroraRayCol = new THREE.Color(0x5eead4);
+  const stormRayCol = new THREE.Color(0xcbd5e1);
+  const goldenRayCol = new THREE.Color(0xffdf6b);
+  const spiritRayCol = new THREE.Color(0xf97316);
+  const frostRayCol = new THREE.Color(0xe0f2fe);
+  const fireflyRayCol = new THREE.Color(0x6ee7b7);
+
+  const dayFogCol = new THREE.Color(0xcfe4da);
+  const mythFogCol = new THREE.Color(0x4b2d5f);
+  const bloodFogCol = new THREE.Color(0xcba0a4); // thick whitish-red horror fog!
+  const eclipseFogCol = new THREE.Color(0x301815);
+  const auroraFogCol = new THREE.Color(0x163844);
+  const stormFogCol = new THREE.Color(0x334155);
+  const goldenFogCol = new THREE.Color(0xe7b95b);
+  const spiritFogCol = new THREE.Color(0x6e2a1e);
+  const frostFogCol = new THREE.Color(0xadc8e6);
+  const fireflyFogCol = new THREE.Color(0x1c163a);
+
+  const _sunTmp = new THREE.Color();
+  const _hemiTmp = new THREE.Color();
+  const _rayTmp = new THREE.Color();
+  const _fogTmp = new THREE.Color();
+  let lightningTimer = 0;
+  let lightningPulse = 0;
 
   return {
     group,
@@ -583,39 +902,223 @@ export function createHuntingForestWorld(
     sunLight,
     hemiLight,
     bounceLight,
-    updateAtmosphere: (elapsed, dt, mythicMix) => {
-      skyDome.uniforms.uTime.value = elapsed;
-      skyDome.uniforms.uMythicMix.value = THREE.MathUtils.damp(
-        skyDome.uniforms.uMythicMix.value,
-        mythicMix,
-        2.5,
-        dt,
-      );
-      godRayMat.uniforms.uTime.value = elapsed;
-      godRayMat.uniforms.uIntensity.value = THREE.MathUtils.lerp(0.115, 0.16, skyDome.uniforms.uMythicMix.value);
-      godRayMat.uniforms.uColor.value.lerpColors(dayRayCol, mythRayCol, skyDome.uniforms.uMythicMix.value);
+    updateAtmosphere: (elapsed, dt, modeOrMix, fog) => {
+      const mode: HuntingAtmosphereMode =
+        typeof modeOrMix === 'number' ? (modeOrMix > 0.5 ? 'mythic' : 'day') : modeOrMix;
 
-      sunLight.color.lerpColors(daySunCol, mythSunCol, skyDome.uniforms.uMythicMix.value);
-      sunLight.intensity = THREE.MathUtils.lerp(2.55, 1.55, skyDome.uniforms.uMythicMix.value);
-      hemiLight.color.lerpColors(dayHemiSky, mythHemiSky, skyDome.uniforms.uMythicMix.value);
-      hemiLight.intensity = THREE.MathUtils.lerp(0.88, 0.72, skyDome.uniforms.uMythicMix.value);
+      const u = skyDome.uniforms;
+      u.uTime.value = elapsed;
+      mats.foliageWindTime.value = elapsed;
+
+      const dampRate = mode === 'blood_moon' ? 2.2 : 2.5;
+      u.uMythicMix.value = THREE.MathUtils.damp(u.uMythicMix.value, mode === 'mythic' ? 1 : 0, dampRate, dt);
+      u.uBloodMix.value = THREE.MathUtils.damp(u.uBloodMix.value, mode === 'blood_moon' ? 1 : 0, dampRate, dt);
+      u.uEclipseMix.value = THREE.MathUtils.damp(u.uEclipseMix.value, mode === 'eclipse' ? 1 : 0, dampRate, dt);
+      u.uAuroraMix.value = THREE.MathUtils.damp(u.uAuroraMix.value, mode === 'aurora' ? 1 : 0, dampRate, dt);
+      u.uStormMix.value = THREE.MathUtils.damp(u.uStormMix.value, mode === 'storm' ? 1 : 0, dampRate, dt);
+      u.uGoldenMix.value = THREE.MathUtils.damp(u.uGoldenMix.value, mode === 'golden' ? 1 : 0, dampRate, dt);
+      u.uSpiritMix.value = THREE.MathUtils.damp(u.uSpiritMix.value, mode === 'spirit' ? 1 : 0, dampRate, dt);
+      u.uFrostMix.value = THREE.MathUtils.damp(u.uFrostMix.value, mode === 'frost' ? 1 : 0, dampRate, dt);
+      u.uFireflyMix.value = THREE.MathUtils.damp(u.uFireflyMix.value, mode === 'firefly' ? 1 : 0, dampRate, dt);
+
+      // Periodic dramatic lightning flashes during Electric Storm event
+      if (mode === 'storm') {
+        lightningTimer -= dt;
+        if (lightningTimer <= 0) {
+          lightningPulse = 1.0;
+          lightningTimer = 2.2 + Math.random() * 4.0;
+        }
+      }
+      lightningPulse = Math.max(0, lightningPulse - dt * 5.2);
+      u.uLightning.value = lightningPulse * u.uStormMix.value;
+
+      const mMyth = u.uMythicMix.value;
+      const mBlood = u.uBloodMix.value;
+      const mEcl = u.uEclipseMix.value;
+      const mAur = u.uAuroraMix.value;
+      const mStorm = u.uStormMix.value;
+      const mGold = u.uGoldenMix.value;
+      const mSpirit = u.uSpiritMix.value;
+      const mFrost = u.uFrostMix.value;
+      const mFf = u.uFireflyMix.value;
+      const maxEvent = Math.max(mMyth, mBlood, mEcl, mAur, mStorm, mGold, mSpirit, mFrost, mFf);
+
+      _sunTmp.copy(daySunCol);
+      _sunTmp.lerp(mythSunCol, mMyth);
+      _sunTmp.lerp(bloodSunCol, mBlood);
+      _sunTmp.lerp(eclipseSunCol, mEcl);
+      _sunTmp.lerp(auroraSunCol, mAur);
+      _sunTmp.lerp(stormSunCol, mStorm);
+      _sunTmp.lerp(goldenSunCol, mGold);
+      _sunTmp.lerp(spiritSunCol, mSpirit);
+      _sunTmp.lerp(frostSunCol, mFrost);
+      _sunTmp.lerp(fireflySunCol, mFf);
+      sunLight.color.copy(_sunTmp);
+      sunLight.intensity =
+        2.55 * (1 - maxEvent) +
+        1.55 * mMyth +
+        1.38 * mBlood +
+        1.15 * mEcl +
+        1.42 * mAur +
+        0.92 * mStorm +
+        2.65 * mGold +
+        1.78 * mSpirit +
+        1.95 * mFrost +
+        1.18 * mFf +
+        lightningPulse * 4.5 * mStorm;
+
+      _hemiTmp.copy(dayHemiSky);
+      _hemiTmp.lerp(mythHemiSky, mMyth);
+      _hemiTmp.lerp(bloodHemiSky, mBlood);
+      _hemiTmp.lerp(eclipseHemiSky, mEcl);
+      _hemiTmp.lerp(auroraHemiSky, mAur);
+      _hemiTmp.lerp(stormHemiSky, mStorm);
+      _hemiTmp.lerp(goldenHemiSky, mGold);
+      _hemiTmp.lerp(spiritHemiSky, mSpirit);
+      _hemiTmp.lerp(frostHemiSky, mFrost);
+      _hemiTmp.lerp(fireflyHemiSky, mFf);
+      hemiLight.color.copy(_hemiTmp);
+      hemiLight.intensity =
+        0.88 -
+        0.16 * mMyth -
+        0.08 * mBlood -
+        0.34 * mEcl -
+        0.12 * mAur -
+        0.25 * mStorm +
+        0.18 * mGold -
+        0.1 * mSpirit +
+        0.1 * mFrost -
+        0.32 * mFf +
+        lightningPulse * 1.4 * mStorm;
+
+      _rayTmp.copy(dayRayCol);
+      _rayTmp.lerp(mythRayCol, mMyth);
+      _rayTmp.lerp(bloodRayCol, mBlood);
+      _rayTmp.lerp(eclipseRayCol, mEcl);
+      _rayTmp.lerp(auroraRayCol, mAur);
+      _rayTmp.lerp(stormRayCol, mStorm);
+      _rayTmp.lerp(goldenRayCol, mGold);
+      _rayTmp.lerp(spiritRayCol, mSpirit);
+      _rayTmp.lerp(frostRayCol, mFrost);
+      _rayTmp.lerp(fireflyRayCol, mFf);
+      godRayMat.uniforms.uTime.value = elapsed;
+      godRayMat.uniforms.uColor.value.copy(_rayTmp);
+      godRayMat.uniforms.uIntensity.value =
+        0.115 +
+        0.045 * mMyth +
+        0.075 * mBlood +
+        0.06 * mEcl +
+        0.04 * mAur -
+        0.05 * mStorm +
+        0.145 * mGold +
+        0.095 * mSpirit +
+        0.06 * mFrost +
+        0.05 * mFf;
+
+      if (fog) {
+        _fogTmp.copy(dayFogCol);
+        _fogTmp.lerp(mythFogCol, mMyth);
+        _fogTmp.lerp(bloodFogCol, mBlood);
+        _fogTmp.lerp(eclipseFogCol, mEcl);
+        _fogTmp.lerp(auroraFogCol, mAur);
+        _fogTmp.lerp(stormFogCol, mStorm);
+        _fogTmp.lerp(goldenFogCol, mGold);
+        _fogTmp.lerp(spiritFogCol, mSpirit);
+        _fogTmp.lerp(frostFogCol, mFrost);
+        _fogTmp.lerp(fireflyFogCol, mFf);
+        fog.color.copy(_fogTmp);
+        fog.density =
+          0.0092 +
+          0.0053 * mMyth +
+          0.0138 * mBlood +
+          0.0048 * mEcl +
+          0.0022 * mAur +
+          0.0078 * mStorm +
+          0.0038 * mGold +
+          0.0068 * mSpirit +
+          0.0044 * mFrost +
+          0.0032 * mFf;
+      }
+
+      // Low-ground drifting whitish-red fog banks during Blood Moon & subtle mist during Spirit
+      mistMat.opacity = Math.max(mBlood * 0.42, mSpirit * 0.24);
+      mistMat.color.setHex(mSpirit > mBlood ? 0xe8a87c : 0xe8c4c7);
+      if (mistMat.opacity > 0.02) {
+        for (const mb of mistBanks) {
+          mb.mesh.position.x = mb.baseX + Math.sin(elapsed * 0.18 * mb.speed + mb.phase) * 5.2;
+        }
+      }
+
+      // Rising embers during Blood Moon, Solar Eclipse & Spirit events
+      const emberVis = Math.max(mBlood, mEcl, mSpirit);
+      emberMat.opacity = emberVis * 0.78;
+      if (emberVis > 0.02) {
+        emberMat.color.setHex(mSpirit > Math.max(mBlood, mEcl) ? 0xffb74d : mBlood > mEcl ? 0xff4c5b : 0xffae42);
+        embers.position.y = (elapsed * 1.45) % 8.0;
+        embers.position.x = Math.sin(elapsed * 0.55) * 1.6;
+      }
+
+      // Golden shimmering dust storm for Ciervo Volante de Oro (and subtle trace for Spirit)
+      goldMat.opacity = Math.max(mGold * 0.92, mSpirit * 0.36);
+      if (goldMat.opacity > 0.02) {
+        goldDust.position.y = Math.sin(elapsed * 0.6) * 0.9 + ((elapsed * 0.55) % 4.5);
+        goldDust.position.x = Math.cos(elapsed * 0.42) * 1.8;
+      }
+
+      // Bioluminescent firefly swarm for Luciérnaga Astral
+      ffMat.opacity = mFf * 0.96;
+      if (mFf > 0.02) {
+        for (let i = 0; i < ffCount; i++) {
+          ffPos[i * 3] = ffBase[i * 3] + Math.sin(elapsed * (0.9 + (i % 5) * 0.25) + i) * 1.4;
+          ffPos[i * 3 + 1] = ffBase[i * 3 + 1] + Math.cos(elapsed * (1.1 + (i % 3) * 0.35) + i * 0.7) * 0.85;
+          ffPos[i * 3 + 2] = ffBase[i * 3 + 2] + Math.sin(elapsed * 0.7 + i * 1.3) * 1.1;
+        }
+        ffAttr.needsUpdate = true;
+      }
+
+      // Silver frost crystal motes for Ciervo Albino
+      frostMat.opacity = mFrost * 0.82;
+      if (mFrost > 0.02) {
+        frostMotes.position.y = -((elapsed * 1.1) % 6.0);
+        frostMotes.position.x = Math.sin(elapsed * 0.35) * 2.1;
+      }
+
+      // Falling slanted storm rain streaks illuminated by lightning
+      rainMat.opacity = mStorm * (0.42 + lightningPulse * 0.48);
+      if (mStorm > 0.02) {
+        for (let i = 0; i < rainCount; i++) {
+          rainVerts[i * 6 + 1] -= 26.0 * dt;
+          rainVerts[i * 6] -= 3.8 * dt;
+          if (rainVerts[i * 6 + 1] < 0) {
+            rainVerts[i * 6] = (Math.random() - 0.5) * 48;
+            rainVerts[i * 6 + 1] = 18 + Math.random() * 6;
+          }
+          rainVerts[i * 6 + 3] = rainVerts[i * 6] - 0.24;
+          rainVerts[i * 6 + 4] = rainVerts[i * 6 + 1] - 1.35;
+        }
+        rainAttr.needsUpdate = true;
+      }
 
       // Gently drift pollen motes through the sunlit clearing
       motes.position.x = Math.sin(elapsed * 0.22) * 0.85;
       motes.position.y = Math.cos(elapsed * 0.31) * 0.4;
+      moteMat.opacity = 0.58 * Math.max(0.15, 1.0 - mBlood * 0.85 - mStorm * 0.75 - mFf * 0.75);
 
-      // Orbit distant soaring raptors lazily high above the sunlit canopy
-      for (const r of raptors) {
-        const a = elapsed * r.speed + r.phase;
-        const x = Math.cos(a) * r.radius;
-        const z = -42 + Math.sin(a) * (r.radius * 0.65);
-        r.pivot.position.set(x, r.yBase + Math.sin(elapsed * 0.8 + r.phase) * 0.85, z);
-        const tangentX = -Math.sin(a) * r.speed * r.radius;
-        const tangentZ = Math.cos(a) * r.speed * r.radius * 0.65;
-        r.pivot.rotation.y = Math.atan2(tangentX, tangentZ);
-        const flap = Math.sin(elapsed * 2.2 + r.phase) > 0.65 ? Math.sin(elapsed * 7.5 + r.phase) * 0.34 : 0.08;
-        r.wingL.rotation.z = flap;
-        r.wingR.rotation.z = -flap;
+      // Orbit distant soaring raptors lazily high above the sunlit canopy (hide in Blood Moon / Night Fireflies)
+      raptorGroup.visible = mBlood < 0.45 && mFf < 0.45;
+      if (raptorGroup.visible) {
+        for (const r of raptors) {
+          const a = elapsed * r.speed + r.phase;
+          const x = Math.cos(a) * r.radius;
+          const z = -42 + Math.sin(a) * (r.radius * 0.65);
+          r.pivot.position.set(x, r.yBase + Math.sin(elapsed * 0.8 + r.phase) * 0.85, z);
+          const tangentX = -Math.sin(a) * r.speed * r.radius;
+          const tangentZ = Math.cos(a) * r.speed * r.radius * 0.65;
+          r.pivot.rotation.y = Math.atan2(tangentX, tangentZ);
+          const flap = Math.sin(elapsed * 2.2 + r.phase) > 0.65 ? Math.sin(elapsed * 7.5 + r.phase) * 0.34 : 0.08;
+          r.wingL.rotation.z = flap;
+          r.wingR.rotation.z = -flap;
+        }
       }
     },
     dispose: () => {

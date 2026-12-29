@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sfx } from '../lib/audio.ts';
 import type { HuntingMaterialLibrary } from './huntingPBR3D.ts';
+import { buildArticulatedHunterArm, createHunterArmMaterials } from './huntingArms3D.ts';
 
 interface EjectedShell {
   mesh: THREE.Group;
@@ -24,7 +25,9 @@ export interface ShotgunRig {
   setTier: (tier: 1 | 2 | 3 | 4) => void;
   setAimDownSights: (ads: boolean) => void;
   triggerFire: () => void;
-  triggerFastReload: (shellCount: number) => void;
+  triggerFastReload: (shellCount: number, durationOverrideSec?: number) => void;
+  triggerPanicFumble: (shellCount?: number) => void;
+  setHorrorTremor: (amount: number) => void;
   update: (
     dt: number,
     elapsed: number,
@@ -59,10 +62,11 @@ function buildShellMesh(
  * crisp recoil kick, glowing muzzle flash, barrel smoke, physical spinning brass-and-red
  * 12-gauge spent shell ejection, and rapid tactical reload animation!
  */
-export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRig {
+export function createHuntingShotgunRig(mats: HuntingMaterialLibrary, maxAnisotropy = 4): ShotgunRig {
   const root = new THREE.Group();
   const gunPivot = new THREE.Group();
   root.add(gunPivot);
+  const armMats = createHunterArmMaterials(maxAnisotropy);
 
   const geos: THREE.BufferGeometry[] = [];
   const localMats: THREE.Material[] = [];
@@ -105,6 +109,15 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
   triggerGuard.rotation.y = Math.PI / 2;
   triggerGuard.position.set(0, -0.038, 0.08);
   gunPivot.add(triggerGuard);
+
+  // Curved machined steel trigger blade (animates backward when right index finger squeezes!)
+  const triggerBlade = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.007, 0.028, 0.009)),
+    mats.bluedSteelMat,
+  );
+  triggerBlade.position.set(0, -0.044, 0.082);
+  triggerBlade.rotation.x = 0.25;
+  gunPivot.add(triggerBlade);
 
   const brassInlay = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(0.072, 0.032, 0.085)),
@@ -200,16 +213,6 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
   forend.scale.set(0.95, 1.0, 0.92);
   pumpGroup.add(forend);
 
-  // Articulated gloved left hunter hand cradling the pump forend (moves with pump rack!)
-  const leftHandGroup = new THREE.Group();
-  leftHandGroup.position.set(-0.018, -0.03, 0.0);
-  const lPalm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.052, 0.085)), mats.gloveMat);
-  const lWrist = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.034, 0.04, 0.2, 10)), mats.gloveMat);
-  lWrist.rotation.x = Math.PI / 2;
-  lWrist.rotation.z = -0.32;
-  lWrist.position.set(-0.045, -0.038, 0.12);
-  leftHandGroup.add(lPalm, lWrist);
-  pumpGroup.add(leftHandGroup);
   gunPivot.add(pumpGroup);
 
   // Fresh red-and-brass shell held inside reload hand during rapid reload animation!
@@ -219,16 +222,26 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
   reloadShell.visible = false;
   gunPivot.add(reloadShell);
 
-  // Right gloved trigger hand gripping walnut stock
-  const rightHand = new THREE.Group();
-  rightHand.position.set(0.02, -0.06, 0.16);
-  const rPalm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.064, 0.068, 0.082)), mats.gloveMat);
-  const rWrist = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.035, 0.042, 0.2, 10)), mats.gloveMat);
-  rWrist.rotation.x = Math.PI / 2;
-  rWrist.rotation.z = 0.26;
-  rWrist.position.set(0.045, -0.05, 0.12);
-  rightHand.add(rPalm, rWrist);
-  gunPivot.add(rightHand);
+  // Sculpted PBR Articulated Hunter Arms & Hands (bare skin, nails, knit cuffs, waxed canvas sleeves, field watch)
+  const leftArm = buildArticulatedHunterArm('left', armMats);
+  leftArm.group.position.set(-0.012, -0.044, -0.34);
+  leftArm.group.rotation.set(0.06, -0.08, -0.22);
+  leftArm.setGripPose(0.82, 0.9, 0.56, 0.06);
+  gunPivot.add(leftArm.group);
+
+  const rightArm = buildArticulatedHunterArm('right', armMats);
+  rightArm.group.position.set(0.034, -0.064, 0.162);
+  rightArm.group.rotation.set(0.52, 0.14, 1.18);
+  rightArm.setGripPose(0.52, 1.0, 0.88, 0.05);
+  gunPivot.add(rightArm.group);
+
+  // Constant anatomical shoulder targets in gunPivot space for natural forearm alignment
+  const leftShoulderTarget = new THREE.Vector3(-0.34, -0.24, 0.3);
+  const rightShoulderTarget = new THREE.Vector3(0.28, -0.22, 0.64);
+  const _lTargetPos = new THREE.Vector3(-0.012, -0.044, -0.34);
+  const _lTargetRot = new THREE.Vector3(0.06, -0.08, -0.22);
+  const _lCurPos = _lTargetPos.clone();
+  const _lCurRot = _lTargetRot.clone();
 
   // 5. Muzzle Flash Starburst + Dynamic Warm Light illuminating the blind & pine trunks!
   const muzzlePoint = new THREE.Object3D();
@@ -265,6 +278,7 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
 
   let recoilPosZ = 0;
   let recoilPitch = 0;
+  let triggerPull = 0;
   let flashTimer = 0;
 
   // Pump cycle & shell ejection timing (0 = idle)
@@ -277,6 +291,12 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
   let reloadShellsToLoad = 2;
   let reloadShellsShown = 0;
   let reloadPumpPlayed = false;
+
+  // Horror Blood Moon panic fumble & nervous hand tremor state
+  let horrorTremor = 0;
+  let fumbleTimer = 0;
+  let fumbleShellsPending = 0;
+  let fumbleNextDropAt = 0;
 
   // Reusable math helpers (zero GC in loop)
   const _wPos = new THREE.Vector3();
@@ -313,6 +333,42 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
         -18 - Math.random() * 14,
       ),
       life: 2.2,
+      bounced: false,
+    });
+  };
+
+  /** Spawns a live red-and-brass 12ga shell slipping out of the player's trembling hands onto the blind ledge. */
+  const spawnDroppedLiveShell = () => {
+    if (!pendingWorldParent) return;
+    const shell = buildShellMesh(mats, shellHullGeo, shellBrassGeo, false);
+    reloadShell.getWorldPosition(_wPos);
+    gunPivot.getWorldQuaternion(_wQuat);
+    _wRight.set(1, 0, 0).applyQuaternion(_wQuat).normalize();
+    _wUp.set(0, 1, 0).applyQuaternion(_wQuat).normalize();
+    _wFwd.set(0, 0, -1).applyQuaternion(_wQuat).normalize();
+
+    // Start directly beneath the receiver / hands so player literally watches bullets slip & clatter!
+    shell.position
+      .copy(_wPos)
+      .addScaledVector(_wRight, (Math.random() - 0.5) * 0.16)
+      .addScaledVector(_wUp, -0.02)
+      .addScaledVector(_wFwd, 0.24 + Math.random() * 0.12);
+    shell.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    shell.scale.setScalar(1.55);
+    pendingWorldParent.add(shell);
+
+    ejectedShells.push({
+      mesh: shell,
+      vel: new THREE.Vector3()
+        .addScaledVector(_wRight, (Math.random() - 0.5) * 0.95)
+        .addScaledVector(_wUp, 0.35 + Math.random() * 0.45)
+        .addScaledVector(_wFwd, 0.5 + Math.random() * 0.35),
+      angVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 20,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 20,
+      ),
+      life: 4.5,
       bounced: false,
     });
   };
@@ -373,6 +429,7 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
     triggerFire: () => {
       recoilPosZ = 0.145;
       recoilPitch = 0.21;
+      triggerPull = 1.0;
       flashTimer = 0.075;
       pumpTimer = 0.36;
       shellEjectQueued = true;
@@ -382,23 +439,38 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
       flashPlane1.rotation.z = Math.random() * Math.PI * 2;
       flashPlane2.rotation.z = Math.random() * Math.PI * 2;
     },
-    triggerFastReload: (shellCount) => {
+    triggerFastReload: (shellCount, durationOverrideSec) => {
       reloadShellsToLoad = Math.max(1, Math.min(5, shellCount));
-      reloadTotal = 0.72 + reloadShellsToLoad * 0.16;
+      reloadTotal =
+        durationOverrideSec && durationOverrideSec > 0.35
+          ? durationOverrideSec
+          : 0.72 + reloadShellsToLoad * 0.16;
       reloadTimer = reloadTotal;
       reloadShellsShown = 0;
       reloadPumpPlayed = false;
       pumpTimer = 0;
       shellEjectQueued = false;
+      fumbleTimer = 0;
+      fumbleShellsPending = 0;
+    },
+    triggerPanicFumble: (shellCount = 4) => {
+      fumbleTimer = 2.4;
+      fumbleShellsPending = Math.max(2, Math.min(6, shellCount));
+      fumbleNextDropAt = 0.08;
+      reloadTimer = 0;
+      pumpTimer = 0;
+    },
+    setHorrorTremor: (amount) => {
+      horrorTremor = THREE.MathUtils.clamp(amount, 0, 1);
     },
     update: (dt, elapsed, swayX, swayY, _camera, worldEffectsParent, _blindLedgeY) => {
       pendingWorldParent = worldEffectsParent;
       adsBlend = THREE.MathUtils.damp(adsBlend, adsActive && reloadTimer <= 0 ? 1 : 0, 14, dt);
 
       // Hip vs ADS position locked cleanly to camera space
-      const hipX = 0.22;
-      const hipY = -0.22;
-      const hipZ = -0.44;
+      const hipX = 0.21;
+      const hipY = -0.205;
+      const hipZ = -0.45;
       const adsX = 0.0;
       const adsY = activeTier === 4 ? -0.09 : -0.068;
       const adsZ = -0.36;
@@ -416,6 +488,34 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
       px += Math.cos(elapsed * 0.95) * breathAmp * 0.65;
       ry += THREE.MathUtils.clamp(-swayX * 0.08, -0.07, 0.07);
       rx += THREE.MathUtils.clamp(-swayY * 0.05, -0.05, 0.05);
+
+      // Violent nervous tremor during Blood Moon horror encounter
+      if (horrorTremor > 0.01) {
+        const t = elapsed * 38;
+        px += (Math.sin(t) + Math.cos(t * 1.73)) * 0.0085 * horrorTremor;
+        py += (Math.cos(t * 1.29) + Math.sin(t * 2.1)) * 0.0072 * horrorTremor;
+        rx += Math.sin(t * 1.55) * 0.022 * horrorTremor;
+        ry += Math.cos(t * 1.88) * 0.026 * horrorTremor;
+        rz += Math.sin(t * 2.3) * 0.032 * horrorTremor;
+      }
+
+      // Panic fumble: weapon tilts down/shaky while live red-and-brass shells spill onto the blind ledge!
+      if (fumbleTimer > 0) {
+        fumbleTimer = Math.max(0, fumbleTimer - dt);
+        const fEnv = Math.min(1, fumbleTimer * 2.2);
+        rx -= 0.18 * fEnv;
+        rz += 0.34 * fEnv + Math.sin(elapsed * 26) * 0.085 * fEnv;
+        py -= 0.06 * fEnv;
+        reloadShell.visible = fumbleShellsPending > 0 && Math.sin(elapsed * 16) > 0;
+        reloadShell.position.set(-0.08, -0.08, -0.02);
+
+        fumbleNextDropAt -= dt;
+        if (fumbleShellsPending > 0 && fumbleNextDropAt <= 0) {
+          spawnDroppedLiveShell();
+          fumbleShellsPending -= 1;
+          fumbleNextDropAt = 0.28 + Math.random() * 0.24;
+        }
+      }
 
       // Crisp Recoil Spring Recovery
       recoilPosZ = THREE.MathUtils.damp(recoilPosZ, 0, 16, dt);
@@ -454,7 +554,40 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
         rz += Math.sin(p * Math.PI) * -0.07;
       }
 
-      // Snappy Rapid Reload Animation (tilt -> slam red/brass shells into port -> rack pump forward!)
+      // Track left-hand pose & grip curls cleanly across idle / pump / reload / panic fumble!
+      let lIndexCurl = 0.84;
+      let lOthersCurl = 0.9;
+      let lThumbCurl = 0.56;
+      let lSpread = 0.065;
+      let lHandSnap = 20;
+
+      // Default support grip cradled directly underneath the walnut pump forend
+      _lTargetPos.set(-0.012, -0.044, -0.34 + pumpOffset);
+      _lTargetRot.set(0.06, -0.08, -0.22);
+
+      // Panic fumble: left hand detaches below receiver, trembling & opening as shells slip out!
+      if (fumbleTimer > 0) {
+        const fWave = Math.sin(elapsed * 22);
+        const fWave2 = Math.cos(elapsed * 17);
+        _lTargetPos.set(
+          -0.062 + fWave * 0.022,
+          -0.118 + fWave2 * 0.018,
+          -0.02 + Math.sin(elapsed * 13) * 0.025,
+        );
+        _lTargetRot.set(-0.22 + fWave2 * 0.16, 0.26, -0.78 + fWave * 0.22);
+        lIndexCurl = 0.38 + Math.max(0, fWave) * 0.25;
+        lOthersCurl = 0.42 + Math.max(0, fWave2) * 0.26;
+        lThumbCurl = 0.34;
+        lSpread = 0.14;
+        reloadShell.position.set(
+          _lTargetPos.x + 0.018,
+          _lTargetPos.y + 0.038,
+          _lTargetPos.z - 0.035,
+        );
+        reloadShell.rotation.set(0.2 + fWave * 0.3, 0.4, fWave2 * 0.45);
+      }
+
+      // Snappy Rapid Reload Animation (tilt -> left hand fetches shell -> inserts into port -> snaps back & racks pump!)
       if (reloadTimer > 0) {
         reloadTimer = Math.max(0, reloadTimer - dt);
         const prog = 1.0 - reloadTimer / reloadTotal;
@@ -468,12 +601,28 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
 
           const shellIdx = Math.min(reloadShellsToLoad, Math.floor(loadT * reloadShellsToLoad) + 1);
           const shellSubT = (loadT * reloadShellsToLoad) % 1;
+          const pushCurve = Math.sin(shellSubT * Math.PI * 0.92);
           reloadShell.visible = true;
           reloadShell.position.set(
-            THREE.MathUtils.lerp(-0.14, 0.008, shellSubT),
-            THREE.MathUtils.lerp(-0.14, -0.015, shellSubT),
-            THREE.MathUtils.lerp(0.06, -0.01, shellSubT),
+            THREE.MathUtils.lerp(-0.12, 0.008, pushCurve),
+            THREE.MathUtils.lerp(-0.145, -0.022, pushCurve),
+            THREE.MathUtils.lerp(0.06, -0.012, pushCurve),
           );
+          reloadShell.rotation.set(0.14, 0.18, -0.18);
+
+          // Left hand carries the fresh shell directly into the loading port!
+          _lTargetPos.set(
+            reloadShell.position.x - 0.018,
+            reloadShell.position.y - 0.034,
+            reloadShell.position.z + 0.042,
+          );
+          _lTargetRot.set(0.28, 0.24, -0.88);
+          lIndexCurl = 0.68 + pushCurve * 0.18;
+          lOthersCurl = 0.76 + pushCurve * 0.15;
+          lThumbCurl = 0.78 + pushCurve * 0.2;
+          lSpread = 0.04;
+          lHandSnap = 26;
+
           if (shellIdx > reloadShellsShown) {
             reloadShellsShown = shellIdx;
             sfx.shotgunReload();
@@ -487,19 +636,46 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
           py -= 0.045 * returnBlend;
           rx += 0.16 * returnBlend;
           pumpOffset = Math.sin(rackT * Math.PI) * 0.14;
+          _lTargetPos.set(-0.012, -0.044, -0.34 + pumpOffset);
+          _lTargetRot.set(0.06, -0.08, -0.22);
+          lHandSnap = 28;
           if (!reloadPumpPlayed && rackT >= 0.2) {
             reloadPumpPlayed = true;
             sfx.shotgunPump();
           }
         }
-      } else {
+      } else if (fumbleTimer <= 0) {
         reloadShell.visible = false;
       }
+
+      // Trigger squeeze & curved blade pull recovery
+      triggerPull = THREE.MathUtils.damp(triggerPull, 0, 18, dt);
+      triggerBlade.rotation.x = 0.25 + triggerPull * 0.36;
+      triggerBlade.position.z = 0.082 + triggerPull * 0.006;
+
+      // Update left support hand smoothly + articulated finger poses
+      _lCurPos.x = THREE.MathUtils.damp(_lCurPos.x, _lTargetPos.x, lHandSnap, dt);
+      _lCurPos.y = THREE.MathUtils.damp(_lCurPos.y, _lTargetPos.y, lHandSnap, dt);
+      _lCurPos.z = THREE.MathUtils.damp(_lCurPos.z, _lTargetPos.z, lHandSnap, dt);
+      _lCurRot.x = THREE.MathUtils.damp(_lCurRot.x, _lTargetRot.x, lHandSnap, dt);
+      _lCurRot.y = THREE.MathUtils.damp(_lCurRot.y, _lTargetRot.y, lHandSnap, dt);
+      _lCurRot.z = THREE.MathUtils.damp(_lCurRot.z, _lTargetRot.z, lHandSnap, dt);
+      leftArm.group.position.copy(_lCurPos);
+      leftArm.group.rotation.set(_lCurRot.x, _lCurRot.y, _lCurRot.z);
+      leftArm.setGripPose(lIndexCurl, lOthersCurl, lThumbCurl, lSpread);
+
+      // Update right firing hand (index squeezes trigger on shot, subtle grip flex on recoil)
+      rightArm.setGripPose(0.52 + triggerPull * 0.42, 1.0 + recoilPitch * 0.25, 0.88, 0.05);
 
       pumpGroup.position.z = -0.34 + pumpOffset;
       boltSlide.position.z = -0.015 + pumpOffset * 0.65;
       gunPivot.position.set(px, py, pz);
       gunPivot.rotation.set(rx, ry, rz);
+
+      // Aim both forearms straight back toward the hunter's shoulders with zero frame lag!
+      gunPivot.updateMatrixWorld(true);
+      leftArm.aimForearmToward(leftShoulderTarget);
+      rightArm.aimForearmToward(rightShoulderTarget);
 
       // Simulate physics for all active ejected spinning red/brass shells in world space!
       for (let i = ejectedShells.length - 1; i >= 0; i--) {
@@ -550,6 +726,9 @@ export function createHuntingShotgunRig(mats: HuntingMaterialLibrary): ShotgunRi
         p.mesh.parent?.remove(p.mesh);
         (p.mesh.material as THREE.SpriteMaterial).dispose();
       });
+      leftArm.dispose();
+      rightArm.dispose();
+      armMats.dispose();
       geos.forEach((g) => g.dispose());
       localMats.forEach((m) => m.dispose());
     },

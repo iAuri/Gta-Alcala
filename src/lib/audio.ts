@@ -757,6 +757,148 @@ export const sfx = {
     const now = ctx.currentTime;
     playSweepTone(ctx, { freq: 86, endFreq: 34, duration: 0.18, gain: 0.11, type: 'sine' }, now);
   },
+  bloodMoonOmen: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Deep ominous brass/sub drone descending into dread
+    playSweepTone(ctx, { freq: 92, endFreq: 42, duration: 1.9, gain: 0.24, type: 'sawtooth' }, now);
+    playSweepTone(ctx, { freq: 69.3, endFreq: 32.7, duration: 2.1, gain: 0.2, type: 'sine' }, now);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(340, now);
+    bp.frequency.exponentialRampToValueAtTime(140, now + 1.8);
+    bp.Q.value = 3.2;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.14, now + 0.3);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 2.1);
+  },
+  heartbeatPulse: (intensity = 0.7) => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const g = Math.min(0.28, 0.1 + intensity * 0.18);
+    // Double "lub-dub" low cardiac pulse
+    playSweepTone(ctx, { freq: 68, endFreq: 34, duration: 0.14, gain: g, type: 'sine' }, now);
+    playSweepTone(ctx, { freq: 56, endFreq: 28, duration: 0.16, gain: g * 0.72, type: 'sine' }, now + 0.17);
+  },
+  shellSpill: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const offsets = [0, 0.09, 0.21, 0.34];
+    offsets.forEach((off, i) => {
+      const f = 1450 + i * 210 + Math.random() * 140;
+      playSweepTone(ctx, { freq: f, endFreq: f * 0.62, duration: 0.065, gain: 0.065, type: 'triangle' }, now + off);
+      playSweepTone(ctx, { freq: 420 + i * 45, endFreq: 220, duration: 0.055, gain: 0.04, type: 'sine' }, now + off + 0.01);
+    });
+  },
+  horrorJumpscare: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 880, endFreq: 190, duration: 0.62, gain: 0.22, type: 'sawtooth' }, now);
+    playSweepTone(ctx, { freq: 940, endFreq: 220, duration: 0.65, gain: 0.18, type: 'square' }, now + 0.02);
+    playSweepTone(ctx, { freq: 95, endFreq: 24, duration: 0.85, gain: 0.34, type: 'sine' }, now);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(1600, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.24, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    n.connect(hp);
+    hp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.7);
+  },
+  thunderCrack: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1850, now);
+    lp.frequency.exponentialRampToValueAtTime(160, now + 1.35);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.26, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+    n.connect(lp);
+    lp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 1.5);
+  },
+  eclipseChime: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [220, 330, 440, 554.37].forEach((freq, i) => {
+      playSweepTone(ctx, { freq, endFreq: freq * 0.99, duration: 1.4, gain: 0.08, type: 'triangle' }, now + i * 0.09);
+    });
+  },
+  auroraShimmer: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      playSweepTone(ctx, { freq, endFreq: freq * 1.015, duration: 1.15, gain: 0.055, type: 'sine' }, now + i * 0.12);
+    });
+  },
+  ghostHitPhased: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Eerie hollow spectral screech + glassy echo when bullet passes through a ghost!
+    playSweepTone(ctx, { freq: 1180, endFreq: 310, duration: 0.48, gain: 0.17, type: 'sawtooth' }, now);
+    playSweepTone(ctx, { freq: 620, endFreq: 190, duration: 0.52, gain: 0.14, type: 'triangle' }, now + 0.03);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2200, now);
+    bp.frequency.exponentialRampToValueAtTime(480, now + 0.42);
+    bp.Q.value = 5.0;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.22, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.48);
+  },
+  ghostTeleport: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    playSweepTone(ctx, { freq: 240, endFreq: 1650, duration: 0.16, gain: 0.14, type: 'sine' }, now);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(900, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.16, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    n.connect(hp);
+    hp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 0.2);
+  },
 };
 
 function playSweepTone(

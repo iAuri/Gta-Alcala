@@ -787,6 +787,122 @@ export function AnimalIllustration({
     );
   }
 
+  // 20. LOBO DE LA TEMPESTAD — Storm-soaked silver-blue alpha wolf
+  if (slug === 'tormenta-lobo') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" className={className} aria-label={species.name}>
+        <defs>
+          {shadowDef}
+          <linearGradient id={g1} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#0F172A" />
+            <stop offset="55%" stopColor="#334155" />
+            <stop offset="100%" stopColor="#60A5FA" />
+          </linearGradient>
+        </defs>
+        <g filter={`url(#${sh})`}>
+          <path d="M18 58 L7 48 L12 66 L26 68 Z" fill="#1E293B" stroke="#93C5FD" strokeWidth="0.9" />
+          <path d="M29 66 L26 88 L33 88 L38 66 Z" fill="#1E293B" />
+          <path d="M58 64 L61 88 L68 88 L66 64 Z" fill="#334155" />
+          <path d="M21 57 C27 42, 52 38, 68 45 L76 34 L82 40 L76 54 C71 67, 56 71, 39 69 C28 67, 22 63, 21 57 Z" fill={`url(#${g1})`} stroke="#0F172A" strokeWidth="0.9" />
+          <path d="M67 39 L69 24 L75 34 Z" fill="#334155" />
+          <path d="M73 38 L80 23 L83 36 Z" fill="#60A5FA" />
+          <path d="M72 40 L89 45 L88 50 L73 51 Z" fill="#334155" />
+          <circle cx="79" cy="40.5" r="2.2" fill="#BAE6FD" />
+          <circle cx="79.5" cy="40.5" r="1" fill="#0284C7" />
+          <path d="M16 14 L22 25 L17 26 L24 38" stroke="#93C5FD" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      </svg>
+    );
+  }
+
+  // 21. ZORRO DE LA AURORA — Celestial teal/indigo fox with luminous tail
+  if (slug === 'aurora-zorro') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" className={className} aria-label={species.name}>
+        <defs>
+          {shadowDef}
+          <linearGradient id={g1} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#1E1B4B" />
+            <stop offset="50%" stopColor="#0D9488" />
+            <stop offset="100%" stopColor="#5EEAD4" />
+          </linearGradient>
+        </defs>
+        <g filter={`url(#${sh})`}>
+          <path d="M26 60 C10 52, 6 38, 16 34 C24 31, 28 45, 34 56 Z" fill={`url(#${g1})`} stroke="#0F766E" strokeWidth="0.9" />
+          <circle cx="15" cy="36" r="4.5" fill="#CCFBF1" />
+          <path d="M32 66 L29 88 L35 88 L39 66 Z" fill="#134E4A" />
+          <path d="M58 64 L62 88 L68 88 L65 64 Z" fill="#0F766E" />
+          <path d="M25 58 C31 45, 53 42, 68 48 L75 38 L81 44 L75 55 C71 67, 57 70, 41 68 C31 67, 26 63, 25 58 Z" fill={`url(#${g1})`} stroke="#134E4A" strokeWidth="0.9" />
+          <path d="M67 42 L68 27 L75 37 Z" fill="#0D9488" />
+          <path d="M74 41 L82 26 L83 39 Z" fill="#5EEAD4" />
+          <path d="M73 43 L89 48 L86 52 L73 52 Z" fill="#CCFBF1" />
+          <circle cx="79" cy="43" r="2.1" fill="#F0FDFA" />
+          <circle cx="88" cy="48.5" r="1.4" fill="#0F172A" />
+        </g>
+      </svg>
+    );
+  }
+
+  // 22. FÉNIX DE LA CENIZA — Solar eclipse golden firebird
+  if (slug === 'fenix-ceniza') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" className={className} aria-label={species.name}>
+        <defs>
+          {shadowDef}
+          <linearGradient id={g1} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#9A3412" />
+            <stop offset="45%" stopColor="#F97316" />
+            <stop offset="100%" stopColor="#FEF08A" />
+          </linearGradient>
+        </defs>
+        <g filter={`url(#${sh})`}>
+          <circle cx="50" cy="42" r="28" fill="#18181B" stroke="#FB923C" strokeWidth="2.4" />
+          <path d="M50 58 C34 40, 14 28, 8 18 C22 24, 34 32, 46 42 Z" fill={`url(#${g1})`} stroke="#9A3412" strokeWidth="0.9" />
+          <path d="M50 58 C66 40, 86 28, 92 18 C78 24, 66 32, 54 42 Z" fill={`url(#${g1})`} stroke="#9A3412" strokeWidth="0.9" />
+          <path d="M44 46 C44 36, 56 36, 56 46 L54 74 L50 88 L46 74 Z" fill={`url(#${g1})`} stroke="#7C2D12" strokeWidth="0.9" />
+          <circle cx="50" cy="36" r="6.5" fill="#FDE047" stroke="#9A3412" strokeWidth="0.9" />
+          <path d="M47 36 L42 38 L47 40 Z" fill="#9A3412" />
+          <circle cx="48.5" cy="35" r="1.3" fill="#DC2626" />
+          <circle cx="52.5" cy="35" r="1.3" fill="#DC2626" />
+        </g>
+      </svg>
+    );
+  }
+
+  // 23. LA NIÑA DE LA LUNA DE SANGRE — Flagship Blood Moon horror apparition
+  if (slug === 'nina-luna-sangre') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" className={className} aria-label={species.name}>
+        <defs>
+          {shadowDef}
+          <radialGradient id={g1} cx="50%" cy="38%" r="46%">
+            <stop offset="0%" stopColor="#EF4444" stopOpacity="0.9" />
+            <stop offset="55%" stopColor="#991B1B" stopOpacity="0.6" />
+            <stop offset="100%" stopColor="#1F070A" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <g filter={`url(#${sh})`}>
+          {/* Massive Blood Moon backdrop */}
+          <circle cx="50" cy="40" r="36" fill={`url(#${g1})`} />
+          <circle cx="50" cy="38" r="24" fill="#B91C1C" opacity="0.88" />
+          {/* Tattered white dress */}
+          <path d="M36 46 L27 89 L35 84 L41 91 L50 84 L59 91 L65 84 L73 89 L64 46 Z" fill="#E7E2DE" stroke="#7F1D1D" strokeWidth="0.9" />
+          {/* Outstretched pale arms & hands reaching forward */}
+          <ellipse cx="29" cy="56" rx="5.5" ry="4.5" fill="#D6CFC9" stroke="#57534E" strokeWidth="0.8" />
+          <ellipse cx="71" cy="56" rx="5.5" ry="4.5" fill="#D6CFC9" stroke="#57534E" strokeWidth="0.8" />
+          {/* Head & long flowing black hair */}
+          <path d="M36 22 C31 32, 30 50, 34 62 L40 46 L60 46 L66 62 C70 50, 69 32, 64 22 C58 14, 42 14, 36 22 Z" fill="#0F0D0F" />
+          <ellipse cx="50" cy="34" rx="9" ry="10.5" fill="#DDD6D1" />
+          {/* Hair strands draping over face */}
+          <path d="M41 21 L44 43 M50 20 L50 38 M59 21 L56 43" stroke="#0F0D0F" strokeWidth="2.8" strokeLinecap="round" />
+          {/* Glowing crimson eyes peeking through hair */}
+          <circle cx="46.5" cy="34.5" r="1.8" fill="#FF1E3C" />
+          <circle cx="53.5" cy="34.5" r="1.8" fill="#FF1E3C" />
+        </g>
+      </svg>
+    );
+  }
+
   // 19. ESPÍRITU DEL ALCORNOCAL — Nocturnal crimson-antlered spectral stag
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" fill="none" className={className} aria-label={species.name}>

@@ -12,6 +12,7 @@ let demoAuthToken: string | null = null;
 export const setDemoAuthToken = (token: string | null) => {
   demoAuthToken = token;
 };
+export const isDemoSessionActive = () => Boolean(demoAuthToken);
 
 export const logOut = () => {
   if (demoAuthToken) {

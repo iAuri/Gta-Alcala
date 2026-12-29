@@ -4143,7 +4143,7 @@ app.post('/api/fishing/start', requireAuth, async (req: AuthRequest, res) => {
     }
     if (fishInvValue >= remainingBefore) {
       res.status(400).json({
-        error: 'Ya tienes suficientes peces para completar el cupo diario de 10.000 GZC. Véndelos en La Coracha antes de seguir pescando.',
+        error: `Ya tienes suficientes peces para completar el cupo diario de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelos en La Coracha antes de seguir pescando.`,
         capBlocked: true,
         capReadyToSell: true,
         soldToday,
@@ -5029,7 +5029,7 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
     }
     if (huntInvValue >= remainingBefore) {
       res.status(400).json({
-        error: 'Ya tienes suficientes piezas para completar el cupo diario de 10.000 GZC. Véndelas en La Coracha antes de seguir cazando.',
+        error: `Ya tienes suficientes piezas para completar el cupo diario de ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelas en La Coracha antes de seguir cazando.`,
         capBlocked: true,
         capReadyToSell: true,
         soldToday,
@@ -5153,6 +5153,8 @@ app.post('/api/hunting/start', requireAuth, async (req: AuthRequest, res) => {
       practice: isPractice,
       soldToday,
       remaining: Math.max(0, HUNT_DAILY_SELL_CAP - soldToday),
+      inventoryValue: huntInvValue,
+      capReadyToSell: false,
       huntingGear,
     });
   } catch (error) {
@@ -5260,22 +5262,42 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
       });
 
     const xpGain =
-      species.rarity === 'legendario' ? 50 : species.rarity === 'epico' ? 30 : species.rarity === 'normal' ? 16 : 8;
+      species.rarity === 'mitico'
+        ? 85
+        : species.rarity === 'legendario'
+          ? 50
+          : species.rarity === 'epico'
+            ? 30
+            : species.rarity === 'normal'
+              ? 16
+              : 8;
     const prestigeGain =
-      species.rarity === 'legendario' ? 45 : species.rarity === 'epico' ? 18 : species.rarity === 'normal' ? 6 : 2;
+      species.rarity === 'mitico'
+        ? 75
+        : species.rarity === 'legendario'
+          ? 45
+          : species.rarity === 'epico'
+            ? 18
+            : species.rarity === 'normal'
+              ? 6
+              : 2;
     await addXpAndPrestige(user.id, xpGain, prestigeGain);
 
-    if (species.rarity === 'legendario') {
+    if (species.rarity === 'legendario' || species.rarity === 'mitico') {
       const [prof] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
       broadcastGlobal({
         type: 'world:event',
-        text: `¡GRAN CACERÍA! ${prof?.nickname ?? 'Un cazador'} ha abatido un majestuoso ${species.name} (${(session.weightGrams / 1000).toFixed(1)} kg) en el Pinar de Alcalá.`,
+        text:
+          species.rarity === 'mitico'
+            ? `¡EVENTO MÍTICO! ${prof?.nickname ?? 'Un cazador'} ha sobrevivido y abatido a ${species.name} (${(session.weightGrams / 1000).toFixed(1)} kg) en el Pinar de Alcalá.`
+            : `¡GRAN CACERÍA! ${prof?.nickname ?? 'Un cazador'} ha abatido un majestuoso ${species.name} (${(session.weightGrams / 1000).toFixed(1)} kg) en el Pinar de Alcalá.`,
       });
     }
 
-    const [state, updatedHuntInv] = await Promise.all([
+    const [state, updatedHuntInv, huntingGear] = await Promise.all([
       getBootstrapState(user.uid, user.email),
       getHuntInventoryValue(user.id),
+      fetchPlayerHuntingGear(user.id),
     ]);
     const capReadyAfter = remainingNow > 0 && updatedHuntInv >= remainingNow;
     res.json({
@@ -5288,6 +5310,7 @@ app.post('/api/hunting/complete', requireAuth, async (req: AuthRequest, res) => 
       remaining: remainingNow,
       inventoryValue: updatedHuntInv,
       capReadyToSell: capReadyAfter,
+      huntingGear,
       state,
     });
   } catch (error) {

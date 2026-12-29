@@ -237,6 +237,87 @@ function getSpeciesPalette(species: FishSpeciesDef): SpeciesPalette {
         scaleOpacity: 0.42,
         cheekFlush: '#D97B48',
       };
+    case 'gobio-piedra':
+      return {
+        dorsal: '#4A3A26',
+        mid: '#8C704D',
+        belly: '#EFE4CF',
+        finBase: '#876335',
+        finTip: '#C99B5E',
+        finEdge: '#453118',
+        iris: '#DFBD7C',
+        scaleStroke: '#382B1B',
+        scaleOpacity: 0.34,
+        spotColor: '#2E2317',
+        barbelColor: '#C9A87D',
+      };
+    case 'saboga-rio':
+      return {
+        dorsal: '#234C66',
+        mid: '#7FA5BA',
+        belly: '#F8FAFC',
+        finBase: '#64748B',
+        finTip: '#CBD5E1',
+        finEdge: '#334155',
+        iris: '#E2E8F0',
+        scaleStroke: '#3B5C70',
+        scaleOpacity: 0.28,
+        spotColor: '#1E293B',
+      };
+    case 'lucioperca-embalse':
+      return {
+        dorsal: '#2B3A23',
+        mid: '#677C56',
+        belly: '#EDF2DF',
+        finBase: '#A15A1B',
+        finTip: '#E2953B',
+        finEdge: '#472508',
+        iris: '#6EE7B7',
+        scaleStroke: '#222F1B',
+        scaleOpacity: 0.28,
+        stripeColor: '#1E2B17',
+      };
+    case 'koi-fantasma':
+      return {
+        dorsal: '#111827',
+        mid: '#475569',
+        belly: '#F8FAFC',
+        finBase: '#B45309',
+        finTip: '#FBBF24',
+        finEdge: '#451A03',
+        iris: '#FDE047',
+        scaleStroke: '#1E293B',
+        scaleOpacity: 0.4,
+        spotColor: '#F8FAFC',
+        barbelColor: '#F59E0B',
+      };
+    case 'pejelagarto-sierra':
+      return {
+        dorsal: '#2C4410',
+        mid: '#5D7D25',
+        belly: '#F7F2BF',
+        finBase: '#854D0E',
+        finTip: '#D97706',
+        finEdge: '#422006',
+        iris: '#FACC15',
+        scaleStroke: '#1E3109',
+        scaleOpacity: 0.42,
+        spotColor: '#1C2E08',
+      };
+    case 'opah-dorado-pinar':
+      return {
+        dorsal: '#0B355C',
+        mid: '#2E6FA3',
+        belly: '#FDA4AF',
+        finBase: '#B91C1C',
+        finTip: '#F87171',
+        finEdge: '#7F1D1D',
+        iris: '#FDE047',
+        scaleStroke: '#082542',
+        scaleOpacity: 0.22,
+        spotColor: '#F8FAFC',
+        cheekFlush: '#FB7185',
+      };
     default:
       return {
         dorsal: '#16212C',
@@ -465,8 +546,8 @@ export function FishIllustration({
     );
   }
 
-  // 3. LUCIO DEL GAZUL — Torpedo ambush predator with duckbill snout & chain markings
-  if (species.slug === 'lucio-gazul') {
+  // 3. LUCIO DEL GAZUL & PEJELAGARTO DE LA SIERRA — Torpedo ambush predators with elongated jaw
+  if (species.slug === 'lucio-gazul' || species.slug === 'pejelagarto-sierra') {
     const bodyPath =
       'M16 27 C28 21, 56 20, 74 22 C82 22.5, 88 23.5, 91 25 C87 28, 79 30, 72 30.5 C56 32.5, 32 34, 16 27 Z';
     return (
@@ -624,9 +705,14 @@ export function FishIllustration({
     );
   }
 
-  // 6. PERCA SOL & BLACK BASS — Spiny double-dorsal perciformes
-  if (species.slug === 'perca-sol-brava' || species.slug === 'black-bass-alcala') {
-    const isSunfish = species.slug === 'perca-sol-brava';
+  // 6. PERCA SOL, BLACK BASS, LUCIOPERCA & OPAH — Deep-bodied & dual-dorsal silhouettes
+  if (
+    species.slug === 'perca-sol-brava' ||
+    species.slug === 'black-bass-alcala' ||
+    species.slug === 'lucioperca-embalse' ||
+    species.slug === 'opah-dorado-pinar'
+  ) {
+    const isSunfish = species.slug === 'perca-sol-brava' || species.slug === 'opah-dorado-pinar';
     const bodyPath = isSunfish
       ? 'M22 28 C28 12, 56 10, 74 20 C80 23.5, 83 26, 82 28.5 C78 36, 61 44, 42 42 C31 41, 24 35, 22 28 Z'
       : 'M18 28 C27 16, 54 14, 72 20 C79 22.5, 84 25, 85 27.5 C83 32, 74 37, 56 38 C38 39, 25 35, 18 28 Z';
@@ -775,12 +861,15 @@ export function FishIllustration({
   const isSlender =
     species.slug === 'alburno-plateado' ||
     species.slug === 'boga-alcalaina' ||
-    species.slug === 'cacho-poza';
+    species.slug === 'cacho-poza' ||
+    species.slug === 'saboga-rio';
   const hasBarbels =
     species.slug === 'barbo-serrano' ||
+    species.slug === 'gobio-piedra' ||
     species.slug === 'tenca-verdosa' ||
+    species.slug === 'koi-fantasma' ||
     species.slug === 'carpa-imperial-coracha';
-  const isImperial = species.slug === 'carpa-imperial-coracha';
+  const isImperial = species.slug === 'carpa-imperial-coracha' || species.slug === 'koi-fantasma';
   const isKing = species.slug === 'rey-del-barbate';
 
   const bodyPath = isSlender

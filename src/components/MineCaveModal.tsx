@@ -368,8 +368,8 @@ export const MineCaveModal: React.FC<MineCaveModalProps> = ({
           if (typeof data.remainingCap === 'number') setRemainingCap(data.remainingCap);
           flashBanner(
             (data.remainingCap ?? remainingCap) > 0
-              ? 'Ya tienes minerales suficientes para llegar a 10.000 GZC · Véndelos antes de seguir picando'
-              : 'Cupo diario completado (10.000 GZC) · No se puede picar más hasta las 10:00 h',
+              ? `Ya tienes minerales suficientes para llegar a ${dailyCap.toLocaleString('es-ES')} GZC · Véndelos antes de seguir picando`
+              : `Cupo diario completado (${dailyCap.toLocaleString('es-ES')} GZC) · No se puede picar más hasta las 10:00 h`,
           );
           return;
         }
@@ -408,11 +408,11 @@ export const MineCaveModal: React.FC<MineCaveModalProps> = ({
     (_x: number, _y: number, _z: number, _blockType: MineOreType) => {
       flashBanner(
         capReadyToSell
-          ? 'Ya tienes minerales suficientes para llegar a 10.000 GZC · Pulsa [V] para vender'
-          : 'Cupo diario completado (10.000 GZC) · Vuelve mañana a las 10:00 h',
+          ? `Ya tienes minerales suficientes para llegar a ${dailyCap.toLocaleString('es-ES')} GZC · Pulsa [V] para vender`
+          : `Cupo diario completado (${dailyCap.toLocaleString('es-ES')} GZC) · Vuelve mañana a las 10:00 h`,
       );
     },
-    [capReadyToSell, flashBanner],
+    [capReadyToSell, dailyCap, flashBanner],
   );
 
   const handleBuyOrEquipPickaxe = useCallback(
@@ -1174,7 +1174,7 @@ export const MineCaveModal: React.FC<MineCaveModalProps> = ({
                 {busyKey === 'sell-ores'
                   ? 'Vendiendo...'
                   : remainingCap <= 0
-                    ? 'Cupo diario (10.000 GZC) completado · Vuelve a las 10:00'
+                    ? `Cupo diario (${dailyCap.toLocaleString('es-ES')} GZC) completado · Vuelve a las 10:00`
                     : oreTotalCount === 0
                       ? 'Bolsa vacía — ¡pica minerales!'
                       : `Vender minerales (+${Math.min(oreTotalValue, remainingCap).toLocaleString('es-ES')} GZC)`}

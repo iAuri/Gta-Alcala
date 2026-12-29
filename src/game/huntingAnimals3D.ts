@@ -181,9 +181,10 @@ function buildQuadruped(
   head.add(snout);
 
   const nose = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(cfg.headRad * 0.22, 8, 6)),
-    mats.eyeDarkMat,
+    trackGeo(new THREE.SphereGeometry(cfg.headRad * 0.22, 10, 8)),
+    mats.noseWetMat,
   );
+  nose.scale.set(1.12, 0.85, 0.92);
   nose.position.set(0, -cfg.headRad * 0.12, cfg.headRad * 0.82 + cfg.snoutLen * 0.86);
   head.add(nose);
 
@@ -196,8 +197,10 @@ function buildQuadruped(
     head.add(eye);
   }
 
-  // Ears
+  // Ears with subtle inner cavity shading
   const earGeo = trackGeo(new THREE.ConeGeometry(cfg.earRad ?? cfg.headRad * 0.32, cfg.earH, 7));
+  const innerEarGeo = trackGeo(new THREE.ConeGeometry((cfg.earRad ?? cfg.headRad * 0.32) * 0.56, cfg.earH * 0.72, 6));
+  const innerEarMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b2a26, roughness: 0.92 }));
   for (const side of [-1, 1]) {
     const ear = new THREE.Mesh(earGeo, slug === 'zorro-comun' || slug === 'lince-iberico' ? mats.furFoxDarkMat : cfg.bodyMat);
     ear.position.set(
@@ -207,6 +210,9 @@ function buildQuadruped(
     );
     ear.rotation.z = side * -0.22;
     ear.rotation.x = cfg.isHopper ? -0.58 : -0.18;
+    const inner = new THREE.Mesh(innerEarGeo, innerEarMat);
+    inner.position.set(0, -cfg.earH * 0.04, (cfg.earRad ?? cfg.headRad * 0.32) * 0.42);
+    ear.add(inner);
     head.add(ear);
   }
 
@@ -263,10 +269,10 @@ function buildQuadruped(
     Math.sin(cfg.tailPitch ?? -Math.PI * 0.38) * cfg.tailLen * 0.45,
   );
   tailPivot.add(tailMesh);
-  if (slug === 'zorro-comun' || slug === 'conejo-monte') {
+  if (slug === 'zorro-comun' || slug === 'conejo-monte' || slug === 'aurora-zorro') {
     const tip = new THREE.Mesh(
       trackGeo(new THREE.SphereGeometry(cfg.tailRad * 1.15, 8, 6)),
-      mats.furCreamMat,
+      slug === 'aurora-zorro' ? mats.fireflyGlowMat : mats.furCreamMat,
     );
     tip.position.copy(tailMesh.position).add(new THREE.Vector3(0, cfg.tailLen * 0.4, -cfg.tailLen * 0.36));
     if (slug === 'conejo-monte') tip.position.set(0, 0.04, -0.08);
@@ -305,6 +311,23 @@ function buildQuadruped(
   const fr = makeLeg(legX, frontZ, 1.0);
   const bl = makeLeg(-legX, backZ, cfg.isHopper ? 1.45 : 1.15);
   const br = makeLeg(legX, backZ, cfg.isHopper ? 1.45 : 1.15);
+
+  // Grounded soft contact shadow disc beneath quadruped for unmistakable floor contact
+  const contactMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: mats.contactShadowTex,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    }),
+  );
+  const contactShadow = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(cfg.bodyRad * 3.1, cfg.bodyLen * 2.2)),
+    contactMat,
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.set(0, 0.03, 0);
+  group.add(contactShadow);
 
   group.scale.setScalar(cfg.scale);
 
@@ -729,6 +752,57 @@ export function createHuntAnimal3D(
         headMat: mats.featherEagleWhiteMat,
         eyeMat: mats.eyeAmberMat,
         span: 2.65, bodyLen: 0.84, bodyRad: 0.3, scale: 1.25, hitRadius: 1.18,
+      });
+      break;
+    case 'fenix-ceniza': {
+      isAerial = true;
+      built = buildBird(mats, trackGeo, trackMat, {
+        bodyMat: mats.phoenixGoldMat,
+        wingMat: mats.phoenixGoldMat,
+        wingTipMat: mats.phoenixEmberMat,
+        headMat: mats.phoenixEmberMat,
+        eyeMat: mats.eyeCrimsonMat,
+        span: 3.05, bodyLen: 0.94, bodyRad: 0.32, hasTufts: true, scale: 1.32, hitRadius: 1.28,
+      });
+      const emberHalo = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(0.95, 0.04, 8, 28)),
+        mats.phoenixEmberMat,
+      );
+      emberHalo.rotation.x = Math.PI / 2;
+      built.group.add(emberHalo);
+      built.limbs.glowHalo = emberHalo;
+      break;
+    }
+    case 'aurora-zorro': {
+      built = buildQuadruped(mats, slug, trackGeo, trackMat, {
+        bodyMat: mats.furAuroraMat,
+        accentMat: mats.furAlbinoMat,
+        legMat: mats.furAuroraMat,
+        eyeMat: mats.fireflyGlowMat,
+        bodyLen: 0.98, bodyRad: 0.29, legH: 0.56, legRad: 0.068,
+        neckLen: 0.35, neckPitch: 0.36, headRad: 0.22, snoutLen: 0.4,
+        earH: 0.28, tailLen: 0.88, tailRad: 0.14, tailPitch: -1.12,
+        scale: 1.54, hitRadius: 1.05, spiritHalo: false,
+      });
+      const auroraRing = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(0.58, 0.025, 8, 24)),
+        mats.fireflyGlowMat,
+      );
+      auroraRing.rotation.x = Math.PI / 2;
+      auroraRing.position.y = 0.72;
+      built.group.add(auroraRing);
+      built.limbs.glowHalo = auroraRing;
+      break;
+    }
+    case 'tormenta-lobo':
+      built = buildQuadruped(mats, slug, trackGeo, trackMat, {
+        bodyMat: mats.furStormMat,
+        accentMat: mats.furAlbinoMat,
+        eyeMat: mats.fireflyGlowMat,
+        bodyLen: 1.28, bodyRad: 0.37, chestScale: 1.12, legH: 0.76, legRad: 0.088,
+        neckLen: 0.38, neckPitch: 0.48, headRad: 0.27, snoutLen: 0.45,
+        earH: 0.29, tailLen: 0.72, tailRad: 0.12, tailPitch: -1.2,
+        scale: 1.44, hitRadius: 1.16,
       });
       break;
     default:

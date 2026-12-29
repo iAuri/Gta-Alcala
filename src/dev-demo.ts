@@ -340,7 +340,7 @@ interface DemoState {
   fishingSessions: Map<string, { speciesSlug: string; weightGrams: number; valueGzc: number; practice?: boolean }>;
   huntingSessions: Map<
     string,
-    { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number; practice?: boolean }
+    { speciesSlug: string; weightGrams: number; valueGzc: number; loadedAmmo: number; practice?: boolean; forcedDemo?: boolean }
   >;
   fishSoldToday: number;
   fishSoldDayKey: string;
@@ -2065,7 +2065,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     }
     if (fishInvVal >= remBefore) {
       res.status(400).json({
-        error: 'Ya tienes suficientes peces para completar el cupo diario de 10.000 GZC. Véndelos en La Coracha antes de seguir pescando.',
+        error: `Ya tienes suficientes peces para completar el cupo diario de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelos en La Coracha antes de seguir pescando.`,
         capBlocked: true,
         capReadyToSell: true,
         soldToday,
@@ -2485,11 +2485,14 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
   const getDemoHuntInvValue = () =>
     demoState.huntInventory.reduce((s, h) => s + Math.max(0, h.quantity > 0 ? h.totalValueGzc : 0), 0);
 
-  router.post('/hunting/start', (_req, res) => {
+  router.post('/hunting/start', (req, res) => {
+    const rawForce = typeof req.body?.forceSlug === 'string' ? req.body.forceSlug.trim() : '';
+    const forcedSpecies = rawForce ? HUNT_SPECIES_BY_SLUG.get(rawForce) ?? null : null;
+
     const soldToday = getDemoHuntSoldToday();
     const huntInvVal = getDemoHuntInvValue();
     const remBefore = Math.max(0, HUNT_DAILY_SELL_CAP - soldToday);
-    if (remBefore <= 0) {
+    if (!forcedSpecies && remBefore <= 0) {
       res.status(400).json({
         error: `Ya has alcanzado el cupo diario de caza (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). No puedes cazar ni guardar más hasta las 10:00 h.`,
         capBlocked: true,
@@ -2500,9 +2503,9 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       });
       return;
     }
-    if (huntInvVal >= remBefore) {
+    if (!forcedSpecies && huntInvVal >= remBefore) {
       res.status(400).json({
-        error: 'Ya tienes suficientes piezas para completar el cupo diario de 10.000 GZC. Véndelas en La Coracha antes de seguir cazando.',
+        error: `Ya tienes suficientes piezas para completar el cupo diario de ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelas en La Coracha antes de seguir cazando.`,
         capBlocked: true,
         capReadyToSell: true,
         soldToday,
@@ -2512,7 +2515,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       return;
     }
     const isPractice = false;
-    if (!isPractice && demoState.huntingGear.ammo <= 0) {
+    if (!forcedSpecies && !isPractice && demoState.huntingGear.ammo <= 0) {
       res.status(400).json({
         error: 'No tienes balas. Compra cartuchos en la Armería de La Coracha.',
       });
@@ -2521,7 +2524,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     let activeSlug = demoState.huntingGear.equippedShotgunSlug;
     let activeDef = HUNTING_SHOTGUNS_BY_SLUG.get(activeSlug) ?? HUNTING_SHOTGUNS_BY_SLUG.get(DEFAULT_HUNTING_SHOTGUN_SLUG)!;
     let brokeShotgunName: string | null = null;
-    if (!isPractice && activeDef.maxDurability > 0) {
+    if (!forcedSpecies && !isPractice && activeDef.maxDurability > 0) {
       const owned = demoState.huntingGear.shotguns.find((s) => s.slug === activeDef.slug);
       if (!owned || owned.usesLeft <= 0) {
         activeSlug = DEFAULT_HUNTING_SHOTGUN_SLUG;
@@ -2540,13 +2543,27 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
         }
       }
     }
-    const loadedAmmo = isPractice
+    if (forcedSpecies && demoState.huntingGear.ammo < activeDef.capacity) {
+      demoState.huntingGear.ammo = Math.max(demoState.huntingGear.ammo, activeDef.capacity * 4);
+    }
+    const loadedAmmo = isPractice || forcedSpecies
       ? activeDef.capacity
       : Math.min(activeDef.capacity, demoState.huntingGear.ammo);
-    if (!isPractice) {
+    if (!isPractice && !forcedSpecies) {
       demoState.huntingGear.ammo -= loadedAmmo;
     }
-    const roll = rollRandomHuntCatch();
+    const roll = forcedSpecies
+      ? (() => {
+          const weightGrams = Math.round(
+            forcedSpecies.minGrams + Math.random() * (forcedSpecies.maxGrams - forcedSpecies.minGrams),
+          );
+          const weightRatio =
+            (weightGrams - forcedSpecies.minGrams) /
+            Math.max(1, forcedSpecies.maxGrams - forcedSpecies.minGrams);
+          const valueGzc = Math.round(forcedSpecies.basePrice * (0.85 + weightRatio * 0.45));
+          return { species: forcedSpecies, weightGrams, valueGzc };
+        })()
+      : rollRandomHuntCatch();
     const token = crypto.randomUUID();
     demoState.huntingSessions.set(token, {
       speciesSlug: roll.species.slug,
@@ -2554,6 +2571,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       valueGzc: roll.valueGzc,
       loadedAmmo,
       practice: isPractice,
+      forcedDemo: Boolean(forcedSpecies),
     });
     res.json({
       token,
@@ -2566,6 +2584,8 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       practice: isPractice,
       soldToday: getDemoHuntSoldToday(),
       remaining: Math.max(0, HUNT_DAILY_SELL_CAP - getDemoHuntSoldToday()),
+      inventoryValue: huntInvVal,
+      capReadyToSell: remBefore > 0 && huntInvVal >= remBefore,
       huntingGear: {
         ...demoState.huntingGear,
         ownedShotgunSlugs: [...demoState.huntingGear.ownedShotgunSlugs],
@@ -2588,7 +2608,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const remNow = Math.max(0, HUNT_DAILY_SELL_CAP - soldTodayNow);
     const capReadyNow = remNow > 0 && huntInvNow >= remNow;
     if (session.practice || remNow <= 0 || capReadyNow) {
-      if (!session.practice && session.loadedAmmo > 0) {
+      if (!session.practice && !session.forcedDemo && session.loadedAmmo > 0) {
         demoState.huntingGear.ammo += session.loadedAmmo;
       }
       res.json({
@@ -2614,7 +2634,9 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       1,
       Math.min(session.loadedAmmo, Math.floor(Number(req.body?.shotsFired ?? 1))),
     );
-    demoState.huntingGear.ammo += Math.max(0, session.loadedAmmo - shotsFired);
+    if (!session.forcedDemo) {
+      demoState.huntingGear.ammo += Math.max(0, session.loadedAmmo - shotsFired);
+    }
     if (species) {
       const existing = demoState.huntInventory.find((h) => h.speciesSlug === session.speciesSlug);
       if (existing) {
@@ -2641,6 +2663,11 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       remaining: remNow,
       inventoryValue: updatedHuntInv,
       capReadyToSell: remNow > 0 && updatedHuntInv >= remNow,
+      huntingGear: {
+        ...demoState.huntingGear,
+        ownedShotgunSlugs: [...demoState.huntingGear.ownedShotgunSlugs],
+        shotguns: demoState.huntingGear.shotguns.map((s) => ({ ...s })),
+      },
       state: buildBootstrap(),
     });
   });
@@ -2650,7 +2677,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const session = demoState.huntingSessions.get(token);
     if (session) {
       demoState.huntingSessions.delete(token);
-      if (!session.practice) {
+      if (!session.practice && !session.forcedDemo) {
         const shotsFired = Math.max(
           0,
           Math.min(session.loadedAmmo, Math.floor(Number(req.body?.shotsFired ?? session.loadedAmmo))),

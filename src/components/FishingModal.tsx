@@ -1,5 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Anchor, Coins, Flag, RotateCcw, ShoppingBag, Sparkles, Trophy, Waves, Wrench, X } from 'lucide-react';
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import {
+  AlertTriangle,
+  Anchor,
+  ArrowLeft,
+  ArrowRight,
+  Coins,
+  Compass,
+  Flag,
+  RotateCcw,
+  ShoppingBag,
+  Sparkles,
+  Trophy,
+  Waves,
+  Wrench,
+  X,
+} from 'lucide-react';
 import {
   FISHING_HOOKS,
   FISHING_HOOKS_BY_SLUG,
@@ -22,8 +43,26 @@ import type {
 } from '../shared/types.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
-import { GAME_ASSETS, getFishPhotoUrl } from '../lib/assets.ts';
-import { FishIllustration } from './FishIllustration.tsx';
+import { createStudioRenderer } from '../game/threeShared.ts';
+import {
+  LAKE_RADIUS,
+  LAKE_SUN_DIR,
+  createFishingLakeEnvironment,
+  sampleLakeWave,
+} from '../game/fishingLake3D.ts';
+import {
+  buildPbrFishModel,
+  createAmbientLakeFish,
+  createLakeSplashSystem,
+  type FishModel3D,
+} from '../game/fishingFish3D.ts';
+import { createFishingRig3D } from '../game/fishingGear3D.ts';
+import {
+  getTensionSweetZone,
+  rollTotalFatigueRounds,
+  stepFishingFight,
+  type FishBehavior,
+} from '../game/fishingFightRules.ts';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
   const res = await authFetch(url, {
@@ -37,7 +76,15 @@ async function postJson<T>(url: string, payload?: Record<string, unknown>): Prom
   return data as T;
 }
 
-type FishingPhase = 'idle' | 'casting' | 'bite' | 'reeling' | 'caught' | 'escaped';
+type FishingPhase =
+  | 'idle'
+  | 'charging'
+  | 'flying'
+  | 'waiting'
+  | 'bite'
+  | 'reeling'
+  | 'caught'
+  | 'escaped';
 
 interface RolledCatchResponse {
   token: string;
@@ -87,6 +134,8 @@ export function FishingModal({
   const equippedRodState = gear.rods.find((r) => r.slug === equippedRodDef.slug);
   const equippedHookState = gear.hooks.find((h) => h.slug === equippedHookDef.slug);
   const activeProbs = FISHING_RARITY_PROBS_BY_TIER[gear.effectiveTier] ?? FISHING_RARITY_PROBS_BY_TIER[1];
+
+  const mountRef = useRef<HTMLDivElement | null>(null);
   const [phase, setPhase] = useState<FishingPhase>('idle');
   const [rolled, setRolled] = useState<RolledCatchResponse | null>(null);
   const [missReason, setMissReason] = useState<string>('El pez rompió el sedal.');
@@ -95,53 +144,122 @@ export function FishingModal({
   const [surrenderedUi, setSurrenderedUi] = useState(false);
   const [fishRemaining, setFishRemaining] = useState<number>(FISH_DAILY_SELL_CAP);
   const [fishCapReady, setFishCapReady] = useState(false);
+  const [showHint, setShowHint] = useState(true);
+  const [showGearDrawer, setShowGearDrawer] = useState(false);
+
+  // Synced 60fps->~18fps HUD readouts for Power Cast & Multi-Round Fatigue Reel Fight
+  const [powerUi, setPowerUi] = useState(0);
+  const [perfectCastMsg, setPerfectCastMsg] = useState('');
+  const [roundBannerMsg, setRoundBannerMsg] = useState('');
+  const [tensionUi, setTensionUi] = useState(32);
+  const [distanceUi, setDistanceUi] = useState(26);
+  const [maxDistUi, setMaxDistUi] = useState(26);
+  const [roundEnergyUi, setRoundEnergyUi] = useState(100);
+  const [roundsDoneUi, setRoundsDoneUi] = useState(0);
+  const [totalRoundsUi, setTotalRoundsUi] = useState(2);
+  const [behaviorUi, setBehaviorUi] = useState<FishBehavior>('dart_left');
+  const [counterBonusUi, setCounterBonusUi] = useState(false);
+  const [overReelingUi, setOverReelingUi] = useState(false);
+
   const isCapDone = fishRemaining <= 0;
   const isPracticeMode = isCapDone || fishCapReady;
 
-  // Interactive 60fps reel mini-game refs + synced render state
-  const holdingRef = useRef(false);
-  const barPosRef = useRef(20);
-  const barVelRef = useRef(0);
-  const fishPosRef = useRef(45);
-  const fishTargetRef = useRef(55);
-  const fishTimerRef = useRef(0);
-  const progressRef = useRef(28);
-  const rafRef = useRef<number | null>(null);
-  const reelTickAccumRef = useRef(0);
-  const biteTimerRef = useRef<number | null>(null);
-  const biteExpireRef = useRef<number | null>(null);
+  // Mutable 3D engine state refs (zero React re-renders per frame!)
+  const phaseRef = useRef<FishingPhase>('idle');
+  phaseRef.current = phase;
+  const rodTierRef = useRef(equippedRodDef.tier);
+  rodTierRef.current = equippedRodDef.tier;
+  const hookTierRef = useRef(equippedHookDef.tier);
+  hookTierRef.current = equippedHookDef.tier;
+  const rolledRef = useRef<RolledCatchResponse | null>(null);
   const activeTokenRef = useRef<string | null>(null);
   const lastTokenRef = useRef<string | null>(null);
-  const rolledRef = useRef<RolledCatchResponse | null>(null);
-  const shakeTimerRef = useRef<number | null>(null);
+  const biteTimerRef = useRef<number | null>(null);
+  const biteExpireRef = useRef<number | null>(null);
+  const nibbleTimerRef = useRef<number | null>(null);
 
-  const [barPosUi, setBarPosUi] = useState(20);
-  const [fishPosUi, setFishPosUi] = useState(45);
-  const [progressUi, setProgressUi] = useState(28);
-  const [insideUi, setInsideUi] = useState(false);
-  const [megaShakeUi, setMegaShakeUi] = useState(false);
+  const simRef = useRef({
+    yaw: 0, // 360° free look horizontal angle
+    prevYaw: 0,
+    yawVel: 0,
+    pitch: -0.14, // gentle view looking out over boat bow & lake
+    chargeHeld: false,
+    chargeVal: 0, // 0..1
+    chargeDir: 1,
+    castWhip: 0,
+    lastCastPower: 0.65,
+    perfectBonus: false,
+    flyTime: 0,
+    flyDur: 0.85,
+    flyStart: new THREE.Vector3(),
+    flyTarget: new THREE.Vector3(),
+    bobberPos: new THREE.Vector3(0, 0, -14),
+    hookPos: new THREE.Vector3(0, -1.2, -14),
+    nibbleDip: 0,
+    bitePlunge: 0,
+    // Sea-of-Thieves Multi-Round Fatigue Fight state!
+    reelHeld: false,
+    pullLeft: false,
+    pullRight: false,
+    fishDist: 26,
+    fishMaxDist: 26,
+    segmentTargetDist: 14,
+    fishAngleOffset: 0, // radians offset around cast direction
+    tension: 36, // 0..100 (100 = visible SNAP, 0 too long = SLIP!)
+    slackTime: 0,
+    roundEnergy: 100, // 100 -> 0 ONLY by pulling strictly OPPOSITE direction to tire fish!
+    roundsCompleted: 0,
+    totalRounds: 2,
+    lastDartDir: 'dart_left' as 'dart_left' | 'dart_right',
+    tiredTimer: 0,
+    behavior: 'dart_left' as FishBehavior,
+    behaviorTimer: 1.5,
+    jumpArc: 0,
+    jumpActive: false,
+    fishSideVel: 0,
+    bossAmt: 0,
+    camShake: 0,
+    resolvingOutcome: false,
+    pendingSnapMsg: null as string | null,
+    pendingSnapTimer: 0,
+    snapBannerTimer: 0,
+    hookedSpecies: null as FishSpeciesDef | null,
+    hookedDiff: null as EffectiveFishingDifficulty | null,
+    caughtSpecies: null as FishSpeciesDef | null,
+    diffTickAccum: 0,
+    reelSoundAccum: 0,
+    hudSyncAccum: 0,
+    splashRippleAccum: 0,
+  });
 
-  const clearTimersAndRaf = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
+  const sceneCallbacksRef = useRef({
+    spawnHookedFish: (_species: FishSpeciesDef) => {},
+    spawnCaughtFish: (_species: FishSpeciesDef) => {},
+    clearSpecialFish: () => {},
+    triggerSplash: (_x: number, _z: number, _amp?: number, _particles?: number) => {},
+    triggerLineSnap: (_breakPoint?: THREE.Vector3) => {},
+  });
+
+  const clearTimers = useCallback(() => {
     if (biteTimerRef.current !== null) {
       window.clearTimeout(biteTimerRef.current);
       biteTimerRef.current = null;
     }
-    if (shakeTimerRef.current !== null) {
-      window.clearTimeout(shakeTimerRef.current);
-      shakeTimerRef.current = null;
-    }
-    setMegaShakeUi(false);
     if (biteExpireRef.current !== null) {
       window.clearTimeout(biteExpireRef.current);
       biteExpireRef.current = null;
     }
-    holdingRef.current = false;
+    if (nibbleTimerRef.current !== null) {
+      window.clearTimeout(nibbleTimerRef.current);
+      nibbleTimerRef.current = null;
+    }
+    simRef.current.chargeHeld = false;
+    simRef.current.reelHeld = false;
+    simRef.current.pullLeft = false;
+    simRef.current.pullRight = false;
   }, []);
 
+  // Load daily sell cap whenever modal opens
   useEffect(() => {
     let cancelled = false;
     if (open) {
@@ -162,26 +280,47 @@ export function FishingModal({
         })
         .catch(() => {});
     } else {
-      clearTimersAndRaf();
+      clearTimers();
       setPhase('idle');
       setRolled(null);
       rolledRef.current = null;
       lastTokenRef.current = null;
       setSurrenderedUi(false);
       setSurrendering(false);
+      setShowGearDrawer(false);
+      setPerfectCastMsg('');
+      setRoundBannerMsg('');
+      simRef.current.bossAmt = 0;
+      simRef.current.hookedSpecies = null;
+      simRef.current.caughtSpecies = null;
+      simRef.current.resolvingOutcome = false;
+      simRef.current.pendingSnapMsg = null;
+      simRef.current.pendingSnapTimer = 0;
+      simRef.current.snapBannerTimer = 0;
+      sceneCallbacksRef.current.clearSpecialFish();
     }
     return () => {
       cancelled = true;
-      clearTimersAndRaf();
+      clearTimers();
     };
-  }, [open, clearTimersAndRaf]);
+  }, [open, clearTimers]);
 
   const finishMiss = useCallback(
-    async (reason: string) => {
-      clearTimersAndRaf();
+    (reason: string) => {
+      clearTimers();
       const token = activeTokenRef.current;
       activeTokenRef.current = null;
+      simRef.current.hookedSpecies = null;
+      simRef.current.caughtSpecies = null;
+      simRef.current.bossAmt = 0;
+      simRef.current.resolvingOutcome = false;
+      simRef.current.pendingSnapMsg = null;
+      simRef.current.pendingSnapTimer = 0;
+      sceneCallbacksRef.current.clearSpecialFish();
       sfx.fishEscape();
+      setRoundBannerMsg('');
+      setOverReelingUi(false);
+      setCounterBonusUi(false);
       setSurrenderedUi(false);
       setMissReason(reason);
       setPhase('escaped');
@@ -189,51 +328,11 @@ export function FishingModal({
         void postJson('/api/fishing/miss', { token }).catch(() => {});
       }
     },
-    [clearTimersAndRaf],
+    [clearTimers],
   );
 
-  const handleSurrenderMegalodon = useCallback(async (stayIdle = false) => {
-    if (surrendering) return;
-    clearTimersAndRaf();
-    const token = activeTokenRef.current ?? lastTokenRef.current ?? undefined;
-    activeTokenRef.current = null;
-    setSurrendering(true);
-    try {
-      const res = await postJson<{
-        ok: boolean;
-        surrenderedMegalodon?: boolean;
-        fishingGear?: PlayerFishingGearState;
-      }>('/api/fishing/miss', {
-        ...(token ? { token } : {}),
-        surrender: true,
-      });
-      if (res.fishingGear) {
-        onGearStateSync?.(res.fishingGear);
-      }
-      sfx.fishEscape();
-      if (stayIdle) {
-        setRolled(null);
-        rolledRef.current = null;
-        lastTokenRef.current = null;
-        setSurrenderedUi(false);
-        setPhase('idle');
-      } else {
-        setSurrenderedUi(true);
-        setMissReason(
-          'Te rendiste y soltaste al Megalodón Abismal. La racha se reinicia y ya puedes pescar normalmente.',
-        );
-        setPhase('escaped');
-      }
-      onNotify('Te rendiste frente al Megalodón. Puedes volver a pescar normalmente.');
-    } catch (e) {
-      onNotify(e instanceof Error ? e.message : 'No se pudo cancelar el encuentro');
-    } finally {
-      setSurrendering(false);
-    }
-  }, [surrendering, clearTimersAndRaf, onGearStateSync, onNotify]);
-
   const finishCaught = useCallback(async () => {
-    clearTimersAndRaf();
+    clearTimers();
     const token = activeTokenRef.current;
     const currentRolled = rolledRef.current;
     activeTokenRef.current = null;
@@ -251,21 +350,18 @@ export function FishingModal({
       const species = FISH_SPECIES_BY_SLUG.get(res.caught.species.slug) ?? currentRolled.species;
       const caughtMegalodon = species.slug === MEGALODON_SLUG;
       const isPractice = Boolean(res.practice);
-      if (typeof res.capReadyToSell === 'boolean') {
-        setFishCapReady(res.capReadyToSell);
-      }
-      if (typeof res.remaining === 'number') {
-        setFishRemaining(Math.max(0, res.remaining));
-      } else if (isPractice) {
-        setFishRemaining(0);
-      }
-      if (caughtMegalodon) {
-        sfx.megalodonCatch();
-      } else if (species.rarity === 'legendario' || species.rarity === 'epico') {
-        sfx.legendary();
-      } else {
-        sfx.fishCatch();
-      }
+      if (typeof res.capReadyToSell === 'boolean') setFishCapReady(res.capReadyToSell);
+      if (typeof res.remaining === 'number') setFishRemaining(Math.max(0, res.remaining));
+      else if (isPractice) setFishRemaining(0);
+
+      if (caughtMegalodon) sfx.megalodonCatch();
+      else if (species.rarity === 'legendario' || species.rarity === 'epico') sfx.legendary();
+      else sfx.fishCatch();
+
+      simRef.current.hookedSpecies = null;
+      simRef.current.caughtSpecies = species;
+      sceneCallbacksRef.current.spawnCaughtFish(species);
+
       setRolled({
         token,
         species,
@@ -286,133 +382,95 @@ export function FishingModal({
       }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'Se escapó en el último tirón');
-      setMissReason('Se soltó del anzuelo justo en la orilla.');
+      setMissReason('Se soltó del anzuelo justo al lado del barco.');
       setPhase('escaped');
+      sceneCallbacksRef.current.clearSpecialFish();
     } finally {
+      simRef.current.resolvingOutcome = false;
+      setRoundBannerMsg('');
+      setOverReelingUi(false);
+      setCounterBonusUi(false);
       setSubmitting(false);
     }
-  }, [clearTimersAndRaf, onCatchSuccess, onNotify]);
+  }, [clearTimers, onCatchSuccess, onNotify]);
 
-  const beginReelingLoop = useCallback(
-    (catchData: RolledCatchResponse) => {
-      const diff =
-        catchData.effectiveDifficulty ??
-        computeEffectiveFishingDifficulty(
-          catchData.species,
-          catchData.usedRodSlug ?? gear.equippedRodSlug,
-          catchData.usedHookSlug ?? gear.equippedHookSlug,
-        );
-      barPosRef.current = 18;
-      barVelRef.current = 0;
-      fishPosRef.current = 45;
-      fishTargetRef.current = 20 + Math.random() * 65;
-      fishTimerRef.current = 0.28;
-      progressRef.current = 28;
-      reelTickAccumRef.current = 0;
-
-      setBarPosUi(18);
-      setFishPosUi(45);
-      setProgressUi(28);
-      setPhase('reeling');
-
-      let lastTs = performance.now();
-
-      const step = (now: number) => {
-        const dt = Math.min(0.04, Math.max(0.004, (now - lastTs) / 1000));
-        lastTs = now;
-
-        // 1. Green paddle bar responsive movement scaled by equipped rod speed
-        const targetThrust = holdingRef.current ? diff.barSpeed : -diff.barSpeed;
-        barVelRef.current = targetThrust;
-        let nextBar = barPosRef.current + barVelRef.current * dt;
-        const maxBarTop = 100 - diff.barHeightPct;
-        if (nextBar <= 0) {
-          nextBar = 0;
-        } else if (nextBar >= maxBarTop) {
-          nextBar = maxBarTop;
-        }
-        barPosRef.current = nextBar;
-
-        const isBoss =
-          Boolean(catchData.isMegalodon) || catchData.species.slug === MEGALODON_SLUG;
-
-        // 2. Fish AI erratic sprints scaled by species rarity & agility
-        fishTimerRef.current -= dt;
-        if (fishTimerRef.current <= 0) {
-          const dart = Math.random() < diff.dartChance;
-          if (dart) {
-            const jump = (Math.random() > 0.5 ? 1 : -1) * (24 + Math.random() * 44);
-            fishTargetRef.current = Math.max(5, Math.min(93, fishPosRef.current + jump));
-            fishTimerRef.current = (0.16 + Math.random() * 0.28) / Math.max(0.6, diff.agility * 0.65);
-            if (isBoss) {
-              setMegaShakeUi(true);
-              if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current);
-              shakeTimerRef.current = window.setTimeout(() => setMegaShakeUi(false), 320);
-            }
-          } else {
-            fishTargetRef.current = Math.max(5, Math.min(93, 8 + Math.random() * 82));
-            fishTimerRef.current = (0.35 + Math.random() * 0.55) / Math.max(0.6, diff.agility * 0.62);
-          }
-        }
-
-        const fDelta = fishTargetRef.current - fishPosRef.current;
-        const fStep = Math.sign(fDelta) * Math.min(Math.abs(fDelta), diff.fishSpeed * dt);
-        fishPosRef.current = Math.max(4, Math.min(94, fishPosRef.current + fStep));
-
-        // 3. Check if fish center stays inside green paddle bar
-        const fishCenter = fishPosRef.current;
-        const barMin = nextBar - 2.2;
-        const barMax = nextBar + diff.barHeightPct + 2.2;
-        const inside = fishCenter >= barMin && fishCenter <= barMax;
-
-        if (inside) {
-          progressRef.current = Math.min(100, progressRef.current + diff.gainRate * dt);
-          reelTickAccumRef.current += dt;
-          if (reelTickAccumRef.current >= 0.14) {
-            reelTickAccumRef.current = 0;
-            sfx.reelTick();
-          }
-        } else {
-          progressRef.current = Math.max(0, progressRef.current - diff.drainRate * dt);
-        }
-
-        setBarPosUi(nextBar);
-        setFishPosUi(fishCenter);
-        setProgressUi(progressRef.current);
-        setInsideUi(inside);
-
-        if (progressRef.current >= 100) {
-          void finishCaught();
-          return;
-        }
-        if (progressRef.current <= 0) {
-          void finishMiss('No lograste mantener el pez en la zona verde y soltó el anzuelo.');
-          return;
-        }
-        rafRef.current = requestAnimationFrame(step);
-      };
-
-      rafRef.current = requestAnimationFrame(step);
-    },
-    [finishCaught, finishMiss, gear.equippedRodSlug, gear.equippedHookSlug],
-  );
-
-  const handleCast = useCallback(async () => {
-    if (!nearPier || submitting) return;
-    if (isPracticeMode) {
-      onNotify(
-        fishCapReady
-          ? 'Ya tienes suficientes peces para llegar a 10.000 GZC. Véndelos en La Coracha antes de volver a pescar.'
-          : `Cupo diario de pesca completado (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00.`,
-      );
-      return;
+  const handleSurrenderMegalodon = useCallback(async (stayIdle = false) => {
+    if (surrendering) return;
+    clearTimers();
+    const token = activeTokenRef.current ?? lastTokenRef.current ?? undefined;
+    activeTokenRef.current = null;
+    setSurrendering(true);
+    try {
+      const res = await postJson<{
+        ok: boolean;
+        surrenderedMegalodon?: boolean;
+        fishingGear?: PlayerFishingGearState;
+      }>('/api/fishing/miss', {
+        ...(token ? { token } : {}),
+        surrender: true,
+      });
+      if (res.fishingGear) onGearStateSync?.(res.fishingGear);
+      simRef.current.bossAmt = 0;
+      simRef.current.hookedSpecies = null;
+      simRef.current.caughtSpecies = null;
+      sceneCallbacksRef.current.clearSpecialFish();
+      sfx.fishEscape();
+      if (stayIdle) {
+        setRolled(null);
+        rolledRef.current = null;
+        lastTokenRef.current = null;
+        setSurrenderedUi(false);
+        setPhase('idle');
+      } else {
+        setSurrenderedUi(true);
+        setMissReason('Te rendiste y soltaste al Megalodón Abismal. La racha se reinicia y ya puedes pescar normalmente.');
+        setPhase('escaped');
+      }
+      onNotify('Te rendiste frente al Megalodón. Puedes volver a pescar normalmente.');
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : 'No se pudo cancelar el encuentro');
+    } finally {
+      setSurrendering(false);
     }
-    clearTimersAndRaf();
-    setPhase('casting');
-    setRolled(null);
-    rolledRef.current = null;
-    setSurrenderedUi(false);
-    setSurrendering(false);
+  }, [surrendering, clearTimers, onGearStateSync, onNotify]);
+
+  // Ref wrappers so the Three.js loop always calls the freshest callbacks without tearing down WebGL!
+  const finishMissRef = useRef(finishMiss);
+  finishMissRef.current = finishMiss;
+  const finishCaughtRef = useRef(finishCaught);
+  finishCaughtRef.current = finishCaught;
+
+  // Launch parabolic cast along the player's current 360° aim direction & charged power!
+  const releaseCast = useCallback(async () => {
+    const sim = simRef.current;
+    if (phaseRef.current !== 'charging' || !nearPier || submitting) return;
+    sim.chargeHeld = false;
+    const pwr = Math.max(0.18, sim.chargeVal);
+    sim.lastCastPower = pwr;
+    const isSweetSpot = pwr >= 0.72 && pwr <= 0.88;
+    sim.perfectBonus = isSweetSpot;
+    setPerfectCastMsg(isSweetSpot ? '¡Lance Perfecto!' : pwr > 0.9 ? '¡Lance Lejano!' : '');
+    window.setTimeout(() => setPerfectCastMsg(''), 1400);
+
+    sim.castWhip = 1.0;
+    const castDist = 9 + pwr * 31; // 9m .. 40m (safely inside LAKE_RADIUS = 56!)
+    const dirX = -Math.sin(sim.yaw);
+    const dirZ = -Math.cos(sim.yaw);
+    sim.flyStart.set(dirX * 1.4, 2.2, dirZ * 1.4);
+    sim.flyTarget.set(dirX * castDist, 0.0, dirZ * castDist);
+    sim.flyTime = 0;
+    sim.flyDur = 0.55 + pwr * 0.45;
+    sim.bobberPos.copy(sim.flyStart);
+    sim.hookPos.copy(sim.flyStart);
+    sim.nibbleDip = 0;
+    sim.bitePlunge = 0;
+    sim.fishMaxDist = castDist;
+    sim.fishDist = castDist;
+    sim.fishAngleOffset = 0;
+    setMaxDistUi(Math.round(castDist));
+    setDistanceUi(Math.round(castDist));
+    setShowHint(false);
+    setPhase('flying');
     sfx.waterCast();
 
     try {
@@ -421,15 +479,10 @@ export function FishingModal({
       lastTokenRef.current = started.token;
       rolledRef.current = started;
       setRolled(started);
-      if (started.practice) {
-        setFishRemaining(0);
-      } else if (typeof started.remaining === 'number') {
-        setFishRemaining(Math.max(0, started.remaining));
-      }
+      if (started.practice) setFishRemaining(0);
+      else if (typeof started.remaining === 'number') setFishRemaining(Math.max(0, started.remaining));
 
-      if (started.fishingGear) {
-        onGearStateSync?.(started.fishingGear);
-      }
+      if (started.fishingGear) onGearStateSync?.(started.fishingGear);
       if (started.brokeRodName && started.ranOutHooksName) {
         onNotify(`Se rompió tu ${started.brokeRodName} y agotaste los ${started.ranOutHooksName}. Pasas al equipo básico.`);
       } else if (started.brokeRodName) {
@@ -438,25 +491,45 @@ export function FishingModal({
         onNotify(`Agotaste tus ${started.ranOutHooksName}. Pasas al Anzuelo de Hierro.`);
       }
 
-      const isBossRoll =
-        Boolean(started.isMegalodon) || started.species.slug === MEGALODON_SLUG;
-      const waitMs = isBossRoll ? 2100 + Math.random() * 1400 : 1500 + Math.random() * 2300;
-      biteTimerRef.current = window.setTimeout(() => {
-        if (isBossRoll) {
-          sfx.megalodonAlert();
-        } else {
-          sfx.waterBite();
+      const isBossRoll = Boolean(started.isMegalodon) || started.species.slug === MEGALODON_SLUG;
+      if (isBossRoll) sim.bossAmt = 1;
+
+      const waitBase = isBossRoll ? 2200 + Math.random() * 1400 : 1800 + Math.random() * 2400;
+      const waitMs = isSweetSpot ? waitBase * 0.72 : waitBase;
+
+      // Schedule a subtle anticipatory nibble before the real bite!
+      nibbleTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current === 'waiting') {
+          simRef.current.nibbleDip = 0.28;
+          sceneCallbacksRef.current.triggerSplash(simRef.current.bobberPos.x, simRef.current.bobberPos.z, 0.45, 5);
         }
+      }, waitMs * 0.52);
+
+      biteTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current !== 'waiting' && phaseRef.current !== 'flying') return;
+        simRef.current.bitePlunge = 1.0;
+        simRef.current.camShake = isBossRoll ? 0.55 : 0.24;
+        sceneCallbacksRef.current.triggerSplash(
+          simRef.current.bobberPos.x,
+          simRef.current.bobberPos.z,
+          isBossRoll ? 2.2 : 1.35,
+          isBossRoll ? 24 : 14,
+        );
+        if (isBossRoll) sfx.megalodonAlert();
+        else sfx.waterBite();
+
         setPhase('bite');
         biteExpireRef.current = window.setTimeout(() => {
-          void finishMiss(
+          finishMissRef.current(
             isBossRoll
               ? 'El Megalodón Abismal se sumergió en la fosa. Aún acecha en tu próximo lance.'
-              : 'Tardaste demasiado en dar el tirón cuando picó el anzuelo.',
+              : 'Tardaste demasiado en clavar el anzuelo cuando picó.',
           );
-        }, isBossRoll ? 1650 : 1250);
+        }, isBossRoll ? 1750 : 1450);
       }, waitMs);
     } catch (e) {
+      clearTimers();
+      sim.bossAmt = 0;
       setPhase('idle');
       onNotify(e instanceof Error ? e.message : 'No pudiste lanzar la caña');
       void authFetch('/api/fishing/sell-status')
@@ -468,34 +541,130 @@ export function FishingModal({
         })
         .catch(() => {});
     }
-  }, [nearPier, submitting, isPracticeMode, fishCapReady, clearTimersAndRaf, finishMiss, onNotify, onGearStateSync]);
+  }, [nearPier, submitting, clearTimers, onGearStateSync, onNotify]);
+
+  const startChargingCast = useCallback(() => {
+    if (!nearPier || submitting) return;
+    if (isPracticeMode) {
+      onNotify(
+        fishCapReady
+          ? `Ya tienes suficientes peces para llegar a ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelos en La Coracha antes de volver a pescar.`
+          : `Cupo diario de pesca completado (${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Vuelve mañana a las 10:00.`,
+      );
+      return;
+    }
+    if (phaseRef.current !== 'idle' && phaseRef.current !== 'caught' && phaseRef.current !== 'escaped') return;
+    clearTimers();
+    sceneCallbacksRef.current.clearSpecialFish();
+    setRolled(null);
+    rolledRef.current = null;
+    setSurrenderedUi(false);
+    setShowGearDrawer(false);
+    setShowHint(false);
+    const sim = simRef.current;
+    sim.bossAmt = 0;
+    sim.caughtSpecies = null;
+    sim.chargeVal = 0.08;
+    sim.chargeDir = 1;
+    sim.chargeHeld = true;
+    setPowerUi(8);
+    setPhase('charging');
+  }, [nearPier, submitting, isPracticeMode, fishCapReady, clearTimers, onNotify]);
 
   const handleHookBite = useCallback(() => {
-    const currentRolled = rolledRef.current;
-    if (phase !== 'bite' || !currentRolled) return;
+    const cur = rolledRef.current;
+    if (phaseRef.current !== 'bite' || !cur) return;
     if (biteExpireRef.current !== null) {
       window.clearTimeout(biteExpireRef.current);
       biteExpireRef.current = null;
     }
-    sfx.tap();
-    beginReelingLoop(currentRolled);
-  }, [phase, beginReelingLoop]);
+    const diff =
+      cur.effectiveDifficulty ??
+      computeEffectiveFishingDifficulty(
+        cur.species,
+        cur.usedRodSlug ?? gear.equippedRodSlug,
+        cur.usedHookSlug ?? gear.equippedHookSlug,
+      );
+    const sim = simRef.current;
+    const totalRounds = rollTotalFatigueRounds(cur.species);
+    const startDir: FishBehavior = Math.random() < 0.5 ? 'dart_left' : 'dart_right';
+    const usableSpan = Math.max(8, sim.fishMaxDist - 2.2);
+    sim.hookedSpecies = cur.species;
+    sim.hookedDiff = diff;
+    sim.tension = 36;
+    sim.slackTime = 0;
+    sim.roundEnergy = 100;
+    sim.roundsCompleted = 0;
+    sim.totalRounds = totalRounds;
+    sim.lastDartDir = startDir;
+    sim.segmentTargetDist = Math.max(2.2, sim.fishMaxDist - usableSpan / totalRounds);
+    sim.tiredTimer = 0;
+    sim.behavior = startDir;
+    sim.behaviorTimer = 1.35 + Math.random() * 0.55;
+    sim.jumpActive = false;
+    sim.jumpArc = 0;
+    sim.castWhip = 0.65;
+    sim.camShake = cur.isMegalodon ? 0.6 : 0.3;
+    sim.resolvingOutcome = false;
+    sim.pendingSnapMsg = null;
+    sim.pendingSnapTimer = 0;
+    sim.snapBannerTimer = 0;
+    sim.reelHeld = false;
+    sim.pullLeft = false;
+    sim.pullRight = false;
 
+    sceneCallbacksRef.current.spawnHookedFish(cur.species);
+    sceneCallbacksRef.current.triggerSplash(sim.bobberPos.x, sim.bobberPos.z, cur.isMegalodon ? 2.4 : 1.5, 18);
+    sfx.tap();
+
+    setTensionUi(36);
+    setRoundEnergyUi(100);
+    setRoundsDoneUi(0);
+    setTotalRoundsUi(totalRounds);
+    setBehaviorUi(startDir);
+    setCounterBonusUi(false);
+    setOverReelingUi(false);
+    setRoundBannerMsg(`¡Cánsalo ${totalRounds} veces!`);
+    sim.snapBannerTimer = 1.6;
+    setPhase('reeling');
+  }, [gear.equippedRodSlug, gear.equippedHookSlug]);
+
+  // Keyboard shortcuts (Space: charge/release cast, strike, hold reel | A/D or Arrows: counter-pull rod)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' || e.code === 'ArrowUp' || e.key === 'w') {
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
         e.preventDefault();
-        if (phase === 'bite') {
+        if (e.repeat) return;
+        if (phaseRef.current === 'idle' || phaseRef.current === 'caught' || phaseRef.current === 'escaped') {
+          startChargingCast();
+        } else if (phaseRef.current === 'bite') {
           handleHookBite();
-        } else if (phase === 'reeling') {
-          holdingRef.current = true;
+        } else if (phaseRef.current === 'reeling') {
+          simRef.current.reelHeld = true;
         }
+      } else if (k === 'a' || e.key === 'ArrowLeft') {
+        if (phaseRef.current === 'reeling') simRef.current.pullLeft = true;
+        else simRef.current.yaw += 0.08;
+      } else if (k === 'd' || e.key === 'ArrowRight') {
+        if (phaseRef.current === 'reeling') simRef.current.pullRight = true;
+        else simRef.current.yaw -= 0.08;
+      } else if (k === 'w' || e.key === 'ArrowUp') {
+        if (phaseRef.current === 'reeling') simRef.current.reelHeld = true;
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' || e.code === 'ArrowUp' || e.key === 'w') {
-        holdingRef.current = false;
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        if (phaseRef.current === 'charging') void releaseCast();
+        simRef.current.reelHeld = false;
+      } else if (k === 'a' || e.key === 'ArrowLeft') {
+        simRef.current.pullLeft = false;
+      } else if (k === 'd' || e.key === 'ArrowRight') {
+        simRef.current.pullRight = false;
+      } else if (k === 'w' || e.key === 'ArrowUp') {
+        simRef.current.reelHeld = false;
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -504,433 +673,809 @@ export function FishingModal({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [open, phase, handleHookBite]);
+  }, [open, startChargingCast, releaseCast, handleHookBite]);
+
+  // Mount & run full 360° Ray-Traced-Look Three.js Pine Lake scene!
+  useEffect(() => {
+    if (!open || !nearPier) return;
+    const mount = mountRef.current;
+    if (!mount) return;
+
+    const studio = createStudioRenderer(mount);
+    const { renderer, isSoftwareGl, envMap, maxAnisotropy } = studio;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xcde2ec);
+    scene.fog = new THREE.FogExp2(0xcde2ec, 0.0085);
+    scene.environment = envMap;
+
+    const rect = mount.getBoundingClientRect();
+    const initW = Math.max(320, rect.width || window.innerWidth);
+    const initH = Math.max(260, rect.height || window.innerHeight);
+    const getFovForAspect = (aspect: number) => (aspect < 0.85 ? 72 : 56);
+    const camera = new THREE.PerspectiveCamera(getFovForAspect(initW / initH), initW / initH, 0.1, 420);
+    camera.rotation.order = 'YXZ';
+    scene.add(camera);
+
+    // Multi-Bounce Global Illumination (GI) Lighting Rig:
+    // 1. Sky/Lake bounce HemisphereLight
+    const hemi = new THREE.HemisphereLight(0xbbe6ff, 0x456b4e, 1.05);
+    scene.add(hemi);
+    // 2. Warm daytime sunlight casting crisp PCFSoft shadows
+    const sun = new THREE.DirectionalLight(0xfff1cc, 2.75);
+    sun.position.copy(LAKE_SUN_DIR).multiplyScalar(85);
+    if (!isSoftwareGl) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 10;
+      sun.shadow.camera.far = 175;
+      const d = 46;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.025;
+    }
+    scene.add(sun);
+    // 3. Subtle GI emerald-turquoise upward bounce light from sunlit lake water onto the wooden boat!
+    const bounceLight = new THREE.DirectionalLight(0x6ee7d4, 0.45);
+    bounceLight.position.set(-14, -6, 12);
+    scene.add(bounceLight);
+
+    // Build Daytime Pine Lake, Boat, Ambient Fish, Splashes & First-Person PBR Rod/Hands Rig
+    const lake = createFishingLakeEnvironment(isSoftwareGl, maxAnisotropy);
+    scene.add(lake.group);
+
+    const splashes = createLakeSplashSystem(scene, lake.splashTex);
+    const ambientFish = createAmbientLakeFish(scene, maxAnisotropy, (sx, sz, amp) => {
+      lake.addRipple(sx, sz, amp);
+      splashes.emit(_tmpSplash.set(sx, 0.12, sz), 8, 2.2, 3.6, 0.36, 0.5);
+    });
+
+    const rig = createFishingRig3D(scene, camera, maxAnisotropy, rodTierRef.current, hookTierRef.current);
+
+    // 3D Target Reticle Ring hovering gently on the water where the cast will land!
+    const targetRingGeo = new THREE.RingGeometry(0.55, 0.85, 28);
+    targetRingGeo.rotateX(-Math.PI / 2);
+    const targetRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const targetRing = new THREE.Mesh(targetRingGeo, targetRingMat);
+    scene.add(targetRing);
+
+    // Special Hooked / Caught 3D PBR Fish Instance Manager
+    let hookedModel: FishModel3D | null = null;
+    let caughtModel: FishModel3D | null = null;
+    const clearSpecialFish = () => {
+      if (hookedModel) {
+        scene.remove(hookedModel.group);
+        hookedModel.dispose();
+        hookedModel = null;
+      }
+      if (caughtModel) {
+        camera.remove(caughtModel.group);
+        caughtModel.dispose();
+        caughtModel = null;
+      }
+    };
+    sceneCallbacksRef.current = {
+      spawnHookedFish: (sp) => {
+        clearSpecialFish();
+        hookedModel = buildPbrFishModel(sp, maxAnisotropy, sp.slug === MEGALODON_SLUG ? 1.15 : 1.35);
+        scene.add(hookedModel.group);
+      },
+      spawnCaughtFish: (sp) => {
+        clearSpecialFish();
+        const isMega = sp.slug === MEGALODON_SLUG;
+        caughtModel = buildPbrFishModel(sp, maxAnisotropy, 1.0);
+        // Auto-normalize visual showcase size so head, dorsals, pectorals & tail fit inside frame cleanly!
+        const targetSpan = isMega ? 1.15 : 0.92;
+        const normScale = targetSpan / Math.max(0.6, caughtModel.length);
+        caughtModel.group.scale.setScalar(normScale);
+        caughtModel.group.position.set(0, 0.22, -2.0);
+        caughtModel.group.rotation.set(0.06, Math.PI * 0.48, 0.02);
+        camera.add(caughtModel.group);
+      },
+      clearSpecialFish,
+      triggerSplash: (sx, sz, amp = 1.1, pCount = 12) => {
+        lake.addRipple(sx, sz, amp);
+        splashes.emit(_tmpSplash.set(sx, 0.14, sz), pCount, 2.8 + amp, 4.2 + amp * 1.4, 0.42, 0.58);
+      },
+      triggerLineSnap: (breakPoint?: THREE.Vector3) => {
+        rig.triggerLineSnap(breakPoint);
+      },
+    };
+
+    // Post-Processing Composer (Bloom + Subtle Optical Depth of Field + ACES HDR OutputPass) on GPU!
+    let composer: EffectComposer | null = null;
+    let bokehPass: BokehPass | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    if (!isSoftwareGl) {
+      // Pre-warm shaders before first frame so spawning hooked/caught PBR fish stays smooth
+      renderer.compile(scene, camera);
+      composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.22, 0.45, 0.92);
+      composer.addPass(bloomPass);
+      bokehPass = new BokehPass(scene, camera, {
+        focus: 18.0,
+        aperture: 0.00014,
+        maxblur: 0.0028,
+      });
+      composer.addPass(bokehPass);
+      composer.addPass(new OutputPass());
+    }
+
+    // 360° Free-Look Mouse & Touch Drag Controls
+    let lookDragging = false;
+    let lastPx = 0;
+    let lastPy = 0;
+    const onPointerDown = (e: PointerEvent) => {
+      lookDragging = true;
+      lastPx = e.clientX;
+      lastPy = e.clientY;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!lookDragging) return;
+      const dx = e.clientX - lastPx;
+      const dy = e.clientY - lastPy;
+      lastPx = e.clientX;
+      lastPy = e.clientY;
+      simRef.current.yaw -= dx * 0.0052;
+      simRef.current.pitch = THREE.MathUtils.clamp(simRef.current.pitch - dy * 0.0042, -0.58, 0.62);
+      if (Math.abs(dx) > 4) setShowHint(false);
+    };
+    const onPointerEnd = () => {
+      lookDragging = false;
+    };
+
+    const onResize = () => {
+      const r = mount.getBoundingClientRect();
+      const w = Math.max(320, r.width || window.innerWidth);
+      const h = Math.max(260, r.height || window.innerHeight);
+      camera.aspect = w / h;
+      camera.fov = getFovForAspect(w / h);
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+      if (composer) composer.setSize(w, h);
+      if (bloomPass) bloomPass.resolution.set(w, h);
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+    window.addEventListener('resize', onResize);
+
+    const _tmpSplash = new THREE.Vector3();
+    const _dayFog = new THREE.Color(0xcde2ec);
+    const _bossFog = new THREE.Color(0x281014);
+    const _focusTarget = new THREE.Vector3();
+    let destroyed = false;
+    let rafId: number | null = null;
+    let swTimerId: number | null = null;
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    const tick = () => {
+      if (destroyed) return;
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      elapsed += dt;
+
+      const sim = simRef.current;
+      const curPhase = phaseRef.current;
+
+      // Decay whip & shake impulses
+      sim.castWhip = Math.max(0, sim.castWhip - dt * 3.4);
+      sim.camShake = Math.max(0, sim.camShake - dt * 2.4);
+      sim.nibbleDip = Math.max(0, sim.nibbleDip - dt * 1.4);
+
+      // Update boss atmosphere smoothly
+      const targetBoss = (curPhase === 'waiting' || curPhase === 'bite' || curPhase === 'reeling') && rolledRef.current?.isMegalodon ? 1 : 0;
+      sim.bossAmt = THREE.MathUtils.lerp(sim.bossAmt, targetBoss, Math.min(1, dt * 1.8));
+      lake.setBossAtmosphere(sim.bossAmt);
+      (scene.fog as THREE.FogExp2).color.lerpColors(_dayFog, _bossFog, sim.bossAmt);
+      scene.background = (scene.fog as THREE.FogExp2).color;
+      sun.intensity = THREE.MathUtils.lerp(2.75, 1.15, sim.bossAmt);
+      hemi.intensity = THREE.MathUtils.lerp(1.05, 0.45, sim.bossAmt);
+
+      // Track yaw velocity for realistic pendulum swing on dangling PBR bobber & hook!
+      const rawYawVel = (sim.yaw - sim.prevYaw) / Math.max(0.001, dt);
+      sim.yawVel = THREE.MathUtils.lerp(sim.yawVel, THREE.MathUtils.clamp(rawYawVel, -4.5, 4.5), Math.min(1, dt * 10));
+      sim.prevYaw = sim.yaw;
+
+      // Decay short round banner timer cleanly without spawning timeouts
+      if (sim.snapBannerTimer > 0) {
+        sim.snapBannerTimer = Math.max(0, sim.snapBannerTimer - dt);
+        if (sim.snapBannerTimer === 0) setRoundBannerMsg('');
+      }
+
+      // Dramatic delayed line-snap completion (keeps 3D loop ALIVE while broken line whips back!)
+      if (sim.pendingSnapTimer > 0) {
+        sim.pendingSnapTimer = Math.max(0, sim.pendingSnapTimer - dt);
+        if (sim.pendingSnapTimer === 0 && sim.pendingSnapMsg) {
+          const msg = sim.pendingSnapMsg;
+          sim.pendingSnapMsg = null;
+          finishMissRef.current(msg);
+        }
+      }
+
+      // Position camera smoothly inside the bobbing wooden rowboat (free 360° yaw & pitch!)
+      const shakeX = sim.camShake > 0 ? Math.sin(elapsed * 55) * 0.045 * sim.camShake : 0;
+      const shakeY = sim.camShake > 0 ? Math.cos(elapsed * 63) * 0.038 * sim.camShake : 0;
+      camera.position.set(shakeX, lake.boatGroup.position.y + 1.92 + shakeY, 0.35);
+      camera.rotation.y = sim.yaw;
+      camera.rotation.x = sim.pitch;
+
+      // Phase-specific physics & Sea-of-Thieves-style Multi-Round Fatigue Fight!
+      let bobberVis = false;
+      let hookVis = false;
+      let lineVis = false;
+      let dangling = curPhase === 'idle' || curPhase === 'charging' || (curPhase === 'escaped' && sim.pendingSnapTimer <= 0);
+      let rodBendX = 0;
+      let rodBendDown = 0;
+      let bailOpen = false;
+      let reelingAnim = false;
+      let showTarget = curPhase === 'idle' || curPhase === 'charging';
+
+      if (curPhase === 'charging' && sim.chargeHeld) {
+        sim.chargeVal += sim.chargeDir * dt * 0.92;
+        if (sim.chargeVal >= 1) { sim.chargeVal = 1; sim.chargeDir = -1; }
+        else if (sim.chargeVal <= 0.08) { sim.chargeVal = 0.08; sim.chargeDir = 1; }
+        sim.hudSyncAccum += dt;
+        if (sim.hudSyncAccum >= 0.04) {
+          sim.hudSyncAccum = 0;
+          setPowerUi(Math.round(sim.chargeVal * 100));
+        }
+      }
+
+      if (showTarget) {
+        const previewDist = curPhase === 'charging' ? 9 + sim.chargeVal * 31 : 20;
+        const dx = -Math.sin(sim.yaw);
+        const dz = -Math.cos(sim.yaw);
+        const tx = dx * previewDist;
+        const tz = dz * previewDist;
+        const twy = sampleLakeWave(tx, tz, elapsed, sim.bossAmt);
+        targetRing.visible = true;
+        targetRing.position.set(tx, twy + 0.08, tz);
+        const ringScale = curPhase === 'charging'
+          ? (sim.chargeVal >= 0.72 && sim.chargeVal <= 0.88 ? 1.25 : 0.95)
+          : 1.0 + Math.sin(elapsed * 3.0) * 0.08;
+        targetRing.scale.setScalar(ringScale);
+        targetRingMat.color.setHex(
+          curPhase === 'charging' && sim.chargeVal >= 0.72 && sim.chargeVal <= 0.88 ? 0x34d399 : 0xfef08a,
+        );
+      } else {
+        targetRing.visible = false;
+      }
+
+      if (curPhase === 'flying') {
+        dangling = false;
+        sim.flyTime += dt;
+        const u = Math.min(1, sim.flyTime / sim.flyDur);
+        sim.bobberPos.lerpVectors(sim.flyStart, sim.flyTarget, u);
+        sim.bobberPos.y += Math.sin(u * Math.PI) * (5.2 + sim.lastCastPower * 4.2);
+        sim.hookPos.copy(sim.bobberPos).add(new THREE.Vector3(0, -0.45, 0));
+        bobberVis = hookVis = lineVis = true;
+        bailOpen = true;
+        if (u >= 1) {
+          const wy = sampleLakeWave(sim.flyTarget.x, sim.flyTarget.z, elapsed, sim.bossAmt);
+          sim.bobberPos.y = wy;
+          lake.addRipple(sim.flyTarget.x, sim.flyTarget.z, 1.35);
+          splashes.emit(_tmpSplash.set(sim.flyTarget.x, wy + 0.1, sim.flyTarget.z), 12, 2.5, 4.0, 0.38, 0.55);
+          setPhase('waiting');
+        }
+      } else if (curPhase === 'waiting' || curPhase === 'bite') {
+        dangling = false;
+        const wy = sampleLakeWave(sim.bobberPos.x, sim.bobberPos.z, elapsed, sim.bossAmt);
+        const bobDip = curPhase === 'bite' ? -0.34 - Math.abs(Math.sin(elapsed * 18)) * 0.18 : -sim.nibbleDip + Math.sin(elapsed * 2.8) * 0.04;
+        sim.bobberPos.y = wy + bobDip;
+        sim.hookPos.set(sim.bobberPos.x, wy - 1.15 + bobDip, sim.bobberPos.z);
+        bobberVis = hookVis = lineVis = true;
+        rodBendDown = curPhase === 'bite' ? 0.58 + Math.sin(elapsed * 24) * 0.12 : sim.nibbleDip * 0.45;
+      } else if (curPhase === 'reeling' && sim.hookedSpecies && sim.hookedDiff && !sim.resolvingOutcome) {
+        dangling = false;
+        const diff = sim.hookedDiff;
+        const isMega = sim.hookedSpecies.slug === MEGALODON_SLUG;
+        const isTired = sim.behavior === 'tired';
+        const dartDir = sim.behavior === 'dart_left' ? -1 : sim.behavior === 'dart_right' ? 1 : 0;
+        const playerPull = sim.pullLeft && sim.pullRight ? 0 : (sim.pullRight ? 1 : 0) - (sim.pullLeft ? 1 : 0);
+        const [, sweetMax] = getTensionSweetZone(sim.hookedSpecies);
+
+        // 1. State transitions: Active Fight (dart_left / dart_right / surge) <-> Tired Reel Window!
+        if (!isTired) {
+          sim.behaviorTimer -= dt;
+          if (sim.behaviorTimer <= 0) {
+            const r = Math.random();
+            const surgeProb = Math.min(0.32, 0.12 + diff.dartChance * 0.22);
+            if (r < surgeProb && sim.behavior !== 'surge') {
+              sim.behavior = 'surge';
+              sim.behaviorTimer = isMega ? 1.25 : 0.9 + Math.random() * 0.45;
+              if (!sim.jumpActive && Math.random() < (isMega ? 0.8 : 0.55)) {
+                sim.jumpActive = true;
+                sim.jumpArc = 0;
+              }
+              sim.camShake = Math.max(sim.camShake, isMega ? 0.45 : 0.2);
+            } else {
+              // Strictly alternate left <-> right so player MUST switch between IZQ and DER!
+              const nextSide: 'dart_left' | 'dart_right' = sim.lastDartDir === 'dart_left' ? 'dart_right' : 'dart_left';
+              sim.behavior = nextSide;
+              sim.lastDartDir = nextSide;
+              const minTurn = isMega ? 1.05 : sim.hookedSpecies.rarity === 'legendario' ? 1.15 : 1.35;
+              sim.behaviorTimer = minTurn + Math.random() * 0.7;
+            }
+            setBehaviorUi(sim.behavior);
+          }
+        } else {
+          sim.tiredTimer -= dt;
+        }
+
+        // 2. Step strict 3-button fight physics!
+        const stepOut = stepFishingFight({
+          dt,
+          elapsed,
+          species: sim.hookedSpecies,
+          diff,
+          behavior: sim.behavior,
+          tension: sim.tension,
+          roundEnergy: sim.roundEnergy,
+          fishDist: sim.fishDist,
+          fishMaxDist: sim.fishMaxDist,
+          fishSideVel: sim.fishSideVel,
+          fishAngleOffset: sim.fishAngleOffset,
+          totalRounds: sim.totalRounds,
+          lakeRadius: LAKE_RADIUS,
+          pullLeft: sim.pullLeft,
+          pullRight: sim.pullRight,
+          reelHeld: sim.reelHeld,
+        });
+        sim.tension = stepOut.tension;
+        sim.roundEnergy = stepOut.roundEnergy;
+        sim.fishDist = stepOut.fishDist;
+        sim.fishSideVel = stepOut.fishSideVel;
+        sim.fishAngleOffset = stepOut.fishAngleOffset;
+        if (stepOut.camShakeAdd > 0) sim.camShake = Math.max(sim.camShake, stepOut.camShakeAdd);
+        const isCounterPull = stepOut.isCounterPull;
+        const isOverReeling = stepOut.isOverReeling;
+
+        if (!isTired) {
+          if (sim.roundEnergy <= 0) {
+            sim.behavior = 'tired';
+            sim.tiredTimer = isMega ? 4.3 : 4.7;
+            sim.jumpActive = false;
+            sim.tension = Math.min(sim.tension, sweetMax - 2);
+            sim.roundEnergy = 0;
+            const fxT = -Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+            const fzT = -Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+            lake.addRipple(fxT, fzT, 1.5);
+            splashes.emit(_tmpSplash.set(fxT, 0.14, fzT), 10, 2.6, 3.6, 0.38, 0.52);
+            sfx.tap();
+            setBehaviorUi('tired');
+            setRoundBannerMsg('¡CANSADO! ¡PULSA EL DEL MEDIO (RECOGER)!');
+            sim.snapBannerTimer = 1.6;
+          }
+        } else {
+          if (stepOut.reelingActive) {
+            reelingAnim = true;
+            sim.reelSoundAccum += dt;
+            if (sim.reelSoundAccum >= 0.12) {
+              sim.reelSoundAccum = 0;
+              sfx.reelTick();
+            }
+          }
+
+          if (sim.fishDist <= sim.segmentTargetDist + 0.05 || sim.fishDist <= 2.25) {
+            sim.roundsCompleted += 1;
+            setRoundsDoneUi(sim.roundsCompleted);
+            if (sim.roundsCompleted >= sim.totalRounds || sim.fishDist <= 2.25) {
+              sim.resolvingOutcome = true;
+              void finishCaughtRef.current();
+            } else {
+              const usableSpan = Math.max(8, sim.fishMaxDist - 2.2);
+              const nextTarget = Math.max(
+                2.2,
+                sim.fishMaxDist - (usableSpan * (sim.roundsCompleted + 1)) / sim.totalRounds,
+              );
+              sim.segmentTargetDist = nextTarget;
+              sim.roundEnergy = 100;
+              const nextDir: 'dart_left' | 'dart_right' = sim.lastDartDir === 'dart_left' ? 'dart_right' : 'dart_left';
+              sim.behavior = nextDir;
+              sim.lastDartDir = nextDir;
+              sim.behaviorTimer = 1.3 + Math.random() * 0.6;
+              sim.camShake = Math.max(sim.camShake, 0.24);
+              const fxN = -Math.sin(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+              const fzN = -Math.cos(sim.yaw + sim.fishAngleOffset) * sim.fishDist;
+              lake.addRipple(fxN, fzN, 1.4);
+              splashes.emit(_tmpSplash.set(fxN, 0.12, fzN), 12, 3.0, 4.2, 0.4, 0.55);
+              setBehaviorUi(nextDir);
+              setRoundBannerMsg(`¡Ronda ${sim.roundsCompleted}/${sim.totalRounds} lista! Cambia de lado`);
+              sim.snapBannerTimer = 1.6;
+            }
+          } else if (sim.tiredTimer <= 0) {
+            sim.roundEnergy = 85;
+            const nextDir: 'dart_left' | 'dart_right' = sim.lastDartDir === 'dart_left' ? 'dart_right' : 'dart_left';
+            sim.behavior = nextDir;
+            sim.lastDartDir = nextDir;
+            sim.behaviorTimer = 1.3 + Math.random() * 0.6;
+            setBehaviorUi(nextDir);
+            setRoundBannerMsg('¡Recuperó fuerzas! Tira al lado contrario');
+            sim.snapBannerTimer = 1.5;
+          }
+        }
+
+        if (isOverReeling) {
+          reelingAnim = true;
+          sim.reelSoundAccum += dt;
+          if (sim.reelSoundAccum >= 0.065) {
+            sim.reelSoundAccum = 0;
+            sfx.reelTick();
+          }
+        }
+
+        if (sim.tension <= 3) sim.slackTime += dt;
+        else sim.slackTime = Math.max(0, sim.slackTime - dt * 2.0);
+
+        // Compute world position of fish (also used as snap break origin!)
+        const fightYaw = sim.yaw + sim.fishAngleOffset;
+        const fx = -Math.sin(fightYaw) * sim.fishDist;
+        const fz = -Math.cos(fightYaw) * sim.fishDist;
+        const wy = sampleLakeWave(fx, fz, elapsed, sim.bossAmt);
+
+        let fy = wy - 0.18;
+        if (sim.jumpActive) {
+          sim.jumpArc += dt * 1.15;
+          if (sim.jumpArc >= 1) {
+            sim.jumpActive = false;
+            lake.addRipple(fx, fz, 1.85);
+            splashes.emit(_tmpSplash.set(fx, wy + 0.1, fz), 16, 3.6, 5.4, 0.48, 0.65);
+          } else {
+            fy = wy + Math.sin(sim.jumpArc * Math.PI) * (isMega ? 3.8 : 2.2);
+          }
+        }
+        sim.bobberPos.set(fx, Math.max(wy + 0.02, fy + 0.2), fz);
+        sim.hookPos.set(fx, fy, fz);
+
+        // Check Loss conditions WITHOUT returning early from tick()!
+        if (!sim.resolvingOutcome && sim.tension >= 99.5) {
+          sim.resolvingOutcome = true;
+          sim.pendingSnapMsg = '¡Se partió la tanza! No recojas mientras el pez no esté cansado.';
+          sim.pendingSnapTimer = 0.72;
+          sim.camShake = 0.85;
+          sim.reelHeld = false;
+          sim.pullLeft = false;
+          sim.pullRight = false;
+          sceneCallbacksRef.current.triggerLineSnap(sim.bobberPos);
+          sceneCallbacksRef.current.triggerSplash(fx, fz, 1.8, 18);
+          sfx.fishEscape();
+          setOverReelingUi(false);
+          setCounterBonusUi(false);
+          setRoundBannerMsg('¡TANZA PARTIDA!');
+          sim.snapBannerTimer = 0.85;
+        } else if (!sim.resolvingOutcome && sim.slackTime >= 3.2) {
+          sim.resolvingOutcome = true;
+          finishMissRef.current('La tanza quedó demasiado floja y el pez se desenganchó.');
+        }
+
+        if (hookedModel) {
+          hookedModel.group.position.set(fx, fy, fz);
+          // Point snout (+Z) AWAY from boat during surges, or outward-and-away toward dartDir during left/right runs
+          hookedModel.group.rotation.y =
+            isTired
+              ? fightYaw + Math.PI * 0.52
+              : dartDir !== 0
+                ? fightYaw + Math.PI - dartDir * 1.15
+                : fightYaw + Math.PI;
+          hookedModel.group.rotation.x = sim.jumpActive ? -Math.cos(sim.jumpArc * Math.PI) * 0.72 : Math.sin(elapsed * 8) * (isTired ? 0.04 : 0.12);
+          hookedModel.animate(elapsed, sim.behavior === 'surge' ? 24 : isTired ? 7 : 15, 0.44, isTired ? 1 : 0);
+        }
+
+        sim.splashRippleAccum += dt;
+        if (sim.splashRippleAccum >= (sim.behavior === 'surge' ? 0.15 : isTired ? 0.55 : 0.3)) {
+          sim.splashRippleAccum = 0;
+          lake.addRipple(fx, fz, sim.behavior === 'surge' ? 1.45 : isTired ? 0.55 : 0.85);
+          splashes.emit(_tmpSplash.set(fx, wy + 0.12, fz), sim.behavior === 'surge' ? 7 : isTired ? 2 : 4, 2.2, 3.2, 0.34, 0.42);
+        }
+
+        bobberVis = hookVis = lineVis = sim.pendingSnapTimer <= 0;
+        rodBendX = THREE.MathUtils.clamp(-sim.fishAngleOffset * 1.4 + playerPull * 0.62, -1, 1);
+        rodBendDown = (isTired ? 0.28 : 0.34) + (sim.tension / 100) * 0.85 + (sim.behavior === 'surge' ? Math.sin(elapsed * 26) * 0.12 : 0);
+
+        sim.hudSyncAccum += dt;
+        if (sim.hudSyncAccum >= 0.055) {
+          sim.hudSyncAccum = 0;
+          setTensionUi(Math.round(sim.tension));
+          setDistanceUi(Math.max(0, Math.round(sim.fishDist)));
+          setRoundEnergyUi(Math.round(sim.roundEnergy));
+          setCounterBonusUi(isCounterPull);
+          setOverReelingUi(isOverReeling);
+        }
+      } else if (curPhase === 'caught' && caughtModel) {
+        dangling = false;
+        caughtModel.animate(elapsed, 6.5, 0.2, 0);
+        caughtModel.group.rotation.y = Math.PI * 0.48 + Math.sin(elapsed * 1.3) * 0.18;
+        caughtModel.group.position.y = 0.22 + Math.sin(elapsed * 2.2) * 0.025;
+      }
+
+      // Sync PBR First-Person Rod, Reel, Hands, Dangling Bobber/Hook & Whipping Broken Line!
+      rig.updateRig({
+        dt,
+        elapsed,
+        castCharge: curPhase === 'charging' ? sim.chargeVal : 0,
+        castWhip: sim.castWhip,
+        rodBendX,
+        rodBendDown,
+        reeling: reelingAnim,
+        bailOpen,
+        dangling,
+        cameraYawVel: sim.yawVel,
+        bobberPosWorld: sim.bobberPos,
+        hookPosWorld: sim.hookPos,
+        lineVisible: lineVis,
+        bobberVisible: bobberVis,
+        hookVisible: hookVis,
+        lineTension: sim.tension / 100,
+        rodTier: rodTierRef.current,
+        hookTier: hookTierRef.current,
+      });
+
+      // Update optical Depth of Field focus distance smoothly to bobber/hook or open lake!
+      if (bokehPass) {
+        const wantFocus = lineVis
+          ? _focusTarget.copy(sim.bobberPos).distanceTo(camera.position)
+          : curPhase === 'caught'
+            ? 2.2
+            : 26.0;
+        const uniforms = bokehPass.uniforms as Record<string, { value: number }>;
+        if (uniforms.focus) {
+          uniforms.focus.value = THREE.MathUtils.damp(uniforms.focus.value, wantFocus, 4.5, dt);
+        }
+      }
+
+      lake.update(elapsed, camera.position);
+      ambientFish.update(dt, elapsed, sim.bossAmt);
+      splashes.update(dt);
+
+      if (composer) composer.render();
+      else renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        studio.afterDraw(tick, (id) => { swTimerId = id; });
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (isSoftwareGl) {
+      studio.afterDraw(tick, (id) => { swTimerId = id; });
+    } else {
+      rafId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      destroyed = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (swTimerId !== null) clearTimeout(swTimerId);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('resize', onResize);
+      clearSpecialFish();
+      rig.dispose();
+      ambientFish.dispose();
+      splashes.dispose();
+      lake.dispose();
+      targetRingGeo.dispose();
+      targetRingMat.dispose();
+      if (composer) composer.dispose();
+      envMap.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+    };
+  }, [open, nearPier]);
 
   if (!open) return null;
 
   const activeSpecies = rolled?.species ?? rolledRef.current?.species ?? null;
-  const activeDifficulty =
-    rolled?.effectiveDifficulty ??
-    rolledRef.current?.effectiveDifficulty ??
-    (activeSpecies
-      ? computeEffectiveFishingDifficulty(
-          activeSpecies,
-          rolled?.usedRodSlug ?? gear.equippedRodSlug,
-          rolled?.usedHookSlug ?? gear.equippedHookSlug,
-        )
-      : null);
-
-  const isMegalodonActive =
-    Boolean(rolled?.isMegalodon) || activeSpecies?.slug === MEGALODON_SLUG;
-  const isBossVisual =
-    isMegalodonActive && (phase === 'casting' || phase === 'bite' || phase === 'reeling' || phase === 'caught');
+  const isMegalodonActive = Boolean(rolled?.isMegalodon) || activeSpecies?.slug === MEGALODON_SLUG;
+  const isCaughtMega = phase === 'caught' && rolled?.species.slug === MEGALODON_SLUG;
   const castsSinceLegendary = gear.castsSinceLegendary ?? 0;
   const pityPct = Math.min(100, Math.round((castsSinceLegendary / MEGALODON_PITY_THRESHOLD) * 100));
 
-  const backdropSrc = isBossVisual ? GAME_ASSETS.fishingAbyssBoss : GAME_ASSETS.fishingLakeDay;
-  const caughtPhotoUrl = phase === 'caught' && rolled ? getFishPhotoUrl(rolled.species.slug) : null;
-  const isCaughtMega = phase === 'caught' && rolled?.species.slug === MEGALODON_SLUG;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020A0E]/88 p-3 select-none"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className={`relative w-full max-w-md rounded-2xl border overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.72)] transition-colors bg-[#07181E] text-white ${
-          isBossVisual ? 'border-red-500/80 animate-mega-glow' : 'border-white/18'
-        } ${megaShakeUi ? 'animate-mega-shake' : ''}`}
-      >
-        {/* Full-bleed atmospheric lake / storm header */}
-        <div className="relative px-4 py-3.5 overflow-hidden border-b border-white/12">
-          <img
-            src={backdropSrc}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-55"
-          />
-          <div
-            className={`pointer-events-none absolute inset-0 ${
-              isBossVisual
-                ? 'bg-gradient-to-r from-[#1A0407]/90 via-[#4B0B10]/75 to-[#120408]/90'
-                : 'bg-gradient-to-r from-[#04171E]/90 via-[#072B36]/75 to-[#04171E]/90'
-            }`}
-          />
-          <div className="relative flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-                  isBossVisual
-                    ? 'bg-red-950/70 border-amber-300/60 text-amber-300'
-                    : 'bg-black/35 border-white/20 text-amber-200'
-                }`}
-              >
-                <Anchor className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-lg font-bold leading-tight text-white truncate">
-                  {isBossVisual ? 'Alerta Abismal' : 'Pesca del Lago'}
-                </h2>
-                <p
-                  className={`text-[11px] font-medium truncate ${
-                    isBossVisual ? 'text-amber-200/95' : 'text-slate-200/85'
-                  }`}
-                >
-                  {isBossVisual ? 'Megalodón Abismal en el sedal' : 'La Coracha · Sierra de Alcalá'}
-                </p>
-              </div>
-            </div>
+    <div data-fishing-phase={phase} className="fixed inset-0 z-50 bg-[#041016] text-white overflow-hidden select-none">
+      {/* Away from pier fallback */}
+      {!nearPier ? (
+        <div className="flex h-full w-full items-center justify-center p-4 bg-[#06181f]">
+          <div className="w-full max-w-sm rounded-2xl border border-cyan-400/25 bg-[#092129] p-6 text-center shadow-2xl">
+            <Waves className="mx-auto mb-3 h-10 w-10 text-cyan-300" />
+            <h2 className="font-display text-xl font-bold text-white">Acércate al embarcadero</h2>
+            <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+              Camina hasta el muelle de madera al noroeste de La Coracha para embarcar en el bote y pescar en el lago.
+            </p>
             <button
               type="button"
               onClick={onClose}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/40 border border-white/15 text-slate-100 hover:bg-black/60 transition"
-              aria-label="Cerrar pesca"
+              className="mt-5 w-full rounded-xl bg-cyan-700 hover:bg-cyan-600 py-3 text-sm font-bold text-white transition"
             >
-              <X className="h-4 w-4" />
+              Volver al mapa
             </button>
           </div>
         </div>
+      ) : (
+        <>
+          {/* Full-screen 360° Ray-Traced-Look Lake WebGL Canvas */}
+          <div ref={mountRef} className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing" />
 
-        <div className="relative p-4">
-          {!nearPier ? (
-            <div className="relative overflow-hidden rounded-xl border border-white/15 p-5 text-center bg-[#092129]">
-              <img
-                src={GAME_ASSETS.fishingLakeDay}
-                alt="Lago de La Coracha"
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28"
-              />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06181F]/70 to-[#06181F]/95" />
-              <div className="relative">
-                <Waves className="mx-auto mb-2 h-8 w-8 text-cyan-300" />
-                <p className="text-sm font-bold text-white">
-                  Acércate a la orilla o al embarcadero del lago
-                </p>
-                <p className="mt-1 text-xs text-slate-300">
-                  Camina hasta el muelle de madera al noroeste de La Coracha para lanzar la caña.
-                </p>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="mt-4 w-full rounded-xl bg-cyan-700 hover:bg-cyan-600 py-2.5 text-sm font-bold text-white transition"
-                >
-                  Volver al mapa
-                </button>
-              </div>
-            </div>
-          ) : phase === 'idle' ? (
-            <div className="space-y-3">
-              {/* Hero lake vista */}
-              <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#061C24]">
-                <img
-                  src={GAME_ASSETS.fishingLakeDay}
-                  alt="Aguas profundas de La Coracha"
-                  referrerPolicy="no-referrer"
-                  className="h-36 w-full object-cover object-center"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#04151C] via-[#04151C]/50 to-transparent" />
-                <div className="absolute inset-x-0 bottom-0 p-3.5 text-left">
-                  <p className="font-display text-base font-bold text-white leading-tight drop-shadow">
-                    Aguas profundas de La Coracha
+          {/* Clean Solid Top Bar (NO backdrop-blur over WebGL, NO pulsating dots!) */}
+          <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+              <div className={`flex items-center gap-2 rounded-xl border px-3 py-2 shadow-lg ${
+                isMegalodonActive ? 'bg-[#2a070b]/95 border-red-400/70' : 'bg-slate-950/92 border-white/15'
+              }`}>
+                <Anchor className={`h-4 w-4 ${isMegalodonActive ? 'text-amber-300' : 'text-cyan-300'}`} />
+                <div className="leading-tight">
+                  <p className="text-xs sm:text-sm font-bold text-white">
+                    {isMegalodonActive ? '¡Alerta Abismal!' : 'Lago del Pinar'}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-slate-200/90 leading-snug">
-                    Nivel efectivo <span className="font-mono-num font-bold text-amber-200">{gear.effectiveTier}</span> · Mejor equipo aumenta probabilidades y frena a los ejemplares grandes.
+                  <p className="text-[10px] text-slate-300 font-mono-num">
+                    {equippedRodDef.name} · {equippedHookDef.name}
                   </p>
                 </div>
               </div>
 
-              {/* Quiet rarity odds strip */}
-              <div className="flex items-center justify-between px-1 text-[11px] font-mono-num text-slate-300">
-                <span>Común <strong className="text-slate-100">{activeProbs.comun}%</strong></span>
-                <span className="text-white/20">·</span>
-                <span>Normal <strong className="text-emerald-300">{activeProbs.normal}%</strong></span>
-                <span className="text-white/20">·</span>
-                <span>Épico <strong className={activeProbs.epico > 0 ? 'text-violet-300' : 'text-slate-500'}>{activeProbs.epico}%</strong></span>
-                <span className="text-white/20">·</span>
-                <span>Legend. <strong className={activeProbs.legendario > 0 ? 'text-amber-300' : 'text-slate-500'}>{activeProbs.legendario}%</strong></span>
-              </div>
-
-              {/* Megalodón 100-catch pity tracker */}
-              <div
-                className={`rounded-xl px-3 py-2.5 text-left border ${
-                  gear.megalodonReady
-                    ? 'bg-gradient-to-r from-[#3B070B] via-[#6E1216] to-[#3B070B] border-amber-300/80 text-amber-100 animate-mega-glow'
-                    : 'bg-black/30 border-white/12 text-slate-200'
-                }`}
+              <button
+                type="button"
+                onClick={() => setShowGearDrawer((v) => !v)}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 px-3 py-2 text-[11px] font-bold text-amber-200 shadow-lg transition"
               >
-                <div className="flex items-center justify-between text-[11px] font-semibold">
-                  <span>
-                    {gear.megalodonReady
-                      ? 'Megalodón listo en el próximo lance'
-                      : 'Racha sin legendario (Megalodón)'}
-                  </span>
-                  <span className="font-mono-num font-bold text-amber-200">
-                    {Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}
-                  </span>
+                <Wrench className="h-3.5 w-3.5" />
+                Equipo · Nv.{gear.effectiveTier}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950/92 hover:bg-red-950 border border-white/18 text-white shadow-lg transition"
+              aria-label="Salir de pesca"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          {/* Collapsible Gear & Odds Drawer */}
+          {showGearDrawer && (
+            <div className="absolute top-16 left-3 w-72 max-w-[calc(100vw-24px)] rounded-2xl bg-slate-950/95 border border-white/15 p-3.5 shadow-2xl space-y-2.5 text-left">
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
+                  <p className="text-cyan-200 font-semibold">Caña · Nv.{equippedRodDef.tier}</p>
+                  <p className="font-bold text-white truncate">{equippedRodDef.name}</p>
+                  <p className="font-mono-num text-[10px] text-slate-300">
+                    {equippedRodDef.maxDurability === 0 ? 'Usos: ∞' : `Usos: ${equippedRodState?.usesLeft ?? 0}`}
+                  </p>
                 </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      gear.megalodonReady
-                        ? 'bg-gradient-to-r from-amber-300 via-red-400 to-amber-300'
-                        : 'bg-gradient-to-r from-cyan-400 to-red-500'
-                    }`}
-                    style={{ width: `${pityPct}%` }}
-                  />
+                <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
+                  <p className="text-amber-200 font-semibold">Anzuelo · Nv.{equippedHookDef.tier}</p>
+                  <p className="font-bold text-white truncate">{equippedHookDef.name}</p>
+                  <p className="font-mono-num text-[10px] text-slate-300">
+                    {equippedHookDef.packSize === 0 ? 'Stock: ∞' : `Stock: x${equippedHookState?.quantity ?? 0}`}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-300 px-0.5">
+                <span>Común <strong>{activeProbs.comun}%</strong></span>
+                <span>Normal <strong className="text-emerald-300">{activeProbs.normal}%</strong></span>
+                <span>Épico <strong className="text-violet-300">{activeProbs.epico}%</strong></span>
+                <span>Leg. <strong className="text-amber-300">{activeProbs.legendario}%</strong></span>
+              </div>
+              <div className="rounded-lg bg-black/40 border border-white/10 p-2">
+                <div className="flex justify-between text-[10px] font-semibold text-slate-200">
+                  <span>{gear.megalodonReady ? 'Megalodón listo' : 'Racha Megalodón'}</span>
+                  <span className="font-mono-num text-amber-300">{Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}</span>
+                </div>
+                <div className="mt-1 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div className="h-full bg-gradient-to-r from-cyan-400 to-red-500" style={{ width: `${pityPct}%` }} />
                 </div>
                 {gear.megalodonReady && (
                   <button
                     type="button"
                     disabled={surrendering}
                     onClick={() => void handleSurrenderMegalodon(true)}
-                    className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300/50 bg-black/40 py-1.5 text-[10px] font-bold text-amber-100 hover:bg-black/60 disabled:opacity-50"
+                    className="mt-2 w-full inline-flex items-center justify-center gap-1 rounded-lg border border-amber-300/40 bg-red-950/70 py-1.5 text-[10px] font-bold text-amber-100"
                   >
                     <Flag className="h-3 w-3" />
-                    {surrendering ? 'Soltando...' : 'Rendirse y saltar al Megalodón (reiniciar racha)'}
+                    Rendirse (reiniciar racha)
                   </button>
                 )}
               </div>
-
-              {/* Equipped gear compact readout */}
-              <div className="rounded-xl border border-white/12 bg-black/28 p-2.5 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10px] font-semibold text-cyan-200/80">
-                      <Wrench className="h-3 w-3 text-cyan-300" />
-                      Caña · Nv.{equippedRodDef.tier}
-                    </div>
-                    <p className="mt-0.5 truncate text-xs font-bold text-white">
-                      {equippedRodDef.name}
-                    </p>
-                    <p className="font-mono-num text-[10px] text-slate-300">
-                      {equippedRodDef.maxDurability === 0
-                        ? 'Usos: ∞'
-                        : `Usos: ${equippedRodState?.usesLeft ?? 0}`}
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-200/80">
-                      <Anchor className="h-3 w-3 text-amber-300" />
-                      Anzuelo · Nv.{equippedHookDef.tier}
-                    </div>
-                    <p className="mt-0.5 truncate text-xs font-bold text-white">
-                      {equippedHookDef.name}
-                    </p>
-                    <p className="font-mono-num text-[10px] text-slate-300">
-                      {equippedHookDef.packSize === 0
-                        ? 'Stock: ∞'
-                        : `Stock: x${equippedHookState?.quantity ?? 0}`}
-                    </p>
-                  </div>
-                </div>
-                {onOpenGearShop && (
-                  <button
-                    type="button"
-                    onClick={onOpenGearShop}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300/30 bg-amber-500/12 py-2 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/22 transition"
-                  >
-                    <ShoppingBag className="h-3.5 w-3.5" />
-                    Comprar cañas y anzuelos en La Coracha
-                  </button>
-                )}
-              </div>
-
-              {isPracticeMode && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/50 bg-amber-950/55 p-3 text-left text-amber-100">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                  <div className="text-[11px] leading-snug">
-                    <p className="font-bold">
-                      {fishCapReady
-                        ? 'Cupo listo para vender · Pesca bloqueada'
-                        : 'Cupo diario completado · Pesca bloqueada'}
-                    </p>
-                    <p className="mt-0.5 text-amber-200/90">
-                      {fishCapReady
-                        ? `Ya llevas suficientes peces en la cesta para llegar a los ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelos en La Coracha antes de seguir pescando.`
-                        : `Ya has completado el máximo de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. No se pueden pescar ni guardar más peces hasta mañana a las `}
-                      {!fishCapReady && <strong>10:00</strong>}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={isPracticeMode}
-                onClick={() => void handleCast()}
-                className="w-full rounded-xl bg-gradient-to-b from-[#0E8BA3] to-[#0B6478] hover:from-[#129AB5] hover:to-[#0D7289] py-3.5 text-sm font-bold text-white shadow-lg border border-cyan-300/25 active:scale-[0.99] transition disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 disabled:border-white/10"
-              >
-                {fishCapReady
-                  ? 'Vende en La Coracha (Cupo listo)'
-                  : isCapDone
-                    ? 'Cupo diario completo (10:00 h)'
-                    : 'Lanzar caña'}
-              </button>
-            </div>
-          ) : phase === 'casting' ? (
-            <div className="space-y-3">
-              <div
-                className={`relative flex h-56 flex-col items-center justify-center overflow-hidden rounded-2xl border text-white ${
-                  isMegalodonActive ? 'border-red-500/70' : 'border-white/20'
-                }`}
-              >
-                <img
-                  src={backdropSrc}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
-                />
-                <div
-                  className={`pointer-events-none absolute inset-0 ${
-                    isMegalodonActive
-                      ? 'bg-gradient-to-b from-[#160407]/55 via-[#2B060B]/45 to-[#06060B]/85'
-                      : 'bg-gradient-to-b from-[#04151C]/20 via-[#041E28]/30 to-[#020E14]/82'
-                  }`}
-                />
-
-                {/* Fishing line descending to cork float */}
-                <svg
-                  className="pointer-events-none absolute inset-0 h-full w-full"
-                  viewBox="0 0 360 224"
-                  preserveAspectRatio="none"
-                >
-                  <path
-                    d="M350 0 Q255 58 180 96"
-                    stroke="rgba(255,255,255,0.65)"
-                    strokeWidth="1.25"
-                    fill="none"
-                  />
-                </svg>
-
-                {/* Concentric realistic water ripples */}
-                <span
-                  className={`pointer-events-none absolute h-20 w-44 rounded-full border ${
-                    isMegalodonActive ? 'border-red-400/60' : 'border-white/45'
-                  } animate-mega-ripple`}
-                />
-                <span
-                  className={`pointer-events-none absolute h-20 w-44 rounded-full border ${
-                    isMegalodonActive ? 'border-amber-300/45' : 'border-cyan-200/35'
-                  } animate-mega-ripple`}
-                  style={{ animationDelay: '0.6s' }}
-                />
-
-                {/* Realistic painted cork bobber */}
-                <div className="relative animate-bobber-drift mb-3 drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]">
-                  <svg width="34" height="48" viewBox="0 0 34 48" fill="none">
-                    <defs>
-                      <linearGradient id="bobber-top" x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor={isMegalodonActive ? '#7F1D1D' : '#B91C1C'} />
-                        <stop offset="38%" stopColor={isMegalodonActive ? '#EF4444' : '#F87171'} />
-                        <stop offset="100%" stopColor={isMegalodonActive ? '#450A0A' : '#7F1D1D'} />
-                      </linearGradient>
-                      <linearGradient id="bobber-bot" x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor="#D6D3D1" />
-                        <stop offset="40%" stopColor="#FFFFFF" />
-                        <stop offset="100%" stopColor="#94A3B8" />
-                      </linearGradient>
-                    </defs>
-                    {/* Antenna tip */}
-                    <rect x="15.5" y="1" width="3" height="14" rx="1.5" fill={isMegalodonActive ? '#FACC15' : '#F8FAFC'} />
-                    {/* Upper red dome */}
-                    <path d="M6 25 C6 15, 28 15, 28 25 Z" fill="url(#bobber-top)" stroke="#1E1B18" strokeWidth="0.8" />
-                    {/* Brass collar */}
-                    <rect x="5.5" y="24" width="23" height="2.4" rx="1" fill="#D4A44D" />
-                    {/* Lower cream bulb */}
-                    <path d="M6 26.4 C6 36, 28 36, 28 26.4 Z" fill="url(#bobber-bot)" stroke="#1E1B18" strokeWidth="0.8" />
-                    {/* Underwater stem shadow */}
-                    <rect x="15.8" y="34" width="2.4" height="12" rx="1" fill="#334155" opacity="0.65" />
-                    {/* Wet highlight */}
-                    <ellipse cx="13" cy="20" rx="2.2" ry="3.4" fill="#FFFFFF" opacity="0.48" transform="rotate(-18 13 20)" />
-                  </svg>
-                </div>
-
-                <div className="relative text-center px-4">
-                  <p className="text-sm font-bold tracking-wide text-white drop-shadow">
-                    {isMegalodonActive
-                      ? 'El agua se oscurece y hierve bajo el muelle...'
-                      : 'Esperando que pique...'}
-                  </p>
-                  <p
-                    className={`mt-0.5 text-[11px] ${
-                      isMegalodonActive ? 'text-amber-200' : 'text-cyan-100/90'
-                    }`}
-                  >
-                    {isMegalodonActive
-                      ? 'Algo colosal está ascendiendo desde el fondo'
-                      : 'Prepárate para clavar el anzuelo'}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  void finishMiss(
-                    isMegalodonActive
-                      ? 'Recogiste el sedal. El Megalodón sigue esperándote en el próximo lance.'
-                      : 'Recogiste el sedal antes de tiempo.',
-                  )
-                }
-                className="w-full rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-2.5 text-xs font-semibold text-slate-200 transition"
-              >
-                Cancelar lance
-              </button>
-              {isMegalodonActive && (
+              {onOpenGearShop && (
                 <button
                   type="button"
-                  disabled={surrendering}
-                  onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
+                  onClick={onOpenGearShop}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 py-2 text-xs font-bold text-white transition"
                 >
-                  <Flag className="h-3.5 w-3.5" />
-                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
+                  <ShoppingBag className="h-3.5 w-3.5" />
+                  Tienda La Coracha
                 </button>
               )}
             </div>
-          ) : phase === 'bite' ? (
-            <div className="space-y-3">
+          )}
+
+          {/* Subtle 360° Look Hint */}
+          {showHint && phase === 'idle' && (
+            <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-20 flex items-center gap-2 rounded-xl bg-slate-950/88 border border-white/18 px-3.5 py-2 text-xs font-semibold text-cyan-100 shadow-xl">
+              <Compass className="h-4 w-4 text-amber-300" />
+              <span>Arrastra para mirar en 360° y elige dónde lanzar</span>
+            </div>
+          )}
+
+          {/* Perfect Cast Flash Badge */}
+          {perfectCastMsg && (
+            <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 rounded-xl bg-emerald-600/95 border border-emerald-200/70 px-4 py-1.5 text-sm font-black tracking-wide text-white shadow-xl">
+              {perfectCastMsg}
+            </div>
+          )}
+
+          {/* Round / Tired / Snap Action Banner */}
+          {roundBannerMsg && (
+            <div className={`pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 rounded-xl border px-4 py-1.5 text-xs sm:text-sm font-black tracking-wide shadow-xl ${
+              roundBannerMsg.includes('PARTIDA')
+                ? 'bg-red-700/95 border-red-200 text-white'
+                : roundBannerMsg.includes('CANSADO')
+                  ? 'bg-emerald-600/95 border-emerald-200 text-white'
+                  : 'bg-slate-950/92 border-amber-300/70 text-amber-200'
+            }`}>
+              {roundBannerMsg}
+            </div>
+          )}
+
+          {/* Daily Cap Lock Notice */}
+          {isPracticeMode && phase === 'idle' && (
+            <div className="absolute top-18 left-1/2 -translate-x-1/2 w-[min(92vw,380px)] flex items-start gap-2.5 rounded-xl border border-amber-400/60 bg-[#2b1a06]/95 p-3 text-amber-100 shadow-xl">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <div className="text-[11px] leading-snug">
+                <p className="font-bold">
+                  {fishCapReady ? 'Cupo listo para vender · Pesca bloqueada' : 'Cupo diario completo · Pesca bloqueada'}
+                </p>
+                <p className="mt-0.5 text-amber-200/90">
+                  {fishCapReady
+                    ? `Ya tienes suficientes peces para alcanzar ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC. Véndelos en La Coracha antes de volver a pescar.`
+                    : `Máximo diario de ${FISH_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC alcanzado. Vuelve mañana a las 10:00 h.`}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* BITE! Reflex Hook-Set Overlay Button */}
+          {phase === 'bite' && (
+            <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2.5 px-4">
               <button
                 type="button"
                 onPointerDown={(e) => {
                   e.preventDefault();
                   handleHookBite();
                 }}
-                onClick={handleHookBite}
-                className={`relative flex h-56 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 text-white shadow-2xl ${
+                className={`w-full max-w-sm rounded-2xl border-2 py-5 text-center shadow-2xl transition active:scale-95 ${
                   isMegalodonActive
-                    ? 'border-amber-300 animate-mega-glow'
-                    : 'border-amber-300/90'
+                    ? 'bg-red-700/95 border-amber-300 text-white'
+                    : 'bg-amber-500/95 border-white text-slate-950'
                 }`}
               >
-                <img
-                  src={backdropSrc}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center scale-105"
-                />
-                <div
-                  className={`pointer-events-none absolute inset-0 ${
-                    isMegalodonActive
-                      ? 'bg-gradient-to-b from-red-900/55 via-red-700/45 to-[#120305]/85'
-                      : 'bg-gradient-to-b from-amber-500/35 via-orange-600/45 to-[#1A0B03]/85'
-                  }`}
-                />
-                <span className="pointer-events-none absolute h-36 w-36 rounded-full border-2 border-white/75 animate-mega-ripple" />
-                <span
-                  className="pointer-events-none absolute h-36 w-36 rounded-full border-2 border-amber-300/65 animate-mega-ripple"
-                  style={{ animationDelay: '0.35s' }}
-                />
-                <span className="relative font-display text-4xl font-bold tracking-tight drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
-                  {isMegalodonActive ? '¡MEGALODÓN!' : '¡PICÓ!'}
+                <span className="block font-display text-3xl font-black tracking-tight">
+                  {isMegalodonActive ? '¡MEGALODÓN! ¡CLÁVALO!' : '¡PICÓ! ¡CLAVA AHORA!'}
                 </span>
-                <span className="relative mt-3 rounded-xl bg-black/55 border border-white/25 px-5 py-2 text-xs font-bold tracking-wide">
-                  {isMegalodonActive ? 'CLÁVALO AHORA (O ESPACIO)' : 'TOCA AQUÍ AHORA (O ESPACIO)'}
+                <span className="block text-xs font-bold mt-0.5 opacity-90">
+                  Pulsa aquí o ESPACIO inmediatamente
                 </span>
               </button>
               {isMegalodonActive && (
@@ -938,341 +1483,361 @@ export function FishingModal({
                   type="button"
                   disabled={surrendering}
                   onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
+                  className="rounded-xl bg-red-950/92 border border-red-400/50 px-4 py-2 text-xs font-bold text-red-200"
                 >
-                  <Flag className="h-3.5 w-3.5" />
-                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
+                  Rendirse y soltar al Megalodón
                 </button>
               )}
             </div>
-          ) : phase === 'reeling' && activeSpecies ? (
-            <div className="space-y-3">
-              {/* Hooked fish header */}
-              <div
-                className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
-                  isMegalodonActive
-                    ? 'border-red-500/70 bg-[#1B0508]'
-                    : 'border-white/12 bg-black/30'
-                }`}
-              >
-                <div className="min-w-0">
-                  <span
-                    className={`text-[10px] font-semibold ${
-                      isMegalodonActive ? 'text-amber-300' : 'text-slate-300'
-                    }`}
-                  >
-                    {isMegalodonActive ? 'Jefe Abismal · Extrema velocidad' : 'Enganchado en el sedal'}
-                  </span>
-                  <p className="text-sm font-bold text-white truncate">
-                    {isMegalodonActive ? 'Megalodón Abismal' : '¿Qué habrá picado?'}
-                    <span className="ml-2 text-[11px] font-semibold" style={{ color: activeSpecies.rarity === 'comun' ? '#CBD5E1' : activeSpecies.rarity === 'normal' ? '#6EE7B7' : activeSpecies.rarity === 'epico' ? '#C4B5FD' : '#FCD34D' }}>
-                      · {activeSpecies.rarityLabel}
-                    </span>
-                  </p>
-                </div>
-                <div className="text-right shrink-0 pl-2">
-                  <span className="block text-[10px] text-slate-300">Captura</span>
-                  <p className={`font-mono-num text-base font-bold ${isMegalodonActive ? 'text-amber-300' : 'text-cyan-300'}`}>
-                    {Math.round(progressUi)}%
-                  </p>
-                </div>
-              </div>
+          )}
 
-              {/* Underwater photographic reeling chamber */}
-              <div
-                className={`relative flex items-stretch justify-center gap-5 overflow-hidden rounded-2xl border p-4 ${
-                  isMegalodonActive ? 'border-red-500/80 animate-mega-glow' : 'border-white/18'
-                }`}
-              >
-                <img
-                  src={backdropSrc}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover object-bottom scale-105 opacity-75"
-                />
-                <div
-                  className={`pointer-events-none absolute inset-0 ${
-                    isMegalodonActive
-                      ? 'bg-gradient-to-b from-[#1B0609]/65 via-[#0F0A14]/72 to-[#030508]/92'
-                      : 'bg-gradient-to-b from-[#073642]/55 via-[#04232E]/72 to-[#021218]/92'
-                  }`}
-                />
-                {/* Sunlight caustic sheen */}
-                <div className="pointer-events-none absolute top-0 inset-x-0 h-16 bg-gradient-to-b from-cyan-100/20 to-transparent animate-water-caustic" />
-                {/* Rising realistic underwater bubbles */}
-                <span className="pointer-events-none absolute bottom-2 left-8 h-2 w-2 rounded-full border border-white/40 bg-white/15 animate-fish-bubble" />
-                <span
-                  className="pointer-events-none absolute bottom-4 right-10 h-1.5 w-1.5 rounded-full border border-white/35 bg-white/10 animate-fish-bubble"
-                  style={{ animationDelay: '1.1s' }}
-                />
-                <span
-                  className="pointer-events-none absolute bottom-3 left-1/3 h-2.5 w-2.5 rounded-full border border-white/30 bg-white/10 animate-fish-bubble"
-                  style={{ animationDelay: '2.2s' }}
-                />
-                <span
-                  className="pointer-events-none absolute bottom-2 right-1/3 h-1.5 w-1.5 rounded-full border border-white/40 bg-white/15 animate-fish-bubble"
-                  style={{ animationDelay: '3.1s' }}
-                />
-
-                {/* Water column track */}
-                <div
-                  className={`relative h-64 w-20 overflow-hidden rounded-xl border shadow-[inset_0_0_24px_rgba(0,0,0,0.65)] ${
-                    isMegalodonActive
-                      ? 'border-amber-300/65 bg-[#0D0305]/65'
-                      : 'border-cyan-200/45 bg-[#021821]/60'
-                  }`}
-                >
-                  {/* Depth tick marks */}
-                  <div className="pointer-events-none absolute inset-y-3 left-0 flex flex-col justify-between opacity-30">
-                    {[0, 1, 2, 3, 4].map((t) => (
-                      <span key={t} className="block h-px w-2 bg-white" />
-                    ))}
-                  </div>
-
-                  {/* Catch bar */}
-                  <div
-                    className={`absolute left-1 right-1 rounded-lg border transition-colors ${
-                      insideUi
-                        ? 'border-emerald-200 bg-emerald-400/75 shadow-[0_0_18px_rgba(52,211,153,0.75)]'
-                        : isMegalodonActive
-                          ? 'border-amber-300/70 bg-red-500/45'
-                          : 'border-emerald-300/60 bg-emerald-500/40'
-                    }`}
-                    style={{
-                      bottom: `${barPosUi}%`,
-                      height: `${activeDifficulty?.barHeightPct ?? activeSpecies.difficulty.barHeightPct}%`,
-                    }}
-                  />
-
-                  {/* Hyper-detailed swimming specimen */}
-                  <div
-                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 translate-y-1/2 flex items-center justify-center drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
-                    style={{ bottom: `${fishPosUi}%` }}
-                  >
-                    <FishIllustration
-                      species={activeSpecies}
-                      size={isMegalodonActive ? 68 : 56}
-                    />
-                  </div>
-                </div>
-
-                {/* Progress tension cylinder */}
-                <div className="relative h-64 w-6 overflow-hidden rounded-full border border-white/25 bg-black/55 shadow-inner">
-                  <div
-                    className="absolute bottom-0 left-0 right-0 rounded-full transition-colors"
-                    style={{
-                      height: `${progressUi}%`,
-                      background: isMegalodonActive
-                        ? progressUi > 68
-                          ? 'linear-gradient(to top, #15803D, #FACC15)'
-                          : progressUi > 32
-                            ? 'linear-gradient(to top, #C2410C, #FACC15)'
-                            : 'linear-gradient(to top, #7F1D1D, #EF4444)'
-                        : progressUi > 68
-                          ? 'linear-gradient(to top, #047857, #34D399)'
-                          : progressUi > 32
-                            ? 'linear-gradient(to top, #B45309, #FBBF24)'
-                            : 'linear-gradient(to top, #991B1B, #F87171)',
-                    }}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  holdingRef.current = true;
-                }}
-                onPointerUp={() => {
-                  holdingRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  holdingRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  holdingRef.current = false;
-                }}
-                className={`w-full rounded-xl py-4 text-sm font-bold text-white shadow-lg border touch-none active:scale-[0.99] transition ${
-                  isMegalodonActive
-                    ? 'border-amber-300/60 bg-gradient-to-r from-[#881316] via-[#15803D] to-[#881316]'
-                    : 'border-emerald-300/35 bg-gradient-to-b from-[#16A34A] to-[#117336]'
-                }`}
-              >
-                {isMegalodonActive
-                  ? 'Mantén pulsado para domar al Megalodón'
-                  : 'Mantén pulsado para subir el indicador'}
-              </button>
-              {isMegalodonActive && (
-                <button
-                  type="button"
-                  disabled={surrendering}
-                  onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2 text-xs font-semibold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
-                >
-                  <Flag className="h-3.5 w-3.5" />
-                  {surrendering ? 'Soltando...' : 'Rendirse y soltar al Megalodón'}
-                </button>
-              )}
-            </div>
-          ) : phase === 'caught' && rolled ? (
-            <div className="space-y-3 text-center">
-              <div
-                className={`relative overflow-hidden rounded-2xl border ${
-                  isCaughtMega ? 'border-amber-300/85 animate-mega-glow' : 'border-white/18'
-                }`}
-              >
-                {/* Specimen showcase frame */}
-                <div className="relative h-52 w-full overflow-hidden bg-[#061820]">
-                  <img
-                    src={caughtPhotoUrl ?? (isCaughtMega ? GAME_ASSETS.fishingAbyssBoss : GAME_ASSETS.fishingLakeDay)}
-                    alt={rolled.species.name}
-                    referrerPolicy="no-referrer"
-                    className={`h-full w-full object-cover ${
-                      caughtPhotoUrl ? 'object-center' : 'object-bottom opacity-60'
-                    }`}
-                  />
-                  <div
-                    className={`pointer-events-none absolute inset-0 ${
-                      caughtPhotoUrl
-                        ? 'bg-gradient-to-t from-[#06161C] via-transparent to-[#06161C]/60'
-                        : 'bg-gradient-to-t from-[#06161C] via-[#041C24]/55 to-[#041820]/65'
-                    }`}
-                  />
-
-                  {/* Vector hyper-realistic showcase when no photo exists for that species */}
-                  {!caughtPhotoUrl && (
-                    <div className="absolute inset-0 flex items-center justify-center pb-5 px-4">
-                      <FishIllustration
-                        species={rolled.species}
-                        size={230}
-                        className="drop-shadow-[0_14px_24px_rgba(0,0,0,0.8)]"
-                      />
-                    </div>
-                  )}
-
-                  {/* Top status caption */}
-                  <div className="absolute top-3 inset-x-3 flex items-center justify-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-200 drop-shadow">
-                    <Trophy className="h-3.5 w-3.5" />
-                    <span>
-                      {rolled.practice
-                        ? 'Captura de práctica'
-                        : isCaughtMega
-                          ? 'Jefe Abismal capturado'
-                          : `Captura ${rolled.species.rarityLabel}`}
-                    </span>
-                  </div>
-
-                  {/* Specimen title over measured scrim */}
-                  <div className="absolute bottom-2.5 inset-x-4 text-left">
-                    <h3 className="font-display text-2xl font-bold text-white leading-tight drop-shadow">
+          {/* CAUGHT 3D Trophy Showcase Card (actual PBR 3D fish gleams right behind/above!) */}
+          {phase === 'caught' && rolled && (
+            <div className="absolute inset-x-3 bottom-4 flex justify-center">
+              <div className={`w-full max-w-md rounded-2xl border bg-[#061820]/94 p-4 shadow-2xl space-y-3 ${
+                isCaughtMega ? 'border-amber-300' : 'border-white/18'
+              }`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
+                      <Trophy className="h-3.5 w-3.5" />
+                      {rolled.practice ? 'Captura de práctica' : isCaughtMega ? 'Jefe Abismal capturado' : `Captura ${rolled.species.rarityLabel}`}
+                    </p>
+                    <h3 className="font-display text-xl sm:text-2xl font-bold text-white leading-tight truncate">
                       {rolled.species.name}
                     </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-300 leading-snug">{rolled.species.description}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="block text-[10px] text-slate-400">Peso</span>
+                    <span className="font-mono-num text-sm font-bold text-white">{formatFishWeight(rolled.weightGrams)}</span>
+                    <span className="mt-1 inline-flex items-center justify-end gap-1 font-mono-num text-sm font-bold text-amber-300">
+                      <Coins className="h-3.5 w-3.5" />
+                      {rolled.practice ? '0 GZC' : `${rolled.valueGzc.toLocaleString('es-ES')} GZC`}
+                    </span>
                   </div>
                 </div>
-
-                {/* Details panel */}
-                <div className="bg-[#06161C] p-3.5 text-left space-y-3">
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {rolled.species.description}
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
-                    <div>
-                      <span className="block text-[10px] text-slate-400">Peso</span>
-                      <span className="font-mono-num text-base font-bold text-white">
-                        {formatFishWeight(rolled.weightGrams)}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="block text-[10px] text-slate-400">
-                        {rolled.practice ? 'Modo' : 'Valor La Coracha'}
-                      </span>
-                      {rolled.practice ? (
-                        <span className="font-mono-num text-sm font-bold text-amber-300">
-                          Práctica (0 GZC)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center justify-end gap-1 font-mono-num text-base font-bold text-amber-300">
-                          <Coins className="h-3.5 w-3.5" />
-                          {rolled.valueGzc.toLocaleString('es-ES')} GZC
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {rolled.practice && (
-                    <p className="text-[11px] text-amber-200/90 border-t border-amber-400/20 pt-2">
-                      No se guarda en el cesto ni gasta equipo (límite diario hasta las 10:00 h).
-                    </p>
-                  )}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-xl bg-white/10 hover:bg-white/18 border border-white/15 py-2.5 text-sm font-bold text-white transition"
+                  >
+                    {rolled.practice ? 'Salir' : 'Guardar en cesta'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting || isPracticeMode}
+                    onClick={() => {
+                      sceneCallbacksRef.current.clearSpecialFish();
+                      simRef.current.caughtSpecies = null;
+                      simRef.current.bossAmt = 0;
+                      setRolled(null);
+                      rolledRef.current = null;
+                      setPhase('idle');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 py-2.5 text-sm font-bold text-white transition"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Lanzar otra vez
+                  </button>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
-                >
-                  {rolled.practice ? 'Salir' : 'Guardar en cesta'}
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void handleCast()}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-3 text-sm font-bold text-white border transition ${
-                    rolled.practice
-                      ? 'border-amber-300/40 bg-amber-600 hover:bg-amber-500'
-                      : 'border-cyan-300/30 bg-[#0E7490] hover:bg-[#1086A6]'
-                  }`}
-                >
-                  <Sparkles className="h-4 w-4" />
-                  {rolled.practice ? 'Seguir practicando' : 'Volver a lanzar'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3 text-center">
-              <div className="rounded-2xl border border-red-400/35 bg-red-950/45 p-5">
-                <p className="font-display text-xl font-bold text-white">
-                  {surrenderedUi ? 'Te rendiste' : 'Se escapó'}
-                </p>
-                <p className="mt-1 text-xs text-red-200">{missReason}</p>
-              </div>
-              {isMegalodonActive && !surrenderedUi && (
-                <button
-                  type="button"
-                  disabled={surrendering}
-                  onClick={() => void handleSurrenderMegalodon()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-950/60 py-2.5 text-sm font-bold text-red-200 hover:bg-red-900/60 disabled:opacity-50"
-                >
-                  <Flag className="h-4 w-4" />
-                  {surrendering ? 'Soltando...' : 'Rendirse (reiniciar racha y volver a pescar)'}
-                </button>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] py-3 text-sm font-bold text-white transition"
-                >
-                  Salir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCast()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-300/30 bg-[#0E7490] hover:bg-[#1086A6] py-3 text-sm font-bold text-white transition"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  {surrenderedUi ? 'Seguir pescando' : 'Reintentar'}
-                </button>
               </div>
             </div>
           )}
-        </div>
-      </div>
+
+          {/* ESCAPED Notice */}
+          {phase === 'escaped' && (
+            <div className="absolute inset-x-3 bottom-5 flex justify-center">
+              <div className="w-full max-w-sm rounded-2xl border border-red-400/45 bg-[#1b0b0e]/95 p-4 text-center shadow-2xl space-y-3">
+                <div>
+                  <h3 className="font-display text-xl font-bold text-white">
+                    {surrenderedUi ? 'Te rendiste' : 'Se escapó'}
+                  </h3>
+                  <p className="mt-1 text-xs text-red-200">{missReason}</p>
+                </div>
+                {isMegalodonActive && !surrenderedUi && (
+                  <button
+                    type="button"
+                    disabled={surrendering}
+                    onClick={() => void handleSurrenderMegalodon()}
+                    className="w-full rounded-xl bg-red-950 border border-red-400/50 py-2 text-xs font-bold text-red-200"
+                  >
+                    Rendirse (reiniciar racha)
+                  </button>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-xl bg-white/10 hover:bg-white/18 py-2.5 text-sm font-bold text-white"
+                  >
+                    Salir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRolled(null);
+                      setPhase('idle');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 py-2.5 text-sm font-bold text-white"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Reintentar
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Unified Fishing Controls Dock */}
+          {(phase === 'idle' || phase === 'charging' || phase === 'flying' || phase === 'waiting') && (
+            <div className="absolute inset-x-3 bottom-4 flex flex-col items-center gap-2">
+              {phase === 'charging' && (
+                <div className="w-full max-w-sm rounded-xl bg-slate-950/94 border border-white/18 px-3.5 py-2.5 shadow-xl">
+                  <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                    <span className="text-cyan-200">Fuerza del lance</span>
+                    <span className={`font-mono-num ${powerUi >= 72 && powerUi <= 88 ? 'text-emerald-300' : 'text-amber-200'}`}>
+                      {powerUi}% {powerUi >= 72 && powerUi <= 88 ? '· ¡Óptimo!' : ''}
+                    </span>
+                  </div>
+                  <div className="relative h-3 w-full rounded-full bg-slate-800 overflow-hidden">
+                    {/* Sweet spot golden-green band */}
+                    <div className="absolute top-0 bottom-0 left-[72%] w-[16%] bg-emerald-500/40 border-x border-emerald-300/70" />
+                    <div
+                      className={`h-full rounded-full transition-colors ${
+                        powerUi >= 72 && powerUi <= 88
+                          ? 'bg-emerald-400'
+                          : powerUi > 90
+                            ? 'bg-amber-400'
+                            : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${powerUi}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {phase === 'waiting' && (
+                <div className="flex items-center gap-2.5 rounded-xl bg-slate-950/92 border border-white/15 px-4 py-2 text-xs font-semibold text-cyan-100 shadow-lg">
+                  <span>{isMegalodonActive ? 'El lago oscurece bajo el bote...' : 'Observa el flotador... esperando picada'}</span>
+                  <button
+                    type="button"
+                    onClick={() => finishMiss('Recogiste el sedal antes de tiempo.')}
+                    className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-bold text-slate-200"
+                  >
+                    Recoger
+                  </button>
+                </div>
+              )}
+
+              {(phase === 'idle' || phase === 'charging') && (
+                <button
+                  type="button"
+                  disabled={isPracticeMode}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    startChargingCast();
+                  }}
+                  onPointerUp={() => {
+                    if (phaseRef.current === 'charging') void releaseCast();
+                  }}
+                  onPointerLeave={() => {
+                    if (phaseRef.current === 'charging') void releaseCast();
+                  }}
+                  onPointerCancel={() => {
+                    if (phaseRef.current === 'charging') void releaseCast();
+                  }}
+                  className="w-full max-w-sm rounded-2xl bg-gradient-to-b from-cyan-500 to-cyan-700 hover:from-cyan-400 hover:to-cyan-600 disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 border border-cyan-200/40 py-4 text-sm sm:text-base font-black tracking-wide text-white shadow-2xl touch-none active:scale-[0.98] transition"
+                >
+                  {isPracticeMode
+                    ? fishCapReady
+                      ? 'Vende en La Coracha (Cupo listo)'
+                      : 'Cupo diario completo (10:00 h)'
+                    : phase === 'charging'
+                      ? '¡SUELTA PARA LANZAR!'
+                      : 'Mantén pulsado para cargar lance (o ESPACIO)'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* SEA-OF-THIEVES STYLE MULTI-ROUND FATIGUE REEL FIGHT HUD */}
+          {phase === 'reeling' && activeSpecies && (
+            <div className="absolute inset-x-3 bottom-4 flex flex-col items-center gap-2.5">
+              {/* Top live tension, round pips & distance instrument strip */}
+              <div className={`w-full max-w-md rounded-2xl border p-3 shadow-2xl space-y-2 ${
+                overReelingUi ? 'bg-[#2a090d]/95 border-red-400/80' : 'bg-slate-950/95 border-white/18'
+              }`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className={`text-xs font-black tracking-wide ${
+                      overReelingUi
+                        ? 'text-red-300'
+                        : behaviorUi === 'surge'
+                          ? 'text-red-400'
+                          : behaviorUi === 'tired'
+                            ? 'text-emerald-300'
+                            : 'text-amber-300'
+                    }`}>
+                      {overReelingUi
+                        ? '¡SUELTA RECOGER! ¡SE PARTE LA TANZA!'
+                        : behaviorUi === 'surge'
+                          ? '¡EMBESTIDA! ¡NO RECOJAS!'
+                          : behaviorUi === 'dart_left'
+                            ? '← Tira izquierda · ¡Mantén DERECHA!'
+                            : behaviorUi === 'dart_right'
+                              ? 'Tira derecha → · ¡Mantén IZQUIERDA!'
+                              : '¡CANSADO! ¡MANTÉN RECOGER!'}
+                    </p>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-300 font-semibold">
+                      <span>{isMegalodonActive ? 'Megalodón Abismal' : activeSpecies.rarityLabel}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="font-mono-num text-amber-200">Ronda {Math.min(roundsDoneUi + 1, totalRoundsUi)}/{totalRoundsUi}</span>
+                      {counterBonusUi && <span className="text-emerald-300 font-black">¡CANSÁNDOLO!</span>}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono-num shrink-0">
+                    <span className="block text-[10px] text-slate-400">Distancia</span>
+                    <span className="text-lg font-black text-cyan-300 leading-none">{distanceUi}m</span>
+                    <span className="text-[10px] text-slate-400">/{maxDistUi}m</span>
+                  </div>
+                </div>
+
+                {/* Crisp Fatigue Round Pips */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] text-slate-400 shrink-0">Rondas</span>
+                  <div className="flex flex-1 gap-1">
+                    {Array.from({ length: totalRoundsUi }).map((_, idx) => {
+                      const done = idx < roundsDoneUi;
+                      const current = idx === roundsDoneUi;
+                      return (
+                        <div
+                          key={idx}
+                          className={`h-2 flex-1 rounded-sm transition-colors ${
+                            done
+                              ? 'bg-emerald-400'
+                              : current && behaviorUi === 'tired'
+                                ? 'bg-cyan-300'
+                                : current
+                                  ? 'bg-amber-400'
+                                  : 'bg-slate-800'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Line Tension Meter (0 slack -> rarity-scaled green sweet spot -> 100 SNAP!) */}
+                {(() => {
+                  const [sweetMin, sweetMax] = getTensionSweetZone(activeSpecies);
+                  const inGreen = tensionUi >= sweetMin && tensionUi <= sweetMax;
+                  const danger = tensionUi >= sweetMax + 8;
+                  const slack = tensionUi <= 12;
+                  return (
+                    <div>
+                      <div className="flex justify-between text-[10px] font-mono-num font-bold mb-1">
+                        <span className="text-slate-300">Tensión de la tanza</span>
+                        <span className={danger ? 'text-red-400' : slack ? 'text-sky-300' : inGreen ? 'text-emerald-300' : 'text-amber-300'}>
+                          {tensionUi}% {danger ? '¡SUELTA O SE PARTE!' : slack ? '¡Tensa más!' : inGreen ? '¡Zona óptima!' : 'Equilibra'}
+                        </span>
+                      </div>
+                      <div className="relative h-3.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="absolute top-0 bottom-0 bg-emerald-500/30 border-x border-emerald-300/75"
+                          style={{ left: `${sweetMin}%`, width: `${sweetMax - sweetMin}%` }}
+                        />
+                        <div className="absolute top-0 bottom-0 right-0 w-[18%] bg-red-600/40" />
+                        <div
+                          className={`h-full rounded-full transition-colors ${
+                            danger ? 'bg-red-500' : slack ? 'bg-sky-400' : inGreen ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                          style={{ width: `${tensionUi}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Current Round Fatigue Bar (drain to 0 -> TIRED!) */}
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="text-slate-400 shrink-0 w-16">
+                    {behaviorUi === 'tired' ? '¡Cansado!' : 'Resistencia'}
+                  </span>
+                  <div className="h-1.5 flex-1 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-colors ${behaviorUi === 'tired' ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                      style={{ width: `${behaviorUi === 'tired' ? 100 : roundEnergyUi}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Tactile Left/Right Opposite-Pull + Safe/Danger Reel Controls */}
+              <div className="w-full max-w-md grid grid-cols-[1fr_2fr_1fr] gap-2">
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); simRef.current.pullLeft = true; }}
+                  onPointerUp={() => { simRef.current.pullLeft = false; }}
+                  onPointerLeave={() => { simRef.current.pullLeft = false; }}
+                  onPointerCancel={() => { simRef.current.pullLeft = false; }}
+                  className={`flex flex-col items-center justify-center rounded-2xl border py-3.5 text-xs font-bold shadow-lg touch-none active:scale-95 transition ${
+                    behaviorUi === 'dart_right'
+                      ? 'bg-amber-400 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-white/20 text-white'
+                  }`}
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                  <span>{behaviorUi === 'dart_right' ? '¡TIRA!' : 'IZQ'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); simRef.current.reelHeld = true; }}
+                  onPointerUp={() => { simRef.current.reelHeld = false; }}
+                  onPointerLeave={() => { simRef.current.reelHeld = false; }}
+                  onPointerCancel={() => { simRef.current.reelHeld = false; }}
+                  className={`rounded-2xl border py-3.5 text-sm sm:text-base font-black tracking-wide shadow-xl touch-none active:scale-95 transition ${
+                    behaviorUi === 'tired'
+                      ? 'bg-gradient-to-b from-emerald-400 to-emerald-600 border-emerald-100 text-slate-950'
+                      : 'bg-red-950/92 border-red-400/70 text-red-200'
+                  }`}
+                >
+                  {behaviorUi === 'tired' ? '¡MANTÉN · RECOGER!' : 'NO RECOGER (ESPERA)'}
+                </button>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); simRef.current.pullRight = true; }}
+                  onPointerUp={() => { simRef.current.pullRight = false; }}
+                  onPointerLeave={() => { simRef.current.pullRight = false; }}
+                  onPointerCancel={() => { simRef.current.pullRight = false; }}
+                  className={`flex flex-col items-center justify-center rounded-2xl border py-3.5 text-xs font-bold shadow-lg touch-none active:scale-95 transition ${
+                    behaviorUi === 'dart_left'
+                      ? 'bg-amber-400 border-white text-slate-950'
+                      : 'bg-slate-950/92 border-white/20 text-white'
+                  }`}
+                >
+                  <ArrowRight className="h-5 w-5" />
+                  <span>{behaviorUi === 'dart_left' ? '¡TIRA!' : 'DER'}</span>
+                </button>
+              </div>
+
+              {isMegalodonActive && (
+                <button
+                  type="button"
+                  disabled={surrendering}
+                  onClick={() => void handleSurrenderMegalodon()}
+                  className="rounded-xl bg-red-950/92 border border-red-400/50 px-4 py-1.5 text-[11px] font-bold text-red-200"
+                >
+                  Rendirse y soltar al Megalodón
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
