@@ -557,18 +557,16 @@ export async function computeJerezChurchDevotion(): Promise<{
 
 let clanMembershipTableReady = false;
 export async function ensureClanMembershipTable(): Promise<void> {
-  if (clanMembershipTableReady) return;
+  if (clanMembershipTableReady || !process.env['SQL_HOST']) return;
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS player_clan_memberships (
-        id serial PRIMARY KEY,
-        user_id integer NOT NULL UNIQUE REFERENCES users(id),
-        clan_id integer NOT NULL REFERENCES clans(id),
-        joined_invested_baseline bigint NOT NULL DEFAULT 0,
-        total_contributed bigint NOT NULL DEFAULT 0,
-        joined_at timestamp NOT NULL DEFAULT now()
-      )
-    `);
+    const checkRes = await db.execute(
+      sql`SELECT to_regclass('public.player_clan_memberships') AS tbl`,
+    );
+    const rows = (checkRes as unknown as { rows?: Array<{ tbl?: string | null }> }).rows;
+    if (!rows || !rows[0]?.tbl) {
+      clanMembershipTableReady = false;
+      return;
+    }
     await db.execute(sql`
       INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
       SELECT p.user_id, p.clan_id, COALESCE(c.xp, 0), 0, now()

@@ -70,25 +70,23 @@ export async function ensureSeedData(): Promise<void> {
           .where(eq(clans.slug, c.slug));
       }
 
-      // Ensure permanent clan membership & join-baseline table exists even before manual DDL push
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS player_clan_memberships (
-          id serial PRIMARY KEY,
-          user_id integer NOT NULL UNIQUE REFERENCES users(id),
-          clan_id integer NOT NULL REFERENCES clans(id),
-          joined_invested_baseline bigint NOT NULL DEFAULT 0,
-          total_contributed bigint NOT NULL DEFAULT 0,
-          joined_at timestamp NOT NULL DEFAULT now()
-        )
-      `);
-      await db.execute(sql`
-        INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
-        SELECT p.user_id, p.clan_id, COALESCE(c.xp, 0), 0, now()
-        FROM profiles p
-        JOIN clans c ON c.id = p.clan_id
-        WHERE p.clan_id IS NOT NULL
-        ON CONFLICT (user_id) DO NOTHING
-      `);
+      // Check table existence (schema DDL is managed by Drizzle push, not runtime app role)
+      const membershipTblRes = await db.execute(
+        sql`SELECT to_regclass('public.player_clan_memberships') AS tbl`,
+      );
+      const membershipTblRows = (
+        membershipTblRes as unknown as { rows?: Array<{ tbl?: string | null }> }
+      ).rows;
+      if (membershipTblRows && membershipTblRows[0]?.tbl) {
+        await db.execute(sql`
+          INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
+          SELECT p.user_id, p.clan_id, COALESCE(c.xp, 0), 0, now()
+          FROM profiles p
+          JOIN clans c ON c.id = p.clan_id
+          WHERE p.clan_id IS NOT NULL
+          ON CONFLICT (user_id) DO NOTHING
+        `);
+      }
 
       // One-time migration: clear legacy clan battle XP/wins/losses and redirect legacy chest slugs
       const [migratedRow] = await db
