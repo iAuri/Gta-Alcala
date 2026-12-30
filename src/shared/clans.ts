@@ -2,9 +2,9 @@ export const CLAN_INCOME_PER_MEMBER_PER_HOUR = 3;
 export const CLAN_DONATION_STEP = 5;
 export const CLAN_CONTRIBUTION_MIN_GZC = 5;
 export const CLAN_CONTRIBUTION_MAX_GZC = 500;
-export const CLAN_DAILY_CAP = 2_500;
-export const CLAN_CURVE_MAX_PER_HOUR = 50;
-export const CLAN_CURVE_HALF_K = 15_000;
+export const CLAN_DAILY_CAP = 10_000;
+export const CLAN_INVESTMENT_STEP_GZC = 500;
+export const CLAN_INCOME_PER_STEP_PER_HOUR = 1;
 
 export interface ClanPassiveBreakdown {
   memberCount: number;
@@ -28,15 +28,14 @@ export interface ClanMemberIncomeBreakdown {
 }
 
 /**
- * Computes passive GZC/h using the same balanced diminishing-return curve as the churches:
- *   50 * invested / (invested + 15,000)
- * Caps asymptotically at 50 GZC/h so clan funding stays fair and immune to runaway inflation.
+ * Computes passive GZC/h linearly at 1 GZC/h for every 500 GZC invested
+ * (0.01 GZC/h per 5 GZC step, 1 GZC/h per 500 GZC, 20 GZC/h per 10,000 GZC).
  */
 export function computeClanInvestmentIncomePerHour(investedGzc: number): number {
   const safe = Math.max(0, Math.floor(Number.isFinite(investedGzc) ? investedGzc : 0));
   if (safe <= 0) return 0;
   return Number(
-    ((CLAN_CURVE_MAX_PER_HOUR * safe) / (safe + CLAN_CURVE_HALF_K)).toFixed(2),
+    ((safe / CLAN_INVESTMENT_STEP_GZC) * CLAN_INCOME_PER_STEP_PER_HOUR).toFixed(2),
   );
 }
 
@@ -45,7 +44,7 @@ export function computeNextClanIncomeStepGzc(investedGzc: number): {
   remainingGzc: number;
 } {
   const safe = Math.max(0, Math.floor(Number.isFinite(investedGzc) ? investedGzc : 0));
-  const step = 500;
+  const step = CLAN_INVESTMENT_STEP_GZC;
   const rem = step - (safe % step);
   return {
     nextStepGzc: safe + rem,

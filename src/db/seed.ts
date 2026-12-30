@@ -83,9 +83,10 @@ export async function ensureSeedData(): Promise<void> {
       `);
       await db.execute(sql`
         INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
-        SELECT user_id, clan_id, 0, 0, now()
-        FROM profiles
-        WHERE clan_id IS NOT NULL
+        SELECT p.user_id, p.clan_id, COALESCE(c.xp, 0), 0, now()
+        FROM profiles p
+        JOIN clans c ON c.id = p.clan_id
+        WHERE p.clan_id IS NOT NULL
         ON CONFLICT (user_id) DO NOTHING
       `);
 

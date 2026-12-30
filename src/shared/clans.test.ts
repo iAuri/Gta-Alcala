@@ -17,7 +17,6 @@ import {
   CLAN_COSMETICS_TABLE,
   LEGACY_CLAN_COSMETIC_REDIRECT,
   SEED_CLANS,
-  computeChurchBasePerHour,
 } from './constants.ts';
 import { createDevDemoRouter } from '../dev-demo.ts';
 import type { BootstrapResponse } from './types.ts';
@@ -41,38 +40,41 @@ test('all 7 Alcala clans are balanced with zero innate advantages', () => {
   }
 });
 
-test('clan passive hourly benefit mirrors church diminishing curve and excludes pre-entry investments', () => {
+test('clan passive hourly benefit pays 1 GZC/h per 500 GZC and excludes pre-entry investments', () => {
   assert.equal(CLAN_INCOME_PER_MEMBER_PER_HOUR, 3);
   assert.equal(computeClanInvestmentIncomePerHour(0), 0);
-  assert.equal(computeClanInvestmentIncomePerHour(500), computeChurchBasePerHour(500));
-  assert.equal(computeClanInvestmentIncomePerHour(5_000), computeChurchBasePerHour(5_000));
-  assert.equal(computeClanInvestmentIncomePerHour(15_000), 25);
-  assert.ok(computeClanInvestmentIncomePerHour(1_000_000) < 50);
+  assert.equal(computeClanInvestmentIncomePerHour(5), 0.01);
+  assert.equal(computeClanInvestmentIncomePerHour(250), 0.5);
+  assert.equal(computeClanInvestmentIncomePerHour(500), 1);
+  assert.equal(computeClanInvestmentIncomePerHour(1_000), 2);
+  assert.equal(computeClanInvestmentIncomePerHour(10_000), 20);
+  assert.equal(computeClanInvestmentIncomePerHour(50_000), 100);
 
   const empty = computeClanPassiveBreakdown(0, 0);
   assert.equal(empty.totalIncomePerHour, 0);
 
   const preFundedClan = computeClanMemberIncomeBreakdown({
-    memberCount: 5,
+    memberCount: 4,
     clanTotalInvestedGzc: 50_000,
     joinInvestedBaseline: 50_000,
   });
   assert.equal(preFundedClan.eligibleInvestedGzc, 0);
   assert.equal(preFundedClan.investmentIncomePerHour, 0);
-  assert.equal(preFundedClan.memberIncomePerHour, 15);
-  assert.equal(preFundedClan.totalIncomePerHour, 15);
+  assert.equal(preFundedClan.memberIncomePerHour, 12);
+  assert.equal(preFundedClan.totalIncomePerHour, 12);
 
+  // After joining, all donations made by anyone in the clan count strictly from the join baseline
   const afterJoinInvest = computeClanMemberIncomeBreakdown({
-    memberCount: 5,
-    clanTotalInvestedGzc: 50_500,
+    memberCount: 4,
+    clanTotalInvestedGzc: 51_500,
     joinInvestedBaseline: 50_000,
   });
-  assert.equal(afterJoinInvest.eligibleInvestedGzc, 500);
-  assert.equal(afterJoinInvest.investmentIncomePerHour, computeChurchBasePerHour(500));
-  assert.equal(afterJoinInvest.totalIncomePerHour, Number((15 + computeChurchBasePerHour(500)).toFixed(2)));
+  assert.equal(afterJoinInvest.eligibleInvestedGzc, 1_500);
+  assert.equal(afterJoinInvest.investmentIncomePerHour, 3);
+  assert.equal(afterJoinInvest.totalIncomePerHour, 15);
 });
 
-test('validateClanContributionAmount enforces church-style bounds and step of 5', () => {
+test('validateClanContributionAmount enforces bounds, step of 5, and 10k daily cap', () => {
   assert.equal(validateClanContributionAmount(CLAN_CONTRIBUTION_MIN_GZC - 1).ok, false);
   assert.equal(validateClanContributionAmount(CLAN_CONTRIBUTION_MAX_GZC + 1).ok, false);
   assert.equal(validateClanContributionAmount(7).ok, false);
@@ -84,7 +86,7 @@ test('validateClanContributionAmount enforces church-style bounds and step of 5'
     assert.equal(valid.amount, 500);
   }
   assert.equal(CLAN_DONATION_STEP, 5);
-  assert.equal(CLAN_DAILY_CAP, 2_500);
+  assert.equal(CLAN_DAILY_CAP, 10_000);
 });
 
 test('clan chest table has 28 unique refreshed Alcala items summing to 10,000 weight', () => {
@@ -159,7 +161,7 @@ test('Express clan API enforces permanent lock-in, church-style daily cap, and c
   assert.equal(joinedJson.state.clan?.memberCount, 1);
   assert.equal(joinedJson.state.wallet.clanPassiveIncomePerHour, 3);
   assert.equal(joinedJson.state.clanMembership?.donatedToday, 0);
-  assert.equal(joinedJson.state.clanMembership?.dailyCap, 2_500);
+  assert.equal(joinedJson.state.clanMembership?.dailyCap, 10_000);
 
   // Switching or leaving clan afterwards is strictly forbidden (403)
   const switchJoinRes = await fetch(`${baseUrl}/clans/${alcornoque.id}/join`, { method: 'POST' });
@@ -191,15 +193,15 @@ test('Express clan API enforces permanent lock-in, church-style daily cap, and c
     totalIncomePerHour: number;
     state: BootstrapResponse;
   };
-  const expectedInv500 = computeChurchBasePerHour(500);
+  const expectedInv500 = 1;
   assert.equal(contribJson.contributed, 500);
-  assert.equal(contribJson.totalIncomePerHour, Number((3 + expectedInv500).toFixed(2)));
+  assert.equal(contribJson.totalIncomePerHour, 4);
   assert.equal(contribJson.state.wallet.balance, balanceBefore - 500);
   assert.equal(contribJson.state.clanMembership?.donatedToday, 500);
-  assert.equal(contribJson.state.wallet.clanPassiveIncomePerHour, Number((3 + expectedInv500).toFixed(2)));
+  assert.equal(contribJson.state.wallet.clanPassiveIncomePerHour, 3 + expectedInv500);
 
-  // Reach 2,500 GZC daily cap (4 more x 500) -> 6th fails cleanly
-  for (let i = 0; i < 4; i++) {
+  // Reach 10,000 GZC daily cap (19 more x 500) -> 21st fails cleanly
+  for (let i = 0; i < 19; i++) {
     const r = await fetch(`${baseUrl}/clans/${corzos.id}/contribute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -279,12 +281,8 @@ test('Latecomer joining a pre-funded clan earns 0 from prior investments and onl
   });
   assert.equal(contribRes.status, 200);
   const contrib = (await contribRes.json()) as { state: BootstrapResponse };
-  const expectedPostJoin = computeChurchBasePerHour(500);
   assert.equal(contrib.state.clan?.investedGzc, 50_500);
   assert.equal(contrib.state.clanMembership?.eligibleInvestedGzc, 500);
-  assert.equal(contrib.state.clanMembership?.personalInvestmentIncomePerHour, expectedPostJoin);
-  assert.equal(
-    contrib.state.wallet.clanPassiveIncomePerHour,
-    Number((15 + expectedPostJoin).toFixed(2)),
-  );
+  assert.equal(contrib.state.clanMembership?.personalInvestmentIncomePerHour, 1);
+  assert.equal(contrib.state.wallet.clanPassiveIncomePerHour, 16); // 15 members + 1 from post-join 500 GZC
 });

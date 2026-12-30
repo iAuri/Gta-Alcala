@@ -2328,7 +2328,7 @@ export const SEED_SHOP_ITEMS = [
   {
     slug: 'estandarte-dorado',
     name: 'Estandarte dorado de inversión',
-    description: 'Aporta +500 GZC al fondo pasivo de tu clan (cuenta en el límite diario de 2.500 GZC).',
+    description: 'Aporta +500 GZC al fondo pasivo de tu clan (cuenta en el límite diario de 10.000 GZC).',
     category: 'clan',
     price: 500,
     effectType: 'clan_restore',

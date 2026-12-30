@@ -16,6 +16,8 @@ import {
   CLAN_DAILY_CAP,
   CLAN_DONATION_STEP,
   CLAN_INCOME_PER_MEMBER_PER_HOUR,
+  CLAN_INCOME_PER_STEP_PER_HOUR,
+  CLAN_INVESTMENT_STEP_GZC,
   computeClanMemberIncomeBreakdown,
   computeClanPassiveBreakdown,
 } from '../shared/clans.ts';
@@ -114,7 +116,7 @@ export const ClansPanel: React.FC<Props> = ({
             const b = computeClanMemberIncomeBreakdown({
               memberCount: myClan.memberCount,
               clanTotalInvestedGzc: myClanMetrics.investedGzc,
-              joinInvestedBaseline: 0,
+              joinInvestedBaseline: myClanMetrics.investedGzc,
             });
             return {
               eligibleInvestedGzc: b.eligibleInvestedGzc,
@@ -178,10 +180,10 @@ export const ClansPanel: React.FC<Props> = ({
           </p>
         </div>
         <div className="rounded-xl bg-[#F7F3EB] border border-[#E7E0D3] px-4 py-2.5 text-xs text-[#4F443A] shrink-0 space-y-0.5">
-          <div className="font-bold text-[#241E1A]">Sistema equilibrado (estilo Iglesias)</div>
+          <div className="font-bold text-[#241E1A]">Sistema equilibrado de clanes</div>
           <div className="font-mono-num">
-            +{CLAN_INCOME_PER_MEMBER_PER_HOUR} GZC/h por miembro · curva máx. 50 GZC/h · tope{' '}
-            {dailyCap.toLocaleString('es-ES')}/día
+            +{CLAN_INCOME_PER_MEMBER_PER_HOUR} GZC/h por miembro · +{CLAN_INCOME_PER_STEP_PER_HOUR} GZC/h por cada{' '}
+            {CLAN_INVESTMENT_STEP_GZC.toLocaleString('es-ES')} GZC · tope {dailyCap.toLocaleString('es-ES')}/día
           </div>
         </div>
       </div>
@@ -241,8 +243,12 @@ export const ClansPanel: React.FC<Props> = ({
                 </p>
               ) : (
                 <p className="text-xs text-stone-300">
-                  Curva progresiva estilo iglesias (máx. 50 GZC/h por inversión). Cada{' '}
-                  <strong className="text-amber-300 font-mono-num">5 GZC</strong> aportados por cualquier miembro desde tu entrada suma a tu renta pasiva.
+                  Renta lineal:{' '}
+                  <strong className="text-amber-300 font-mono-num">
+                    +{CLAN_INCOME_PER_STEP_PER_HOUR} GZC/h por cada {CLAN_INVESTMENT_STEP_GZC.toLocaleString('es-ES')} GZC
+                  </strong>{' '}
+                  aportados por cualquier miembro desde tu entrada (hasta{' '}
+                  <strong className="text-amber-300 font-mono-num">{dailyCap.toLocaleString('es-ES')} GZC/día</strong>).
                 </p>
               )}
             </div>

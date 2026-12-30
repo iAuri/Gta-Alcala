@@ -1929,12 +1929,33 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
           return;
         }
       } else if (data.clanId !== null) {
-        const [clanRow] = await db.select().from(clans).where(eq(clans.id, data.clanId)).limit(1);
-        if (!clanRow) {
-          res.status(404).json({ error: 'Clan no encontrado.' });
-          return;
-        }
+        const targetClanId = data.clanId;
         await db.transaction(async (tx) => {
+          const [lockedProfile] = await tx
+            .select()
+            .from(profiles)
+            .where(eq(profiles.userId, user.id))
+            .for('update')
+            .limit(1);
+          if (lockedProfile?.clanId !== null && lockedProfile?.clanId !== undefined) {
+            if (targetClanId !== lockedProfile.clanId) {
+              throw Object.assign(
+                new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+                { status: 403 },
+              );
+            }
+            await tx.update(profiles).set(updateSet).where(eq(profiles.userId, user.id));
+            return;
+          }
+          const [clanRow] = await tx
+            .select()
+            .from(clans)
+            .where(eq(clans.id, targetClanId))
+            .for('update')
+            .limit(1);
+          if (!clanRow) {
+            throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
+          }
           const updated = await tx
             .update(profiles)
             .set({ ...updateSet, clanId: clanRow.id })
@@ -3852,6 +3873,7 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
   try {
     const shopId = Number(req.params.id);
     const user = await loadAccount(req);
+    await ensureClanMembershipTable();
 
     const boughtItem = await db.transaction(async (tx) => {
       const [item] = await tx.select().from(shopItems).where(eq(shopItems.id, shopId)).limit(1);
@@ -3901,11 +3923,21 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
           .set({ ammo: sql`${profiles.ammo} + ${ammoGain}` })
           .where(eq(profiles.userId, user.id));
       } else if (item.effectType === 'clan_restore') {
-        const [prof] = await tx.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
+        const [prof] = await tx
+          .select()
+          .from(profiles)
+          .where(eq(profiles.userId, user.id))
+          .for('update')
+          .limit(1);
         if (!prof?.clanId) {
           throw Object.assign(new Error('Únete a un clan primero para aportar este estandarte.'), { status: 400 });
         }
-        const [clanRow] = await tx.select().from(clans).where(eq(clans.id, prof.clanId)).limit(1);
+        const [clanRow] = await tx
+          .select()
+          .from(clans)
+          .where(eq(clans.id, prof.clanId))
+          .for('update')
+          .limit(1);
         if (!clanRow) {
           throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
         }
@@ -3930,21 +3962,27 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
             { status: 400 },
           );
         }
-        const nextInvested = clanRow.xp + boostGzc;
-        const breakdown = computeClanPassiveBreakdown(1, nextInvested);
-        await tx
+        const [updatedClan] = await tx
           .update(clans)
           .set({
-            xp: nextInvested,
-            level: breakdown.level,
+            xp: sql`${clans.xp} + ${boostGzc}`,
           })
-          .where(eq(clans.id, prof.clanId));
+          .where(eq(clans.id, prof.clanId))
+          .returning({ xp: clans.xp });
+        const nextInvested = Number(updatedClan?.xp ?? clanRow.xp + boostGzc);
+        const breakdown = computeClanPassiveBreakdown(1, nextInvested);
+        if (breakdown.level !== clanRow.level) {
+          await tx
+            .update(clans)
+            .set({ level: breakdown.level })
+            .where(eq(clans.id, prof.clanId));
+        }
         await tx
           .insert(playerClanMemberships)
           .values({
             userId: user.id,
             clanId: prof.clanId,
-            joinedInvestedBaseline: 0,
+            joinedInvestedBaseline: clanRow.xp,
             totalContributed: boostGzc,
             joinedAt: new Date(),
           })
@@ -8674,6 +8712,10 @@ app.get('/api/clans/battles', requireAuth, async (_req, res) => {
 app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
   try {
     const clanId = Number(req.params.id);
+    if (!Number.isInteger(clanId) || clanId <= 0) {
+      res.status(400).json({ error: 'ID de clan inválido.' });
+      return;
+    }
     const user = await loadAccount(req);
     await ensureClanMembershipTable();
 
@@ -8682,6 +8724,7 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
         .select()
         .from(profiles)
         .where(eq(profiles.userId, user.id))
+        .for('update')
         .limit(1);
 
       if (profile?.clanId !== null && profile?.clanId !== undefined) {
@@ -8693,7 +8736,12 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
         );
       }
 
-      const [clan] = await tx.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+      const [clan] = await tx
+        .select()
+        .from(clans)
+        .where(eq(clans.id, clanId))
+        .for('update')
+        .limit(1);
       if (!clan) {
         throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
       }
@@ -8734,6 +8782,10 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
 app.post('/api/clans/:id/contribute', requireAuth, async (req: AuthRequest, res) => {
   try {
     const clanId = Number(req.params.id);
+    if (!Number.isInteger(clanId) || clanId <= 0) {
+      res.status(400).json({ error: 'ID de clan inválido.' });
+      return;
+    }
     const check = validateClanContributionAmount(req.body?.amount);
     if (!check.ok) {
       res.status(400).json({ error: check.error });
@@ -8743,20 +8795,33 @@ app.post('/api/clans/:id/contribute', requireAuth, async (req: AuthRequest, res)
 
     const user = await loadAccount(req);
     await ensureClanMembershipTable();
-    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
-    if (!profile?.clanId) {
-      res.status(400).json({ error: 'Primero debes unirte a un clan de Alcalá para aportar fondos.' });
-      return;
-    }
-    if (profile.clanId !== clanId) {
-      res.status(403).json({ error: 'Solo puedes aportar dinero a tu clan actual.' });
-      return;
-    }
-
     const { start: startOfDay } = getDailyResetWindow();
 
     const result = await db.transaction(async (tx) => {
-      const [clanRow] = await tx.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+      const [profile] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .for('update')
+        .limit(1);
+      if (!profile?.clanId) {
+        throw Object.assign(
+          new Error('Primero debes unirte a un clan de Alcalá para aportar fondos.'),
+          { status: 400 },
+        );
+      }
+      if (profile.clanId !== clanId) {
+        throw Object.assign(new Error('Solo puedes aportar dinero a tu clan actual.'), {
+          status: 403,
+        });
+      }
+
+      const [clanRow] = await tx
+        .select()
+        .from(clans)
+        .where(eq(clans.id, clanId))
+        .for('update')
+        .limit(1);
       if (!clanRow) {
         throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
       }
@@ -8794,23 +8859,28 @@ app.post('/api/clans/:id/contribute', requireAuth, async (req: AuthRequest, res)
         .from(profiles)
         .where(eq(profiles.clanId, clanId));
 
-      const nextInvested = clanRow.xp + amount;
-      const breakdown = computeClanPassiveBreakdown(Number(memberCount ?? 1), nextInvested);
-
-      await tx
+      const [updatedClan] = await tx
         .update(clans)
         .set({
-          xp: nextInvested,
-          level: breakdown.level,
+          xp: sql`${clans.xp} + ${amount}`,
         })
-        .where(eq(clans.id, clanId));
+        .where(eq(clans.id, clanId))
+        .returning({ xp: clans.xp });
+      const nextInvested = Number(updatedClan?.xp ?? clanRow.xp + amount);
+      const breakdown = computeClanPassiveBreakdown(Number(memberCount ?? 1), nextInvested);
+      if (breakdown.level !== clanRow.level) {
+        await tx
+          .update(clans)
+          .set({ level: breakdown.level })
+          .where(eq(clans.id, clanId));
+      }
 
       await tx
         .insert(playerClanMemberships)
         .values({
           userId: user.id,
           clanId,
-          joinedInvestedBaseline: 0,
+          joinedInvestedBaseline: clanRow.xp,
           totalContributed: amount,
           joinedAt: new Date(),
         })
@@ -8830,7 +8900,7 @@ app.post('/api/clans/:id/contribute', requireAuth, async (req: AuthRequest, res)
       const personal = computeClanMemberIncomeBreakdown({
         memberCount: Number(memberCount ?? 1),
         clanTotalInvestedGzc: nextInvested,
-        joinInvestedBaseline: Number(membershipRow?.joinedInvestedBaseline ?? 0),
+        joinInvestedBaseline: Number(membershipRow?.joinedInvestedBaseline ?? clanRow.xp),
       });
 
       await tx.insert(transactions).values({
