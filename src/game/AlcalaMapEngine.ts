@@ -98,6 +98,12 @@ import {
 } from './alcalaModels3D.ts';
 import { createAtmosphericMistLayer, createHyperRealMeadowGrass } from './alcalaRealism3D.ts';
 import { createCarreraOnlineEntranceGroup } from './carreraOnlineEntrance3D.ts';
+import { WorldNavTrail3D } from './worldNavTrail3D.ts';
+import {
+  computeWorldRoute,
+  projectOntoRoute,
+  type ActiveNavigationRoute,
+} from '../shared/worldMapRegistry.ts';
 import {
   createJerezCityGroup,
   JEREZ_BUILDING_ROOF_HEIGHTS,
@@ -640,6 +646,9 @@ export interface MapCallbacks {
   onLocalShot?: (payload: { x: number; y: number; angle: number; weaponType: string }) => void;
   onLocalHitPlayer?: (payload: { targetUid: string; weaponType: string }) => void;
   onVehicleStateChange?: (state: VehicleHudState) => void;
+  onNavigationProgress?: (remainingMeters: number, route: ActiveNavigationRoute | null) => void;
+  onNavigationArrive?: (destinationName: string, destinationId: string) => void;
+  onNavigationReroute?: (route: ActiveNavigationRoute) => void;
 }
 
 // Todas las casas del pueblo son propiedades comprables (cargadas vía syncProperties)
@@ -927,6 +936,11 @@ export class AlcalaMapEngine {
   private unsubscribeGraphics?: () => void;
   private unsubscribeLightning?: () => void;
   private weatherSystem: WeatherSystem3D | null = null;
+  private navTrail: WorldNavTrail3D | null = null;
+  private activeNavRoute: ActiveNavigationRoute | null = null;
+  private navClosestIndex = 0;
+  private navRerouteCooldown = 0;
+  private lastNavMetersEmitted = -1;
   private terrainWetnessUniform: { value: number } | null = null;
   private wetRoadMats: { mat: THREE.MeshStandardMaterial; baseRough: number; baseColor: THREE.Color }[] = [];
   private curCloudCover = 0;
@@ -1117,6 +1131,9 @@ export class AlcalaMapEngine {
     this.fountainRing = fountain.waterRing;
     this.fountainAnimator = fountain.animate;
     this.scene.add(fountain.group);
+
+    this.navTrail = new WorldNavTrail3D();
+    this.scene.add(this.navTrail.group);
 
     const treesBundle = createTreeCluster(TREES);
     this.palmCrowns = treesBundle.palmCrowns;
@@ -2976,6 +2993,31 @@ export class AlcalaMapEngine {
     this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom));
   }
 
+  public getPlayerNavState(): { x: number; y: number; yaw: number } {
+    return { x: this.playerX, y: this.playerY, yaw: this.playerYaw };
+  }
+
+  public setNavigationRoute(route: ActiveNavigationRoute | null) {
+    this.activeNavRoute = route;
+    this.navClosestIndex = 0;
+    this.navRerouteCooldown = 0;
+    this.lastNavMetersEmitted = -1;
+    if (!route) {
+      this.navTrail?.clear();
+      this.callbacks.onNavigationProgress?.(0, null);
+      return;
+    }
+    const proj = projectOntoRoute(route, this.playerX, this.playerY, 0);
+    this.navClosestIndex = proj.closestIndex;
+    this.navTrail?.setRoute(route, proj.closestIndex, this.playerX, this.playerY);
+    this.lastNavMetersEmitted = proj.remainingDistanceMeters;
+    this.callbacks.onNavigationProgress?.(proj.remainingDistanceMeters, route);
+  }
+
+  public clearNavigationRoute() {
+    this.setNavigationRoute(null);
+  }
+
   public enterLivestockParcel(p: PropertyInfo, focusPlayerIfInside = true) {
     this.livestockParcelActive = true;
     this.minZoom = 0.24;
@@ -4006,6 +4048,8 @@ export class AlcalaMapEngine {
     this.unsubscribeLightning?.();
     stopWorldRainAmbience();
     this.weatherSystem?.dispose();
+    this.navTrail?.dispose();
+    this.navTrail = null;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     if (this.swTimerId !== null) clearTimeout(this.swTimerId);
     window.removeEventListener('resize', this.handleResize);
@@ -5146,6 +5190,49 @@ export class AlcalaMapEngine {
 
     this.emitVehicleHud(false);
     this.emitSeaHud(false);
+
+    if (this.activeNavRoute && this.navTrail) {
+      const route = this.activeNavRoute;
+      this.navTrail.update(dt, this.lightingState.lampFactor > 0.35);
+      if (this.navRerouteCooldown > 0) this.navRerouteCooldown -= dt;
+
+      const proj = projectOntoRoute(route, this.playerX, this.playerY, this.navClosestIndex);
+      if (proj.distanceToGoalPx <= route.arrivalRadiusPx) {
+        const destName = route.destinationName;
+        const destId = route.destinationId;
+        this.activeNavRoute = null;
+        this.navClosestIndex = 0;
+        this.lastNavMetersEmitted = -1;
+        this.navTrail.clear();
+        this.callbacks.onNavigationProgress?.(0, null);
+        this.callbacks.onNavigationArrive?.(destName, destId);
+      } else if (proj.lateralDistPx > 175 && this.navRerouteCooldown <= 0) {
+        const nextRoute = computeWorldRoute(this.playerX, this.playerY, {
+          id: route.destinationId,
+          name: route.destinationName,
+          category: route.destinationCategory,
+          x: route.destinationX,
+          y: route.destinationY,
+          routeTargetX: route.destinationX,
+          routeTargetY: route.destinationY,
+          arrivalRadiusPx: route.arrivalRadiusPx,
+        });
+        this.activeNavRoute = nextRoute;
+        this.navClosestIndex = 0;
+        this.navRerouteCooldown = 2.6;
+        this.navTrail.setRoute(nextRoute, 0, this.playerX, this.playerY);
+        this.lastNavMetersEmitted = nextRoute.totalDistanceMeters;
+        this.callbacks.onNavigationReroute?.(nextRoute);
+        this.callbacks.onNavigationProgress?.(nextRoute.totalDistanceMeters, nextRoute);
+      } else {
+        this.navClosestIndex = Math.max(this.navClosestIndex, proj.closestIndex);
+        this.navTrail.updateProgress(this.navClosestIndex, this.playerX, this.playerY);
+        if (Math.abs(proj.remainingDistanceMeters - this.lastNavMetersEmitted) >= 1) {
+          this.lastNavMetersEmitted = proj.remainingDistanceMeters;
+          this.callbacks.onNavigationProgress?.(proj.remainingDistanceMeters, route);
+        }
+      }
+    }
 
     const nearSea = this.drivenCarId === null && this.isNearSeaLaunchSpot();
     if (nearSea !== this.lastSeaNear) {

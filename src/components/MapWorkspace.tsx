@@ -17,9 +17,11 @@ import {
   Leaf,
   Lock,
   LogOut,
+  Map as MapIcon,
   MessageSquare,
   Minus,
   Music,
+  Navigation,
   Plus,
   RotateCw,
   Search,
@@ -110,6 +112,8 @@ import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
 import { RealtimeChatModal } from './RealtimeChatModal.tsx';
 import { SeaPortModal } from './SeaPortModal.tsx';
 import { SupermarketModal } from './SupermarketModal.tsx';
+import { WorldMapModal } from './WorldMapModal.tsx';
+import type { ActiveNavigationRoute } from '../shared/worldMapRegistry.ts';
 import {
   LivestockFarmModal,
   type FarmHudTab,
@@ -600,6 +604,14 @@ export const MapWorkspace: React.FC<Props> = ({
   const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
   const [platformerOpen, setPlatformerOpen] = useState(false);
   const [fairgroundOpen, setFairgroundOpen] = useState(false);
+  const [worldMapOpen, setWorldMapOpen] = useState(false);
+  const [worldMapPlayerState, setWorldMapPlayerState] = useState<{ x: number; y: number; yaw: number }>({
+    x: 930,
+    y: 634,
+    yaw: 0,
+  });
+  const [activeNavRoute, setActiveNavRoute] = useState<ActiveNavigationRoute | null>(null);
+  const [navRemainingMeters, setNavRemainingMeters] = useState<number | null>(null);
   const [churchOpen, setChurchOpen] = useState(false);
   const [fishingOpen, setFishingOpen] = useState(false);
   const [huntingOpen, setHuntingOpen] = useState(false);
@@ -806,7 +818,8 @@ export const MapWorkspace: React.FC<Props> = ({
       pineTempleOpen ||
       lostForestOpen ||
       areaSurOpen ||
-      rhythmOpen;
+      rhythmOpen ||
+      worldMapOpen;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -819,6 +832,7 @@ export const MapWorkspace: React.FC<Props> = ({
     isActive,
     platformerOpen,
     fairgroundOpen,
+    worldMapOpen,
     churchOpen,
     fishingOpen,
     huntingOpen,
@@ -838,6 +852,67 @@ export const MapWorkspace: React.FC<Props> = ({
     sellingNpc,
     selectedChest,
     clanChestModalMode,
+  ]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'm') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (
+        !isActive ||
+        chatOpen ||
+        platformerOpen ||
+        fairgroundOpen ||
+        churchOpen ||
+        fishingOpen ||
+        huntingOpen ||
+        laCorachaOpen ||
+        inventoryOpen ||
+        dealershipOpen ||
+        highwayOpen ||
+        mineOpen ||
+        seaPortOpen ||
+        supermarketOpen ||
+        boutiqueOpen ||
+        pineTempleOpen ||
+        lostForestOpen ||
+        areaSurOpen ||
+        rhythmOpen
+      ) {
+        return;
+      }
+      e.preventDefault();
+      sfx.tap();
+      setWorldMapOpen((prev) => {
+        if (!prev && engineRef.current) {
+          setWorldMapPlayerState(engineRef.current.getPlayerNavState());
+        }
+        return !prev;
+      });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    isActive,
+    chatOpen,
+    platformerOpen,
+    fairgroundOpen,
+    churchOpen,
+    fishingOpen,
+    huntingOpen,
+    laCorachaOpen,
+    inventoryOpen,
+    dealershipOpen,
+    highwayOpen,
+    mineOpen,
+    seaPortOpen,
+    supermarketOpen,
+    boutiqueOpen,
+    pineTempleOpen,
+    lostForestOpen,
+    areaSurOpen,
+    rhythmOpen,
   ]);
 
   useEffect(() => {
@@ -1626,6 +1701,19 @@ export const MapWorkspace: React.FC<Props> = ({
       },
       onSeaProximityChange: (near) => {
         setNearSeaPort(near);
+      },
+      onNavigationProgress: (meters, route) => {
+        setActiveNavRoute(route);
+        setNavRemainingMeters(route ? meters : null);
+      },
+      onNavigationArrive: (destName) => {
+        setActiveNavRoute(null);
+        setNavRemainingMeters(null);
+        onNotify?.(`Has llegado a ${destName}`);
+      },
+      onNavigationReroute: (nextRoute) => {
+        setActiveNavRoute(nextRoute);
+        setNavRemainingMeters(nextRoute.totalDistanceMeters);
       },
       onBoutiqueProximityChange: (near) => {
         setNearBoutique(near);
@@ -2602,6 +2690,25 @@ export const MapWorkspace: React.FC<Props> = ({
               type="button"
               onClick={() => {
                 sfx.tap();
+                if (engineRef.current) {
+                  setWorldMapPlayerState(engineRef.current.getPlayerNavState());
+                }
+                setWorldMapOpen(true);
+              }}
+              className={`touch-none w-9 h-9 rounded-lg flex items-center justify-center transition active:scale-95 ${
+                activeNavRoute
+                  ? 'bg-sky-50 text-sky-700 border border-sky-300 shadow-xs'
+                  : 'hover:bg-[#F7F3EB] text-[#241E1A]'
+              }`}
+              aria-label="Abrir mapa del mundo"
+              title="Mapa mundial y navegación (M)"
+            >
+              <MapIcon className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
                 setChatOpen(true);
               }}
               className="touch-none w-9 h-9 rounded-lg flex items-center justify-center bg-[#241E1A] hover:bg-[#3A2F29] text-amber-200 transition active:scale-95"
@@ -2935,6 +3042,55 @@ export const MapWorkspace: React.FC<Props> = ({
           onClose={() => setFairgroundOpen(false)}
           onRefreshState={() => onRefreshState?.()}
           onNotify={(text) => onNotify?.(text)}
+        />
+      )}
+
+      {/* Discreet Active Route Bar on World HUD */}
+      {activeNavRoute && !worldMapOpen && (
+        <div className="fixed top-[68px] sm:top-[76px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 rounded-xl bg-[#0d1822]/92 border border-sky-400/45 shadow-xl px-3 py-1.5 text-white max-w-[90vw]">
+          <Navigation className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <div className="min-w-0 leading-tight">
+            <div className="text-[11.5px] font-semibold truncate">{activeNavRoute.destinationName}</div>
+            <div className="text-[10px] text-sky-200 font-mono">
+              {navRemainingMeters ?? activeNavRoute.totalDistanceMeters} m
+              {activeNavRoute.usesUnderseaTunnel ? ' · Túnel A-375' : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              sfx.tap();
+              engineRef.current?.clearNavigationRoute();
+            }}
+            className="ml-1 w-6 h-6 rounded-md bg-white/10 hover:bg-red-500/30 flex items-center justify-center text-slate-200 transition shrink-0"
+            aria-label="Cancelar ruta"
+            title="Cancelar ruta"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Interactive AAA World Map */}
+      {worldMapOpen && (
+        <WorldMapModal
+          playerX={worldMapPlayerState.x}
+          playerY={worldMapPlayerState.y}
+          playerYaw={worldMapPlayerState.yaw}
+          activeRoute={activeNavRoute}
+          remainingDistanceMeters={navRemainingMeters}
+          properties={properties}
+          onClose={() => setWorldMapOpen(false)}
+          onStartRoute={(route) => {
+            sfx.tap();
+            engineRef.current?.setNavigationRoute(route);
+            onNotify?.(`Ruta trazada hacia ${route.destinationName}`);
+          }}
+          onCancelRoute={() => {
+            sfx.tap();
+            engineRef.current?.clearNavigationRoute();
+            onNotify?.('Ruta cancelada');
+          }}
         />
       )}
 
