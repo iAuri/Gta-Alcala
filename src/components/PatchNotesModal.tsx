@@ -1,4 +1,5 @@
 import React from 'react';
+import { LATEST_PATCH_VERSION } from '../shared/patchVersion.ts';
 import {
   Sparkles,
   X,
@@ -47,7 +48,7 @@ export interface PatchRelease {
  */
 export const PATCH_RELEASES: PatchRelease[] = [
   {
-    version: 'v4.73-controles-camara-combate-chat',
+    version: LATEST_PATCH_VERSION,
     label: 'Controles PC Q/R, Botón Único de Cámara 3D, Combate Plegable y Burbujas de Chat',
     tag: 'Última actualización',
     summary:
@@ -1929,7 +1930,7 @@ export const PATCH_RELEASES: PatchRelease[] = [
   },
 ];
 
-export const LATEST_PATCH_VERSION = PATCH_RELEASES[0].version;
+export { LATEST_PATCH_VERSION };
 
 export interface PatchNotesModalProps {
   onClose: () => void;

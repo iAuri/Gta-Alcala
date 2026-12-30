@@ -34,7 +34,7 @@ export const MissionsPanel: React.FC<Props> = ({
           <div>
             <h2 className="font-display text-xl font-bold">Recompensa diaria del pueblo</h2>
             <p className="text-xs text-white/75 mt-0.5">
-              Entra cada día para recibir GazulCoins y prestigio extra (bonus si perteneces al Clan Zanona).
+              Entra cada día para recibir GazulCoins y prestigio extra en igualdad para todos los clanes.
             </p>
           </div>
         </div>

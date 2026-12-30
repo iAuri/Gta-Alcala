@@ -46,6 +46,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
@@ -106,6 +109,29 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 900,
+      rolldownOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('/node_modules/three/') || id.includes('\\node_modules\\three\\')) {
+              return 'vendor-three';
+            }
+            if (
+              id.includes('/node_modules/firebase/') ||
+              id.includes('/node_modules/@firebase/') ||
+              id.includes('\\node_modules\\firebase\\') ||
+              id.includes('\\node_modules\\@firebase\\')
+            ) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/node_modules/lucide-react/') || id.includes('\\node_modules\\lucide-react\\')) {
+              return 'vendor-icons';
+            }
+          },
+        },
       },
     },
     server: {

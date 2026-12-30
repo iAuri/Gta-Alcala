@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   Backpack,
@@ -8,6 +8,7 @@ import {
   Clock,
   Compass,
   Crosshair,
+  DoorOpen,
   Flame,
   Gamepad2,
   Gauge,
@@ -62,6 +63,7 @@ import {
 } from '../shared/constants.ts';
 import { PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import { LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
+import { BACKDOOMS_ENTRANCE_SPOT } from '../shared/backdooms.ts';
 import {
   LIVESTOCK_ZONE_BOUNDS,
   MERCADONA_AGRO_DOCK,
@@ -93,35 +95,35 @@ import type {
   WalletInfo,
 } from '../shared/types.ts';
 import { VirtualJoystick } from './VirtualJoystick.tsx';
-import { ChestOpenModal } from './ChestOpenModal.tsx';
-import { ClanChestModal } from './ClanChestModal.tsx';
-import { ChurchModal } from './ChurchModal.tsx';
-import { DealershipModal } from './DealershipModal.tsx';
-import { FairgroundModal } from './FairgroundModal.tsx';
-import { FishingModal } from './FishingModal.tsx';
-import { HighwayModal } from './HighwayModal.tsx';
-import { HuntingModal } from './HuntingModal.tsx';
-import { InventoryModal, type WeaponKind } from './InventoryModal.tsx';
-import { LaCorachaModal } from './LaCorachaModal.tsx';
-import { LostForestModal } from './LostForestModal.tsx';
-import { AreaSurModal } from './AreaSurModal.tsx';
+import type { WeaponKind } from './InventoryModal.tsx';
 import { AREA_SUR_ENTRANCE_SPOT } from '../shared/areaSur.ts';
-import { MineCaveModal } from './MineCaveModal.tsx';
-import { PineTempleModal } from './PineTempleModal.tsx';
-import { PlatformerWorldModal } from './PlatformerWorldModal.tsx';
-import { RealtimeChatModal } from './RealtimeChatModal.tsx';
-import { SeaPortModal } from './SeaPortModal.tsx';
-import { SupermarketModal } from './SupermarketModal.tsx';
-import { WorldMapModal } from './WorldMapModal.tsx';
 import type { ActiveNavigationRoute } from '../shared/worldMapRegistry.ts';
-import {
-  LivestockFarmModal,
-  type FarmHudTab,
-  type LivestockFocusSector,
-} from './LivestockFarmModal.tsx';
-import { BoutiqueModal } from './BoutiqueModal.tsx';
+import type { FarmHudTab, LivestockFocusSector } from './LivestockFarmModal.tsx';
 import { ActivitiesMenuPanel } from './ActivitiesMenuPanel.tsx';
-import { RhythmBeatModal } from './RhythmBeatModal.tsx';
+
+const ChestOpenModal = lazy(() => import('./ChestOpenModal.tsx').then((m) => ({ default: m.ChestOpenModal })));
+const ClanChestModal = lazy(() => import('./ClanChestModal.tsx').then((m) => ({ default: m.ClanChestModal })));
+const ChurchModal = lazy(() => import('./ChurchModal.tsx').then((m) => ({ default: m.ChurchModal })));
+const DealershipModal = lazy(() => import('./DealershipModal.tsx').then((m) => ({ default: m.DealershipModal })));
+const FairgroundModal = lazy(() => import('./FairgroundModal.tsx').then((m) => ({ default: m.FairgroundModal })));
+const FishingModal = lazy(() => import('./FishingModal.tsx').then((m) => ({ default: m.FishingModal })));
+const HighwayModal = lazy(() => import('./HighwayModal.tsx').then((m) => ({ default: m.HighwayModal })));
+const HuntingModal = lazy(() => import('./HuntingModal.tsx').then((m) => ({ default: m.HuntingModal })));
+const InventoryModal = lazy(() => import('./InventoryModal.tsx').then((m) => ({ default: m.InventoryModal })));
+const LaCorachaModal = lazy(() => import('./LaCorachaModal.tsx').then((m) => ({ default: m.LaCorachaModal })));
+const LostForestModal = lazy(() => import('./LostForestModal.tsx').then((m) => ({ default: m.LostForestModal })));
+const BackdoomsModal = lazy(() => import('./BackdoomsModal.tsx').then((m) => ({ default: m.BackdoomsModal })));
+const AreaSurModal = lazy(() => import('./AreaSurModal.tsx').then((m) => ({ default: m.AreaSurModal })));
+const MineCaveModal = lazy(() => import('./MineCaveModal.tsx').then((m) => ({ default: m.MineCaveModal })));
+const PineTempleModal = lazy(() => import('./PineTempleModal.tsx').then((m) => ({ default: m.PineTempleModal })));
+const PlatformerWorldModal = lazy(() => import('./PlatformerWorldModal.tsx').then((m) => ({ default: m.PlatformerWorldModal })));
+const RealtimeChatModal = lazy(() => import('./RealtimeChatModal.tsx').then((m) => ({ default: m.RealtimeChatModal })));
+const SeaPortModal = lazy(() => import('./SeaPortModal.tsx').then((m) => ({ default: m.SeaPortModal })));
+const SupermarketModal = lazy(() => import('./SupermarketModal.tsx').then((m) => ({ default: m.SupermarketModal })));
+const WorldMapModal = lazy(() => import('./WorldMapModal.tsx').then((m) => ({ default: m.WorldMapModal })));
+const LivestockFarmModal = lazy(() => import('./LivestockFarmModal.tsx').then((m) => ({ default: m.LivestockFarmModal })));
+const BoutiqueModal = lazy(() => import('./BoutiqueModal.tsx').then((m) => ({ default: m.BoutiqueModal })));
+const RhythmBeatModal = lazy(() => import('./RhythmBeatModal.tsx').then((m) => ({ default: m.RhythmBeatModal })));
 
 const LIVESTOCK_SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSector> = {
   vaca: 'vacas',
@@ -641,6 +643,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [boutiqueOpen, setBoutiqueOpen] = useState(false);
   const [pineTempleOpen, setPineTempleOpen] = useState(false);
   const [lostForestOpen, setLostForestOpen] = useState(false);
+  const [backdoomsOpen, setBackdoomsOpen] = useState(false);
   const [areaSurOpen, setAreaSurOpen] = useState(false);
   const [rhythmOpen, setRhythmOpen] = useState(false);
   const [seaPortTitle, setSeaPortTitle] = useState('Muelle de Alta Mar & Playa del Sur');
@@ -649,6 +652,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [nearForest, setNearForest] = useState(false);
   const [nearPineTemple, setNearPineTemple] = useState(false);
   const [nearLostForest, setNearLostForest] = useState(false);
+  const [nearBackdooms, setNearBackdooms] = useState(false);
   const [nearAreaSur, setNearAreaSur] = useState(false);
   const [nearHighway, setNearHighway] = useState(false);
   const [nearSeaPort, setNearSeaPort] = useState(false);
@@ -688,6 +692,8 @@ export const MapWorkspace: React.FC<Props> = ({
   nearPineTempleRef.current = nearPineTemple;
   const nearLostForestRef = useRef(nearLostForest);
   nearLostForestRef.current = nearLostForest;
+  const nearBackdoomsRef = useRef(nearBackdooms);
+  nearBackdoomsRef.current = nearBackdooms;
   const nearAreaSurRef = useRef(nearAreaSur);
   nearAreaSurRef.current = nearAreaSur;
   const nearSeaPortRef = useRef(nearSeaPort);
@@ -729,6 +735,7 @@ export const MapWorkspace: React.FC<Props> = ({
     setBoutiqueOpen(false);
     setPineTempleOpen(false);
     setLostForestOpen(false);
+    setBackdoomsOpen(false);
     setAreaSurOpen(false);
     setRhythmOpen(false);
     setChatOpen(false);
@@ -738,20 +745,18 @@ export const MapWorkspace: React.FC<Props> = ({
 
   const tryEnterHighway = () => {
     const driving = vehicleHudRef.current.drivingCar;
-    if (!driving) {
+    if (cars.length === 0) {
       sfx.lose();
-      onNotify?.('Solo puedes entrar a Carrera Online conduciendo tu coche en propiedad (no a pie).');
+      onNotify?.('Necesitas comprar un coche en el Concesionario para entrar a Carrera Online.');
       return;
     }
-    if (!driving.isOwned || !driving.personalCarId) {
-      sfx.lose();
-      onNotify?.('Prohibidos coches robados: genera y conduce tu propio coche desde la Mochila.');
-      return;
+    if (driving && (!driving.isOwned || !driving.personalCarId)) {
+      sfx.tap();
+      onNotify?.('Entrando a Carrera Online con tu coche en propiedad del garaje.');
     }
     if (!nearHighwayRef.current) {
       sfx.tap();
-      engineRef.current?.focusCoordinates(HIGHWAY_SPOT.x, HIGHWAY_SPOT.y);
-      onNotify?.('Conduce tu coche propio hasta la rotonda de entrada de Carrera Online.');
+      setHighwayOpen(true);
       return;
     }
     sfx.tap();
@@ -817,6 +822,7 @@ export const MapWorkspace: React.FC<Props> = ({
       boutiqueOpen ||
       pineTempleOpen ||
       lostForestOpen ||
+      backdoomsOpen ||
       areaSurOpen ||
       rhythmOpen ||
       worldMapOpen;
@@ -846,6 +852,7 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    backdoomsOpen,
     areaSurOpen,
     rhythmOpen,
     chatOpen,
@@ -877,6 +884,7 @@ export const MapWorkspace: React.FC<Props> = ({
         boutiqueOpen ||
         pineTempleOpen ||
         lostForestOpen ||
+        backdoomsOpen ||
         areaSurOpen ||
         rhythmOpen
       ) {
@@ -911,6 +919,7 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    backdoomsOpen,
     areaSurOpen,
     rhythmOpen,
   ]);
@@ -920,6 +929,12 @@ export const MapWorkspace: React.FC<Props> = ({
       engineRef.current?.placePlayerAtLostForestExit(true);
     }
   }, [lostForestOpen]);
+
+  useEffect(() => {
+    if (backdoomsOpen) {
+      engineRef.current?.placePlayerAtBackdoomsExit(true);
+    }
+  }, [backdoomsOpen]);
 
   useEffect(() => {
     if (rhythmOpen) {
@@ -963,7 +978,9 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [onLivestockModeChange]);
 
   useEffect(() => {
-    const modalActivity = areaSurOpen
+    const modalActivity = backdoomsOpen
+      ? 'En Las BackDooms'
+      : areaSurOpen
       ? 'Explorando Área Sur'
       : lostForestOpen
       ? 'Explorando los bosques'
@@ -1009,6 +1026,7 @@ export const MapWorkspace: React.FC<Props> = ({
     onModalActivityChange?.(modalActivity);
   }, [
     lostForestOpen,
+    backdoomsOpen,
     areaSurOpen,
     rhythmOpen,
     pineTempleOpen,
@@ -1042,7 +1060,7 @@ export const MapWorkspace: React.FC<Props> = ({
     let next: MusicScene = 'map';
     let priority = 10;
 
-    if (lostForestOpen) {
+    if (lostForestOpen || backdoomsOpen) {
       next = 'silent';
       priority = 35;
     } else if (areaSurOpen) {
@@ -1105,6 +1123,7 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [
     isActive,
     lostForestOpen,
+    backdoomsOpen,
     areaSurOpen,
     rhythmOpen,
     pineTempleOpen,
@@ -1169,6 +1188,7 @@ export const MapWorkspace: React.FC<Props> = ({
         boutiqueOpen ||
         pineTempleOpen ||
         lostForestOpen ||
+        backdoomsOpen ||
         areaSurOpen ||
         chatOpen ||
         Boolean(selectedChest) ||
@@ -1204,6 +1224,8 @@ export const MapWorkspace: React.FC<Props> = ({
           setPineTempleOpen(true);
         } else if (nearLostForest) {
           setLostForestOpen(true);
+        } else if (nearBackdooms) {
+          setBackdoomsOpen(true);
         } else if (nearAreaSur) {
           setAreaSurOpen(true);
         } else if (nearSeaPort) {
@@ -1242,6 +1264,7 @@ export const MapWorkspace: React.FC<Props> = ({
     nearForest,
     nearPineTemple,
     nearLostForest,
+    nearBackdooms,
     nearAreaSur,
     nearHighway,
     nearSeaPort,
@@ -1265,6 +1288,7 @@ export const MapWorkspace: React.FC<Props> = ({
     boutiqueOpen,
     pineTempleOpen,
     lostForestOpen,
+    backdoomsOpen,
     areaSurOpen,
     chatOpen,
     selectedChest,
@@ -1663,6 +1687,31 @@ export const MapWorkspace: React.FC<Props> = ({
       onLostForestProximityChange: (near) => {
         setNearLostForest(near);
       },
+      onOpenBackdooms: () => {
+        setSelectedProp(null);
+        setSelectedLandmark(null);
+        setSelectedChest(null);
+        setClanChestModalMode(null);
+        if (
+          !nearBackdoomsRef.current &&
+          !isNearSpot(BACKDOOMS_ENTRANCE_SPOT.x, BACKDOOMS_ENTRANCE_SPOT.y, 220)
+        ) {
+          sfx.tap();
+          engineRef.current?.focusCoordinates(
+            BACKDOOMS_ENTRANCE_SPOT.x,
+            BACKDOOMS_ENTRANCE_SPOT.y,
+          );
+          onNotify?.(
+            'La entrada a Las BackDooms está en el claro amarillo cerca de Casa de la Laja.',
+          );
+          return;
+        }
+        sfx.tap();
+        setBackdoomsOpen(true);
+      },
+      onBackdoomsProximityChange: (near) => {
+        setNearBackdooms(near);
+      },
       onOpenAreaSur: () => {
         setSelectedProp(null);
         setSelectedLandmark(null);
@@ -1841,6 +1890,7 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [onSubscribeChat]);
 
   useEffect(() => {
+    let lastProtectedToastAt = 0;
     return onSubscribeCombat((msg) => {
       if (
         msg.type === 'combat:shot' &&
@@ -1881,6 +1931,25 @@ export const MapWorkspace: React.FC<Props> = ({
           killerUid: msg.killerUid,
           killerName: typeof msg.killerName === 'string' ? msg.killerName : 'Vecino',
         });
+      } else if (
+        msg.type === 'combat:protected' &&
+        typeof msg.targetUid === 'string'
+      ) {
+        const text =
+          typeof msg.message === 'string' && msg.message.trim()
+            ? msg.message.trim()
+            : 'Protección por actividad';
+        engineRef.current?.applyProtectedHitEvent({
+          targetUid: msg.targetUid,
+          targetName: typeof msg.targetName === 'string' ? msg.targetName : undefined,
+          activity: typeof msg.activity === 'string' ? msg.activity : null,
+          message: text,
+        });
+        const now = performance.now();
+        if (now - lastProtectedToastAt > 1200) {
+          lastProtectedToastAt = now;
+          onNotify?.(text);
+        }
       }
     });
   }, [onSubscribeCombat]);
@@ -2200,10 +2269,10 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Vehicle Steal / Exit HUD, Sea Vessel HUD, Fishing, Hunting, Sea Port & Desktop Bottom-Center CTA Stack */}
-      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearPineTemple || nearLostForest || nearAreaSur || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
+      {!livestockOpen && (vehicleHud.drivingCar || vehicleHud.nearbyCar || seaHud.ridingVesselSlug || nearLake || nearForest || nearPineTemple || nearLostForest || nearBackdooms || nearAreaSur || nearSeaPort || nearBoutique || nearMusicVenue || (nearNpc && pollenCount > 0) || wallet.pendingIncome > 0) && (
         <div
           className={`absolute bottom-2.5 sm:bottom-3 left-[116px] right-[64px] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none ${
-            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearPineTemple && !nearLostForest && !nearAreaSur && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
+            !vehicleHud.drivingCar && !vehicleHud.nearbyCar && !seaHud.ridingVesselSlug && !nearLake && !nearForest && !nearPineTemple && !nearLostForest && !nearBackdooms && !nearAreaSur && !nearSeaPort && !nearBoutique && !nearMusicVenue && !(nearNpc && pollenCount > 0) ? 'hidden sm:flex' : ''
           }`}
         >
           {seaHud.ridingVesselSlug ? (
@@ -2363,6 +2432,22 @@ export const MapWorkspace: React.FC<Props> = ({
             >
               <ShoppingBag className="w-4 h-4 shrink-0 text-amber-400" />
               <span>Entrar a Área Sur 3D</span>
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
+                [E]
+              </span>
+            </button>
+          ) : nearBackdooms ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.tap();
+                setBackdoomsOpen(true);
+              }}
+              className="touch-none pointer-events-auto px-4 h-10 sm:h-11 rounded-2xl bg-gradient-to-r from-[#2c250b] via-[#544714] to-[#1e1907] hover:brightness-110 active:scale-95 text-amber-100 text-xs font-bold shadow-xl border border-amber-300/70 flex items-center gap-2 transition whitespace-nowrap"
+              title="Entrar en Las BackDooms (tecla E)"
+            >
+              <DoorOpen className="w-4 h-4 shrink-0 text-amber-300" />
+              <span>Entrar en Las BackDooms</span>
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-md bg-black/25 text-[10px] font-mono-num">
                 [E]
               </span>
@@ -3002,6 +3087,7 @@ export const MapWorkspace: React.FC<Props> = ({
         </div>
       )}
 
+      <Suspense fallback={null}>
       {/* CS-style treasure chest modal */}
       {selectedChest && (
         <ChestOpenModal
@@ -3044,6 +3130,7 @@ export const MapWorkspace: React.FC<Props> = ({
           onNotify={(text) => onNotify?.(text)}
         />
       )}
+      </Suspense>
 
       {/* Discreet Active Route Bar on World HUD */}
       {activeNavRoute && !worldMapOpen && (
@@ -3071,6 +3158,7 @@ export const MapWorkspace: React.FC<Props> = ({
         </div>
       )}
 
+      <Suspense fallback={null}>
       {/* Interactive AAA World Map */}
       {worldMapOpen && (
         <WorldMapModal
@@ -3108,131 +3196,162 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Lago de La Coracha (Sistema de Pesca) */}
-      <FishingModal
-        open={fishingOpen}
-        nearPier={nearLake}
-        fishingGear={fishingGear}
-        onClose={() => setFishingOpen(false)}
-        onCatchSuccess={(nextState, caught) => {
-          onApplyState?.(nextState);
-          onNotify?.(
-            `¡Pescado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
-          );
-        }}
-        onGearStateSync={(nextGear) => onGearStateSync?.(nextGear)}
-        onOpenGearShop={() => {
-          setFishingOpen(false);
-          setLaCorachaDefaultTab('gear');
-          setLaCorachaOpen(true);
-        }}
-        onNotify={(text) => onNotify?.(text)}
-        onSendWs={onSendCoopMessage}
-        onSubscribeFishing={onSubscribeFishing}
-      />
+      {fishingOpen && (
+        <FishingModal
+          open={fishingOpen}
+          nearPier={nearLake}
+          fishingGear={fishingGear}
+          onClose={() => setFishingOpen(false)}
+          onCatchSuccess={(nextState, caught) => {
+            onApplyState?.(nextState);
+            onNotify?.(
+              `¡Pescado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
+            );
+          }}
+          onGearStateSync={(nextGear) => onGearStateSync?.(nextGear)}
+          onOpenGearShop={() => {
+            setFishingOpen(false);
+            setLaCorachaDefaultTab('gear');
+            setLaCorachaOpen(true);
+          }}
+          onNotify={(text) => onNotify?.(text)}
+          onSendWs={onSendCoopMessage}
+          onSubscribeFishing={onSubscribeFishing}
+        />
+      )}
 
       {/* Pinar de Alcalá (Sistema de Caza 3-5 disparos según escopeta) */}
-      <HuntingModal
-        open={huntingOpen}
-        nearCabin={nearForest}
-        huntingGear={huntingGear}
-        onClose={() => setHuntingOpen(false)}
-        onHuntSuccess={(nextState, caught) => {
-          onApplyState?.(nextState);
-          onNotify?.(
-            `¡Cazado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
-          );
-        }}
-        onHuntGearSync={(nextGear) => onHuntGearSync?.(nextGear)}
-        onOpenHuntShop={() => {
-          setHuntingOpen(false);
-          setLaCorachaDefaultTab('hunt-gear');
-          setLaCorachaOpen(true);
-        }}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {huntingOpen && (
+        <HuntingModal
+          open={huntingOpen}
+          nearCabin={nearForest}
+          huntingGear={huntingGear}
+          onClose={() => setHuntingOpen(false)}
+          onHuntSuccess={(nextState, caught) => {
+            onApplyState?.(nextState);
+            onNotify?.(
+              `¡Cazado ${caught.species.name} (${caught.species.rarityLabel}) · +${caught.valueGzc} GZC en La Coracha!`,
+            );
+          }}
+          onHuntGearSync={(nextGear) => onHuntGearSync?.(nextGear)}
+          onOpenHuntShop={() => {
+            setHuntingOpen(false);
+            setLaCorachaDefaultTab('hunt-gear');
+            setLaCorachaOpen(true);
+          }}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Gran Pinar del Sur · El Sendero del Ídolo 3D (Templo / Bola Gigante) */}
-      <PineTempleModal
-        open={pineTempleOpen}
-        shirtColor={profile.shirtColor}
-        hatStyle={profile.hatStyle}
-        onClose={() => setPineTempleOpen(false)}
-        onStateSync={(nextState) => onApplyState?.(nextState)}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {pineTempleOpen && (
+        <PineTempleModal
+          open={pineTempleOpen}
+          shirtColor={profile.shirtColor}
+          hatStyle={profile.hatStyle}
+          onClose={() => setPineTempleOpen(false)}
+          onStateSync={(nextState) => onApplyState?.(nextState)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Norte de Jerez · El Bosque Perdido: El Corazón del Bosque */}
-      <LostForestModal
-        open={lostForestOpen}
-        balance={totalFunds}
-        onClose={() => {
-          setLostForestOpen(false);
-          engineRef.current?.placePlayerAtLostForestExit();
-        }}
-        onApplyState={(nextState) => onApplyState?.(nextState)}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {lostForestOpen && (
+        <LostForestModal
+          open={lostForestOpen}
+          balance={totalFunds}
+          onClose={() => {
+            setLostForestOpen(false);
+            engineRef.current?.placePlayerAtLostForestExit();
+          }}
+          onApplyState={(nextState) => onApplyState?.(nextState)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
+
+      {/* Costa Este · Las BackDooms (Terror en 1ª persona con reset diario 10:00 Europe/Madrid) */}
+      {backdoomsOpen && (
+        <BackdoomsModal
+          open={backdoomsOpen}
+          balance={totalFunds}
+          onClose={() => {
+            setBackdoomsOpen(false);
+            engineRef.current?.placePlayerAtBackdoomsExit();
+            onRefreshState?.();
+          }}
+          onBalanceSync={() => {
+            onRefreshState?.();
+          }}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Centro Comercial Área Sur (Jerez) — Interior 3D de 3 plantas */}
-      <AreaSurModal
-        open={areaSurOpen}
-        balance={totalFunds}
-        myUid={myUid}
-        myAppearance={{
-          nickname: profile.nickname,
-          shirtColor: profile.shirtColor,
-          hatStyle: profile.hatStyle,
-          accessory: profile.accessory || 'ninguno',
-          pantsColor: shopItems.find((s) => s.effectType === 'pants' && s.equipped)?.effectValue || '#1e293b',
-          outfitStyle: shopItems.find((s) => s.effectType === 'outfit' && s.equipped)?.effectValue || 'default',
-        }}
-        onSendWs={onSendCoopMessage}
-        onSubscribeAreaSur={onSubscribeAreaSur}
-        onClose={() => {
-          setAreaSurOpen(false);
-          engineRef.current?.placePlayerAtAreaSurExit();
-        }}
-        onApplyState={(nextState) => onApplyState?.(nextState)}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {areaSurOpen && (
+        <AreaSurModal
+          open={areaSurOpen}
+          balance={totalFunds}
+          myUid={myUid}
+          myAppearance={{
+            nickname: profile.nickname,
+            shirtColor: profile.shirtColor,
+            hatStyle: profile.hatStyle,
+            accessory: profile.accessory || 'ninguno',
+            pantsColor: shopItems.find((s) => s.effectType === 'pants' && s.equipped)?.effectValue || '#1e293b',
+            outfitStyle: shopItems.find((s) => s.effectType === 'outfit' && s.equipped)?.effectValue || 'default',
+          }}
+          onSendWs={onSendCoopMessage}
+          onSubscribeAreaSur={onSubscribeAreaSur}
+          onClose={() => {
+            setAreaSurOpen(false);
+            engineRef.current?.placePlayerAtAreaSurExit();
+          }}
+          onApplyState={(nextState) => onApplyState?.(nextState)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Lonja de La Coracha (Venta de peces y caza + Tiendas de Pesca y Caza) */}
-      <LaCorachaModal
-        open={laCorachaOpen}
-        fishInventory={fishInventory}
-        huntInventory={huntInventory}
-        fishingGear={fishingGear}
-        huntingGear={huntingGear}
-        balance={totalFunds}
-        defaultTab={laCorachaDefaultTab}
-        onClose={() => setLaCorachaOpen(false)}
-        onSoldSuccess={(nextState, summary) => {
-          onApplyState?.(nextState);
-          onNotify?.(
-            `Vendidos ${summary.soldCount} ${summary.soldCount === 1 ? 'ejemplar' : 'ejemplares'} en La Coracha: +${summary.totalGzc.toLocaleString('es-ES')} GZC`,
-          );
-        }}
-        onGearUpdate={(nextState) => onApplyState?.(nextState)}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {laCorachaOpen && (
+        <LaCorachaModal
+          open={laCorachaOpen}
+          fishInventory={fishInventory}
+          huntInventory={huntInventory}
+          fishingGear={fishingGear}
+          huntingGear={huntingGear}
+          balance={totalFunds}
+          defaultTab={laCorachaDefaultTab}
+          onClose={() => setLaCorachaOpen(false)}
+          onSoldSuccess={(nextState, summary) => {
+            onApplyState?.(nextState);
+            onNotify?.(
+              `Vendidos ${summary.soldCount} ${summary.soldCount === 1 ? 'ejemplar' : 'ejemplares'} en La Coracha: +${summary.totalGzc.toLocaleString('es-ES')} GZC`,
+            );
+          }}
+          onGearUpdate={(nextState) => onApplyState?.(nextState)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Concesionario de Alcalá */}
-      <DealershipModal
-        open={dealershipOpen}
-        balance={totalFunds}
-        ownedCars={cars}
-        busyKey={busyKey}
-        onBuyCar={async (slug) => {
-          await onBuyCar?.(slug);
-        }}
-        onSelectCar={async (carId) => {
-          await onSelectCar?.(carId);
-        }}
-        onSpawnCar={(car) => {
-          engineRef.current?.spawnPlayerCar(car);
-        }}
-        onClose={() => setDealershipOpen(false)}
-      />
+      {dealershipOpen && (
+        <DealershipModal
+          open={dealershipOpen}
+          balance={totalFunds}
+          ownedCars={cars}
+          busyKey={busyKey}
+          onBuyCar={async (slug) => {
+            await onBuyCar?.(slug);
+          }}
+          onSelectCar={async (carId) => {
+            await onSelectCar?.(carId);
+          }}
+          onSpawnCar={(car) => {
+            engineRef.current?.spawnPlayerCar(car);
+          }}
+          onClose={() => setDealershipOpen(false)}
+        />
+      )}
 
       {/* Carrera Online (Solo / Multijugador hasta 4 jugadores en 1ª persona) */}
       {highwayOpen && (
@@ -3255,116 +3374,128 @@ export const MapWorkspace: React.FC<Props> = ({
       )}
 
       {/* Mina de la Sierra — Cueva 3D compartida en 1ª persona */}
-      <MineCaveModal
-        open={mineOpen}
-        onClose={() => setMineOpen(false)}
-        onApplyState={(next) => onApplyState?.(next)}
-        onNotify={(text) => onNotify?.(text)}
-        onSendWs={onSendCoopMessage}
-        onSubscribeMine={onSubscribeMine}
-      />
+      {mineOpen && (
+        <MineCaveModal
+          open={mineOpen}
+          onClose={() => setMineOpen(false)}
+          onApplyState={(next) => onApplyState?.(next)}
+          onNotify={(text) => onNotify?.(text)}
+          onSendWs={onSendCoopMessage}
+          onSubscribeMine={onSubscribeMine}
+        />
+      )}
 
       {/* Muelle de Alta Mar & Playa del Sur — Barcos, Motos de Agua, Surf & Regata 3D */}
-      <SeaPortModal
-        open={seaPortOpen}
-        spotTitle={seaPortTitle}
-        shirtColor={profile?.shirtColor}
-        hatStyle={profile?.hatStyle}
-        onClose={() => setSeaPortOpen(false)}
-        onModeChange={setSeaPortMode}
-        onLaunchMapVessel={(slug) => {
-          engineRef.current?.launchSeaVessel(slug);
-        }}
-        onApplyState={(next) => onApplyState?.(next)}
-        onNotify={(text) => onNotify?.(text)}
-      />
+      {seaPortOpen && (
+        <SeaPortModal
+          open={seaPortOpen}
+          spotTitle={seaPortTitle}
+          shirtColor={profile?.shirtColor}
+          hatStyle={profile?.hatStyle}
+          onClose={() => setSeaPortOpen(false)}
+          onModeChange={setSeaPortMode}
+          onLaunchMapVessel={(slug) => {
+            engineRef.current?.launchSeaVessel(slug);
+          }}
+          onApplyState={(next) => onApplyState?.(next)}
+          onNotify={(text) => onNotify?.(text)}
+        />
+      )}
 
       {/* Supermercado Mercadona — Arriba del Campo de Fútbol El Prado */}
-      <SupermarketModal
-        open={supermarketOpen}
-        onClose={() => setSupermarketOpen(false)}
-        onStateSync={(next) => onApplyState?.(next)}
-      />
+      {supermarketOpen && (
+        <SupermarketModal
+          open={supermarketOpen}
+          onClose={() => setSupermarketOpen(false)}
+          onStateSync={(next) => onApplyState?.(next)}
+        />
+      )}
 
       {/* Explotaciones Ganaderas 3D & Muelle Agroalimentario Mercadona (Sur de Jerez) */}
-      <LivestockFarmModal
-        open={livestockOpen}
-        initialPropertyId={livestockPropId}
-        initialTab={livestockTab}
-        initialSector={livestockSector}
-        focusNonce={livestockFocusNonce}
-        profile={profile}
-        wallet={wallet}
-        properties={properties}
-        summaries={livestockSummaries}
-        busyKey={busyKey}
-        onBuyProperty={onBuyProperty}
-        onUpgradeProperty={onUpgradeProperty}
-        onFocusSector={(prop, sector) => {
-          setLivestockSector(sector);
-          engineRef.current?.focusLivestockSector(prop, sector);
-        }}
-        onExpandedChange={setLivestockExpanded}
-        onStateSync={(next) => {
-          onApplyState?.(next);
-          void refreshLivestockSummaries();
-        }}
-        onLivestockRefresh={() => {
-          void refreshLivestockSummaries();
-        }}
-        onNotify={(text) => onNotify?.(text)}
-        onClose={() => {
-          engineRef.current?.exitLivestockParcel();
-          setLivestockOpen(false);
-          setLivestockSector('general');
-          setLivestockExpanded(true);
-        }}
-      />
+      {livestockOpen && (
+        <LivestockFarmModal
+          open={livestockOpen}
+          initialPropertyId={livestockPropId}
+          initialTab={livestockTab}
+          initialSector={livestockSector}
+          focusNonce={livestockFocusNonce}
+          profile={profile}
+          wallet={wallet}
+          properties={properties}
+          summaries={livestockSummaries}
+          busyKey={busyKey}
+          onBuyProperty={onBuyProperty}
+          onUpgradeProperty={onUpgradeProperty}
+          onFocusSector={(prop, sector) => {
+            setLivestockSector(sector);
+            engineRef.current?.focusLivestockSector(prop, sector);
+          }}
+          onExpandedChange={setLivestockExpanded}
+          onStateSync={(next) => {
+            onApplyState?.(next);
+            void refreshLivestockSummaries();
+          }}
+          onLivestockRefresh={() => {
+            void refreshLivestockSummaries();
+          }}
+          onNotify={(text) => onNotify?.(text)}
+          onClose={() => {
+            engineRef.current?.exitLivestockParcel();
+            setLivestockOpen(false);
+            setLivestockSector('general');
+            setLivestockExpanded(true);
+          }}
+        />
+      )}
 
       {/* Boutique Cristal · Moda Alcalá — A la derecha del Mercadona */}
-      <BoutiqueModal
-        open={boutiqueOpen}
-        profile={profile}
-        wallet={wallet}
-        shopItems={shopItems}
-        busyKey={busyKey}
-        onBuyShopItem={(id) => onBuyShopItem?.(id)}
-        onEquipShopItem={(id) => onEquipShopItem?.(id)}
-        onUnequipShopItem={(id) => onUnequipShopItem?.(id)}
-        onClose={() => setBoutiqueOpen(false)}
-      />
+      {boutiqueOpen && (
+        <BoutiqueModal
+          open={boutiqueOpen}
+          profile={profile}
+          wallet={wallet}
+          shopItems={shopItems}
+          busyKey={busyKey}
+          onBuyShopItem={(id) => onBuyShopItem?.(id)}
+          onEquipShopItem={(id) => onEquipShopItem?.(id)}
+          onUnequipShopItem={(id) => onUnequipShopItem?.(id)}
+          onClose={() => setBoutiqueOpen(false)}
+        />
+      )}
 
       {/* Inventario en cuadrículas sin deslizar */}
-      <InventoryModal
-        open={inventoryOpen}
-        profile={profile}
-        ammoCount={ammoCount}
-        activeWeapon={activeWeapon}
-        shopItems={shopItems}
-        passiveItems={passiveItems}
-        clanCosmetics={clanCosmetics}
-        fishInventory={fishInventory}
-        fishingGear={fishingGear}
-        huntInventory={huntInventory}
-        cars={cars}
-        busyKey={busyKey}
-        onSelectWeapon={(w) => {
-          sfx.tap();
-          setActiveWeapon(w);
-        }}
-        onSpawnCar={(car) => {
-          engineRef.current?.spawnPlayerCar(car);
-        }}
-        onSelectCar={(carId) => {
-          sfx.tap();
-          void onSelectCar?.(carId);
-        }}
-        onServiceCar={onServiceCar}
-        onFocusDealership={() => {
-          engineRef.current?.focusCoordinates(CONCESIONARIO_SPOT.x, CONCESIONARIO_SPOT.y);
-        }}
-        onClose={() => setInventoryOpen(false)}
-      />
+      {inventoryOpen && (
+        <InventoryModal
+          open={inventoryOpen}
+          profile={profile}
+          ammoCount={ammoCount}
+          activeWeapon={activeWeapon}
+          shopItems={shopItems}
+          passiveItems={passiveItems}
+          clanCosmetics={clanCosmetics}
+          fishInventory={fishInventory}
+          fishingGear={fishingGear}
+          huntInventory={huntInventory}
+          cars={cars}
+          busyKey={busyKey}
+          onSelectWeapon={(w) => {
+            sfx.tap();
+            setActiveWeapon(w);
+          }}
+          onSpawnCar={(car) => {
+            engineRef.current?.spawnPlayerCar(car);
+          }}
+          onSelectCar={(carId) => {
+            sfx.tap();
+            void onSelectCar?.(carId);
+          }}
+          onServiceCar={onServiceCar}
+          onFocusDealership={() => {
+            engineRef.current?.focusCoordinates(CONCESIONARIO_SPOT.x, CONCESIONARIO_SPOT.y);
+          }}
+          onClose={() => setInventoryOpen(false)}
+        />
+      )}
 
       {chatOpen && (
         <RealtimeChatModal
@@ -3386,6 +3517,7 @@ export const MapWorkspace: React.FC<Props> = ({
           onNotify={onNotify}
         />
       )}
+      </Suspense>
     </div>
   );
 };

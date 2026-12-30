@@ -40,6 +40,7 @@ export interface WalletInfo {
   propertiesIncomePerHour: number;
   passiveItemsIncomePerHour: number;
   clanCosmeticsIncomePerHour: number;
+  clanPassiveIncomePerHour: number;
   churchIncomePerHour: number;
   churchTotalDonated: number;
   churchRank: number | null;
@@ -62,6 +63,11 @@ export interface ClanInfo {
   bonusPct: number;
   level: number;
   xp: number;
+  investedGzc: number;
+  memberIncomePerHour: number;
+  investmentIncomePerHour: number;
+  totalIncomePerHour: number;
+  nextMilestoneRemainingGzc: number;
   resistance: number;
   maxResistance: number;
   isRecovering: boolean;
@@ -70,6 +76,22 @@ export interface ClanInfo {
   lossesCount: number;
   memberCount: number;
   territoriesCount: number;
+}
+
+export interface ClanMembershipInfo {
+  clanId: number;
+  joinedInvestedBaseline: number;
+  eligibleInvestedGzc: number;
+  personalMemberIncomePerHour: number;
+  personalInvestmentIncomePerHour: number;
+  personalTotalIncomePerHour: number;
+  totalContributed: number;
+  donatedToday: number;
+  dailyCap: number;
+  step: number;
+  minDonation: number;
+  maxSingleDonation: number;
+  joinedAt: string;
 }
 
 export interface PropertyInfo {
@@ -325,6 +347,7 @@ export interface IncomeBreakdown {
   propertiesBonusPct: number;
   passiveItemsBasePerHour: number;
   clanCosmeticsBasePerHour: number;
+  clanPassiveBasePerHour?: number;
   churchBasePerHour: number;
   churchRankBonusPerHour: number;
   churchRank: number | null;
@@ -606,6 +629,7 @@ export interface BootstrapResponse {
   profile: PlayerProfile;
   wallet: WalletInfo;
   clan: ClanInfo | null;
+  clanMembership: ClanMembershipInfo | null;
   clans: ClanInfo[];
   properties: PropertyInfo[];
   passiveItems: PassiveItemInfo[];

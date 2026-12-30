@@ -980,10 +980,15 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   const padX = 22;
   const cw = Math.max(120, Math.ceil(Math.max(w1, w2) + padX * 2));
   const ch = hasSub ? 70 : 44;
-  const ss = 2;
-  canvas.width = cw * ss;
-  canvas.height = ch * ss;
-  ctx.scale(ss, ss);
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2;
+  const maxSsForWidth = 1024 / Math.max(1, cw);
+  const maxSsForHeight = 1024 / Math.max(1, ch);
+  const ss = Math.max(1, Math.min(3, Math.max(2, Math.ceil(dpr)), maxSsForWidth, maxSsForHeight));
+  canvas.width = Math.round(cw * ss);
+  canvas.height = Math.round(ch * ss);
+  ctx.scale(canvas.width / cw, canvas.height / ch);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   ctx.fillStyle = opts.bg ?? 'rgba(36, 30, 26, 0.88)';
   ctx.strokeStyle = opts.border ?? 'rgba(255, 255, 255, 0.45)';
@@ -995,6 +1000,8 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
   ctx.fillStyle = opts.color ?? '#FFFFFF';
   ctx.font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(text, cw / 2, hasSub ? 24 : ch / 2);
@@ -1007,10 +1014,11 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  tex.generateMipmaps = true;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
@@ -1151,8 +1159,10 @@ export function disposeObject3D(root: THREE.Object3D) {
       }
     }
     const spr = obj as THREE.Sprite;
-    if (spr.isSprite && spr.material) {
-      spr.material.map?.dispose();
+    if (spr.isSprite && spr.material && !spr.material.userData?.shared) {
+      if (spr.material.map && !spr.material.map.userData?.shared) {
+        spr.material.map.dispose();
+      }
       spr.material.dispose();
     }
   });

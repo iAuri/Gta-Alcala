@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CarBodyStyle, CarWheelStyle } from '../shared/types.ts';
+import { attachCarHeadlightsAndTaillights, getSharedCarLightCache } from './carLights3D.ts';
 
 export interface PremiumCar3DAppearance {
   modelSlug?: string;
@@ -514,7 +515,6 @@ export function createPremiumCar3D(
   const halfW = spec.width / 2;
   const dropOffset = suspensionLevel >= 3 ? -0.075 : suspensionLevel === 2 ? -0.038 : 0;
 
-  // Materials — automotive clearcoat paint & realistic carbon / glass / titanium
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: colorHex,
     roughness: 0.17,
@@ -524,66 +524,88 @@ export function createPremiumCar3D(
     envMapIntensity: 1.25,
   });
 
-  const carbonMat = new THREE.MeshStandardMaterial({
-    map: tex.carbon,
-    color: '#FFFFFF',
-    roughness: 0.34,
-    metalness: 0.38,
-    envMapIntensity: 0.9,
-  });
+  const markSh = <T extends THREE.Material>(m: T): T => {
+    m.userData.shared = true;
+    return m;
+  };
+  const sharedPremMats = (createPremiumCar3D as unknown as {
+    _cache?: Map<string, THREE.Material>;
+  })._cache ??= new Map<string, THREE.Material>();
+  const cachedMat = <T extends THREE.Material>(k: string, build: () => T): T => {
+    let m = sharedPremMats.get(k) as T | undefined;
+    if (!m) {
+      m = markSh(build());
+      sharedPremMats.set(k, m);
+    }
+    return m;
+  };
 
-  const matteTrimMat = new THREE.MeshStandardMaterial({
-    color: '#121316',
-    roughness: 0.72,
-    metalness: 0.18,
-  });
+  const carbonMat = cachedMat('carbon', () =>
+    new THREE.MeshStandardMaterial({
+      map: tex.carbon,
+      color: '#FFFFFF',
+      roughness: 0.34,
+      metalness: 0.38,
+      envMapIntensity: 0.9,
+    }),
+  );
 
-  const grilleMat = new THREE.MeshStandardMaterial({
-    map: tex.grille,
-    color: '#FFFFFF',
-    roughness: 0.55,
-    metalness: 0.4,
-  });
+  const matteTrimMat = cachedMat('matteTrim', () =>
+    new THREE.MeshStandardMaterial({
+      color: '#121316',
+      roughness: 0.72,
+      metalness: 0.18,
+    }),
+  );
 
-  const windowColor = tintLevel >= 2 ? '#05070B' : tintLevel === 1 ? '#111E2D' : '#1E3A54';
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: windowColor,
-    roughness: 0.04,
-    metalness: tintLevel >= 2 ? 0.38 : 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    reflectivity: 1.0,
-    envMapIntensity: 1.4,
-  });
+  const grilleMat = cachedMat('grille', () =>
+    new THREE.MeshStandardMaterial({
+      map: tex.grille,
+      color: '#FFFFFF',
+      roughness: 0.55,
+      metalness: 0.4,
+    }),
+  );
+
+  const tintBucket = tintLevel >= 2 ? 2 : tintLevel === 1 ? 1 : 0;
+  const windowColor = tintBucket === 2 ? '#05070B' : tintBucket === 1 ? '#111E2D' : '#1E3A54';
+  const glassMat = cachedMat(`glass:${tintBucket}`, () =>
+    new THREE.MeshPhysicalMaterial({
+      color: windowColor,
+      roughness: 0.04,
+      metalness: tintBucket === 2 ? 0.38 : 0.18,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      reflectivity: 1.0,
+      envMapIntensity: 1.4,
+    }),
+  );
 
   const mirrorMat =
-    tintLevel >= 2
-      ? new THREE.MeshPhysicalMaterial({ color: '#09090B', roughness: 0.1, metalness: 0.65, clearcoat: 1.0 })
-      : tintLevel === 1
-        ? new THREE.MeshPhysicalMaterial({ color: '#1F2937', roughness: 0.18, metalness: 0.55, clearcoat: 0.8 })
+    tintBucket === 2
+      ? cachedMat('mirror:2', () => new THREE.MeshStandardMaterial({ color: '#09090B', roughness: 0.12, metalness: 0.75 }))
+      : tintBucket === 1
+        ? cachedMat('mirror:1', () => new THREE.MeshStandardMaterial({ color: '#1F2937', roughness: 0.2, metalness: 0.6 }))
         : bodyMat;
 
-  const tireMat = new THREE.MeshStandardMaterial({ color: '#17181B', roughness: 0.9, metalness: 0.04 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: rimColor, metalness: 0.9, roughness: 0.18, envMapIntensity: 1.2 });
-  const caliperMat = new THREE.MeshStandardMaterial({ color: spec.caliperColor, roughness: 0.32, metalness: 0.35 });
+  const tireMat = cachedMat('tire', () => new THREE.MeshStandardMaterial({ color: '#17181B', roughness: 0.9, metalness: 0.04 }));
+  const rimMat = cachedMat(`rim:${rimColor}`, () =>
+    new THREE.MeshStandardMaterial({ color: rimColor, metalness: 0.9, roughness: 0.18, envMapIntensity: 1.2 }),
+  );
+  const caliperMat = cachedMat(`caliper:${spec.caliperColor}`, () =>
+    new THREE.MeshStandardMaterial({ color: spec.caliperColor, roughness: 0.32, metalness: 0.35 }),
+  );
 
-  const drlMat = new THREE.MeshStandardMaterial({
-    color: '#FFFFFF',
-    emissive: '#E0F2FE',
-    emissiveIntensity: 1.85,
-    roughness: 0.1,
-  });
-  const tailMat = new THREE.MeshStandardMaterial({
-    color: '#FF2A3C',
-    emissive: '#DC2626',
-    emissiveIntensity: 1.65,
-    roughness: 0.15,
-  });
-  const plateMat = new THREE.MeshStandardMaterial({
-    map: tex.plate,
-    roughness: 0.35,
-    metalness: 0.12,
-  });
+  const lightCache = getSharedCarLightCache();
+  const drlMat = lightCache.headLensMat;
+  const tailMat = lightCache.tailLensMat;
+  const plateMat = cachedMat('plate', () =>
+    new THREE.MeshStandardMaterial({
+      map: tex.plate,
+      roughness: 0.35,
+      metalness: 0.12,
+    }),
+  );
 
   const chassis = new THREE.Group();
   chassis.position.y = dropOffset;
@@ -628,7 +650,6 @@ export function createPremiumCar3D(
       const flare = new THREE.Mesh(flareGeo, bodyMat);
       flare.position.set(ax, spec.wheelRadius + 0.02 - dropOffset * 0.45, side * (halfW - 0.035));
       flare.scale.set(1.06, 0.88, 1.0);
-      flare.castShadow = true;
       chassis.add(flare);
     }
   }
@@ -650,7 +671,6 @@ export function createPremiumCar3D(
     carbonMat,
   );
   splitter.position.set(halfL - 0.1, base + 0.01, 0);
-  splitter.castShadow = true;
   chassis.add(splitter);
 
   for (const side of [-1, 1]) {
@@ -718,7 +738,6 @@ export function createPremiumCar3D(
     appearance.modelSlug === 'lamborghini-huracan' ? carbonMat : bodyMat,
   );
   roofMesh.position.set((spec.cabPeakFrontX + spec.cabPeakRearX) / 2, spec.roofY + 0.022, 0);
-  roofMesh.castShadow = true;
   chassis.add(roofMesh);
 
   // Gloss black B-pillar dividers
@@ -764,7 +783,6 @@ export function createPremiumCar3D(
     const mirrorCap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.16), mirrorMat);
     mirrorCap.position.set(spec.cabFrontX - 0.19, belt + 0.09, side * (halfW + 0.07));
     mirrorCap.rotation.y = side * -0.18;
-    mirrorCap.castShadow = true;
     chassis.add(mirrorCap);
 
     // Door handle strip
@@ -848,6 +866,20 @@ export function createPremiumCar3D(
     chassis.add(bar);
   }
 
+  attachCarHeadlightsAndTaillights({
+    car,
+    chassis,
+    frontX: halfL - 0.02,
+    rearX: -halfL - 0.02,
+    headY: spec.noseSlope + 0.025,
+    tailY: belt - 0.12,
+    lightZ: halfW * 0.64,
+    bodyWidth: spec.width,
+    chmslX: spec.cabPeakRearX - 0.06,
+    chmslY: spec.roofY - 0.015,
+    showroom: appearance.showroom,
+  });
+
   // 8. Rear Spoiler Upgrades
   if (spoilerLevel > 0) {
     const rearX = -halfL + 0.14;
@@ -869,7 +901,6 @@ export function createPremiumCar3D(
       const blade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, wingW), wingMat);
       blade.position.set(rearX - 0.03, belt + 0.06 + wingH, 0);
       blade.rotation.z = 0.12;
-      blade.castShadow = true;
       chassis.add(blade);
       if (spoilerLevel >= 3) {
         const endGeo = new THREE.BoxGeometry(0.36, 0.19, 0.035);

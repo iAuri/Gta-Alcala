@@ -182,10 +182,11 @@ export const PropertiesPanel: React.FC<Props> = ({
           </div>
           <div className="text-xs text-[#6B5B45]">
             Negocios: {wallet.propertiesIncomePerHour} GZC/h · Objetos pasivos:{' '}
-            {wallet.passiveItemsIncomePerHour} GZC/h · Cosméticos clan:{' '}
-            {wallet.clanCosmeticsIncomePerHour} GZC/h · Iglesias:{' '}
+            {wallet.passiveItemsIncomePerHour} GZC/h · Cofre clan:{' '}
+            {wallet.clanCosmeticsIncomePerHour} GZC/h · Clan:{' '}
+            {wallet.clanPassiveIncomePerHour} GZC/h · Iglesias:{' '}
             {wallet.churchIncomePerHour.toLocaleString('es-ES', { maximumFractionDigits: 2 })} GZC/h · Multiplicador:{' '}
-            {wallet.incomeMultiplierPct + wallet.clanIncomeBonusPct}%
+            {wallet.incomeMultiplierPct}%
           </div>
         </div>
         <div className="flex flex-col gap-2 shrink-0 w-full sm:w-auto">

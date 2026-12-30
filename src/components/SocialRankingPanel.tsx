@@ -426,6 +426,15 @@ export const SocialRankingPanel: React.FC<Props> = ({
                                 </div>
                               )}
 
+                              {(bd.clanPassiveBasePerHour ?? 0) > 0 && (
+                                <div className="flex items-center justify-between font-bold text-[#241E1A]">
+                                  <span>Beneficio del clan</span>
+                                  <span className="font-mono-num text-[#1E4E79]">
+                                    +{(bd.clanPassiveBasePerHour ?? 0).toLocaleString('es-ES')} GZC/h
+                                  </span>
+                                </div>
+                              )}
+
                               {(bd.churchBasePerHour > 0 || bd.churchRankBonusPerHour > 0) && (
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between font-bold text-[#241E1A]">

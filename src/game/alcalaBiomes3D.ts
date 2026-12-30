@@ -797,7 +797,7 @@ export function createWestBeachAndOceanBiome(
   const seaCenterX = ((seaMinX + seaMaxX) * 0.5) * WORLD_SCALE;
   const seaCenterZ = ((seaMinY + seaMaxY) * 0.5) * WORLD_SCALE;
 
-  const oceanGeo = new THREE.PlaneGeometry(seaSpanX, seaSpanZ, 96, 180);
+  const oceanGeo = new THREE.PlaneGeometry(seaSpanX, seaSpanZ, 72, 132);
   oceanGeo.rotateX(-Math.PI / 2);
 
   const seaPos = oceanGeo.attributes.position as THREE.BufferAttribute;
@@ -1027,7 +1027,6 @@ export function createWestBeachAndOceanBiome(
     roughness: 0.92,
   });
   const rockInst = new THREE.InstancedMesh(coastalRockGeo, coastalRockMat, 96);
-  rockInst.castShadow = !isSoftwareGl;
   rockInst.receiveShadow = true;
   let rCount = 0;
   for (let i = 0; i < 240 && rCount < 96; i++) {
@@ -1087,7 +1086,6 @@ export function createWestBeachAndOceanBiome(
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.35, 8), poleWoodMat);
     pole.position.y = 1.15;
     pole.rotation.z = 0.08;
-    pole.castShadow = !isSoftwareGl;
 
     const canopy = new THREE.Mesh(
       new THREE.ConeGeometry(1.55, 0.55, 8),
@@ -1100,7 +1098,6 @@ export function createWestBeachAndOceanBiome(
     for (const tz of [-0.88, 0.88]) {
       const lounger = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.22, 0.68), loungerWhiteMat);
       lounger.position.set(0.35, 0.2, tz);
-      lounger.castShadow = !isSoftwareGl;
       const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.66), loungerWhiteMat);
       backrest.position.set(0.95, 0.42, tz);
       backrest.rotation.z = -0.58;
@@ -1220,7 +1217,6 @@ export function createWestBeachAndOceanBiome(
       const zPiling = pierZ3 + side * (pierW3 * 0.46);
       const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 4.1, 10), timberDarkMat);
       piling.position.set(px3, -0.78, zPiling);
-      piling.castShadow = !isSoftwareGl;
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.16, 10), ironBollardMat);
       cap.position.set(px3, 1.26, zPiling);
       pierGroup.add(piling, cap);

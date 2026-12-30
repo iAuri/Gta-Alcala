@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { and, asc, desc, eq, gt, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { isValidAvatarEmoteId } from './src/shared/emotes.ts';
 import {
@@ -13,13 +13,16 @@ import {
   type RaceRoomMember,
   type RaceRoomSnapshot,
 } from './src/shared/raceRooms.ts';
+import {
+  ACTIVITY_PROTECTION_MESSAGE,
+  isProtectedMoneyActivity,
+} from './src/shared/activityProtection.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { db } from './src/db/index.ts';
 import { ensureSeedData } from './src/db/seed.ts';
 import {
   churchDonations,
-  clanBattles,
   clans,
   events,
   gameConfig,
@@ -36,6 +39,7 @@ import {
   playerChests,
   playerClanChest,
   playerClanCosmetics,
+  playerClanMemberships,
   playerCars,
   playerFish,
   playerFishingGear,
@@ -74,6 +78,7 @@ import {
   rebalanceAuriTo360V2Once,
   refundLastPropertyForAuriOnce,
   reconcileOwnedPropertiesByActualSpend,
+  ensureClanMembershipTable,
   ensureJerezChurchTable,
   fetchEnrichedClans,
   fetchEnrichedMissions,
@@ -81,9 +86,11 @@ import {
   fetchEnrichedProperties,
   fetchEnrichedShopItems,
   fetchLivestockSummaries,
+  fetchPlayerClanMembershipInfo,
   fetchPlayerFishingGear,
   fetchPlayerHuntingGear,
   getBootstrapState,
+  getClanDonatedToday,
   getGameConfig,
   getOrCreateUserAccount,
   getRecentLivestockMarketLoad,
@@ -147,7 +154,7 @@ import {
   COMBAT_KILL_REWARD_GZC,
   PLATFORMER_DAILY_GZC_CAP,
   POLLEN_DAILY_SELL_CAP,
-  CLAN_BATTLE_DAILY_CAP,
+  LEGACY_CLAN_COSMETIC_REDIRECT,
   MEGALODON_PITY_THRESHOLD,
   MEGALODON_SLUG,
   POLLEN_MAX_SELL_PRICE,
@@ -186,6 +193,12 @@ import {
   rollRandomHuntCatch,
 } from './src/shared/constants.ts';
 import {
+  CLAN_DAILY_CAP,
+  computeClanMemberIncomeBreakdown,
+  computeClanPassiveBreakdown,
+  validateClanContributionAmount,
+} from './src/shared/clans.ts';
+import {
   DEFAULT_WORLD_TIME_CONTROL,
   WORLD_DAY_CYCLE_MS,
   WORLD_TIME_EPOCH_MS,
@@ -201,6 +214,12 @@ import {
   type WorldWeatherControlState,
 } from './src/shared/worldWeather.ts';
 import { getPlatformerLevel } from './src/shared/platformer.ts';
+import {
+  BACKDOOMS_ESCAPE_BONUS_GZC,
+  BACKDOOMS_NORMAL_CHEST_GZC,
+  generateBackdoomsMap,
+  getBackdoomsDayInfo,
+} from './src/shared/backdooms.ts';
 import {
   MINE_BOUNDS,
   MINE_DAILY_SELL_CAP,
@@ -484,6 +503,9 @@ function mapTxToCategoryAndLabel(type: string, description: string): { category:
     case 'lost_forest_enemy_kill':
     case 'lost_forest_shop':
       return { category: 'lost_forest', label: 'fue al Bosque Perdido' };
+    case 'backdooms_chest':
+    case 'backdooms_escape':
+      return { category: 'backdooms', label: 'entró en Las BackDooms' };
     case 'area_sur_mercadona':
     case 'area_sur_purchase':
       return { category: 'area_sur', label: 'fue a Área Sur' };
@@ -1401,12 +1423,27 @@ function allocateRaceSlot(room: RaceRoomServer): number {
 
 function cleanupPlayerRaceRooms(uid: string) {
   for (const [id, room] of raceRooms.entries()) {
-    if (!room.members.has(uid)) continue;
+    const departed = room.members.get(uid);
+    if (!departed) continue;
     room.members.delete(uid);
     if (room.members.size === 0) {
       raceRooms.delete(id);
       broadcastRaceGlobal({ type: 'race:room_closed', roomId: id });
       continue;
+    }
+    if (room.status === 'countdown' || room.status === 'racing') {
+      // Immediately notify spectators & remaining racers that this driver left/crashed
+      broadcastRaceRoom(room, {
+        type: 'race:player_updated',
+        roomId: id,
+        member: {
+          ...departed,
+          crashed: true,
+          speedKmh: 0,
+          isBraking: true,
+        },
+        disconnected: true,
+      });
     }
     if (room.hostUid === uid) {
       const nextHost = [...room.members.values()].sort((a, b) => a.slotIndex - b.slotIndex)[0];
@@ -1875,13 +1912,55 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
     if (data.accessory !== undefined) updateSet.accessory = data.accessory;
     if (data.favoriteColor !== undefined) updateSet.favoriteColor = data.favoriteColor;
     if (data.onboardingDone !== undefined) updateSet.onboardingDone = data.onboardingDone;
-    if (data.clanId !== undefined && data.clanId !== null) {
-      const [clanRow] = await db.select().from(clans).where(eq(clans.id, data.clanId)).limit(1);
-      if (!clanRow) {
-        res.status(404).json({ error: 'Clan no encontrado.' });
+
+    if (data.clanId !== undefined) {
+      await ensureClanMembershipTable();
+      const [currentProfile] = await db
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+
+      if (currentProfile?.clanId !== null && currentProfile?.clanId !== undefined) {
+        if (data.clanId !== currentProfile.clanId) {
+          res.status(403).json({
+            error: 'Ya perteneces a un clan definitivo. Una vez dentro no puedes salir ni cambiar nunca más.',
+          });
+          return;
+        }
+      } else if (data.clanId !== null) {
+        const [clanRow] = await db.select().from(clans).where(eq(clans.id, data.clanId)).limit(1);
+        if (!clanRow) {
+          res.status(404).json({ error: 'Clan no encontrado.' });
+          return;
+        }
+        await db.transaction(async (tx) => {
+          const updated = await tx
+            .update(profiles)
+            .set({ ...updateSet, clanId: clanRow.id })
+            .where(and(eq(profiles.userId, user.id), isNull(profiles.clanId)))
+            .returning({ userId: profiles.userId });
+          if (updated.length === 0) {
+            throw Object.assign(
+              new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+              { status: 403 },
+            );
+          }
+          await tx
+            .insert(playerClanMemberships)
+            .values({
+              userId: user.id,
+              clanId: clanRow.id,
+              joinedInvestedBaseline: clanRow.xp,
+              totalContributed: 0,
+              joinedAt: new Date(),
+            })
+            .onConflictDoNothing({ target: playerClanMemberships.userId });
+        });
+        const state = await getBootstrapState(user.uid, user.email);
+        res.json(state);
         return;
       }
-      updateSet.clanId = clanRow.id;
     }
 
     await db.update(profiles).set(updateSet).where(eq(profiles.userId, user.id));
@@ -1928,7 +2007,7 @@ app.post('/api/wallet/collect-income', requireAuth, async (req: AuthRequest, res
         type: 'passive_income',
         amount: collected,
         balanceAfter: nextBalance,
-        description: `Renta pasiva cobrada (${preview.propertiesIncomePerHour} GZC/h negocios · ${preview.passiveItemsIncomePerHour} GZC/h objetos${preview.churchIncomePerHour > 0 ? ` · ${preview.churchIncomePerHour} GZC/h parroquia` : ''})`,
+        description: `Renta pasiva cobrada (${preview.propertiesIncomePerHour} GZC/h negocios · ${preview.passiveItemsIncomePerHour} GZC/h objetos${preview.clanPassiveIncomePerHour > 0 ? ` · ${preview.clanPassiveIncomePerHour} GZC/h clan` : ''}${preview.churchIncomePerHour > 0 ? ` · ${preview.churchIncomePerHour} GZC/h parroquia` : ''})`,
       });
     });
 
@@ -1963,12 +2042,7 @@ app.post('/api/wallet/daily-reward', requireAuth, async (req: AuthRequest, res) 
       return;
     }
 
-    let bonusPct = 0;
-    if (profile.clanId) {
-      const [clan] = await db.select().from(clans).where(eq(clans.id, profile.clanId)).limit(1);
-      if (clan?.bonusType === 'events') bonusPct = clan.bonusPct;
-    }
-    const reward = Math.round(cfg.dailyRewardBase * (1 + bonusPct / 100) + profile.level * 25);
+    const reward = Math.round(cfg.dailyRewardBase + profile.level * 25);
 
     await db.transaction(async (tx) => {
       const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
@@ -2559,9 +2633,7 @@ app.post('/api/properties/:id/buy', requireAuth, async (req: AuthRequest, res) =
     const user = await loadAccount(req);
     const cfg = await getGameConfig();
     const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
-    const allClans = await fetchEnrichedClans();
-    const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
-    const discountPct = userClan?.bonusType === 'trade' ? userClan.bonusPct : 0;
+    const discountPct = 0;
 
     const purchasedProp = await db.transaction(async (tx) => {
       const [prop] = await tx.select().from(properties).where(eq(properties.id, propId)).limit(1);
@@ -3700,9 +3772,7 @@ app.post('/api/passive-items/:id/buy', requireAuth, async (req: AuthRequest, res
     const user = await loadAccount(req);
     const cfg = await getGameConfig();
     const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
-    const allClans = await fetchEnrichedClans();
-    const userClan = allClans.find((c) => c.id === profile?.clanId) ?? null;
-    const discountPct = userClan?.bonusType === 'trade' ? userClan.bonusPct : 0;
+    const discountPct = 0;
 
     const purchased = await db.transaction(async (tx) => {
       const [item] = await tx
@@ -3833,15 +3903,64 @@ app.post('/api/shop/:id/buy', requireAuth, async (req: AuthRequest, res) => {
       } else if (item.effectType === 'clan_restore') {
         const [prof] = await tx.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
         if (!prof?.clanId) {
-          throw Object.assign(new Error('Únete a un clan primero para usar el estandarte.'), { status: 400 });
+          throw Object.assign(new Error('Únete a un clan primero para aportar este estandarte.'), { status: 400 });
         }
+        const [clanRow] = await tx.select().from(clans).where(eq(clans.id, prof.clanId)).limit(1);
+        if (!clanRow) {
+          throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
+        }
+        const boostGzc = Math.max(5, Math.min(CLAN_DAILY_CAP, Number(item.effectValue) || 500));
+        const { start: startOfDay } = getDailyResetWindow();
+        const [todayRow] = await tx
+          .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.userId, user.id),
+              eq(transactions.type, 'clan_invest'),
+              gte(transactions.createdAt, startOfDay),
+            ),
+          );
+        const donatedToday = Math.max(0, Number(todayRow?.total ?? 0));
+        if (donatedToday + boostGzc > CLAN_DAILY_CAP) {
+          throw Object.assign(
+            new Error(
+              `Límite diario de aportación al clan alcanzado (${donatedToday.toLocaleString('es-ES')}/${CLAN_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+            ),
+            { status: 400 },
+          );
+        }
+        const nextInvested = clanRow.xp + boostGzc;
+        const breakdown = computeClanPassiveBreakdown(1, nextInvested);
         await tx
           .update(clans)
           .set({
-            resistance: sql`LEAST(${clans.maxResistance}, ${clans.resistance} + ${Number(item.effectValue)})`,
-            isRecovering: false,
+            xp: nextInvested,
+            level: breakdown.level,
           })
           .where(eq(clans.id, prof.clanId));
+        await tx
+          .insert(playerClanMemberships)
+          .values({
+            userId: user.id,
+            clanId: prof.clanId,
+            joinedInvestedBaseline: 0,
+            totalContributed: boostGzc,
+            joinedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: playerClanMemberships.userId,
+            set: {
+              totalContributed: sql`${playerClanMemberships.totalContributed} + ${boostGzc}`,
+            },
+          });
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'clan_invest',
+          amount: -boostGzc,
+          balanceAfter: w.balance,
+          description: `Estandarte al ${clanRow.name}: +${boostGzc.toLocaleString('es-ES')} GZC`,
+        });
       }
 
       const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
@@ -8547,47 +8666,63 @@ app.post('/api/salon/predictions/:id/bet', requireAuth, async (req: AuthRequest,
   }
 });
 
-// 9. Clans & Battles
+// 9. Clans & Passive Investment
 app.get('/api/clans/battles', requireAuth, async (_req, res) => {
-  try {
-    const rows = await db
-      .select()
-      .from(clanBattles)
-      .orderBy(desc(clanBattles.createdAt))
-      .limit(20);
-    const allClans = await db.select().from(clans);
-    const map = new Map(allClans.map((c) => [c.id, c]));
-    res.json({
-      battles: rows.map((b) => ({
-        id: b.id,
-        attackerClanName: map.get(b.attackerClanId)?.name ?? 'Clan',
-        attackerClanColor: map.get(b.attackerClanId)?.color ?? '#999',
-        defenderClanName: map.get(b.defenderClanId)?.name ?? 'Clan',
-        defenderClanColor: map.get(b.defenderClanId)?.color ?? '#666',
-        zoneName: b.zoneName,
-        challengeType: b.challengeType,
-        damage: b.damage,
-        attackerWon: b.attackerWon,
-        summary: b.summary,
-        createdAt: b.createdAt.toISOString(),
-      })),
-    });
-  } catch (error) {
-    handleError(res, error, 'Error cargando batallas de clanes.');
-  }
+  res.json({ battles: [] });
 });
 
 app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
   try {
     const clanId = Number(req.params.id);
     const user = await loadAccount(req);
-    const [clan] = await db.select().from(clans).where(eq(clans.id, clanId)).limit(1);
-    if (!clan) {
-      res.status(404).json({ error: 'Clan no encontrado.' });
-      return;
-    }
+    await ensureClanMembershipTable();
 
-    await db.update(profiles).set({ clanId: clan.id }).where(eq(profiles.userId, user.id));
+    await db.transaction(async (tx) => {
+      const [profile] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+
+      if (profile?.clanId !== null && profile?.clanId !== undefined) {
+        throw Object.assign(
+          new Error(
+            'Ya perteneces a un clan definitivo. Una vez dentro de un clan no puedes salir ni cambiar nunca más.',
+          ),
+          { status: 403 },
+        );
+      }
+
+      const [clan] = await tx.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+      if (!clan) {
+        throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
+      }
+
+      const updated = await tx
+        .update(profiles)
+        .set({ clanId: clan.id })
+        .where(and(eq(profiles.userId, user.id), isNull(profiles.clanId)))
+        .returning({ userId: profiles.userId });
+
+      if (updated.length === 0) {
+        throw Object.assign(
+          new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+          { status: 403 },
+        );
+      }
+
+      await tx
+        .insert(playerClanMemberships)
+        .values({
+          userId: user.id,
+          clanId: clan.id,
+          joinedInvestedBaseline: clan.xp,
+          totalContributed: 0,
+          joinedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: playerClanMemberships.userId });
+    });
+
     await addXpAndPrestige(user.id, 25, 20);
     const state = await getBootstrapState(user.uid, user.email);
     res.json({ state });
@@ -8596,221 +8731,145 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-app.post('/api/clans/:id/challenge', requireAuth, async (req: AuthRequest, res) => {
+app.post('/api/clans/:id/contribute', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const defenderId = Number(req.params.id);
-    const parsed = z
-      .object({
-        zoneName: z.string().min(2).max(50).default('Plaza Alta'),
-        challengeType: z.enum(['duelo', 'reto', 'torneo']).default('duelo'),
-      })
-      .safeParse(req.body);
+    const clanId = Number(req.params.id);
+    const check = validateClanContributionAmount(req.body?.amount);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    const amount = check.amount;
 
     const user = await loadAccount(req);
+    await ensureClanMembershipTable();
     const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
     if (!profile?.clanId) {
-      res.status(400).json({ error: 'Primero debes unirte a uno de los 7 clanes.' });
+      res.status(400).json({ error: 'Primero debes unirte a un clan de Alcalá para aportar fondos.' });
       return;
     }
-    if (profile.clanId === defenderId) {
-      res.status(400).json({ error: 'No puedes retar a tu propio clan.' });
+    if (profile.clanId !== clanId) {
+      res.status(403).json({ error: 'Solo puedes aportar dinero a tu clan actual.' });
       return;
     }
 
-    const challengeType = parsed.success ? parsed.data.challengeType : 'duelo';
-    const zoneName = parsed.success ? parsed.data.zoneName : 'Plaza Alta';
-
-async function getClanBattleWonToday(
-  userId: number,
-  client: Pick<typeof db, 'select'> = db,
-): Promise<number> {
-  const { start: startOfDay } = getDailyResetWindow();
-  const [row] = await client
-    .select({ total: sql<number>`coalesce(sum(${transactions.amount}), 0)::bigint` })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.userId, userId),
-        eq(transactions.type, 'clan_reward'),
-        gt(transactions.amount, 0),
-        gte(transactions.createdAt, startOfDay),
-      ),
-    );
-  return Math.max(0, Number(row?.total ?? 0));
-}
+    const { start: startOfDay } = getDailyResetWindow();
 
     const result = await db.transaction(async (tx) => {
-      const [atk] = await tx.select().from(clans).where(eq(clans.id, profile.clanId!)).limit(1);
-      const [def] = await tx.select().from(clans).where(eq(clans.id, defenderId)).limit(1);
-      if (!atk || !def) throw Object.assign(new Error('Clan inválido.'), { status: 404 });
+      const [clanRow] = await tx.select().from(clans).where(eq(clans.id, clanId)).limit(1);
+      if (!clanRow) {
+        throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
+      }
 
-      const now = new Date();
-      if (def.isRecovering && def.recoverUntil && def.recoverUntil > now) {
-        const leftMin = Math.ceil((def.recoverUntil.getTime() - now.getTime()) / 60000);
+      const [todayRow] = await tx
+        .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'clan_invest'),
+            gte(transactions.createdAt, startOfDay),
+          ),
+        );
+      const donatedToday = Math.max(0, Number(todayRow?.total ?? 0));
+      if (donatedToday + amount > CLAN_DAILY_CAP) {
         throw Object.assign(
-          new Error(`El clan ${def.name} fue derrotado y está descansando. Podrá recibir retos en ${leftMin} min.`),
+          new Error(
+            `Límite diario de aportación al clan alcanzado (${donatedToday.toLocaleString('es-ES')}/${CLAN_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+          ),
           { status: 400 },
         );
       }
 
-      const wonToday = await getClanBattleWonToday(user.id, tx);
-      const remainingClanCap = Math.max(0, CLAN_BATTLE_DAILY_CAP - wonToday);
-      if (remainingClanCap <= 0) {
-        throw Object.assign(
-          new Error(`Has alcanzado el límite diario de botín en batallas de clanes (${CLAN_BATTLE_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve a las 10:00 h.`),
-          { status: 400 },
-        );
-      }
-
-      const entryCost = challengeType === 'torneo' ? 250 : challengeType === 'reto' ? 120 : 60;
-      const w = await debitTotalFunds(tx, user.id, entryCost);
+      const w = await debitTotalFunds(tx, user.id, amount);
       if (!w) {
         throw Object.assign(
-          new Error(`Necesitas ${entryCost} GZC para inscribir este desafío.`),
+          new Error(`Necesitas ${amount.toLocaleString('es-ES')} GZC para aportar al clan.`),
           { status: 400 },
         );
       }
 
-      const atkBonus = atk.bonusType === 'competition' ? 10 : 0;
-      const defBonus = def.slug === 'zapatones' ? 14 : def.bonusType === 'resistance' ? 8 : 0;
-      const atkScore = Math.floor(Math.random() * 100) + atk.level * 4 + atkBonus;
-      const defScore = Math.floor(Math.random() * 100) + def.level * 4 + defBonus;
-      const attackerWon = atkScore >= defScore;
+      const [{ count: memberCount }] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(profiles)
+        .where(eq(profiles.clanId, clanId));
 
-      const baseDamage = challengeType === 'torneo' ? 60 : challengeType === 'reto' ? 30 : 15;
-      const damage = attackerWon
-        ? Math.max(8, Math.round(baseDamage * (atk.bonusType === 'competition' ? 1.18 : 1) * (def.slug === 'zapatones' ? 0.78 : 1)))
-        : 0;
+      const nextInvested = clanRow.xp + amount;
+      const breakdown = computeClanPassiveBreakdown(Number(memberCount ?? 1), nextInvested);
 
-      let rewardGzc = 0;
-      if (attackerWon) {
-        const nextRes = Math.max(0, def.resistance - damage);
-        await tx
-          .update(clans)
-          .set({
-            resistance: nextRes,
-            isRecovering: nextRes === 0,
-            recoverUntil: nextRes === 0 ? new Date(Date.now() + 2 * 3600000) : def.recoverUntil,
-            lossesCount: def.lossesCount + 1,
-          })
-          .where(eq(clans.id, def.id));
-
-        await tx
-          .update(clans)
-          .set({
-            xp: atk.xp + damage * 2,
-            level: Math.max(1, Math.floor((atk.xp + damage * 2) / 300) + 1),
-            maxResistance: atk.slug === 'zapatones' ? 420 + (atk.level - 1) * 40 : 210 + (atk.level - 1) * 20,
-            winsCount: atk.winsCount + 1,
-          })
-          .where(eq(clans.id, atk.id));
-
-        rewardGzc = challengeType === 'torneo' ? 650 : challengeType === 'reto' ? 300 : 160;
-        if (atk.bonusType === 'team') rewardGzc = Math.round(rewardGzc * 1.12);
-
-        const nextBal = w.balance + rewardGzc;
-        await tx
-          .update(wallets)
-          .set({ balance: nextBal, totalEarned: w.totalEarned + rewardGzc, updatedAt: new Date() })
-          .where(eq(wallets.userId, user.id));
-        await tx.insert(transactions).values({
-          userId: user.id,
-          type: 'clan_reward',
-          amount: rewardGzc - entryCost,
-          balanceAfter: nextBal,
-          description: `Victoria de ${atk.name} frente a ${def.name} (-${damage} res.)`,
-        });
-      } else {
-        await tx
-          .update(clans)
-          .set({ winsCount: def.winsCount + 1, xp: def.xp + 25 })
-          .where(eq(clans.id, def.id));
-        await tx
-          .update(clans)
-          .set({ lossesCount: atk.lossesCount + 1 })
-          .where(eq(clans.id, atk.id));
-        await tx.insert(transactions).values({
-          userId: user.id,
-          type: 'clan_reward',
-          amount: -entryCost,
-          balanceAfter: w.balance,
-          description: `${def.name} resistió el desafío de ${atk.name}`,
-        });
-      }
-
-      const summary = attackerWon
-        ? def.resistance - damage === 0
-          ? `${atk.name} venció a ${def.name} en ${zoneName} (-${damage} res.). ¡Clan derrotado temporalmente!`
-          : `${atk.name} superó a ${def.name} en ${zoneName} y restó ${damage} de resistencia.`
-        : def.slug === 'zapatones'
-          ? `Los Zapatones ni se inmutaron en ${zoneName}. "${def.name} no pierde, descansa".`
-          : `${def.name} defendió ${zoneName} frente a ${atk.name}.`;
-
-      const [battle] = await tx
-        .insert(clanBattles)
-        .values({
-          attackerClanId: atk.id,
-          defenderClanId: def.id,
-          initiatedByUserId: user.id,
-          zoneName,
-          challengeType,
-          damage,
-          attackerWon,
-          summary,
+      await tx
+        .update(clans)
+        .set({
+          xp: nextInvested,
+          level: breakdown.level,
         })
-        .returning();
+        .where(eq(clans.id, clanId));
 
-      return { battle, attackerWon, rewardGzc, summary };
+      await tx
+        .insert(playerClanMemberships)
+        .values({
+          userId: user.id,
+          clanId,
+          joinedInvestedBaseline: 0,
+          totalContributed: amount,
+          joinedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: playerClanMemberships.userId,
+          set: {
+            totalContributed: sql`${playerClanMemberships.totalContributed} + ${amount}`,
+          },
+        });
+
+      const [membershipRow] = await tx
+        .select()
+        .from(playerClanMemberships)
+        .where(eq(playerClanMemberships.userId, user.id))
+        .limit(1);
+
+      const personal = computeClanMemberIncomeBreakdown({
+        memberCount: Number(memberCount ?? 1),
+        clanTotalInvestedGzc: nextInvested,
+        joinInvestedBaseline: Number(membershipRow?.joinedInvestedBaseline ?? 0),
+      });
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'clan_invest',
+        amount: -amount,
+        balanceAfter: w.balance,
+        description: `Aportación al ${clanRow.name}: +${amount.toLocaleString('es-ES')} GZC (tu renta: ${personal.totalIncomePerHour} GZC/h)`,
+      });
+
+      return {
+        clanName: clanRow.name,
+        contributed: amount,
+        totalIncomePerHour: personal.totalIncomePerHour,
+      };
     });
 
-    await advanceMissionProgress(user.id, 'clan_battle', 1);
-    if (result.attackerWon) {
-      await addXpAndPrestige(user.id, 45, 50);
-      if (challengeType === 'torneo') {
-        await db
-          .update(profiles)
-          .set({ tournamentsWon: sql`${profiles.tournamentsWon} + 1` })
-          .where(eq(profiles.userId, user.id));
-      }
-      broadcastGlobal({ type: 'world:event', text: result.summary });
-    }
+    await advanceMissionProgress(user.id, 'clan_invest', 1);
+    const xpGain = Math.max(2, Math.floor(amount / 15));
+    const prestigeGain = Math.max(1, Math.floor(amount / 50));
+    await addXpAndPrestige(user.id, xpGain, prestigeGain);
 
     const state = await getBootstrapState(user.uid, user.email);
-    res.json({ result, state });
+    res.json({
+      contributed: result.contributed,
+      totalIncomePerHour: result.totalIncomePerHour,
+      state,
+    });
   } catch (error) {
-    handleError(res, error, 'Error ejecutando desafío de clanes.');
+    handleError(res, error, 'No se pudo aportar dinero al clan.');
   }
 });
 
-app.post('/api/clans/:id/recover', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const clanId = Number(req.params.id);
-    const user = await loadAccount(req);
-    const [profile] = await db.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
-    if (profile?.clanId !== clanId) {
-      res.status(403).json({ error: 'Solo puedes recuperar la resistencia de tu propio clan.' });
-      return;
-    }
+app.post('/api/clans/:id/challenge', requireAuth, async (_req, res) => {
+  res.status(410).json({ error: 'Las batallas entre clanes se han sustituido por aportaciones pasivas en equipo.' });
+});
 
-    const [clan] = await db.select().from(clans).where(eq(clans.id, clanId)).limit(1);
-    if (!clan) {
-      res.status(404).json({ error: 'Clan no encontrado.' });
-      return;
-    }
-    const recoverAmt = clan.slug === 'zapatones' ? 60 : 30;
-    await db
-      .update(clans)
-      .set({
-        resistance: Math.min(clan.maxResistance, clan.resistance + recoverAmt),
-        isRecovering: false,
-      })
-      .where(eq(clans.id, clan.id));
-
-    const state = await getBootstrapState(user.uid, user.email);
-    res.json({ recovered: recoverAmt, state });
-  } catch (error) {
-    handleError(res, error, 'No se pudo recuperar resistencia.');
-  }
+app.post('/api/clans/:id/recover', requireAuth, async (_req, res) => {
+  res.status(410).json({ error: 'Los clanes ya no tienen resistencia ni combates.' });
 });
 
 // 10. Missions tracking & claiming
@@ -8874,14 +8933,7 @@ app.post('/api/missions/:id/claim', requireAuth, async (req: AuthRequest, res) =
       }
 
       const [w] = await tx.select().from(wallets).where(eq(wallets.userId, user.id)).limit(1);
-      const [prof] = await tx.select().from(profiles).where(eq(profiles.userId, user.id)).limit(1);
-      let teamBonusPct = 0;
-      if (prof?.clanId) {
-        const [c] = await tx.select().from(clans).where(eq(clans.id, prof.clanId)).limit(1);
-        if (c?.bonusType === 'team') teamBonusPct = c.bonusPct;
-      }
-
-      const totalBonus = (w?.missionBonusPct ?? 0) + teamBonusPct;
+      const totalBonus = w?.missionBonusPct ?? 0;
       const gzc = Math.round(m.rewardGzc * (1 + totalBonus / 100));
       const nextBal = (w?.balance ?? 0) + gzc;
 
@@ -9024,7 +9076,8 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
     const cosmeticLookup = new Map(CLAN_COSMETICS_TABLE.map((c) => [c.slug, c]));
     const userCosmeticsMap = new Map<number, { name: string; qty: number; incomePerHour: number }[]>();
     for (const row of allUserCosmetics) {
-      const def = cosmeticLookup.get(row.itemSlug);
+      const resolvedSlug = LEGACY_CLAN_COSMETIC_REDIRECT[row.itemSlug] ?? row.itemSlug;
+      const def = cosmeticLookup.get(resolvedSlug);
       if (!def || def.incomePerHour <= 0) continue;
       const list = userCosmeticsMap.get(row.userId) ?? [];
       list.push({ name: def.name, qty: row.quantity, incomePerHour: def.incomePerHour * row.quantity });
@@ -9037,6 +9090,10 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
       .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
     const eventPassivePct = activePassiveEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
 
+    await ensureClanMembershipTable();
+    const allMemberships = await db.select().from(playerClanMemberships);
+    const membershipMap = new Map(allMemberships.map((m) => [m.userId, m]));
+
     const [{ byUserId: churchDevotionMap }, { byUserId: jerezChurchDevotionMap }] = await Promise.all([
       computeAllChurchDevotion(),
       computeJerezChurchDevotion(),
@@ -9044,7 +9101,19 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
 
     const buildIncomeBreakdown = (row: (typeof allProfiles)[number]) => {
       const c = row.profile.clanId ? clanMap.get(row.profile.clanId) : undefined;
-      const clanIncomeBonusPct = c && c.bonusType === 'income' ? c.bonusPct : 0;
+      const clanIncomeBonusPct = 0;
+      const membership = membershipMap.get(row.profile.userId);
+      const baseline =
+        c && membership && membership.clanId === c.id
+          ? Number(membership.joinedInvestedBaseline ?? 0)
+          : (c?.investedGzc ?? 0);
+      const clanPassiveBasePerHour = c
+        ? computeClanMemberIncomeBreakdown({
+            memberCount: c.memberCount,
+            clanTotalInvestedGzc: c.investedGzc,
+            joinInvestedBaseline: baseline,
+          }).totalIncomePerHour
+        : 0;
       const propsBonusPct = row.incomeMultiplierPct + clanIncomeBonusPct;
 
       const propsList = [...(userPropsMap.get(row.profile.userId) ?? [])].sort(
@@ -9073,6 +9142,7 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
         (
           propertiesBasePerHour * (propsBonusPct / 100) +
           (passiveItemsBasePerHour + clanCosmeticsBasePerHour) * ((100 + eventPassivePct) / 100) +
+          clanPassiveBasePerHour +
           churchBasePerHour +
           churchRankBonusPerHour
         ).toFixed(2),
@@ -9084,6 +9154,7 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
         propertiesBonusPct: propsBonusPct - 100,
         passiveItemsBasePerHour,
         clanCosmeticsBasePerHour,
+        clanPassiveBasePerHour,
         churchBasePerHour,
         churchRankBonusPerHour,
         churchRank,
@@ -11960,6 +12031,369 @@ app.post('/api/lost-forest/buy-item', requireAuth, async (req: AuthRequest, res)
 });
 
 // ---------------------------------------------------------------------------
+// LAS BACKDOOMS — Daily Procedural Survival Horror (10:00 Europe/Madrid)
+// ---------------------------------------------------------------------------
+app.get('/api/backdooms/state', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    const dayInfo = getBackdoomsDayInfo();
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const chestPrefix = `bd:${dayInfo.dayKey}:`;
+    const escapeRef = `bd:escape:${dayInfo.dayKey}`;
+
+    const rows = await db
+      .select({
+        type: transactions.type,
+        refId: transactions.refId,
+        amount: transactions.amount,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, user.id),
+          sql`(${transactions.type} IN ('backdooms_chest', 'backdooms_escape'))`,
+          sql`(${transactions.refId} LIKE ${`${chestPrefix}%`} OR ${transactions.refId} = ${escapeRef})`,
+        ),
+      );
+
+    const openedChestIds: string[] = [];
+    let escapedToday = false;
+    let earnedToday = 0;
+
+    for (const r of rows) {
+      if (r.type === 'backdooms_chest' && r.refId?.startsWith(chestPrefix)) {
+        const chestId = r.refId.slice(chestPrefix.length);
+        if (chestId && !openedChestIds.includes(chestId)) {
+          openedChestIds.push(chestId);
+        }
+        earnedToday += Math.max(0, Number(r.amount) || 0);
+      } else if (r.type === 'backdooms_escape' && r.refId === escapeRef) {
+        escapedToday = true;
+        earnedToday += Math.max(0, Number(r.amount) || 0);
+      }
+    }
+
+    const [wallet] = await db
+      .select({ balance: wallets.balance, vaultBalance: wallets.vaultBalance })
+      .from(wallets)
+      .where(eq(wallets.userId, user.id))
+      .limit(1);
+
+    const cashBalance = Number(wallet?.balance ?? 0);
+    const vaultBalance = Number(wallet?.vaultBalance ?? 0);
+
+    // SECURITY: Never send dailyMap.keyChestId to client so the key location cannot be spoiled.
+    res.json({
+      ok: true,
+      dayInfo,
+      openedChestIds,
+      totalChests: dailyMap.chests.length,
+      normalChestGzc: BACKDOOMS_NORMAL_CHEST_GZC,
+      escapeBonusGzc: BACKDOOMS_ESCAPE_BONUS_GZC,
+      hasKey: openedChestIds.includes(dailyMap.keyChestId),
+      escapedToday,
+      earnedToday,
+      balance: cashBalance,
+      vaultBalance,
+      totalBalance: cashBalance + vaultBalance,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar el estado de Las BackDooms.');
+  }
+});
+
+app.post('/api/backdooms/open-chest', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        chestId: z.string().min(2).max(64).regex(/^[a-zA-Z0-9_-]+$/),
+        dayKey: z.string().min(8).max(40).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Identificador de cofre no válido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    const dayInfo = getBackdoomsDayInfo();
+    if (parsed.data.dayKey && parsed.data.dayKey !== dayInfo.dayKey) {
+      res.status(409).json({
+        error: 'El laberinto acaba de reiniciarse a las 10:00. Vuelve a entrar para abrir los nuevos cofres.',
+        rotated: true,
+      });
+      return;
+    }
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const chestDef = dailyMap.chests.find((c) => c.id === parsed.data.chestId);
+    if (!chestDef) {
+      res.status(404).json({ error: 'Ese cofre no existe en el laberinto de hoy.' });
+      return;
+    }
+
+    const refId = `bd:${dayInfo.dayKey}:${chestDef.id}`;
+    const chestPrefix = `bd:${dayInfo.dayKey}:`;
+    const escapeRef = `bd:escape:${dayInfo.dayKey}`;
+    const isKeyChest = chestDef.id === dailyMap.keyChestId;
+
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+
+      const [existing] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'backdooms_chest'),
+            eq(transactions.refId, refId),
+          ),
+        )
+        .limit(1);
+
+      let walletRow: { balance: number; vaultBalance: number } | undefined;
+      let alreadyOpened = false;
+      let rewardGzc = 0;
+
+      if (existing) {
+        alreadyOpened = true;
+        const [curWallet] = await tx
+          .select({ balance: wallets.balance, vaultBalance: wallets.vaultBalance })
+          .from(wallets)
+          .where(eq(wallets.userId, user.id))
+          .limit(1);
+        walletRow = curWallet;
+      } else {
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${BACKDOOMS_NORMAL_CHEST_GZC}`,
+            totalEarned: sql`${wallets.totalEarned} + ${BACKDOOMS_NORMAL_CHEST_GZC}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+
+        if (!updatedWallet) {
+          throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+        }
+
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'backdooms_chest',
+          amount: BACKDOOMS_NORMAL_CHEST_GZC,
+          balanceAfter: updatedWallet.balance,
+          description: isKeyChest
+            ? 'Las BackDooms · Cofre de la llave'
+            : 'Las BackDooms · Cofre',
+          refId,
+        });
+
+        walletRow = {
+          balance: Number(updatedWallet.balance),
+          vaultBalance: Number(updatedWallet.vaultBalance ?? 0),
+        };
+        rewardGzc = BACKDOOMS_NORMAL_CHEST_GZC;
+      }
+
+      const todayRows = await tx
+        .select({ type: transactions.type, refId: transactions.refId, amount: transactions.amount })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            sql`(${transactions.type} IN ('backdooms_chest', 'backdooms_escape'))`,
+            sql`(${transactions.refId} LIKE ${`${chestPrefix}%`} OR ${transactions.refId} = ${escapeRef})`,
+          ),
+        );
+
+      const openedChestIds: string[] = [];
+      let earnedToday = 0;
+      for (const r of todayRows) {
+        if (r.type === 'backdooms_chest' && r.refId?.startsWith(chestPrefix)) {
+          const cid = r.refId.slice(chestPrefix.length);
+          if (cid && !openedChestIds.includes(cid)) openedChestIds.push(cid);
+          earnedToday += Math.max(0, Number(r.amount) || 0);
+        } else if (r.type === 'backdooms_escape' && r.refId === escapeRef) {
+          earnedToday += Math.max(0, Number(r.amount) || 0);
+        }
+      }
+
+      const cashBalance = Number(walletRow?.balance ?? 0);
+      const vaultBalance = Number(walletRow?.vaultBalance ?? 0);
+
+      return {
+        alreadyOpened,
+        rewardGzc,
+        balance: cashBalance,
+        vaultBalance,
+        totalBalance: cashBalance + vaultBalance,
+        openedChestIds,
+        earnedToday,
+        hasKey: openedChestIds.includes(dailyMap.keyChestId),
+      };
+    });
+
+    res.json({
+      ok: true,
+      saved: true,
+      alreadyOpened: outcome.alreadyOpened,
+      rewardGzc: outcome.rewardGzc,
+      isKeyChest,
+      hasKey: outcome.hasKey,
+      openedChestIds: outcome.openedChestIds,
+      earnedToday: outcome.earnedToday,
+      balance: outcome.balance,
+      vaultBalance: outcome.vaultBalance,
+      totalBalance: outcome.totalBalance,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo abrir el cofre.');
+  }
+});
+
+app.post('/api/backdooms/escape', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsedBody = z
+      .object({
+        dayKey: z.string().min(8).max(40).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+        doorId: z.string().max(64).optional(),
+      })
+      .safeParse(req.body ?? {});
+
+    const user = await loadAccount(req);
+    const dayInfo = getBackdoomsDayInfo();
+    if (parsedBody.success && parsedBody.data.dayKey && parsedBody.data.dayKey !== dayInfo.dayKey) {
+      res.status(409).json({
+        error: 'El laberinto acaba de reiniciarse a las 10:00. Vuelve a entrar.',
+        rotated: true,
+      });
+      return;
+    }
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const chestPrefix = `bd:${dayInfo.dayKey}:`;
+    const keyRef = `bd:${dayInfo.dayKey}:${dailyMap.keyChestId}`;
+    const escapeRef = `bd:escape:${dayInfo.dayKey}`;
+
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM wallets WHERE user_id = ${user.id} FOR UPDATE`);
+
+      const [keyFound] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'backdooms_chest'),
+            eq(transactions.refId, keyRef),
+          ),
+        )
+        .limit(1);
+
+      if (!keyFound) {
+        throw Object.assign(
+          new Error('Necesitas encontrar la llave antes de escapar.'),
+          { status: 400 },
+        );
+      }
+
+      const [existingEscape] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            eq(transactions.type, 'backdooms_escape'),
+            eq(transactions.refId, escapeRef),
+          ),
+        )
+        .limit(1);
+
+      let walletRow: { balance: number; vaultBalance: number } | undefined;
+      let firstEscapeToday = false;
+      let bonusGzc = 0;
+
+      if (existingEscape) {
+        const [curWallet] = await tx
+          .select({ balance: wallets.balance, vaultBalance: wallets.vaultBalance })
+          .from(wallets)
+          .where(eq(wallets.userId, user.id))
+          .limit(1);
+        walletRow = curWallet;
+      } else {
+        const [updatedWallet] = await tx
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${BACKDOOMS_ESCAPE_BONUS_GZC}`,
+            totalEarned: sql`${wallets.totalEarned} + ${BACKDOOMS_ESCAPE_BONUS_GZC}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(wallets.userId, user.id))
+          .returning();
+
+        if (!updatedWallet) {
+          throw Object.assign(new Error('Cartera no encontrada.'), { status: 404 });
+        }
+
+        await tx.insert(transactions).values({
+          userId: user.id,
+          type: 'backdooms_escape',
+          amount: BACKDOOMS_ESCAPE_BONUS_GZC,
+          balanceAfter: updatedWallet.balance,
+          description: 'Las BackDooms · Escape diario',
+          refId: escapeRef,
+        });
+
+        walletRow = {
+          balance: Number(updatedWallet.balance),
+          vaultBalance: Number(updatedWallet.vaultBalance ?? 0),
+        };
+        firstEscapeToday = true;
+        bonusGzc = BACKDOOMS_ESCAPE_BONUS_GZC;
+      }
+
+      const todayRows = await tx
+        .select({ type: transactions.type, refId: transactions.refId, amount: transactions.amount })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, user.id),
+            sql`(${transactions.type} IN ('backdooms_chest', 'backdooms_escape'))`,
+            sql`(${transactions.refId} LIKE ${`${chestPrefix}%`} OR ${transactions.refId} = ${escapeRef})`,
+          ),
+        );
+      let earnedToday = 0;
+      for (const r of todayRows) {
+        earnedToday += Math.max(0, Number(r.amount) || 0);
+      }
+
+      const cashBalance = Number(walletRow?.balance ?? 0);
+      const vaultBalance = Number(walletRow?.vaultBalance ?? 0);
+      return {
+        firstEscapeToday,
+        bonusGzc,
+        earnedToday,
+        balance: cashBalance,
+        vaultBalance,
+        totalBalance: cashBalance + vaultBalance,
+      };
+    });
+
+    res.json({
+      ok: true,
+      firstEscapeToday: outcome.firstEscapeToday,
+      bonusGzc: outcome.bonusGzc,
+      earnedToday: outcome.earnedToday,
+      balance: outcome.balance,
+      vaultBalance: outcome.vaultBalance,
+      totalBalance: outcome.totalBalance,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar el escape.');
+  }
+});
+
+// ---------------------------------------------------------------------------
 // CENTRO COMERCIAL ÁREA SUR (JEREZ) — Persistence & Real Economy Endpoints
 // ---------------------------------------------------------------------------
 let areaSurTableReady = false;
@@ -12435,6 +12869,13 @@ wss.on('connection', (ws, request) => {
         return;
       }
 
+      if (msg.type === 'ping') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+        return;
+      }
+
       if (msg.type === 'activity') {
         const rawActivity = typeof msg.activity === 'string' ? msg.activity.trim() : '';
         const nextActivity = rawActivity.length > 0 ? rawActivity.slice(0, 32) : null;
@@ -12518,6 +12959,20 @@ wss.on('connection', (ws, request) => {
         const targetClient = liveClients.get(msg.targetUid);
         if (!targetClient || targetClient.player.roomCode !== client.player.roomCode) return;
         if (now < (targetClient.deadUntil ?? 0)) return;
+        if (isProtectedMoneyActivity(targetClient.player.activity)) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'combat:protected',
+                targetUid: targetClient.player.uid,
+                targetName: targetClient.player.nickname,
+                activity: targetClient.player.activity,
+                message: ACTIVITY_PROTECTION_MESSAGE,
+              }),
+            );
+          }
+          return;
+        }
 
         const dist = Math.hypot(
           client.player.posX - targetClient.player.posX,
@@ -13245,15 +13700,17 @@ wss.on('connection', (ws, request) => {
         if (room.status === 'countdown' && Date.now() >= room.startAtMs) {
           room.status = 'racing';
         }
+        // Prevent late in-flight alive packets from overriding a crashed racer
+        if (m.crashed && msg.crashed !== true) return;
         if (msg.lane === 0 || msg.lane === 1 || msg.lane === 2) m.lane = msg.lane;
         if (typeof msg.x === 'number' && Number.isFinite(msg.x)) {
           m.x = Math.max(-5, Math.min(5, msg.x));
         }
         if (typeof msg.distanceM === 'number' && Number.isFinite(msg.distanceM)) {
-          m.distanceM = Math.max(0, Math.min(250000, msg.distanceM));
+          m.distanceM = Math.max(m.distanceM, Math.min(250000, msg.distanceM));
         }
         if (typeof msg.speedKmh === 'number' && Number.isFinite(msg.speedKmh)) {
-          m.speedKmh = Math.max(0, Math.min(460, msg.speedKmh));
+          m.speedKmh = msg.crashed === true ? 0 : Math.max(0, Math.min(460, msg.speedKmh));
         }
         if (typeof msg.dodged === 'number' && Number.isFinite(msg.dodged)) {
           m.dodged = Math.max(0, Math.min(5000, Math.round(msg.dodged)));
@@ -13278,6 +13735,12 @@ wss.on('connection', (ws, request) => {
 
   ws.on('close', () => {
     if (authedUid) {
+      const existing = liveClients.get(authedUid);
+      // If a newer socket already replaced this uid (e.g. mobile resume/reconnect),
+      // do NOT delete the player's new live session or kick them out of active rooms!
+      if (existing && existing.ws !== ws) {
+        return;
+      }
       cleanupPlayerCoopRooms(authedUid);
       cleanupPlayerRaceRooms(authedUid);
       if (minePlayers.delete(authedUid)) {
@@ -13289,7 +13752,6 @@ wss.on('connection', (ws, request) => {
       if (fishingLakePlayers.delete(authedUid)) {
         broadcastFishingLake({ type: 'fishing:player_left', uid: authedUid }, authedUid);
       }
-      const existing = liveClients.get(authedUid);
       if (existing) {
         liveClients.delete(authedUid);
         if (authedUid !== DEMO_UID || isDevDemoMode) {

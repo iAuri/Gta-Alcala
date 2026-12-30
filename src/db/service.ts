@@ -19,6 +19,7 @@ import {
   playerChests,
   playerClanChest,
   playerClanCosmetics,
+  playerClanMemberships,
   playerCars,
   playerFish,
   playerFishingGear,
@@ -63,6 +64,7 @@ import {
   HUMOR_QUOTES,
   HUNTING_AMMO_STARTER_QTY,
   HUNTING_SHOTGUNS,
+  LEGACY_CLAN_COSMETIC_REDIRECT,
   HUNTING_SHOTGUNS_BY_SLUG,
   INITIAL_ADMIN_EMAIL,
   isAuriAdminEmail,
@@ -91,6 +93,14 @@ import {
   type ChestLootTier,
   type ClanCosmeticTier,
 } from '../shared/constants.ts';
+import {
+  CLAN_CONTRIBUTION_MAX_GZC,
+  CLAN_CONTRIBUTION_MIN_GZC,
+  CLAN_DAILY_CAP,
+  CLAN_DONATION_STEP,
+  computeClanMemberIncomeBreakdown,
+  computeClanPassiveBreakdown,
+} from '../shared/clans.ts';
 import { PLATFORMER_LEVELS } from '../shared/platformer.ts';
 import {
   advanceLivestockParcelState,
@@ -109,6 +119,7 @@ import type {
   ChurchDevoteeEntry,
   ClanChestInfo,
   ClanInfo,
+  ClanMembershipInfo,
   EffectiveFishingDifficulty,
   FishRarity,
   FishSpeciesDef,
@@ -294,18 +305,7 @@ export async function addXpAndPrestige(userId: number, xpGain: number, prestigeG
     .limit(1);
   if (!profile) return null;
 
-  let actualXp = xpGain;
-  if (profile.clanId) {
-    const [clan] = await db
-      .select()
-      .from(clans)
-      .where(eq(clans.id, profile.clanId))
-      .limit(1);
-    if (clan && clan.bonusType === 'xp') {
-      actualXp = Math.round(xpGain * (1 + clan.bonusPct / 100));
-    }
-  }
-
+  const actualXp = xpGain;
   const nextXp = profile.xp + Math.max(0, actualXp);
   const nextPrestige = profile.prestige + Math.max(0, prestigeGain);
   const nextLevel = computeLevelFromXp(nextXp);
@@ -330,7 +330,7 @@ export async function addXpAndPrestige(userId: number, xpGain: number, prestigeG
 }
 
 export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
-  const clanRows = await db.select().from(clans).orderBy(desc(clans.xp), desc(clans.winsCount));
+  const clanRows = await db.select().from(clans).orderBy(desc(clans.xp), asc(clans.id));
   const memberCounts = await db
     .select({
       clanId: profiles.clanId,
@@ -357,28 +357,39 @@ export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
     if (row.clanId !== null) tMap.set(row.clanId, row.count);
   }
 
-  return clanRows.map((c) => ({
-    id: c.id,
-    slug: c.slug,
-    name: c.name,
-    description: c.description,
-    specialty: c.specialty,
-    color: c.color,
-    secondaryColor: c.secondaryColor,
-    shieldIcon: c.shieldIcon,
-    bonusType: c.bonusType,
-    bonusPct: c.bonusPct,
-    level: c.level,
-    xp: c.xp,
-    resistance: c.resistance,
-    maxResistance: c.maxResistance,
-    isRecovering: c.isRecovering,
-    recoverUntil: c.recoverUntil ? c.recoverUntil.toISOString() : null,
-    winsCount: c.winsCount,
-    lossesCount: c.lossesCount,
-    memberCount: mMap.get(c.id) ?? 0,
-    territoriesCount: tMap.get(c.id) ?? 0,
-  }));
+  return clanRows
+    .map((c) => {
+      const memberCount = mMap.get(c.id) ?? 0;
+      const breakdown = computeClanPassiveBreakdown(memberCount, c.xp);
+      return {
+        id: c.id,
+        slug: c.slug,
+        name: c.name,
+        description: c.description,
+        specialty: c.specialty,
+        color: c.color,
+        secondaryColor: c.secondaryColor,
+        shieldIcon: c.shieldIcon,
+        bonusType: 'equal_alcala',
+        bonusPct: 0,
+        level: breakdown.level,
+        xp: breakdown.investedGzc,
+        investedGzc: breakdown.investedGzc,
+        memberIncomePerHour: breakdown.memberIncomePerHour,
+        investmentIncomePerHour: breakdown.investmentIncomePerHour,
+        totalIncomePerHour: breakdown.totalIncomePerHour,
+        nextMilestoneRemainingGzc: breakdown.nextMilestoneRemainingGzc,
+        resistance: c.resistance,
+        maxResistance: c.maxResistance,
+        isRecovering: false,
+        recoverUntil: null,
+        winsCount: c.winsCount,
+        lossesCount: c.lossesCount,
+        memberCount,
+        territoriesCount: tMap.get(c.id) ?? 0,
+      };
+    })
+    .sort((a, b) => b.totalIncomePerHour - a.totalIncomePerHour || b.investedGzc - a.investedGzc || a.id - b.id);
 }
 
 export interface ChurchDevotionSummary {
@@ -544,9 +555,90 @@ export async function computeJerezChurchDevotion(): Promise<{
   }
 }
 
+let clanMembershipTableReady = false;
+export async function ensureClanMembershipTable(): Promise<void> {
+  if (clanMembershipTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS player_clan_memberships (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL UNIQUE REFERENCES users(id),
+        clan_id integer NOT NULL REFERENCES clans(id),
+        joined_invested_baseline bigint NOT NULL DEFAULT 0,
+        total_contributed bigint NOT NULL DEFAULT 0,
+        joined_at timestamp NOT NULL DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
+      SELECT user_id, clan_id, 0, 0, now()
+      FROM profiles
+      WHERE clan_id IS NOT NULL
+      ON CONFLICT (user_id) DO NOTHING
+    `);
+    clanMembershipTableReady = true;
+  } catch (err) {
+    console.warn('[Clans] ensureClanMembershipTable error:', err);
+    clanMembershipTableReady = false;
+  }
+}
+
+export async function getClanDonatedToday(userId: number): Promise<number> {
+  const { start: startOfDay } = getDailyResetWindow();
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(abs(${transactions.amount})), 0)::bigint` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.type, 'clan_invest'),
+        gte(transactions.createdAt, startOfDay),
+      ),
+    );
+  return Math.max(0, Number(row?.total ?? 0));
+}
+
+export async function fetchPlayerClanMembershipInfo(
+  userId: number,
+  userClan: ClanInfo | null,
+): Promise<ClanMembershipInfo | null> {
+  if (!userClan) return null;
+  await ensureClanMembershipTable();
+  const [row] = await db
+    .select()
+    .from(playerClanMemberships)
+    .where(eq(playerClanMemberships.userId, userId))
+    .limit(1);
+
+  const baseline = row && row.clanId === userClan.id ? Number(row.joinedInvestedBaseline ?? 0) : userClan.investedGzc;
+  const personal = computeClanMemberIncomeBreakdown({
+    memberCount: userClan.memberCount,
+    clanTotalInvestedGzc: userClan.investedGzc,
+    joinInvestedBaseline: baseline,
+  });
+  const donatedToday = await getClanDonatedToday(userId);
+
+  return {
+    clanId: userClan.id,
+    joinedInvestedBaseline: personal.joinInvestedBaseline,
+    eligibleInvestedGzc: personal.eligibleInvestedGzc,
+    personalMemberIncomePerHour: personal.memberIncomePerHour,
+    personalInvestmentIncomePerHour: personal.investmentIncomePerHour,
+    personalTotalIncomePerHour: personal.totalIncomePerHour,
+    totalContributed: Number(row?.totalContributed ?? 0),
+    donatedToday,
+    dailyCap: CLAN_DAILY_CAP,
+    step: CLAN_DONATION_STEP,
+    minDonation: CLAN_CONTRIBUTION_MIN_GZC,
+    maxSingleDonation: CLAN_CONTRIBUTION_MAX_GZC,
+    joinedAt: (row?.joinedAt ?? new Date()).toISOString(),
+  };
+}
+
 export async function computeWalletInfo(
   userId: number,
   userClan: ClanInfo | null,
+  clanMembership?: ClanMembershipInfo | null,
 ): Promise<WalletInfo> {
   const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
   if (!wallet) {
@@ -590,7 +682,8 @@ export async function computeWalletInfo(
     .where(eq(playerClanCosmetics.userId, userId));
   const cosmeticLookup = new Map(CLAN_COSMETICS_TABLE.map((c) => [c.slug, c]));
   const clanCosmeticsIncomePerHour = ownedCosmetics.reduce((sum, row) => {
-    const def = cosmeticLookup.get(row.itemSlug);
+    const resolvedSlug = LEGACY_CLAN_COSMETIC_REDIRECT[row.itemSlug] ?? row.itemSlug;
+    const def = cosmeticLookup.get(resolvedSlug);
     return sum + (def ? def.incomePerHour * row.quantity : 0);
   }, 0);
 
@@ -612,13 +705,22 @@ export async function computeWalletInfo(
     .where(and(eq(events.active, true), eq(events.bonusType, 'passive_income')));
   const eventPassivePct = activeEvents.reduce((acc, ev) => acc + ev.bonusPct, 0);
 
-  const clanIncomeBonusPct = userClan && userClan.bonusType === 'income' ? userClan.bonusPct : 0;
+  const clanIncomeBonusPct = 0;
+  let clanPassiveIncomePerHour = 0;
+  if (userClan) {
+    const resolvedMembership =
+      clanMembership !== undefined
+        ? clanMembership
+        : await fetchPlayerClanMembershipInfo(userId, userClan);
+    clanPassiveIncomePerHour = resolvedMembership?.personalTotalIncomePerHour ?? 0;
+  }
 
   const propsEffective =
     propertiesIncomePerHour * ((wallet.incomeMultiplierPct + clanIncomeBonusPct) / 100);
   const passivesEffective =
     (passiveItemsIncomePerHour + clanCosmeticsIncomePerHour) * ((100 + eventPassivePct) / 100);
-  const rawTotalPerHour = propsEffective + passivesEffective + churchIncomePerHour;
+  const rawTotalPerHour =
+    propsEffective + passivesEffective + clanPassiveIncomePerHour + churchIncomePerHour;
   const effectiveTotalIncomePerHour = Number(rawTotalPerHour.toFixed(2));
 
   const nowMs = Date.now();
@@ -639,6 +741,7 @@ export async function computeWalletInfo(
     propertiesIncomePerHour,
     passiveItemsIncomePerHour,
     clanCosmeticsIncomePerHour,
+    clanPassiveIncomePerHour,
     churchIncomePerHour,
     churchTotalDonated,
     churchRank,
@@ -665,7 +768,7 @@ export async function fetchEnrichedProperties(
 
   const allClans = await db.select().from(clans);
   const clanMap = new Map(allClans.map((c) => [c.id, c]));
-  const discountPct = userClan && userClan.bonusType === 'trade' ? userClan.bonusPct : 0;
+  const discountPct = 0;
 
   return rows.map(({ prop, ownerName, ownerClanId }) => {
     const ownerClan = ownerClanId ? clanMap.get(ownerClanId) : undefined;
@@ -723,7 +826,7 @@ export async function fetchEnrichedPassiveItems(
     .from(playerPassiveItems)
     .where(eq(playerPassiveItems.userId, userId));
   const qtyMap = new Map(owned.map((o) => [o.itemId, o.quantity]));
-  const discountPct = userClan && userClan.bonusType === 'trade' ? userClan.bonusPct : 0;
+  const discountPct = 0;
 
   return catalog.map((item) => {
     const effectivePrice = Math.round(
@@ -959,7 +1062,11 @@ export async function fetchPlayerClanCosmetics(userId: number): Promise<PlayerCl
     .select()
     .from(playerClanCosmetics)
     .where(eq(playerClanCosmetics.userId, userId));
-  const qtyMap = new Map(rows.map((r) => [r.itemSlug, r.quantity]));
+  const qtyMap = new Map<string, number>();
+  for (const r of rows) {
+    const resolvedSlug = LEGACY_CLAN_COSMETIC_REDIRECT[r.itemSlug] ?? r.itemSlug;
+    qtyMap.set(resolvedSlug, (qtyMap.get(resolvedSlug) ?? 0) + r.quantity);
+  }
   return CLAN_COSMETICS_TABLE.map((c) => ({
     slug: c.slug,
     name: c.name,
@@ -1330,7 +1437,8 @@ export async function getBootstrapState(
   const cfg = await getGameConfig();
   const allClans = await fetchEnrichedClans();
   const userClan = allClans.find((c) => c.id === profile.clanId) ?? null;
-  const wallet = await computeWalletInfo(user.id, userClan);
+  const clanMembership = await fetchPlayerClanMembershipInfo(user.id, userClan);
+  const wallet = await computeWalletInfo(user.id, userClan, clanMembership);
   const props = await fetchEnrichedProperties(cfg, userClan);
   const passives = await fetchEnrichedPassiveItems(user.id, cfg, userClan);
   const shop = await fetchEnrichedShopItems(user.id);
@@ -1399,6 +1507,7 @@ export async function getBootstrapState(
     },
     wallet,
     clan: userClan,
+    clanMembership,
     clans: allClans,
     properties: props,
     passiveItems: passives,

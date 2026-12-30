@@ -416,6 +416,20 @@ export const jerezChurchDonations = pgTable('jerez_church_donations', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const playerClanMemberships = pgTable('player_clan_memberships', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  clanId: integer('clan_id')
+    .references(() => clans.id)
+    .notNull(),
+  joinedInvestedBaseline: bigint('joined_invested_baseline', { mode: 'number' }).notNull().default(0),
+  totalContributed: bigint('total_contributed', { mode: 'number' }).notNull().default(0),
+  joinedAt: timestamp('joined_at').defaultNow().notNull(),
+});
+
 export const playerFish = pgTable(
   'player_fish',
   {

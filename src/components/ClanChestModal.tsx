@@ -111,7 +111,7 @@ export const ClanChestModal: React.FC<Props> = ({
             <div>
               <h3 className="font-display text-lg font-bold leading-tight">Cofre de Clanes</h3>
               <p className="text-[11px] text-purple-200/80">
-                Se renueva cada día a las 10:00 h · Cosméticos con renta pasiva (+GZC/h)
+                Se renueva cada día a las 10:00 h · Objetos exclusivos con renta pasiva (+GZC/h)
               </p>
             </div>
           </div>
@@ -179,7 +179,7 @@ export const ClanChestModal: React.FC<Props> = ({
                           className="text-[9px] font-bold uppercase tracking-wide truncate max-w-full"
                           style={{ color: tile.clanColor }}
                         >
-                          {tile.clanName.replace('Clan ', '')}
+                          {tile.clanName.replace(/^Clan (de los |de la |del |de )?/i, '')}
                         </span>
                         <span className="text-[11px] font-extrabold text-white leading-tight mt-0.5 line-clamp-2">
                           {tile.name}
@@ -251,7 +251,7 @@ export const ClanChestModal: React.FC<Props> = ({
               )}
               {phase === 'spinning' && (
                 <div className="text-center text-xs font-semibold text-purple-300 animate-pulse py-2">
-                  Sorteando cosmético de clan…
+                  Sorteando objeto de clan…
                 </div>
               )}
               {phase === 'revealed' && (
@@ -266,7 +266,7 @@ export const ClanChestModal: React.FC<Props> = ({
               {/* Compact odds summary */}
               <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
                 <div className="text-[11px] font-bold text-purple-200">
-                  Probabilidades por clan (14 cosméticos · 100%)
+                  Probabilidades por clan ({CLAN_COSMETICS_TABLE.length} objetos · 100%)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[10px]">
                   {CLAN_COSMETICS_TABLE.map((c) => (

@@ -32,6 +32,7 @@ import {
 import { AREA_SUR_ENTRANCE_SPOT } from './areaSur.ts';
 import { LIVESTOCK_PARCELS, LIVESTOCK_ZONE_BOUNDS, MERCADONA_AGRO_DOCK, PASEO_GANADERO_CENTER_X } from './livestock.ts';
 import { LOST_FOREST_ENTRANCE_SPOT } from './lostForest.ts';
+import { BACKDOOMS_ENTRANCE_SPOT } from './backdooms.ts';
 import { PLATFORMER_PORTAL } from './platformer.ts';
 
 /**
@@ -673,6 +674,18 @@ const SCENIC_CONNECTORS: WorldRoadPolyline[] = [
       [SOUTH_BEACH_CLUB_SPOT.x, SOUTH_BEACH_CLUB_SPOT.y],
     ],
   },
+  {
+    id: 'trail-backdooms-entry',
+    kind: 'trail',
+    widthPx: 18,
+    costWeight: 1.2,
+    label: 'Sendero de Las BackDooms',
+    pts: [
+      [-125, 1180],
+      [BACKDOOMS_ENTRANCE_SPOT.x, BACKDOOMS_ENTRANCE_SPOT.y],
+      [SOUTH_BEACH_CLUB_SPOT.x, SOUTH_BEACH_CLUB_SPOT.y],
+    ],
+  },
   // La Coracha -> Mirador -> South Beach / Hunting Forest
   {
     id: 'trail-coracha-mirador',
@@ -1057,6 +1070,24 @@ export function buildWorldPoiRegistry(opts?: BuildWorldPoisOptions): WorldPoiDef
     priority: 96,
     isAvailable: true,
     accessHint: 'Portal activo al norte de Área Sur',
+    arrivalRadiusPx: 55,
+  });
+
+  add({
+    id: 'region-backdooms',
+    name: 'Las BackDooms',
+    shortName: 'BACKDOOMS',
+    description: 'Actividad de terror y supervivencia en 1ª persona. Cofres de 500 GZC, llave secreta, 3 salidas y armarios seguros para esconderte de Mr. Doom y El Alambre.',
+    category: 'adventure',
+    regionLabel: 'Costa Este · Playa Sur',
+    x: BACKDOOMS_ENTRANCE_SPOT.x,
+    y: BACKDOOMS_ENTRANCE_SPOT.y,
+    routeTargetX: BACKDOOMS_ENTRANCE_SPOT.x,
+    routeTargetY: BACKDOOMS_ENTRANCE_SPOT.y,
+    minZoom: 0.45,
+    priority: 94,
+    isAvailable: true,
+    accessHint: 'Umbral amarillo en el claro junto a Casa de la Laja',
     arrivalRadiusPx: 55,
   });
 
@@ -1649,6 +1680,8 @@ export function computeWorldRoute(
     regionTransition = 'Vía Túnel Submarino A-375';
   } else if (destination.id === 'region-bosque-perdido') {
     regionTransition = 'Entrada al portal del Bosque Perdido';
+  } else if (destination.id === 'region-backdooms') {
+    regionTransition = 'Entrada al umbral de Las BackDooms';
   } else if (destination.id === 'jerez-area-sur') {
     regionTransition = 'Acceso al Centro Comercial Área Sur';
   } else if (destination.id === 'mundo-saltarin') {

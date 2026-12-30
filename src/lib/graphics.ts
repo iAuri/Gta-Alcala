@@ -48,7 +48,7 @@ export function computeTargetPixelRatio(
     return Math.min(nativeDpr, 2.25);
   }
   if (mode === 'performance') {
-    return Math.min(nativeDpr, 1.35);
+    return Math.min(nativeDpr, 1.25);
   }
-  return Math.min(nativeDpr, 2);
+  return Math.min(nativeDpr, 1.65);
 }

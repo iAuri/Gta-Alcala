@@ -284,8 +284,17 @@ export const HighwayModal: React.FC<Props> = ({
   onConsumedJoinRoomId,
 }) => {
   const activeOwnedCar = useMemo(() => {
-    if (!drivingCar || !drivingCar.isOwned || !drivingCar.personalCarId) return null;
-    return ownedCars.find((c) => c.id === drivingCar.personalCarId) ?? null;
+    if (drivingCar?.isOwned && drivingCar.personalCarId) {
+      const exact = ownedCars.find((c) => c.id === drivingCar.personalCarId);
+      if (exact) return exact;
+    }
+    if (ownedCars.length === 0) return null;
+    return (
+      ownedCars.find((c) => c.isActive && c.conditionPct > 0 && c.fuelPct > 0) ??
+      ownedCars.find((c) => c.conditionPct > 0 && c.fuelPct > 0) ??
+      ownedCars.find((c) => c.isActive) ??
+      ownedCars[0]
+    );
   }, [drivingCar, ownedCars]);
 
   const activeModel = useMemo(
@@ -408,6 +417,7 @@ export const HighwayModal: React.FC<Props> = ({
   mpRoomRef.current = mpRoom;
   const mpServerOffsetMsRef = useRef<number>(0);
   const mpLiveRivalsRef = useRef<Map<string, RaceRoomMember>>(new Map());
+  const mpRivalLastUpdateRef = useRef<Map<string, number>>(new Map());
   const activeMpRunRef = useRef<{
     roomId: string;
     seed: number;
@@ -440,13 +450,13 @@ export const HighwayModal: React.FC<Props> = ({
     const car = activeOwnedCarRef.current;
     const mod = activeModelRef.current;
     return {
-      paintColor: car?.paintColor ?? drivingCar?.color ?? '#DC2626',
+      paintColor: car?.paintColor ?? '#DC2626',
       neonColor: car?.neonColor ?? '#38BDF8',
       carStyle: mod?.style ?? 'coupe',
-      carName: mod?.name ?? drivingCar?.name ?? 'Deportivo',
+      carName: mod?.name ?? 'Deportivo',
       engineLevel: car?.engineLevel ?? 1,
     };
-  }, [drivingCar]);
+  }, []);
 
   useEffect(() => {
     return subscribeAudioSettings(() => {
@@ -636,29 +646,49 @@ export const HighwayModal: React.FC<Props> = ({
         setOpenRooms(msg.rooms as RaceRoomSnapshot[]);
       } else if (t === 'race:joined' && msg.room && typeof msg.room === 'object') {
         const room = msg.room as RaceRoomSnapshot;
+        const nowTs = Date.now();
         setMpBusy(false);
         setMpError(null);
         setMpRoom(room);
         lastRoomMembersRef.current = room.members;
         mpLiveRivalsRef.current.clear();
-        for (const m of room.members) mpLiveRivalsRef.current.set(m.uid, m);
+        mpRivalLastUpdateRef.current.clear();
+        for (const m of room.members) {
+          mpLiveRivalsRef.current.set(m.uid, m);
+          mpRivalLastUpdateRef.current.set(m.uid, nowTs);
+        }
         setMpMembersLive([...room.members]);
       } else if (t === 'race:room_updated' && msg.room && typeof msg.room === 'object') {
         const room = msg.room as RaceRoomSnapshot;
         if (!mpRoomRef.current || mpRoomRef.current.roomId === room.roomId) {
+          const nowTs = Date.now();
           setMpRoom(room);
           lastRoomMembersRef.current = room.members;
+          const memberUids = new Set(room.members.map((m) => m.uid));
           for (const m of room.members) {
             const existing = mpLiveRivalsRef.current.get(m.uid);
             if (!existing || phaseRef.current !== 'playing') {
               mpLiveRivalsRef.current.set(m.uid, m);
+              mpRivalLastUpdateRef.current.set(m.uid, nowTs);
+            } else if (m.crashed && !existing.crashed) {
+              mpLiveRivalsRef.current.set(m.uid, { ...existing, crashed: true, speedKmh: 0, isBraking: true });
+              mpRivalLastUpdateRef.current.set(m.uid, nowTs);
             }
           }
-          // Remove departed members only while still in the pre-race lobby
           if (room.status === 'lobby') {
-            const memberUids = new Set(room.members.map((m) => m.uid));
             for (const k of Array.from(mpLiveRivalsRef.current.keys())) {
-              if (!memberUids.has(k)) mpLiveRivalsRef.current.delete(k);
+              if (!memberUids.has(k)) {
+                mpLiveRivalsRef.current.delete(k);
+                mpRivalLastUpdateRef.current.delete(k);
+              }
+            }
+          } else if (phaseRef.current === 'playing') {
+            // Mark any vanished driver as crashed so spectators switch immediately
+            for (const [k, existing] of Array.from(mpLiveRivalsRef.current.entries())) {
+              if (!memberUids.has(k) && !existing.crashed) {
+                mpLiveRivalsRef.current.set(k, { ...existing, crashed: true, speedKmh: 0, isBraking: true });
+                mpRivalLastUpdateRef.current.set(k, nowTs);
+              }
             }
           }
           setMpMembersLive(Array.from(mpLiveRivalsRef.current.values()));
@@ -675,6 +705,7 @@ export const HighwayModal: React.FC<Props> = ({
         if (phaseRef.current !== 'playing') {
           setMpRoom(null);
           mpLiveRivalsRef.current.clear();
+          mpRivalLastUpdateRef.current.clear();
           setMpMembersLive([]);
         }
       } else if (t === 'race:error' && typeof msg.error === 'string') {
@@ -683,14 +714,19 @@ export const HighwayModal: React.FC<Props> = ({
         onNotifyRef.current(msg.error);
       } else if (t === 'race:started' && msg.room && typeof msg.room === 'object') {
         const room = msg.room as RaceRoomSnapshot;
-        const serverNow = typeof msg.serverTimeMs === 'number' ? msg.serverTimeMs : Date.now();
-        mpServerOffsetMsRef.current = serverNow - Date.now();
+        const nowTs = Date.now();
+        const serverNow = typeof msg.serverTimeMs === 'number' ? msg.serverTimeMs : nowTs;
+        mpServerOffsetMsRef.current = serverNow - nowTs;
         setMpBusy(false);
         setMpError(null);
         setMpRoom(room);
         lastRoomMembersRef.current = room.members;
         mpLiveRivalsRef.current.clear();
-        for (const m of room.members) mpLiveRivalsRef.current.set(m.uid, m);
+        mpRivalLastUpdateRef.current.clear();
+        for (const m of room.members) {
+          mpLiveRivalsRef.current.set(m.uid, m);
+          mpRivalLastUpdateRef.current.set(m.uid, nowTs);
+        }
         setMpMembersLive([...room.members]);
 
         const myUid = currentUserUidRef.current;
@@ -717,7 +753,19 @@ export const HighwayModal: React.FC<Props> = ({
       } else if (t === 'race:player_updated' && msg.member && typeof msg.member === 'object') {
         const m = msg.member as RaceRoomMember;
         if (activeMpRunRef.current && msg.roomId === activeMpRunRef.current.roomId) {
-          mpLiveRivalsRef.current.set(m.uid, m);
+          const existing = mpLiveRivalsRef.current.get(m.uid);
+          // Ignore stale alive packets once a racer has already crashed/disconnected
+          if (existing?.crashed && !m.crashed) return;
+          const isCrashed = Boolean(m.crashed || msg.disconnected);
+          const nextMember: RaceRoomMember = {
+            ...m,
+            crashed: isCrashed,
+            speedKmh: isCrashed ? 0 : m.speedKmh,
+            isBraking: isCrashed ? true : m.isBraking,
+            distanceM: existing ? Math.max(existing.distanceM, m.distanceM) : m.distanceM,
+          };
+          mpLiveRivalsRef.current.set(m.uid, nextMember);
+          mpRivalLastUpdateRef.current.set(m.uid, Date.now());
         }
       }
     });
@@ -726,20 +774,20 @@ export const HighwayModal: React.FC<Props> = ({
   // Auto-join when clicking global invite notification
   useEffect(() => {
     if (!initialJoinRoomId || autoJoinHandledRef.current === initialJoinRoomId) return;
-    autoJoinHandledRef.current = initialJoinRoomId;
     if (!activeOwnedCar || activeOwnedCar.conditionPct <= 0 || activeOwnedCar.fuelPct <= 0) {
+      autoJoinHandledRef.current = initialJoinRoomId;
       setMpError(
         !activeOwnedCar
-          ? 'Necesitas conducir tu coche en propiedad para unirte a la sala.'
+          ? 'Necesitas comprar un coche en el Concesionario para unirte a la sala.'
           : 'Repara o reposta tu coche antes de unirte a la sala.',
       );
       onConsumedJoinRoomId?.();
       return;
     }
     if (!onSendWs) {
-      onConsumedJoinRoomId?.();
       return;
     }
+    autoJoinHandledRef.current = initialJoinRoomId;
     setMpBusy(true);
     setMpError(null);
     onSendWs({
@@ -1713,7 +1761,7 @@ export const HighwayModal: React.FC<Props> = ({
       spectateTargetUidRef.current = next.uid;
       const rv = rivalObjs.get(next.uid);
       if (rv) {
-        localWorldDist = rv.worldDistM;
+        localWorldDist = Math.max(0, rv.worldDistM);
         snapTrafficToWorldDist(localWorldDist);
       }
       spectateHudAccum = 1;
@@ -2427,29 +2475,37 @@ export const HighwayModal: React.FC<Props> = ({
 
         // Update 3D PBR rival vehicles + floating nameplates + emit throttled race:state
         if (mpRun) {
+          const nowPredMs = Date.now();
           for (const [uid, rv] of rivalObjs.entries()) {
             const live = mpLiveRivalsRef.current.get(uid);
             if (!live) {
               rv.group.visible = false;
               continue;
             }
+            const lastMs = mpRivalLastUpdateRef.current.get(uid) ?? nowPredMs;
+            const staleMs = nowPredMs - lastMs;
             const targetDist = Math.max(rv.worldDistM, live.distanceM);
-            // Smooth forward prediction when racing to keep rival silky at 60-120fps
+            // Predict forward only while packets are fresh (< 750ms) and cap lead to avoid runaway cars
+            const canPredict = !live.crashed && staleMs < 750;
             const predictedDist = live.crashed
               ? live.distanceM
-              : targetDist + (live.speedKmh / 3.6) * dt * 0.65;
+              : canPredict
+                ? Math.min(live.distanceM + 18, targetDist + (live.speedKmh / 3.6) * dt * 0.65)
+                : targetDist;
             rv.worldDistM += (predictedDist - rv.worldDistM) * Math.min(1, dt * 8);
             rv.x += (live.x - rv.x) * Math.min(1, dt * 11);
-            rv.speedKmh = live.speedKmh;
+            rv.speedKmh = live.crashed || staleMs > 1800 ? 0 : live.speedKmh;
             rv.isBraking = live.isBraking;
             rv.crashed = live.crashed;
 
             const relZ = -(rv.worldDistM - localWorldDist);
             rv.group.position.set(rv.x, 0, relZ);
             rv.group.visible = relZ > -265 && relZ < 24;
-            const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
-            for (let w = 0; w < rv.handles.wheels.length; w++) {
-              rv.handles.wheels[w].rotation.x -= wheelSpin;
+            if (!rv.crashed && rv.speedKmh > 0.5) {
+              const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
+              for (let w = 0; w < rv.handles.wheels.length; w++) {
+                rv.handles.wheels[w].rotation.x -= wheelSpin;
+              }
             }
             rv.handles.setLightingMood(lampFactor, wetness, rv.isBraking || rv.crashed);
 
@@ -2551,19 +2607,25 @@ export const HighwayModal: React.FC<Props> = ({
         }
 
         // Keep updating all rival 3D positions & badges live
+        const nowSpecMs = Date.now();
         for (const [uid, rv] of rivalObjs.entries()) {
           const live = mpLiveRivalsRef.current.get(uid);
           if (!live) {
             rv.group.visible = false;
             continue;
           }
+          const lastMs = mpRivalLastUpdateRef.current.get(uid) ?? nowSpecMs;
+          const staleMs = nowSpecMs - lastMs;
           const targetDist = Math.max(rv.worldDistM, live.distanceM);
+          const canPredict = !live.crashed && staleMs < 750;
           const predictedDist = live.crashed
             ? live.distanceM
-            : targetDist + (live.speedKmh / 3.6) * dt * 0.65;
+            : canPredict
+              ? Math.min(live.distanceM + 18, targetDist + (live.speedKmh / 3.6) * dt * 0.65)
+              : targetDist;
           rv.worldDistM += (predictedDist - rv.worldDistM) * Math.min(1, dt * 8);
           rv.x += (live.x - rv.x) * Math.min(1, dt * 11);
-          rv.speedKmh = live.speedKmh;
+          rv.speedKmh = live.crashed || staleMs > 1800 ? 0 : live.speedKmh;
           rv.isBraking = live.isBraking;
           rv.crashed = live.crashed;
         }
@@ -2601,7 +2663,7 @@ export const HighwayModal: React.FC<Props> = ({
             spectateTargetUidRef.current = targetMember.uid;
             const switchRv = rivalObjs.get(targetMember.uid);
             if (switchRv) {
-              localWorldDist = switchRv.worldDistM;
+              localWorldDist = Math.max(0, switchRv.worldDistM);
               snapTrafficToWorldDist(localWorldDist);
             }
           }
@@ -2709,9 +2771,11 @@ export const HighwayModal: React.FC<Props> = ({
               const relZ = -(rv.worldDistM - localWorldDist);
               rv.group.position.set(rv.x, 0, relZ);
               rv.group.visible = relZ > -265 && relZ < 24;
-              const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
-              for (let w = 0; w < rv.handles.wheels.length; w++) {
-                rv.handles.wheels[w].rotation.x -= wheelSpin;
+              if (!rv.crashed && rv.speedKmh > 0.5) {
+                const wheelSpin = ((rv.speedKmh / 3.6) / 0.35) * dt;
+                for (let w = 0; w < rv.handles.wheels.length; w++) {
+                  rv.handles.wheels[w].rotation.x -= wheelSpin;
+                }
               }
               rv.handles.setLightingMood(lampFactor, wetness, rv.isBraking || rv.crashed);
 
@@ -2785,7 +2849,7 @@ export const HighwayModal: React.FC<Props> = ({
             spectateTargetUidRef.current = firstTarget.uid;
             const firstRv = rivalObjs.get(firstTarget.uid);
             if (firstRv) {
-              localWorldDist = firstRv.worldDistM;
+              localWorldDist = Math.max(0, firstRv.worldDistM);
               snapTrafficToWorldDist(localWorldDist);
             }
             setSpectateInfo({
@@ -2841,6 +2905,29 @@ export const HighwayModal: React.FC<Props> = ({
       scheduleNext();
     };
 
+    const clearRaceHolds = () => {
+      gasHoldRef.current = false;
+      brakeHoldRef.current = false;
+      steerLeftHoldRef.current = false;
+      steerRightHoldRef.current = false;
+      holdSteerCooldownRef.current = 0;
+    };
+    const onRaceVisibilityChange = () => {
+      clearRaceHolds();
+      if (!document.hidden && mpRun) {
+        const sNow = Date.now() + mpServerOffsetMsRef.current;
+        const left = mpRun.startAtMs - sNow;
+        const nextCd =
+          left > 2000 ? '3' : left > 1000 ? '2' : left > 0 ? '1' : left > -650 ? '¡YA!' : null;
+        if (nextCd !== lastCountdownShown) {
+          lastCountdownShown = nextCd;
+          setCountdownLabel(nextCd);
+        }
+      }
+    };
+    window.addEventListener('blur', clearRaceHolds);
+    document.addEventListener('visibilitychange', onRaceVisibilityChange);
+
     scheduleNext();
 
     return () => {
@@ -2848,6 +2935,8 @@ export const HighwayModal: React.FC<Props> = ({
       unsubTime();
       unsubWeather();
       unsubLightning();
+      window.removeEventListener('blur', clearRaceHolds);
+      document.removeEventListener('visibilitychange', onRaceVisibilityChange);
       window.removeEventListener('resize', onResize);
       if (isSoftwareGl) {
         window.clearTimeout(rafId);
@@ -2961,17 +3050,14 @@ export const HighwayModal: React.FC<Props> = ({
                         Acceso denegado a Carrera Online
                       </h3>
                       <p className="text-sm text-red-100/90 mt-1 leading-relaxed">
-                        {drivingCar && !drivingCar.isOwned
-                          ? `Estás conduciendo un coche robado (${drivingCar.name}). En Carrera Online solo se permite entrar con un coche comprado en propiedad.`
-                          : 'No puedes entrar a Carrera Online a pie ni con coches robados de la calle.'}
+                        Necesitas tener al menos un coche comprado en propiedad para entrar a Carrera Online. No hace falta estar montado en él.
                       </p>
                     </div>
                   </div>
                   <div className="rounded-xl bg-slate-900/90 border border-slate-700/80 p-3.5 text-xs text-slate-300 space-y-1.5">
                     <div className="font-bold text-amber-300">¿Cómo entrar correctamente?</div>
-                    <p>1. Compra un coche propio en el Concesionario de Alcalá (al sur de la Feria).</p>
-                    <p>2. Abre tu Mochila (Inventario) y pulsa &quot;Generar coche&quot;.</p>
-                    <p>3. Sube al volante de tu coche propio y vuelve a la entrada de Carrera Online.</p>
+                    <p>1. Compra cualquier coche en el Concesionario de Alcalá (al sur de la Feria).</p>
+                    <p>2. Con tenerlo comprado en tu garaje ya puedes unirte o crear salas online desde cualquier lugar.</p>
                   </div>
                   <button
                     onClick={onClose}

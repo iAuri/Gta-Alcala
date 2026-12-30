@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Lock } from 'lucide-react';
 import type { ClanInfo, PlayerProfile } from '../shared/types.ts';
 
 interface Props {
@@ -20,8 +21,10 @@ export const OnboardingModal: React.FC<Props> = ({ profile, clans, onSave }) => 
   const [nickname, setNickname] = useState(profile.nickname || 'Vecino');
   const [shirtColor, setShirtColor] = useState(profile.shirtColor || '#C2522C');
   const [hatStyle, setHatStyle] = useState<'ninguno' | 'gorra' | 'sombrero'>('ninguno');
-  const [clanId, setClanId] = useState<number | null>(profile.clanId ?? clans[0]?.id ?? null);
+  const [clanId, setClanId] = useState<number | null>(profile.clanId ?? null);
   const [saving, setSaving] = useState(false);
+
+  const lockedClan = profile.clanId !== null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,7 +34,7 @@ export const OnboardingModal: React.FC<Props> = ({ profile, clans, onSave }) => 
       username: nickname.trim() || 'Vecino',
       shirtColor,
       hatStyle,
-      clanId,
+      clanId: lockedClan ? profile.clanId : clanId,
       onboardingDone: true,
     });
     setSaving(false);
@@ -48,7 +51,7 @@ export const OnboardingModal: React.FC<Props> = ({ profile, clans, onSave }) => 
             Crea tu personaje en Alcalá
           </h2>
           <p className="text-sm text-[#5C4F42] mt-1">
-            Empiezas con <strong>1.000 GazulCoins</strong> ficticios. Elige apodo, estética y tu clan.
+            Empiezas con <strong>1.000 GazulCoins</strong> ficticios. Elige apodo, estética y si quieres unirte ya a un clan.
           </p>
         </div>
 
@@ -108,29 +111,56 @@ export const OnboardingModal: React.FC<Props> = ({ profile, clans, onSave }) => 
         </div>
 
         <div className="space-y-2">
-          <span className="text-xs font-semibold text-[#5C4F42] block">Elige tu clan inicial</span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-            {clans.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setClanId(c.id)}
-                className={`text-left rounded-xl p-3 border transition ${
-                  clanId === c.id
-                    ? 'border-[#241E1A] bg-[#F7F3EB]'
-                    : 'border-[#E7E0D3] bg-white hover:bg-[#FAF7F2]'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: c.color }}
-                  />
-                  <span className="text-xs font-bold text-[#241E1A]">{c.name}</span>
-                </div>
-                <div className="text-[11px] text-[#6B5B45] mt-1 line-clamp-1">{c.specialty}</div>
-              </button>
-            ))}
+          <span className="text-xs font-semibold text-[#5C4F42] block">
+            Clan (opcional · decisión definitiva)
+          </span>
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 flex items-start gap-2">
+            <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-700" />
+            <span>
+              <strong>Permanencia definitiva:</strong> una vez entres en un clan no podrás salir ni cambiar nunca más, y solo cobrarás las inversiones hechas desde tu entrada.
+            </span>
+          </div>
+
+          {!lockedClan && (
+            <button
+              type="button"
+              onClick={() => setClanId(null)}
+              className={`w-full text-left rounded-xl px-3.5 py-2.5 border text-xs font-semibold transition ${
+                clanId === null
+                  ? 'border-[#241E1A] bg-[#F7F3EB] text-[#241E1A]'
+                  : 'border-[#E7E0D3] bg-white text-[#5C4F42] hover:bg-[#FAF7F2]'
+              }`}
+            >
+              Elegir más tarde (empezar sin clan)
+            </button>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+            {clans.map((c) => {
+              const disabled = lockedClan && profile.clanId !== c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setClanId(c.id)}
+                  className={`text-left rounded-xl p-3 border transition disabled:opacity-40 ${
+                    clanId === c.id
+                      ? 'border-[#241E1A] bg-[#F7F3EB]'
+                      : 'border-[#E7E0D3] bg-white hover:bg-[#FAF7F2]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: c.color }}
+                    />
+                    <span className="text-xs font-bold text-[#241E1A]">{c.name}</span>
+                  </div>
+                  <div className="text-[11px] text-[#6B5B45] mt-1 line-clamp-1">{c.specialty}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 

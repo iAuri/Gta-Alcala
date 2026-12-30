@@ -5,12 +5,14 @@ import {
   gameConfig,
   missions,
   passiveItems,
+  playerClanCosmetics,
   predictions,
   properties,
   shopItems,
 } from './schema.ts';
 import {
   DEFAULT_GAME_CONFIG,
+  LEGACY_CLAN_COSMETIC_REDIRECT,
   SEED_CLANS,
   SEED_EVENTS,
   SEED_MISSIONS,
@@ -24,6 +26,8 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 let seedPromise: Promise<void> | null = null;
 let seededOnce = false;
+
+const CLANS_ALCALA_REWORK_KEY = 'clans_alcala_rework_v1';
 
 export async function ensureSeedData(): Promise<void> {
   if (seededOnce) return;
@@ -48,6 +52,101 @@ export async function ensureSeedData(): Promise<void> {
             resistance: c.resistance,
           })
           .onConflictDoNothing({ target: clans.slug });
+
+        // Keep clan branding and equal baseline attributes aligned across existing DBs
+        await db
+          .update(clans)
+          .set({
+            name: c.name,
+            description: c.description,
+            specialty: c.specialty,
+            color: c.color,
+            secondaryColor: c.secondaryColor,
+            shieldIcon: c.shieldIcon,
+            bonusType: c.bonusType,
+            bonusPct: c.bonusPct,
+            maxResistance: c.maxResistance,
+          })
+          .where(eq(clans.slug, c.slug));
+      }
+
+      // Ensure permanent clan membership & join-baseline table exists even before manual DDL push
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS player_clan_memberships (
+          id serial PRIMARY KEY,
+          user_id integer NOT NULL UNIQUE REFERENCES users(id),
+          clan_id integer NOT NULL REFERENCES clans(id),
+          joined_invested_baseline bigint NOT NULL DEFAULT 0,
+          total_contributed bigint NOT NULL DEFAULT 0,
+          joined_at timestamp NOT NULL DEFAULT now()
+        )
+      `);
+      await db.execute(sql`
+        INSERT INTO player_clan_memberships (user_id, clan_id, joined_invested_baseline, total_contributed, joined_at)
+        SELECT user_id, clan_id, 0, 0, now()
+        FROM profiles
+        WHERE clan_id IS NOT NULL
+        ON CONFLICT (user_id) DO NOTHING
+      `);
+
+      // One-time migration: clear legacy clan battle XP/wins/losses and redirect legacy chest slugs
+      const [migratedRow] = await db
+        .select({ key: gameConfig.key })
+        .from(gameConfig)
+        .where(eq(gameConfig.key, CLANS_ALCALA_REWORK_KEY))
+        .limit(1);
+
+      if (!migratedRow) {
+        await db.update(clans).set({
+          xp: 0,
+          level: 1,
+          resistance: 250,
+          maxResistance: 250,
+          isRecovering: false,
+          recoverUntil: null,
+          winsCount: 0,
+          lossesCount: 0,
+        });
+
+        const legacyRows = await db.select().from(playerClanCosmetics);
+        for (const row of legacyRows) {
+          const targetSlug = LEGACY_CLAN_COSMETIC_REDIRECT[row.itemSlug];
+          if (!targetSlug || targetSlug === row.itemSlug) continue;
+          const [existingTarget] = await db
+            .select()
+            .from(playerClanCosmetics)
+            .where(
+              and(
+                eq(playerClanCosmetics.userId, row.userId),
+                eq(playerClanCosmetics.itemSlug, targetSlug),
+              ),
+            )
+            .limit(1);
+
+          if (existingTarget) {
+            await db
+              .update(playerClanCosmetics)
+              .set({ quantity: existingTarget.quantity + row.quantity })
+              .where(eq(playerClanCosmetics.id, existingTarget.id));
+            await db
+              .delete(playerClanCosmetics)
+              .where(eq(playerClanCosmetics.id, row.id));
+          } else {
+            await db
+              .update(playerClanCosmetics)
+              .set({ itemSlug: targetSlug })
+              .where(eq(playerClanCosmetics.id, row.id));
+          }
+        }
+
+        await db
+          .insert(gameConfig)
+          .values({
+            key: CLANS_ALCALA_REWORK_KEY,
+            value: JSON.stringify({ migratedAt: new Date().toISOString() }),
+            updatedAt: new Date(),
+          })
+          .onConflictDoNothing({ target: gameConfig.key });
       }
 
       const NEW_SOUTH_SLUGS = new Set([
@@ -149,6 +248,13 @@ export async function ensureSeedData(): Promise<void> {
           .where(eq(passiveItems.slug, item.slug));
       }
 
+      const SYNC_SHOP_SLUGS = new Set([
+        'camiseta-lagarti',
+        'camiseta-zapatones',
+        'camiseta-sin-miedo',
+        'estandarte-dorado',
+      ]);
+
       for (const s of SEED_SHOP_ITEMS) {
         await db
           .insert(shopItems)
@@ -165,6 +271,19 @@ export async function ensureSeedData(): Promise<void> {
             color: s.color,
           })
           .onConflictDoNothing({ target: shopItems.slug });
+
+        if (SYNC_SHOP_SLUGS.has(s.slug)) {
+          await db
+            .update(shopItems)
+            .set({
+              name: s.name,
+              description: s.description,
+              price: s.price,
+              effectValue: s.effectValue,
+              color: s.color,
+            })
+            .where(eq(shopItems.slug, s.slug));
+        }
       }
 
       for (const m of SEED_MISSIONS) {
@@ -183,6 +302,18 @@ export async function ensureSeedData(): Promise<void> {
             active: true,
           })
           .onConflictDoNothing({ target: missions.slug });
+
+        if (m.slug === 'participa-guerra-clanes') {
+          await db
+            .update(missions)
+            .set({
+              title: m.title,
+              description: m.description,
+              metric: m.metric,
+              target: m.target,
+            })
+            .where(eq(missions.slug, m.slug));
+        }
       }
 
       const now = new Date();
@@ -203,6 +334,17 @@ export async function ensureSeedData(): Promise<void> {
             active: true,
           })
           .onConflictDoNothing({ target: events.slug });
+
+        if (ev.slug === 'torneo-plaza-alta') {
+          await db
+            .update(events)
+            .set({
+              name: ev.name,
+              description: ev.description,
+              humorQuote: ev.humorQuote,
+            })
+            .where(eq(events.slug, ev.slug));
+        }
       }
 
       const existingPreds = await db

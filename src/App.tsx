@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Building2,
@@ -61,18 +61,20 @@ import {
   type ZoneId,
 } from './shared/constants.ts';
 import { MapWorkspace } from './components/MapWorkspace.tsx';
-import { PropertiesPanel } from './components/PropertiesPanel.tsx';
-import { SalonPanel } from './components/SalonPanel.tsx';
-import { ClansPanel } from './components/ClansPanel.tsx';
-import { ShopPanel } from './components/ShopPanel.tsx';
-import { MissionsPanel } from './components/MissionsPanel.tsx';
-import { SocialRankingPanel } from './components/SocialRankingPanel.tsx';
-import { AdminPanel } from './components/AdminPanel.tsx';
-import { OnboardingModal } from './components/OnboardingModal.tsx';
-import { SafehouseModal } from './components/SafehouseModal.tsx';
-import { LATEST_PATCH_VERSION, PatchNotesModal } from './components/PatchNotesModal.tsx';
+import { LATEST_PATCH_VERSION } from './shared/patchVersion.ts';
 import { AutoPWAInstallBanner, OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { SettingsModal } from './components/SettingsModal.tsx';
+
+const PropertiesPanel = lazy(() => import('./components/PropertiesPanel.tsx').then((m) => ({ default: m.PropertiesPanel })));
+const SalonPanel = lazy(() => import('./components/SalonPanel.tsx').then((m) => ({ default: m.SalonPanel })));
+const ClansPanel = lazy(() => import('./components/ClansPanel.tsx').then((m) => ({ default: m.ClansPanel })));
+const ShopPanel = lazy(() => import('./components/ShopPanel.tsx').then((m) => ({ default: m.ShopPanel })));
+const MissionsPanel = lazy(() => import('./components/MissionsPanel.tsx').then((m) => ({ default: m.MissionsPanel })));
+const SocialRankingPanel = lazy(() => import('./components/SocialRankingPanel.tsx').then((m) => ({ default: m.SocialRankingPanel })));
+const AdminPanel = lazy(() => import('./components/AdminPanel.tsx').then((m) => ({ default: m.AdminPanel })));
+const OnboardingModal = lazy(() => import('./components/OnboardingModal.tsx').then((m) => ({ default: m.OnboardingModal })));
+const SafehouseModal = lazy(() => import('./components/SafehouseModal.tsx').then((m) => ({ default: m.SafehouseModal })));
+const PatchNotesModal = lazy(() => import('./components/PatchNotesModal.tsx').then((m) => ({ default: m.PatchNotesModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal.tsx').then((m) => ({ default: m.SettingsModal })));
 
 type TabId = 'mapa' | 'negocios' | 'salon' | 'clanes' | 'tienda' | 'misiones' | 'ranking' | 'admin';
 
@@ -445,8 +447,39 @@ export default function App() {
     if (!activeUid || !gameState) return;
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
+    let pongCheckTimer: number | null = null;
+    let lastPongAt = Date.now();
+    let connecting = false;
+
+    const scheduleReconnect = (delayMs = 2000) => {
+      if (closedByCleanup || reconnectTimer !== null) return;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, delayMs);
+    };
+
+    const forceReconnectNow = () => {
+      if (closedByCleanup) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const cur = wsRef.current;
+      if (cur && (cur.readyState === WebSocket.OPEN || cur.readyState === WebSocket.CONNECTING)) {
+        try {
+          cur.close();
+        } catch {
+          // ignore
+        }
+      }
+      void connect();
+    };
 
     const connect = async () => {
+      if (closedByCleanup || connecting) return;
+      connecting = true;
       try {
         const token = await getCurrentIdToken();
         if (closedByCleanup) return;
@@ -455,12 +488,17 @@ export default function App() {
         wsRef.current = ws;
 
         ws.onopen = () => {
+          lastPongAt = Date.now();
           ws.send(JSON.stringify({ type: 'auth', token }));
         };
 
         ws.onmessage = (evt) => {
+          lastPongAt = Date.now();
           try {
             const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
+            if (msg.type === 'pong') {
+              return;
+            }
             if (msg.type === 'worldTime:state' && msg.worldTime && typeof msg.worldTime === 'object') {
               applyWorldTimeControl(
                 msg.worldTime as Partial<WorldTimeControlState>,
@@ -659,19 +697,94 @@ export default function App() {
         };
 
         ws.onclose = () => {
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+          }
           if (!closedByCleanup) {
-            reconnectTimer = window.setTimeout(() => void connect(), 3500);
+            scheduleReconnect(2200);
           }
         };
       } catch {
-        // retry silently
+        scheduleReconnect(3000);
+      } finally {
+        connecting = false;
       }
     };
+
+    const verifySocketAlive = () => {
+      if (closedByCleanup) return;
+      const cur = wsRef.current;
+      if (!cur || cur.readyState !== WebSocket.OPEN) {
+        if (!cur || cur.readyState === WebSocket.CLOSED || cur.readyState === WebSocket.CLOSING) {
+          forceReconnectNow();
+        }
+        return;
+      }
+      const pingSentAt = Date.now();
+      try {
+        cur.send(JSON.stringify({ type: 'ping', ts: pingSentAt }));
+        if (wsActivityRef.current) {
+          cur.send(JSON.stringify({ type: 'activity', activity: wsActivityRef.current }));
+        }
+      } catch {
+        forceReconnectNow();
+        return;
+      }
+      if (pongCheckTimer !== null) window.clearTimeout(pongCheckTimer);
+      pongCheckTimer = window.setTimeout(() => {
+        pongCheckTimer = null;
+        if (!closedByCleanup && lastPongAt < pingSentAt) {
+          forceReconnectNow();
+        }
+      }, 2500);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        mapFlushRef.current?.();
+      } else {
+        verifySocketAlive();
+      }
+    };
+    const onPageHide = () => {
+      mapFlushRef.current?.();
+    };
+    const onWindowFocus = () => {
+      if (!document.hidden) verifySocketAlive();
+    };
+    const onOnline = () => {
+      verifySocketAlive();
+    };
+
+    heartbeatTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      const cur = wsRef.current;
+      if (cur?.readyState === WebSocket.OPEN) {
+        try {
+          cur.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        } catch {
+          forceReconnectNow();
+        }
+      } else {
+        forceReconnectNow();
+      }
+    }, 12000);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('online', onOnline);
 
     void connect();
     return () => {
       closedByCleanup = true;
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+      if (pongCheckTimer !== null) window.clearTimeout(pongCheckTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('online', onOnline);
       wsRef.current?.close();
     };
   }, [activeUid, gameState?.user.id]);
@@ -1456,41 +1569,25 @@ export default function App() {
     }
   };
 
-  const handleChallengeClan = async (
-    defenderId: number,
-    zoneName: string,
-    challengeType: 'duelo' | 'reto' | 'torneo',
-  ): Promise<string | null> => {
-    setBusyKey(`chal-${defenderId}`);
+  const handleContributeClan = async (clanId: number, amount: number): Promise<boolean> => {
+    setBusyKey(`contrib-${clanId}`);
     try {
-      const res = await authFetch(`/api/clans/${defenderId}/challenge`, {
+      const res = await authFetch(`/api/clans/${clanId}/contribute`, {
         method: 'POST',
-        body: JSON.stringify({ zoneName, challengeType }),
+        body: JSON.stringify({ amount }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error ?? 'No se pudo lanzar el desafío.', 'err');
-        return null;
+        showToast(data.error ?? 'No se pudo aportar dinero al clan.', 'err');
+        return false;
       }
       setGameState(data.state as BootstrapResponse);
-      if (data.result.attackerWon) sfx.win();
-      else sfx.lose();
-      return data.result.summary as string;
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleRecoverClan = async (clanId: number) => {
-    setBusyKey(`rec-${clanId}`);
-    try {
-      const res = await authFetch(`/api/clans/${clanId}/recover`, { method: 'POST' });
-      const data = await res.json();
-      if (res.ok) {
-        sfx.coin();
-        setGameState(data.state as BootstrapResponse);
-        showToast(`+${data.recovered} puntos de resistencia recuperados.`, 'ok');
-      }
+      sfx.coin();
+      showToast(
+        `+${Number(data.contributed).toLocaleString('es-ES')} GZC aportados al clan (+${data.totalIncomePerHour} GZC/h).`,
+        'ok',
+      );
+      return true;
     } finally {
       setBusyKey(null);
     }
@@ -1656,7 +1753,7 @@ export default function App() {
                 GTA ALCALÁ DE LOS GAZULES
               </h1>
               <p className="text-xs sm:text-sm text-[#4F443A] leading-normal">
-                El objetivo principal es convertirte en el rey del pueblo: <strong>quien consiga más propiedades y conquiste el majestuoso Castillo de 15 millones de GZC es quien gana la partida</strong>. Explora el vasto mapa en 3D y 2.5D, atiende Mercadona, pica oro en la Mina, surfea en la Playa y compite clanes.
+                El objetivo principal es convertirte en el rey del pueblo: <strong>quien consiga más propiedades y conquiste el majestuoso Castillo de 15 millones de GZC es quien gana la partida</strong>. Explora el vasto mapa en 3D y 2.5D, atiende Mercadona, pica oro en la Mina, surfea en la Playa e invierte en tu clan.
               </p>
             </div>
 
@@ -1666,8 +1763,8 @@ export default function App() {
                 Plaza Alta, Alameda, SAFA y más
               </div>
               <div className="rounded-xl bg-[#F7F3EB] p-2.5">
-                <strong className="text-[#241E1A] block">7 clanes rivales</strong>
-                Lagarti, Zapatones, Pizarro y más
+                <strong className="text-[#241E1A] block">7 clanes de Alcalá</strong>
+                Corzos, Alcornoque, Águila Imperial y más
               </div>
               <div className="rounded-xl bg-[#F7F3EB] p-2.5">
                 <strong className="text-[#241E1A] block">Negocios + Renta</strong>
@@ -2129,6 +2226,13 @@ export default function App() {
         {tab !== 'mapa' && (
           <div className="relative z-10 h-full overflow-y-auto bg-[#F7F3EB] px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
             <div className="max-w-6xl mx-auto">
+              <Suspense
+                fallback={
+                  <div className="py-12 text-center text-sm font-medium text-[#6B5B45]">
+                    Cargando panel...
+                  </div>
+                }
+              >
               {tab === 'negocios' && (
                 <PropertiesPanel
                   profile={gameState.profile}
@@ -2163,10 +2267,11 @@ export default function App() {
                 <ClansPanel
                   clans={gameState.clans}
                   myClan={gameState.clan}
+                  clanMembership={gameState.clanMembership}
+                  wallet={gameState.wallet}
                   busyKey={busyKey}
                   onJoinClan={(id) => void handleJoinClan(id)}
-                  onChallengeClan={handleChallengeClan}
-                  onRecoverClan={(id) => void handleRecoverClan(id)}
+                  onContributeClan={handleContributeClan}
                 />
               )}
 
@@ -2208,6 +2313,7 @@ export default function App() {
               {tab === 'admin' && canAccessAdmin && (
                 <AdminPanel onRefreshGame={() => void loadBootstrap()} />
               )}
+              </Suspense>
             </div>
           </div>
         )}
@@ -2237,6 +2343,7 @@ export default function App() {
         </nav>
       )}
 
+      <Suspense fallback={null}>
       {/* Onboarding modal */}
       {!gameState.profile.onboardingDone && (
         <OnboardingModal
@@ -2247,37 +2354,41 @@ export default function App() {
       )}
 
       {/* Fullscreen Safehouse / Home interior modal */}
-      <SafehouseModal
-        open={Boolean(safehouseProp)}
-        property={safehouseProp}
-        initialView={safehouseView}
-        profile={gameState.profile}
-        wallet={gameState.wallet}
-        growPots={gameState.growPots ?? []}
-        cars={gameState.cars ?? []}
-        busyKey={busyKey}
-        onClose={() => {
-          setSafehouseProp(null);
-          setSafehouseView('hub');
-          setTab('mapa');
-        }}
-        onPlantPot={handlePlantPot}
-        onWaterPot={handleWaterPot}
-        onHarvestPot={handleHarvestPot}
-        onSelectCar={handleSelectCar}
-        onUpgradeCar={handleUpgradeCar}
-        onServiceCar={handleServiceCar}
-        onDepositVault={handleDepositVault}
-        onWithdrawVault={handleWithdrawVault}
-        onRenameProperty={handleRenameProperty}
-      />
+      {Boolean(safehouseProp) && (
+        <SafehouseModal
+          open={Boolean(safehouseProp)}
+          property={safehouseProp}
+          initialView={safehouseView}
+          profile={gameState.profile}
+          wallet={gameState.wallet}
+          growPots={gameState.growPots ?? []}
+          cars={gameState.cars ?? []}
+          busyKey={busyKey}
+          onClose={() => {
+            setSafehouseProp(null);
+            setSafehouseView('hub');
+            setTab('mapa');
+          }}
+          onPlantPot={handlePlantPot}
+          onWaterPot={handleWaterPot}
+          onHarvestPot={handleHarvestPot}
+          onSelectCar={handleSelectCar}
+          onUpgradeCar={handleUpgradeCar}
+          onServiceCar={handleServiceCar}
+          onDepositVault={handleDepositVault}
+          onWithdrawVault={handleWithdrawVault}
+          onRenameProperty={handleRenameProperty}
+        />
+      )}
 
       {/* Settings modal */}
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onOpenPatchNotes={() => setShowPatchNotes(true)}
-      />
+      {settingsOpen && (
+        <SettingsModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          onOpenPatchNotes={() => setShowPatchNotes(true)}
+        />
+      )}
 
       {/* Automatic non-intrusive install banner when device supports installation */}
       <AutoPWAInstallBanner />
@@ -2296,6 +2407,7 @@ export default function App() {
           }}
         />
       )}
+      </Suspense>
 
       {/* Global Carrera Online room invite banner (visible above all modals) */}
       {raceInviteNotice && (

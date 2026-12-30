@@ -54,6 +54,10 @@ import {
   isValidAvatarEmoteId,
   type AvatarEmoteId,
 } from '../shared/emotes.ts';
+import {
+  ACTIVITY_PROTECTION_MESSAGE,
+  isProtectedMoneyActivity,
+} from '../shared/activityProtection.ts';
 import type {
   ChestInfo,
   ClanChestInfo,
@@ -119,6 +123,13 @@ import {
 } from './livestockZone3D.ts';
 import { buildLostForestEntrance3D } from './lostForestEntrance3D.ts';
 import { LOST_FOREST_ENTRANCE_SPOT, LOST_FOREST_RETURN_SPOT } from '../shared/lostForest.ts';
+import { buildBackdoomsEntrance3D } from './backdoomsEntrance3D.ts';
+import {
+  BACKDOOMS_AUTO_ENTER_RADIUS,
+  BACKDOOMS_ENTRANCE_SPOT,
+  BACKDOOMS_ENTRY_RADIUS,
+  BACKDOOMS_RETURN_SPOT,
+} from '../shared/backdooms.ts';
 import {
   AREA_SUR_AUTO_ENTER_RADIUS,
   AREA_SUR_ENTRANCE_SPOT,
@@ -171,6 +182,8 @@ import {
   stopWorldWeatherAudio,
 } from '../lib/audio.ts';
 import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
+import { updateSharedCarLightingMood } from './carLights3D.ts';
+import { isWithinCullRadiusSq } from './worldCulling.ts';
 
 interface FloatingPopup3D {
   sprite: THREE.Sprite;
@@ -615,6 +628,8 @@ export interface MapCallbacks {
   onPineTempleProximityChange?: (near: boolean) => void;
   onOpenLostForest?: () => void;
   onLostForestProximityChange?: (near: boolean) => void;
+  onOpenBackdooms?: () => void;
+  onBackdoomsProximityChange?: (near: boolean) => void;
   onOpenAreaSur?: () => void;
   onAreaSurProximityChange?: (near: boolean) => void;
   onOpenSeaPort?: (nearCoast: boolean) => void;
@@ -699,7 +714,7 @@ const NPC_QUOTES = [
   '¿Vamos al coto de caza o a pescar en La Coracha?',
   '¡Qué coches hay en el concesionario junto al castillo!',
   'Si tienes coche propio, prueba la autovía a tope',
-  'Los Zapatones no pierden ni una pachanga...',
+  'Un águila imperial sobrevolando el Castillo de Alcalá...',
   '¿Compramos la Fini a medias?',
   'Fresquita el agua de la Salada',
   'Dicen que en el abismo acecha un pulpo Kraken gigante',
@@ -832,6 +847,20 @@ export class AlcalaMapEngine {
   private lastResAdjustAt = 0;
   private landmarkSpinners: THREE.Object3D[] = [];
   private landmarkAnimators: ((elapsed: number) => void)[] = [];
+  private sectorCullItems: Array<{ group: THREE.Object3D; wx: number; wz: number; radius: number }> = [];
+  private landmarkCullHandles: Array<{
+    group: THREE.Object3D;
+    wx: number;
+    wz: number;
+    animate?: ((elapsed: number) => void) | null;
+    spinner?: THREE.Object3D | null;
+  }> = [];
+  private alcalaStreetlampsGroup: THREE.Group | null = null;
+  private portalGroupRef: THREE.Object3D | null = null;
+  private carreraEntranceGroupRef: THREE.Object3D | null = null;
+  private treesBundleGroupRef: THREE.Object3D | null = null;
+  private lastCullX = Number.NaN;
+  private lastCullZ = Number.NaN;
   private lakeAnimator: ((elapsed: number) => void) | null = null;
   private lastFishingNear = false;
   private forestAnimator: ((elapsed: number) => void) | null = null;
@@ -867,6 +896,9 @@ export class AlcalaMapEngine {
   private lastPineTempleNear = false;
   private lastLostForestNear = false;
   private lostForestPortalCooldownUntil = 0;
+  private lastBackdoomsNear = false;
+  private backdoomsPortalCooldownUntil = 0;
+  private backdoomsAnimator: ((elapsed: number) => void) | null = null;
   private lastAreaSurNear = false;
   private areaSurCooldownUntil = 0;
   private lostForestAnimator: ((elapsed: number) => void) | null = null;
@@ -929,6 +961,7 @@ export class AlcalaMapEngine {
   private talkingNpcId: number | null = null;
   private npcHitCooldowns = new Map<number, number>();
   private remoteCarCooldowns = new Map<string, number>();
+  private protectedPopupCooldowns = new Map<string, number>();
   private staticColliders: Collider2D[] = [];
   private biomeColliders: Collider2D[] = [];
   private propertyColliders: Collider2D[] = [];
@@ -989,7 +1022,7 @@ export class AlcalaMapEngine {
     this.width = Math.max(300, rect.width || window.innerWidth);
     this.height = Math.max(300, rect.height || window.innerHeight);
 
-    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 420);
+    this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.5, 330);
 
     // Dynamic Andalusian Sun/Moon + Sky/Ground Hemisphere Fill + Rim
     const hemi = new THREE.HemisphereLight(0x9ec8f5, 0x7d6548, 0.62);
@@ -1012,10 +1045,10 @@ export class AlcalaMapEngine {
 
     if (!this.studio.isSoftwareGl) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1536, 1536);
+      sun.shadow.mapSize.set(1024, 1024);
       sun.shadow.camera.near = 10;
-      sun.shadow.camera.far = 230;
-      const d = 56;
+      sun.shadow.camera.far = 215;
+      const d = 46;
       sun.shadow.camera.left = -d;
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
@@ -1131,13 +1164,16 @@ export class AlcalaMapEngine {
     this.fountainRing = fountain.waterRing;
     this.fountainAnimator = fountain.animate;
     this.scene.add(fountain.group);
+    this.sectorCullItems.push({ group: fountain.group, wx: to3DX(955), wz: to3DZ(632), radius: 130 });
 
     this.navTrail = new WorldNavTrail3D();
     this.scene.add(this.navTrail.group);
 
     const treesBundle = createTreeCluster(TREES);
     this.palmCrowns = treesBundle.palmCrowns;
+    this.treesBundleGroupRef = treesBundle.group;
     this.scene.add(treesBundle.group);
+    this.sectorCullItems.push({ group: treesBundle.group, wx: to3DX(950), wz: to3DZ(700), radius: 205 });
 
     const meadowGrass = createHyperRealMeadowGrass(
       getTerrainHeight,
@@ -1170,20 +1206,38 @@ export class AlcalaMapEngine {
       const built = createLandmarkGroup(lm, this.textures);
       this.scene.add(built.group);
       this.staticClickables.push(built.hitProxy);
-      if (built.spinner) this.landmarkSpinners.push(built.spinner);
-      if (built.animate) this.landmarkAnimators.push(built.animate);
+      this.landmarkCullHandles.push({
+        group: built.group,
+        wx: to3DX(lm.x),
+        wz: to3DZ(lm.y),
+        spinner: built.spinner,
+        animate: built.animate,
+      });
     }
 
     const underseaTunnel = createUnderseaHighwayTunnel(this.textures, this.studio.isSoftwareGl);
     this.underseaTunnelAnimator = underseaTunnel.animate;
     this.underseaTunnelSetInside = underseaTunnel.setPlayerInside;
     this.scene.add(underseaTunnel.group);
+    this.sectorCullItems.push({
+      group: underseaTunnel.group,
+      wx: to3DX(-550),
+      wz: to3DZ(UNDERSEA_TUNNEL.y),
+      radius: 215,
+    });
 
     const portal = createPlatformerPortalGroup(this.textures);
     this.portalHandle = { coin: portal.coin, glowRing: portal.glowRing };
     this.portalAnimator = portal.animate;
+    this.portalGroupRef = portal.group;
     this.scene.add(portal.group);
     this.staticClickables.push(portal.hitProxy);
+    this.sectorCullItems.push({
+      group: portal.group,
+      wx: to3DX(PLATFORMER_PORTAL.x),
+      wz: to3DZ(PLATFORMER_PORTAL.y),
+      radius: 115,
+    });
 
     // Realistic PBR Carrera Online Entrance Arch on the upper highway roundabout (-85, 778)
     const carreraLm = LANDMARKS.find((l) => l.id === 'autovia-a375') ?? {
@@ -1200,23 +1254,48 @@ export class AlcalaMapEngine {
       this.studio.isSoftwareGl,
     );
     this.carreraEntranceAnimator = carreraEntrance.animate;
+    this.carreraEntranceGroupRef = carreraEntrance.group;
     this.scene.add(carreraEntrance.group);
     this.staticClickables.push(carreraEntrance.hitProxy);
+    this.sectorCullItems.push({
+      group: carreraEntrance.group,
+      wx: to3DX(HIGHWAY_SPOT.x),
+      wz: to3DZ(HIGHWAY_SPOT.y),
+      radius: 120,
+    });
 
     const fairground = createFairgroundGroup(this.textures, this.studio.isSoftwareGl);
     this.fairgroundAnimator = fairground.animate;
     this.scene.add(fairground.group);
     this.staticClickables.push(fairground.hitProxy);
+    this.sectorCullItems.push({
+      group: fairground.group,
+      wx: to3DX(FAIRGROUND_SPOT.x),
+      wz: to3DZ(FAIRGROUND_SPOT.y),
+      radius: 145,
+    });
 
     const lake = createRealisticLakeGroup(this.textures, this.studio.isSoftwareGl);
     this.lakeAnimator = lake.animate;
     this.scene.add(lake.group);
     this.staticClickables.push(lake.hitProxy);
+    this.sectorCullItems.push({
+      group: lake.group,
+      wx: to3DX(LAKE_CENTER.x),
+      wz: to3DZ(LAKE_CENTER.y),
+      radius: 145,
+    });
 
     const forest = createRealisticForestGroup(this.textures, this.studio.isSoftwareGl);
     this.forestAnimator = forest.animate;
     this.scene.add(forest.group);
     this.staticClickables.push(forest.cabinHitProxy, forest.forestHitProxy);
+    this.sectorCullItems.push({
+      group: forest.group,
+      wx: to3DX(HUNTING_FOREST_CENTER.x),
+      wz: to3DZ(HUNTING_FOREST_CENTER.y),
+      radius: 145,
+    });
 
     // Expanded World Biomes: West Ocean & Beach, North Mountains & Future Mine, South Deep Pine Forest
     const westOcean = createWestBeachAndOceanBiome(this.textures, this.studio.isSoftwareGl);
@@ -1224,16 +1303,19 @@ export class AlcalaMapEngine {
     this.sharkUpdater = westOcean.updateShark;
     this.scene.add(westOcean.group);
     this.staticClickables.push(...westOcean.hitProxies);
+    this.sectorCullItems.push({ group: westOcean.group, wx: to3DX(-560), wz: to3DZ(820), radius: 270 });
 
     const northMountains = createNorthMountainsAndMineBiome(this.textures, this.studio.isSoftwareGl);
     freezeStaticHierarchy(northMountains.group);
     this.scene.add(northMountains.group);
     this.staticClickables.push(...northMountains.hitProxies);
+    this.sectorCullItems.push({ group: northMountains.group, wx: to3DX(1080), wz: to3DZ(-460), radius: 205 });
 
     const southPines = createSouthDeepPineForestBiome(this.textures, this.studio.isSoftwareGl);
     freezeStaticHierarchy(southPines.group);
     this.scene.add(southPines.group);
     this.staticClickables.push(...southPines.hitProxies);
+    this.sectorCullItems.push({ group: southPines.group, wx: to3DX(1080), wz: to3DZ(1920), radius: 205 });
 
     // Mega City Expansion: JEREZ DE LA FRONTERA
     const jerezCity = createJerezCityGroup(this.textures, this.studio.isSoftwareGl);
@@ -1244,9 +1326,13 @@ export class AlcalaMapEngine {
     }
     this.scene.add(jerezCity.group);
     this.staticClickables.push(...jerezCity.hitProxies);
+    this.sectorCullItems.push({ group: jerezCity.group, wx: to3DX(-2290), wz: to3DZ(960), radius: 215 });
 
     // Alcalá village, plazas & road network streetlamps + pooled dynamic lamp PointLights
     this.buildAlcalaStreetlampNetwork();
+    if (this.alcalaStreetlampsGroup) {
+      this.sectorCullItems.push({ group: this.alcalaStreetlampsGroup, wx: to3DX(950), wz: to3DZ(720), radius: 210 });
+    }
     this.collectNightWindowMaterials(this.scene, this.alcalaStaticNightWindows, 17);
     const poolCount = this.studio.isSoftwareGl ? 3 : 6;
     for (let i = 0; i < poolCount; i++) {
@@ -1264,6 +1350,7 @@ export class AlcalaMapEngine {
     });
     jerezBanner.position.set(to3DX(-2240), 19.5, to3DZ(970));
     this.scene.add(jerezBanner);
+    this.sectorCullItems.push({ group: jerezBanner, wx: to3DX(-2240), wz: to3DZ(970), radius: 215 });
 
     // Explotaciones Ganaderas & Mercadona Agro Zone directly south of Jerez
     const livestockInfra = createLivestockInfrastructure(this.textures, this.studio.isSoftwareGl);
@@ -1274,6 +1361,7 @@ export class AlcalaMapEngine {
     for (let i = 0; i < livestockInfra.lampWorldCoords.length; i++) {
       this.lampWorldCoords.push(livestockInfra.lampWorldCoords[i]);
     }
+    this.sectorCullItems.push({ group: livestockInfra.group, wx: to3DX(-2240), wz: to3DZ(2640), radius: 195 });
 
     const ganaderiaBanner = createLabelSprite('Zona Ganadera · Jerez Sur', {
       bg: 'rgba(20, 83, 45, 0.74)',
@@ -1283,12 +1371,31 @@ export class AlcalaMapEngine {
     });
     ganaderiaBanner.position.set(to3DX(-2240), 17.5, to3DZ(2520));
     this.scene.add(ganaderiaBanner);
+    this.sectorCullItems.push({ group: ganaderiaBanner, wx: to3DX(-2240), wz: to3DZ(2520), radius: 195 });
 
     // El Bosque Perdido — North of Jerez monumental entrance arch
     const lostForestEntrance = buildLostForestEntrance3D(this.textures.townStone.anisotropy || 8);
     this.lostForestAnimator = lostForestEntrance.animate;
     this.scene.add(lostForestEntrance.group);
     this.staticClickables.push(...lostForestEntrance.hitProxies);
+    this.sectorCullItems.push({
+      group: lostForestEntrance.group,
+      wx: to3DX(LOST_FOREST_ENTRANCE_SPOT.x),
+      wz: to3DZ(LOST_FOREST_ENTRANCE_SPOT.y),
+      radius: 140,
+    });
+
+    // Las BackDooms — Yellow liminal doorway entrance near Casa de la Laja clearing
+    const backdoomsEntrance = buildBackdoomsEntrance3D(this.textures.townStone.anisotropy || 8);
+    this.backdoomsAnimator = backdoomsEntrance.animate;
+    this.scene.add(backdoomsEntrance.group);
+    this.staticClickables.push(...backdoomsEntrance.hitProxies);
+    this.sectorCullItems.push({
+      group: backdoomsEntrance.group,
+      wx: to3DX(BACKDOOMS_ENTRANCE_SPOT.x),
+      wz: to3DZ(BACKDOOMS_ENTRANCE_SPOT.y),
+      radius: 120,
+    });
 
     const allBiomeCircles = [
       ...lake.colliders,
@@ -1298,6 +1405,7 @@ export class AlcalaMapEngine {
       ...southPines.colliders,
       ...jerezCity.circleColliders,
       ...lostForestEntrance.circleColliders,
+      ...backdoomsEntrance.circleColliders,
     ];
     this.biomeColliders = [
       ...allBiomeCircles.map((c) => ({
@@ -1322,7 +1430,8 @@ export class AlcalaMapEngine {
       })),
     ];
 
-    // Street signs & subtle zone banners
+    // Street signs & subtle zone banners grouped for instant Alcalá sector culling
+    const alcalaLabelsGroup = new THREE.Group();
     for (const s of STREET_SIGNS) {
       const spr = createLabelSprite(s.text, {
         bg: '#FAF8F5',
@@ -1331,7 +1440,7 @@ export class AlcalaMapEngine {
         scale: 0.02,
       });
       spr.position.set(to3DX(s.x), getTerrainHeight(s.x, s.y) + 1.5, to3DZ(s.y));
-      this.scene.add(spr);
+      alcalaLabelsGroup.add(spr);
     }
 
     for (const z of ZONES) {
@@ -1347,8 +1456,10 @@ export class AlcalaMapEngine {
         getTerrainHeight(z.centerX, z.centerY + yOffset) + 5.8,
         to3DZ(z.centerY + yOffset),
       );
-      this.scene.add(spr);
+      alcalaLabelsGroup.add(spr);
     }
+    this.scene.add(alcalaLabelsGroup);
+    this.sectorCullItems.push({ group: alcalaLabelsGroup, wx: to3DX(940), wz: to3DZ(680), radius: 205 });
 
     this.scene.add(
       this.propertiesGroup,
@@ -2895,6 +3006,37 @@ export class AlcalaMapEngine {
     }
   }
 
+  public applyProtectedHitEvent(msg: {
+    targetUid: string;
+    targetName?: string;
+    activity?: string | null;
+    message?: string;
+  }) {
+    const nowMs = performance.now();
+    const last = this.protectedPopupCooldowns.get(msg.targetUid) ?? 0;
+    if (nowMs - last < 1100) return;
+    this.protectedPopupCooldowns.set(msg.targetUid, nowMs);
+
+    const text = `🛡 ${msg.message?.trim() || ACTIVITY_PROTECTION_MESSAGE}`;
+    for (const entry of this.remoteAvatars.values()) {
+      if (entry.uid !== msg.targetUid) continue;
+      const spr = createLabelSprite(text, {
+        bg: '#0F172A',
+        border: '#38BDF8',
+        color: '#E0F2FE',
+        scale: 0.023,
+      });
+      spr.position.set(
+        to3DX(entry.curX),
+        getTerrainHeight(entry.curX, entry.curY) + 3.8,
+        to3DZ(entry.curY),
+      );
+      this.popupsGroup.add(spr);
+      this.popups.push({ sprite: spr, age: 0, ttl: 1.35 });
+      break;
+    }
+  }
+
   public applyRemoteKillEvent(msg: {
     victimUid: string;
     victimName: string;
@@ -3143,6 +3285,33 @@ export class AlcalaMapEngine {
       this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
     }
     this.callbacks.onLostForestProximityChange?.(true);
+    this.flushCurrentPosition();
+  }
+
+  public placePlayerAtBackdoomsExit(entering = false) {
+    if (this.drivenCarId !== null) {
+      this.exitDrivenCar();
+    }
+    this.keys.clear();
+    this.joyDx = 0;
+    this.joyDy = 0;
+    this.playerX = BACKDOOMS_RETURN_SPOT.x;
+    this.playerY = BACKDOOMS_RETURN_SPOT.y;
+    this.playerYaw = entering ? Math.PI : 0;
+    this.followPlayer = true;
+    this.lastBackdoomsNear = true;
+    this.backdoomsPortalCooldownUntil = this.elapsed + 3.5;
+    if (this.selfAvatar) {
+      this.selfAvatar.group.visible = true;
+      this.selfAvatar.bodyPivot.visible = true;
+      this.selfAvatar.group.position.set(
+        to3DX(this.playerX),
+        getTerrainHeight(this.playerX, this.playerY),
+        to3DZ(this.playerY),
+      );
+      this.selfAvatar.animateWalk(this.elapsed, false, this.playerYaw);
+    }
+    this.callbacks.onBackdoomsProximityChange?.(true);
     this.flushCurrentPosition();
   }
 
@@ -3559,14 +3728,58 @@ export class AlcalaMapEngine {
     this.talkingNpcId = npcId;
   }
 
+  private forceLightingRefresh() {
+    if (this.destroyed) return;
+    this.lastAppliedLampFactor = -1;
+    this.lastAppliedWindowFactor = -1;
+    this.lastAppliedWetness = -1;
+    this.lastJerezLightingAt = -1;
+    this.lastWeatherEvalAt = -1;
+    this.lastPoolLightUpdate = -999;
+
+    const nowMs = getSyncedNowMs();
+    const gDay = getWorldGameDayIndex(nowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+    const gHour = getWorldHourFloat(nowMs);
+    const wEval = evaluateWorldWeather(getWorldWeatherControl(), gDay, gHour, nowMs);
+    this.cachedWeatherCloud = wEval.cloudCover;
+    this.cachedWeatherRain = wEval.rainIntensity;
+    this.cachedWeatherStorm = wEval.stormFactor;
+    this.cachedWeatherWet = wEval.wetness;
+    this.curCloudCover = wEval.cloudCover;
+    this.curRain = wEval.rainIntensity;
+    this.curStorm = wEval.stormFactor;
+    this.curWetness = wEval.wetness;
+
+    this.studio.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.studio.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.scene.environment = this.studio.envMap;
+
+    const tx = to3DX(this.playerX);
+    const tz = to3DZ(this.playerY);
+    this.applyWorldDayNight(tx, tz);
+    if (!this.studio.isSoftwareGl) {
+      this.studio.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   public setRenderPaused(paused: boolean) {
     if (this.renderPaused === paused) return;
     this.renderPaused = paused;
     if (paused) {
+      this.keys.clear();
+      this.joyDx = 0;
+      this.joyDy = 0;
+      this.pointers.clear();
+      this.isDragging = false;
+      this.dragStart = null;
       stopWorldWeatherAudio();
     } else if (!this.destroyed) {
       notifyReturnedToMapAudio();
+      this.currentPixelRatio = this.targetMaxPixelRatio;
+      this.smoothFrameMs = 16.6;
+      this.lastResAdjustAt = performance.now();
       this.handleResize();
+      this.forceLightingRefresh();
       this.lastTime = performance.now();
       this.studio.renderer.render(this.scene, this.camera);
     }
@@ -4055,6 +4268,9 @@ export class AlcalaMapEngine {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleAppBlurOrHide);
+    window.removeEventListener('pagehide', this.handleAppBlurOrHide);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.studio.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
@@ -4062,6 +4278,8 @@ export class AlcalaMapEngine {
     dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('pointercancel', this.onPointerUp);
     dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     disposeObject3D(this.scene);
     this.textures.dispose();
@@ -4238,6 +4456,7 @@ export class AlcalaMapEngine {
 
     group.add(baseMesh, poleMesh, headMesh, capMesh, poolMesh);
     freezeStaticHierarchy(group);
+    this.alcalaStreetlampsGroup = group;
     this.scene.add(group);
   }
 
@@ -4269,7 +4488,7 @@ export class AlcalaMapEngine {
     }
 
     // 2. Background, Atmospheric Fog, Exposure, Hemisphere & Rim Fill (modulated smoothly by storm & lightning flash)
-    const fogDim = 1 - clouds * 0.42 - storm * 0.22;
+    const fogDim = Math.max(0.66, 1 - clouds * 0.30 - storm * 0.16);
     const flashBoost = Math.min(1.4, flash * 0.95);
     const bgR = THREE.MathUtils.clamp(wl.fog.r * fogDim + storm * 0.03 + flashBoost * 0.28, 0, 1);
     const bgG = THREE.MathUtils.clamp(wl.fog.g * fogDim + storm * 0.04 + flashBoost * 0.34, 0, 1);
@@ -4282,20 +4501,21 @@ export class AlcalaMapEngine {
       this.scene.fog.color.setRGB(bgR, bgG, bgB);
       this.scene.fog.density = wl.fogDensity + this.curRain * 0.0021;
     }
-    this.studio.renderer.toneMappingExposure = wl.exposure + flashBoost * 0.16;
+    const safeExposure = wl.isNightLight ? wl.exposure : Math.max(0.96, wl.exposure);
+    this.studio.renderer.toneMappingExposure = safeExposure + flashBoost * 0.16;
 
-    const sunDim = 1 - clouds * 0.62 - storm * 0.18;
+    const sunDim = Math.max(0.42, 1 - clouds * 0.45 - storm * 0.14);
     this.hemiLight.color.setRGB(
-      wl.hemiSky.r * (1 - storm * 0.22) + flashBoost * 0.4,
-      wl.hemiSky.g * (1 - storm * 0.18) + flashBoost * 0.48,
-      wl.hemiSky.b * (1 - storm * 0.06) + flashBoost * 0.68,
+      wl.hemiSky.r * (1 - storm * 0.16) + flashBoost * 0.4,
+      wl.hemiSky.g * (1 - storm * 0.14) + flashBoost * 0.48,
+      wl.hemiSky.b * (1 - storm * 0.05) + flashBoost * 0.68,
     );
     this.hemiLight.groundColor.setRGB(wl.hemiGround.r * fogDim, wl.hemiGround.g * fogDim, wl.hemiGround.b * fogDim);
-    this.hemiLight.intensity = wl.hemiIntensity * (1 - clouds * 0.22) + flashBoost * 0.85;
+    this.hemiLight.intensity = wl.hemiIntensity * Math.max(0.82, 1 - clouds * 0.16) + flashBoost * 0.85;
     this.rimLight.color.setRGB(wl.rimColor.r + flashBoost * 0.35, wl.rimColor.g + flashBoost * 0.42, wl.rimColor.b + flashBoost * 0.62);
-    this.rimLight.intensity = wl.rimIntensity * (1 - clouds * 0.25) + flashBoost * 1.1;
+    this.rimLight.intensity = wl.rimIntensity * Math.max(0.8, 1 - clouds * 0.18) + flashBoost * 1.1;
     this.sunLight.color.setRGB(wl.sunColor.r, wl.sunColor.g, wl.sunColor.b);
-    this.sunLight.intensity = wl.sunIntensity * Math.max(0.18, sunDim) + flashBoost * 0.65;
+    this.sunLight.intensity = wl.sunIntensity * sunDim + flashBoost * 0.65;
 
     // 3. Jerez skyscrapers, apartments, storefronts, Área Sur exterior facade & lamps (throttled when idle)
     if (flash > 0.02 || this.elapsed - this.lastJerezLightingAt > 0.16) {
@@ -4316,6 +4536,7 @@ export class AlcalaMapEngine {
       }
       this.livestockApplyDayNight?.(wl, stormLampBoost);
     }
+    updateSharedCarLightingMood(stormLampBoost, this.curWetness);
 
     // 5. Varied lived-in Alcalá house & landmark windows (skip redundant material loops when steady!)
     const wf = Math.max(wl.windowFactor, Math.min(0.65, storm * 0.55));
@@ -4379,12 +4600,61 @@ export class AlcalaMapEngine {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleAppBlurOrHide);
+    window.addEventListener('pagehide', this.handleAppBlurOrHide);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('pointercancel', this.onPointerUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', this.handleContextLost);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
+
+  private handleAppBlurOrHide = () => {
+    this.keys.clear();
+    this.joyDx = 0;
+    this.joyDy = 0;
+    this.pointers.clear();
+    this.isDragging = false;
+    this.dragStart = null;
+    if (!this.destroyed) {
+      this.stopPlayerInPlace();
+      this.emitMoveIfNeeded(true, true);
+    }
+    stopWorldWeatherAudio();
+  };
+
+  private handleVisibilityChange = () => {
+    if (document.hidden) {
+      this.handleAppBlurOrHide();
+      return;
+    }
+    if (this.destroyed || this.renderPaused) return;
+    this.lastTime = performance.now();
+    this.smoothFrameMs = 16.6;
+    this.lastResAdjustAt = performance.now();
+    this.currentPixelRatio = this.targetMaxPixelRatio;
+    this.handleResize();
+    this.forceLightingRefresh();
+    notifyReturnedToMapAudio();
+  };
+
+  private handleContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private handleContextRestored = () => {
+    if (this.destroyed) return;
+    this.lastTime = performance.now();
+    this.smoothFrameMs = 16.6;
+    this.lastResAdjustAt = performance.now();
+    this.currentPixelRatio = this.targetMaxPixelRatio;
+    this.handleResize();
+    this.forceLightingRefresh();
+    this.studio.renderer.render(this.scene, this.camera);
+  };
 
   private handleResize = () => {
     const rect = this.mountEl.getBoundingClientRect();
@@ -4521,6 +4791,7 @@ export class AlcalaMapEngine {
       'hunting_forest',
       'pine_temple',
       'lost_forest',
+      'backdooms',
       'chest',
       'property',
       'landmark',
@@ -4572,6 +4843,8 @@ export class AlcalaMapEngine {
       this.callbacks.onOpenPineTemple?.();
     } else if (data.kind === 'lost_forest') {
       this.callbacks.onOpenLostForest?.();
+    } else if (data.kind === 'backdooms') {
+      this.callbacks.onOpenBackdooms?.();
     } else if (data.kind === 'chest' && data.chest) {
       this.callbacks.onSelectChest(data.chest);
     } else if (data.kind === 'property' && data.property) {
@@ -4843,6 +5116,15 @@ export class AlcalaMapEngine {
             const dist = Math.hypot(entry.curX - drivenCar.x, entry.curY - drivenCar.y);
             if (dist < hitRadius) {
               this.remoteCarCooldowns.set(entry.uid, nowMs);
+              if (isProtectedMoneyActivity(entry.activity)) {
+                this.applyProtectedHitEvent({
+                  targetUid: entry.uid,
+                  targetName: entry.nickname,
+                  activity: entry.activity,
+                  message: ACTIVITY_PROTECTION_MESSAGE,
+                });
+                continue;
+              }
               sfx.carBump();
               const knockAngle = Math.atan2(entry.curY - drivenCar.y, entry.curX - drivenCar.x);
               this.spawnMuzzleFlash(
@@ -5280,6 +5562,26 @@ export class AlcalaMapEngine {
       this.callbacks.onOpenLostForest?.();
     }
 
+    // Las BackDooms — Yellow liminal doorway near Casa de la Laja clearing
+    const distBackdooms = Math.hypot(
+      this.playerX - BACKDOOMS_ENTRANCE_SPOT.x,
+      this.playerY - BACKDOOMS_ENTRANCE_SPOT.y,
+    );
+    const nearBackdooms = distBackdooms <= BACKDOOMS_ENTRY_RADIUS;
+    if (nearBackdooms !== this.lastBackdoomsNear) {
+      this.lastBackdoomsNear = nearBackdooms;
+      this.callbacks.onBackdoomsProximityChange?.(nearBackdooms);
+    }
+    if (
+      !this.inputPaused &&
+      this.drivenCarId === null &&
+      distBackdooms <= BACKDOOMS_AUTO_ENTER_RADIUS &&
+      this.elapsed >= this.backdoomsPortalCooldownUntil
+    ) {
+      this.backdoomsPortalCooldownUntil = this.elapsed + 3.5;
+      this.callbacks.onOpenBackdooms?.();
+    }
+
     // Centro Comercial Área Sur — South automatic sliding glass entrance doors
     const distAreaSur = Math.hypot(
       this.playerX - AREA_SUR_ENTRANCE_SPOT.x,
@@ -5565,23 +5867,69 @@ export class AlcalaMapEngine {
     const wl = this.applyWorldDayNight(tx, tz);
     this.frameCounter++;
     if (!this.studio.isSoftwareGl) {
-      const texelStep = (56 * 2) / 1536;
+      const texelStep = (46 * 2) / 1024;
       const snapX = Math.round(tx / texelStep) * texelStep;
       const snapZ = Math.round(tz / texelStep) * texelStep;
-      this.lastShadowSnapX = snapX;
-      this.lastShadowSnapZ = snapZ;
-      this.lastLightDirX = wl.lightDir.x;
-      this.lastLightDirY = wl.lightDir.y;
-      this.lastLightDirZ = wl.lightDir.z;
-      const sunDist = 96;
-      this.sunLight.target.position.set(snapX, 0, snapZ);
-      this.sunLight.position.set(
-        snapX + wl.lightDir.x * sunDist,
-        wl.lightDir.y * sunDist,
-        snapZ + wl.lightDir.z * sunDist,
-      );
-      this.sunLight.target.updateMatrixWorld();
-      this.studio.renderer.shadowMap.needsUpdate = true;
+      const snapMoved =
+        Math.abs(snapX - this.lastShadowSnapX) > 0.005 ||
+        Math.abs(snapZ - this.lastShadowSnapZ) > 0.005;
+      const sunMoved =
+        Number.isNaN(this.lastLightDirX) ||
+        Math.abs(wl.lightDir.x - this.lastLightDirX) > 0.003 ||
+        Math.abs(wl.lightDir.y - this.lastLightDirY) > 0.003 ||
+        Math.abs(wl.lightDir.z - this.lastLightDirZ) > 0.003;
+      const dynamicActive = this.cars.length > 0 || this.remoteAvatars.size > 0;
+      const shouldRefreshShadow =
+        this.frameCounter <= 2 ||
+        snapMoved ||
+        sunMoved ||
+        (dynamicActive && this.frameCounter % 3 === 0);
+      if (shouldRefreshShadow) {
+        if (snapMoved || sunMoved) {
+          this.lastShadowSnapX = snapX;
+          this.lastShadowSnapZ = snapZ;
+          this.lastLightDirX = wl.lightDir.x;
+          this.lastLightDirY = wl.lightDir.y;
+          this.lastLightDirZ = wl.lightDir.z;
+          const sunDist = 96;
+          this.sunLight.target.position.set(snapX, 0, snapZ);
+          this.sunLight.position.set(
+            snapX + wl.lightDir.x * sunDist,
+            wl.lightDir.y * sunDist,
+            snapZ + wl.lightDir.z * sunDist,
+          );
+          this.sunLight.target.updateMatrixWorld();
+        }
+        this.studio.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
+    // Distance-based sector & entity culling (recomputed whenever camera moves > 1.5 units or every 15 frames)
+    const cullDx = tx - this.lastCullX;
+    const cullDz = tz - this.lastCullZ;
+    if (
+      Number.isNaN(this.lastCullX) ||
+      cullDx * cullDx + cullDz * cullDz > 2.25 ||
+      this.frameCounter % 15 === 0
+    ) {
+      this.lastCullX = tx;
+      this.lastCullZ = tz;
+      for (let i = 0; i < this.sectorCullItems.length; i++) {
+        const s = this.sectorCullItems[i];
+        s.group.visible = isWithinCullRadiusSq(tx, tz, s.wx, s.wz, s.radius);
+      }
+      for (let i = 0; i < this.landmarkCullHandles.length; i++) {
+        const lm = this.landmarkCullHandles[i];
+        lm.group.visible = isWithinCullRadiusSq(tx, tz, lm.wx, lm.wz, 195);
+      }
+      for (let i = 0; i < this.propertyHandles.length; i++) {
+        const h = this.propertyHandles[i];
+        h.group.visible = isWithinCullRadiusSq(tx, tz, h.group.position.x, h.group.position.z, 195);
+      }
+      for (let i = 0; i < this.chestHandles.length; i++) {
+        const ch = this.chestHandles[i];
+        ch.group.visible = isWithinCullRadiusSq(tx, tz, ch.group.position.x, ch.group.position.z, 165);
+      }
     }
 
     // Animated environment props & rippling water UVs (distant off-screen biomes strictly culled for max FPS)
@@ -5596,7 +5944,7 @@ export class AlcalaMapEngine {
       return dx * dx + dz * dz <= maxUnits * maxUnits;
     };
 
-    if (nearView(955, 632, 220)) {
+    if (nearView(955, 632, 160)) {
       if (this.fountainAnimator) {
         this.fountainAnimator(this.elapsed);
       } else {
@@ -5609,31 +5957,34 @@ export class AlcalaMapEngine {
     this.meadowGrassAnimator?.(this.elapsed);
     this.mistAnimator?.(this.elapsed);
 
-    for (const sp of this.landmarkSpinners) {
-      sp.rotation.z = this.elapsed * 1.8;
+    for (let i = 0; i < this.landmarkCullHandles.length; i++) {
+      const lm = this.landmarkCullHandles[i];
+      if (!lm.group.visible) continue;
+      if (lm.spinner) lm.spinner.rotation.z = this.elapsed * 1.8;
+      lm.animate?.(this.elapsed);
     }
-    for (const fn of this.landmarkAnimators) {
-      fn(this.elapsed);
-    }
-    if (nearView(LAKE_CENTER.x, LAKE_CENTER.y, 260)) {
+    if (nearView(LAKE_CENTER.x, LAKE_CENTER.y, 175)) {
       this.lakeAnimator?.(this.elapsed);
     }
-    if (nearView(HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 280)) {
+    if (nearView(HUNTING_FOREST_CENTER.x, HUNTING_FOREST_CENTER.y, 175)) {
       this.forestAnimator?.(this.elapsed);
     }
-    if (Math.abs(tx - to3DX(-575)) < 290) {
+    if (Math.abs(tx - to3DX(-575)) < 250) {
       this.oceanAnimator?.(this.elapsed);
     }
-    if (nearView((UNDERSEA_TUNNEL.westPortalX + UNDERSEA_TUNNEL.eastPortalX) * 0.5, UNDERSEA_TUNNEL.y, 320)) {
+    if (nearView(-550, UNDERSEA_TUNNEL.y, 225)) {
       this.underseaTunnelAnimator?.(this.elapsed);
     }
-    if (nearView(-2240, 970, 320)) {
+    if (nearView(-2240, 970, 220)) {
       this.jerezAnimator?.(this.elapsed);
     }
-    if (nearView(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 260)) {
+    if (nearView(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 160)) {
       this.lostForestAnimator?.(this.elapsed);
     }
-    if (this.livestockAnimRigs.length > 0 && nearView(-2240, 2520, 290)) {
+    if (nearView(BACKDOOMS_ENTRANCE_SPOT.x, BACKDOOMS_ENTRANCE_SPOT.y, 140)) {
+      this.backdoomsAnimator?.(this.elapsed);
+    }
+    if (this.livestockAnimRigs.length > 0 && nearView(-2240, 2520, 200)) {
       animateLivestockRigs(
         this.livestockAnimRigs,
         this.elapsed,
@@ -5749,25 +6100,33 @@ export class AlcalaMapEngine {
       }
     }
 
-    for (let i = 0; i < this.palmCrowns.length; i++) {
-      this.palmCrowns[i].rotation.z = Math.sin(this.elapsed * 1.5 + i) * 0.05;
+    if (!this.treesBundleGroupRef || this.treesBundleGroupRef.visible) {
+      for (let i = 0; i < this.palmCrowns.length; i++) {
+        this.palmCrowns[i].rotation.z = Math.sin(this.elapsed * 1.5 + i) * 0.05;
+      }
     }
 
-    // Portal medallion, swirling vortex & glow pulse
-    this.portalAnimator?.(this.elapsed);
-    this.carreraEntranceAnimator?.(this.elapsed, this.lightingState.lampFactor);
-    this.portalHandle.coin.rotation.z = this.elapsed * 3.4;
-    this.portalHandle.coin.position.y = 6.75 + Math.sin(this.elapsed * 3.2) * 0.35;
-    (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
-      0.35 + 0.3 * Math.sin(this.elapsed * 3.8);
+    // Portal medallion, swirling vortex & glow pulse (only when portal sector is visible)
+    if (!this.portalGroupRef || this.portalGroupRef.visible) {
+      this.portalAnimator?.(this.elapsed);
+      this.portalHandle.coin.rotation.z = this.elapsed * 3.4;
+      this.portalHandle.coin.position.y = 6.75 + Math.sin(this.elapsed * 3.2) * 0.35;
+      (this.portalHandle.glowRing.material as THREE.MeshBasicMaterial).opacity =
+        0.35 + 0.3 * Math.sin(this.elapsed * 3.8);
+    }
+    if (!this.carreraEntranceGroupRef || this.carreraEntranceGroupRef.visible) {
+      this.carreraEntranceAnimator?.(this.elapsed, this.lightingState.lampFactor);
+    }
 
     // Fairground animations (noria + góndolas niveladas, tren de 3 vagones, coches de choque, luces)
-    if (this.fairgroundAnimator && nearView(FAIRGROUND_SPOT.x, FAIRGROUND_SPOT.y, 490)) {
+    if (this.fairgroundAnimator && nearView(FAIRGROUND_SPOT.x, FAIRGROUND_SPOT.y, 165)) {
       this.fairgroundAnimator(this.elapsed);
     }
 
     // Properties animations (flags, Domingo horses, cabin chimney smoke)
-    for (const h of this.propertyHandles) {
+    for (let hi = 0; hi < this.propertyHandles.length; hi++) {
+      const h = this.propertyHandles[hi];
+      if (!h.group.visible) continue;
       if (h.flagMesh) {
         h.flagMesh.rotation.y = Math.sin(this.elapsed * 4.2) * 0.25;
       }
@@ -5798,6 +6157,7 @@ export class AlcalaMapEngine {
     // Chest bobbing & halo
     for (let i = 0; i < this.chestHandles.length; i++) {
       const ch = this.chestHandles[i];
+      if (!ch.group.visible) continue;
       ch.bodyGroup.position.y = Math.sin(this.elapsed * 3 + ch.chest.slotIndex * 1.4) * 0.22;
       ch.bodyGroup.rotation.y = Math.sin(this.elapsed * 1.4 + i) * 0.15;
       (ch.halo.material as THREE.MeshBasicMaterial).opacity =
@@ -5899,15 +6259,17 @@ export class AlcalaMapEngine {
         npc.speed = npc.baseSpeed;
       }
 
-      // Distance-cull distant peaceful NPC rigs so off-screen animation doesn't burn CPU
+      // Distance-cull distant peaceful NPC rigs so off-screen animation and draw calls don't burn CPU/GPU
       const npcDx = to3DX(npc.x) - tx;
       const npcDz = to3DZ(npc.y) - tz;
       const npcDistSq = npcDx * npcDx + npcDz * npcDz;
-      const isFarPeaceful = !npc.isAggro && this.talkingNpcId !== npc.id && npcDistSq > 115 * 115;
+      const isFarPeaceful = !npc.isAggro && this.talkingNpcId !== npc.id && npcDistSq > 130 * 130;
       if (isFarPeaceful) {
+        npc.rig.group.visible = false;
         npc.bubble.visible = false;
         continue;
       }
+      npc.rig.group.visible = true;
 
       // Pause neighbor and turn to face player while selling pollen
       if (!npc.isAggro && this.talkingNpcId === npc.id) {
@@ -6200,6 +6562,15 @@ export class AlcalaMapEngine {
               this.bulletsGroup.remove(b.mesh);
               disposeObject3D(b.mesh);
               this.bullets.splice(i, 1);
+              if (isProtectedMoneyActivity(entry.activity)) {
+                this.applyProtectedHitEvent({
+                  targetUid: entry.uid,
+                  targetName: entry.nickname,
+                  activity: entry.activity,
+                  message: ACTIVITY_PROTECTION_MESSAGE,
+                });
+                break;
+              }
               this.spawnMuzzleFlash(
                 b.x,
                 b.y,
@@ -6230,7 +6601,7 @@ export class AlcalaMapEngine {
         car.mesh.visible = false;
         continue;
       }
-      car.mesh.visible = true;
+      car.mesh.visible = isWithinCullRadiusSq(tx, tz, to3DX(car.x), to3DZ(car.y), 195);
       if (car.mode !== 'cruise' || car.route.length === 0) continue;
 
       let targetPt = car.route[car.routeIdx];
@@ -6451,14 +6822,14 @@ export class AlcalaMapEngine {
     const dt = Math.min(0.05, Math.max(0.001, rawMs / 1000));
     this.lastTime = now;
     if (!this.renderPaused) {
-      if (!this.studio.isSoftwareGl && rawMs > 0 && rawMs < 200) {
+      if (!this.studio.isSoftwareGl && rawMs > 0 && rawMs < 75) {
         this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawMs * 0.08;
-        if (this.elapsed > 2.5 && now - this.lastResAdjustAt > 1100 && getGraphicsQualityMode() === 'auto') {
-          const minCrispPr = 1.0;
+        if (this.elapsed > 2.2 && now - this.lastResAdjustAt > 900 && getGraphicsQualityMode() === 'auto') {
+          const minCrispPr = Math.min(1.0, this.targetMaxPixelRatio);
           let nextPr = this.currentPixelRatio;
-          if (this.smoothFrameMs > 29 && nextPr > minCrispPr) {
+          if (this.smoothFrameMs > 24.5 && nextPr > minCrispPr) {
             nextPr = Math.max(minCrispPr, Math.round((nextPr - 0.15) * 100) / 100);
-          } else if (this.smoothFrameMs < 19 && nextPr < this.targetMaxPixelRatio) {
+          } else if (this.smoothFrameMs < 17.5 && nextPr < this.targetMaxPixelRatio) {
             nextPr = Math.min(this.targetMaxPixelRatio, Math.round((nextPr + 0.15) * 100) / 100);
           }
           if (nextPr !== this.currentPixelRatio) {

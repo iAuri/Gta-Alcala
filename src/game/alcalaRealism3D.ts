@@ -1378,7 +1378,7 @@ export function createHyperRealMeadowGrass(
       );
   };
 
-  const maxCount = isSoftwareGl ? 620 : 1080;
+  const maxCount = isSoftwareGl ? 460 : 720;
   const inst = new THREE.InstancedMesh(tuftGeo, tuftMat, maxCount);
   inst.receiveShadow = true;
 
@@ -1417,8 +1417,8 @@ export function createHyperRealMeadowGrass(
 
     dummy.position.set(to3DX(px), gy - 0.05, to3DZ(py));
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    const sx = 0.84 + rand() * 1.05;
-    const sy = 0.6 + rand() * 0.94;
+    const sx = 0.92 + rand() * 1.1;
+    const sy = 0.66 + rand() * 0.96;
     dummy.scale.set(sx, sy, sx);
     dummy.updateMatrix();
     inst.setMatrixAt(count, dummy.matrix);

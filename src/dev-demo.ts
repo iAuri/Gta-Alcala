@@ -35,7 +35,7 @@ import {
   COMBAT_KILL_REWARD_GZC,
   PLATFORMER_DAILY_GZC_CAP,
   POLLEN_DAILY_SELL_CAP,
-  CLAN_BATTLE_DAILY_CAP,
+  CLAN_COSMETICS_TABLE,
   HUMOR_QUOTES,
   DEFAULT_HUNTING_SHOTGUN_SLUG,
   HUNTING_AMMO_MAX_STOCK,
@@ -184,6 +184,12 @@ import {
   type LostForestSaveState,
 } from './shared/lostForest.ts';
 import {
+  BACKDOOMS_ESCAPE_BONUS_GZC,
+  BACKDOOMS_NORMAL_CHEST_GZC,
+  generateBackdoomsMap,
+  getBackdoomsDayInfo,
+} from './shared/backdooms.ts';
+import {
   AREA_SUR_GROCERY_MAP,
   AREA_SUR_MOVIE_MAP,
   BOWLING_GAME_PRICE,
@@ -199,13 +205,22 @@ import {
   rollClanCosmetic,
   rollRandomFishCatch,
 } from './db/service.ts';
+import {
+  CLAN_CONTRIBUTION_MAX_GZC,
+  CLAN_CONTRIBUTION_MIN_GZC,
+  CLAN_DAILY_CAP,
+  CLAN_DONATION_STEP,
+  computeClanMemberIncomeBreakdown,
+  computeClanPassiveBreakdown,
+  validateClanContributionAmount,
+} from './shared/clans.ts';
 import type {
   BootstrapResponse,
   ChatMessage,
   ChestInfo,
-  ClanBattleEntry,
   ClanChestInfo,
   ClanInfo,
+  ClanMembershipInfo,
   GameEventInfo,
   GameHistoryEntry,
   GrowPotInfo,
@@ -323,6 +338,11 @@ interface DemoState {
   jerezChurchDonatedToday: number;
   fairgroundEarnedToday: number;
   fairgroundLastClaimAt: number;
+  clanJoinInvestedBaseline: number;
+  clanTotalContributed: number;
+  clanDonatedToday: number;
+  clanDonatedDayKey: string;
+  clanJoinedAt: string | null;
   clans: ClanInfo[];
   properties: PropertyInfo[];
   passiveItems: PassiveItemInfo[];
@@ -342,7 +362,6 @@ interface DemoState {
   transactions: TransactionEntry[];
   gameHistory: GameHistoryEntry[];
   predictions: PredictionInfo[];
-  battles: ClanBattleEntry[];
   messages: ChatMessage[];
   nextId: number;
   fishingSessions: Map<string, { speciesSlug: string; weightGrams: number; valueGzc: number; practice?: boolean }>;
@@ -385,28 +404,36 @@ function createInitialDemoState(): DemoState {
   const nowIso = new Date().toISOString();
   const usedCoords = new Set<string>();
 
-  const clans: ClanInfo[] = SEED_CLANS.map((c, idx) => ({
-    id: idx + 1,
-    slug: c.slug,
-    name: c.name,
-    description: c.description,
-    specialty: c.specialty,
-    color: c.color,
-    secondaryColor: c.secondaryColor,
-    shieldIcon: c.shieldIcon,
-    bonusType: c.bonusType,
-    bonusPct: c.bonusPct,
-    level: 1,
-    xp: 0,
-    resistance: c.resistance,
-    maxResistance: c.maxResistance,
-    isRecovering: false,
-    recoverUntil: null,
-    winsCount: 0,
-    lossesCount: 0,
-    memberCount: 1,
-    territoriesCount: 0,
-  }));
+  const clans: ClanInfo[] = SEED_CLANS.map((c, idx) => {
+    const breakdown = computeClanPassiveBreakdown(0, 0);
+    return {
+      id: idx + 1,
+      slug: c.slug,
+      name: c.name,
+      description: c.description,
+      specialty: c.specialty,
+      color: c.color,
+      secondaryColor: c.secondaryColor,
+      shieldIcon: c.shieldIcon,
+      bonusType: c.bonusType,
+      bonusPct: 0,
+      level: breakdown.level,
+      xp: breakdown.investedGzc,
+      investedGzc: breakdown.investedGzc,
+      memberIncomePerHour: breakdown.memberIncomePerHour,
+      investmentIncomePerHour: breakdown.investmentIncomePerHour,
+      totalIncomePerHour: breakdown.totalIncomePerHour,
+      nextMilestoneRemainingGzc: breakdown.nextMilestoneRemainingGzc,
+      resistance: c.resistance,
+      maxResistance: c.maxResistance,
+      isRecovering: false,
+      recoverUntil: null,
+      winsCount: 0,
+      lossesCount: 0,
+      memberCount: 0,
+      territoriesCount: 0,
+    };
+  });
 
   const properties: PropertyInfo[] = SEED_PROPERTIES.map((p, idx) => ({
     id: idx + 1,
@@ -623,7 +650,6 @@ function createInitialDemoState(): DemoState {
     ],
     gameHistory: [],
     predictions,
-    battles: [],
     messages: [
       {
         id: 1,
@@ -653,6 +679,11 @@ function createInitialDemoState(): DemoState {
     pollenDayKey: getDailyResetWindow().dayKey,
     clanBattleWonToday: 0,
     clanBattleDayKey: getDailyResetWindow().dayKey,
+    clanJoinInvestedBaseline: 0,
+    clanTotalContributed: 0,
+    clanDonatedToday: 0,
+    clanDonatedDayKey: getDailyResetWindow().dayKey,
+    clanJoinedAt: null,
     highwayBest: null,
     highwaySessions: new Map(),
     seaVessels: [
@@ -808,6 +839,11 @@ function syncDemoDailyResets() {
   if (!clanOpenedMs || clanOpenedMs < dailyStartMs || !clanRespawnMs || clanRespawnMs <= nowMs) {
     demoState.clanChest.respawnAt = null;
   }
+
+  if (demoState.clanDonatedDayKey !== dayKey) {
+    demoState.clanDonatedDayKey = dayKey;
+    demoState.clanDonatedToday = 0;
+  }
 }
 
 function bumpMission(metric: string, delta: number, absoluteValue?: number) {
@@ -843,12 +879,14 @@ function computeWallet(): WalletInfo {
   const churchIncomePerHour =
     computeChurchBasePerHour(demoState.churchTotalDonated) +
     computeChurchRankBonusPerHour(churchRank, demoState.churchTotalDonated);
-  const clanIncomeBonusPct = userClan?.bonusType === 'income' ? userClan.bonusPct : 0;
+  const clanIncomeBonusPct = 0;
+  const clanMembership = computeDemoClanMembership(userClan);
+  const clanPassiveIncomePerHour = clanMembership?.personalTotalIncomePerHour ?? 0;
   const propsEffective =
     propertiesIncomePerHour * (1 + (demoState.incomeMultiplierPct + clanIncomeBonusPct) / 100);
   const passivesEffective = passiveItemsIncomePerHour + clanCosmeticsIncomePerHour;
   const effectiveTotalIncomePerHour = Number(
-    (propsEffective + passivesEffective + churchIncomePerHour).toFixed(2),
+    (propsEffective + passivesEffective + clanPassiveIncomePerHour + churchIncomePerHour).toFixed(2),
   );
   const elapsedHours = Math.min(
     demoState.incomeCapHours,
@@ -866,6 +904,7 @@ function computeWallet(): WalletInfo {
     propertiesIncomePerHour,
     passiveItemsIncomePerHour,
     clanCosmeticsIncomePerHour,
+    clanPassiveIncomePerHour,
     churchIncomePerHour,
     churchTotalDonated: demoState.churchTotalDonated,
     churchRank,
@@ -876,9 +915,34 @@ function computeWallet(): WalletInfo {
   };
 }
 
+function computeDemoClanMembership(clan: ClanInfo | null): ClanMembershipInfo | null {
+  if (!clan) return null;
+  const personal = computeClanMemberIncomeBreakdown({
+    memberCount: clan.memberCount,
+    clanTotalInvestedGzc: clan.investedGzc,
+    joinInvestedBaseline: demoState.clanJoinInvestedBaseline,
+  });
+  return {
+    clanId: clan.id,
+    joinedInvestedBaseline: personal.joinInvestedBaseline,
+    eligibleInvestedGzc: personal.eligibleInvestedGzc,
+    personalMemberIncomePerHour: personal.memberIncomePerHour,
+    personalInvestmentIncomePerHour: personal.investmentIncomePerHour,
+    personalTotalIncomePerHour: personal.totalIncomePerHour,
+    totalContributed: demoState.clanTotalContributed,
+    donatedToday: demoState.clanDonatedToday,
+    dailyCap: CLAN_DAILY_CAP,
+    step: CLAN_DONATION_STEP,
+    minDonation: CLAN_CONTRIBUTION_MIN_GZC,
+    maxSingleDonation: CLAN_CONTRIBUTION_MAX_GZC,
+    joinedAt: demoState.clanJoinedAt ?? new Date().toISOString(),
+  };
+}
+
 function buildBootstrap(): BootstrapResponse {
   syncDemoDailyResets();
   const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
+  const clanMembership = computeDemoClanMembership(clan);
   const now = Date.now();
   const { start: dailyStart } = getDailyResetWindow();
   const dailyStartMs = dailyStart.getTime();
@@ -923,6 +987,7 @@ function buildBootstrap(): BootstrapResponse {
     profile: { ...demoState.profile },
     wallet: computeWallet(),
     clan,
+    clanMembership,
     clans: demoState.clans.map((c) => ({ ...c })),
     properties: demoState.properties.map((p) => ({
       ...p,
@@ -934,7 +999,13 @@ function buildBootstrap(): BootstrapResponse {
     events: demoState.events.map((e) => ({ ...e })),
     chests,
     clanChest,
-    clanCosmetics: demoState.clanCosmetics.map((c) => ({ ...c })),
+    clanCosmetics: CLAN_COSMETICS_TABLE.map((c) => {
+      const owned = demoState.clanCosmetics.find((dc) => dc.slug === c.slug);
+      return {
+        ...c,
+        quantity: owned?.quantity ?? 0,
+      };
+    }),
     fishInventory: demoState.fishInventory.map((f) => ({ ...f })),
     fishingGear: {
       equippedRodSlug: demoState.fishingGear.equippedRodSlug,
@@ -980,7 +1051,35 @@ function buildBootstrap(): BootstrapResponse {
   };
 }
 
-export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): express.Router {
+export interface DevDemoOptions {
+  resetForTest?: boolean;
+  seedClans?: Array<{ id?: number; slug?: string; memberCount?: number; investedGzc?: number }>;
+}
+
+export function createDevDemoRouter(
+  worldTimeHooks?: DemoWorldTimeHooks,
+  options?: DevDemoOptions,
+): express.Router {
+  if (options?.resetForTest) {
+    Object.assign(demoState, createInitialDemoState());
+  }
+  if (options?.seedClans) {
+    for (const seed of options.seedClans) {
+      const target = demoState.clans.find(
+        (c) => (seed.id !== undefined && c.id === seed.id) || (seed.slug !== undefined && c.slug === seed.slug),
+      );
+      if (!target) continue;
+      if (seed.memberCount !== undefined) target.memberCount = Math.max(0, seed.memberCount);
+      if (seed.investedGzc !== undefined) target.xp = Math.max(0, seed.investedGzc);
+      const b = computeClanPassiveBreakdown(target.memberCount, target.xp);
+      target.investedGzc = b.investedGzc;
+      target.memberIncomePerHour = b.memberIncomePerHour;
+      target.investmentIncomePerHour = b.investmentIncomePerHour;
+      target.totalIncomePerHour = b.totalIncomePerHour;
+      target.nextMilestoneRemainingGzc = b.nextMilestoneRemainingGzc;
+      target.level = b.level;
+    }
+  }
   const router = express.Router();
 
   router.post('/bootstrap', (_req, res) => {
@@ -989,6 +1088,35 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
 
   router.patch('/profile', (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.clanId !== undefined) {
+      const existingClanId = demoState.profile.clanId;
+      if (existingClanId !== null) {
+        if (body.clanId !== existingClanId) {
+          res.status(403).json({
+            error: 'Ya perteneces a un clan definitivo. Una vez dentro no puedes salir ni cambiar nunca más.',
+          });
+          return;
+        }
+      } else if (typeof body.clanId === 'number') {
+        const targetClan = demoState.clans.find((c) => c.id === body.clanId);
+        if (!targetClan) {
+          res.status(404).json({ error: 'Clan no encontrado.' });
+          return;
+        }
+        demoState.clanJoinInvestedBaseline = targetClan.xp;
+        demoState.clanTotalContributed = 0;
+        demoState.clanJoinedAt = new Date().toISOString();
+        targetClan.memberCount += 1;
+        const b = computeClanPassiveBreakdown(targetClan.memberCount, targetClan.xp);
+        targetClan.investedGzc = b.investedGzc;
+        targetClan.memberIncomePerHour = b.memberIncomePerHour;
+        targetClan.investmentIncomePerHour = b.investmentIncomePerHour;
+        targetClan.totalIncomePerHour = b.totalIncomePerHour;
+        targetClan.nextMilestoneRemainingGzc = b.nextMilestoneRemainingGzc;
+        targetClan.level = b.level;
+        demoState.profile.clanId = targetClan.id;
+      }
+    }
     if (typeof body.username === 'string') demoState.profile.username = body.username.slice(0, 22);
     if (typeof body.nickname === 'string') demoState.profile.nickname = body.nickname.slice(0, 22);
     if (typeof body.avatarStyle === 'string') demoState.profile.avatarStyle = body.avatarStyle;
@@ -997,7 +1125,6 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     if (typeof body.accessory === 'string') demoState.profile.accessory = body.accessory;
     if (typeof body.favoriteColor === 'string') demoState.profile.favoriteColor = body.favoriteColor;
     if (typeof body.onboardingDone === 'boolean') demoState.profile.onboardingDone = body.onboardingDone;
-    if (typeof body.clanId === 'number') demoState.profile.clanId = body.clanId;
     res.json(buildBootstrap());
   });
 
@@ -1707,7 +1834,31 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     const equipSlots = ['hat', 'accessory', 'shirt', 'weapon', 'pants', 'outfit'];
     if (item.effectType === 'ammo') {
       demoState.profile.ammo += Math.max(1, Number(item.effectValue) || 100);
-    } else if (item.effectType !== 'clan_restore') {
+    } else if (item.effectType === 'clan_restore') {
+      syncDemoDailyResets();
+      const myClan = demoState.clans.find((c) => c.id === demoState.profile.clanId);
+      if (!myClan) {
+        res.status(400).json({ error: 'Únete a un clan primero para aportar este estandarte.' });
+        return;
+      }
+      const boostGzc = Math.max(5, Math.min(CLAN_DAILY_CAP, Number(item.effectValue) || 500));
+      if (demoState.clanDonatedToday + boostGzc > CLAN_DAILY_CAP) {
+        res.status(400).json({
+          error: `Límite diario de aportación al clan alcanzado (${demoState.clanDonatedToday.toLocaleString('es-ES')}/${CLAN_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+        });
+        return;
+      }
+      demoState.clanDonatedToday += boostGzc;
+      demoState.clanTotalContributed += boostGzc;
+      myClan.xp += boostGzc;
+      const breakdown = computeClanPassiveBreakdown(myClan.memberCount, myClan.xp);
+      myClan.investedGzc = breakdown.investedGzc;
+      myClan.memberIncomePerHour = breakdown.memberIncomePerHour;
+      myClan.investmentIncomePerHour = breakdown.investmentIncomePerHour;
+      myClan.totalIncomePerHour = breakdown.totalIncomePerHour;
+      myClan.nextMilestoneRemainingGzc = breakdown.nextMilestoneRemainingGzc;
+      myClan.level = breakdown.level;
+    } else {
       if (equipSlots.includes(item.effectType)) {
         for (const s of demoState.shopItems) {
           if (s.effectType === item.effectType) s.equipped = false;
@@ -1756,47 +1907,105 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
   });
 
   router.post('/clans/:id/join', (req, res) => {
+    if (demoState.profile.clanId !== null) {
+      res.status(403).json({
+        error:
+          'Ya perteneces a un clan definitivo. Una vez dentro de un clan no puedes salir ni cambiar nunca más.',
+      });
+      return;
+    }
     const clan = demoState.clans.find((c) => c.id === Number(req.params.id));
     if (!clan) {
       res.status(404).json({ error: 'Clan no encontrado.' });
       return;
     }
+    demoState.clanJoinInvestedBaseline = clan.xp;
+    demoState.clanTotalContributed = 0;
+    demoState.clanJoinedAt = new Date().toISOString();
+    clan.memberCount += 1;
+    const b = computeClanPassiveBreakdown(clan.memberCount, clan.xp);
+    clan.investedGzc = b.investedGzc;
+    clan.memberIncomePerHour = b.memberIncomePerHour;
+    clan.investmentIncomePerHour = b.investmentIncomePerHour;
+    clan.totalIncomePerHour = b.totalIncomePerHour;
+    clan.nextMilestoneRemainingGzc = b.nextMilestoneRemainingGzc;
+    clan.level = b.level;
     demoState.profile.clanId = clan.id;
     res.json({ clan, state: buildBootstrap() });
   });
 
-  router.post('/clans/:id/challenge', (req, res) => {
-    const defender = demoState.clans.find((c) => c.id === Number(req.params.id));
-    const attacker = demoState.clans.find((c) => c.id === demoState.profile.clanId);
-    if (!defender || !attacker) {
-      res.status(400).json({ error: 'Únete a un clan primero.' });
+  router.post('/clans/:id/contribute', (req, res) => {
+    syncDemoDailyResets();
+    const clanId = Number(req.params.id);
+    const check = validateClanContributionAmount(req.body?.amount);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
       return;
     }
-    const attackerWon = Math.random() >= 0.45;
-    const damage = Math.floor(15 + Math.random() * 20);
-    const battle: ClanBattleEntry = {
-      id: demoState.nextId++,
-      attackerClanName: attacker.name,
-      attackerClanColor: attacker.color,
-      defenderClanName: defender.name,
-      defenderClanColor: defender.color,
-      zoneName: 'Plaza Alta',
-      challengeType: String(req.body?.challengeType ?? 'duelo'),
-      damage,
-      attackerWon,
-      summary: attackerWon ? `Victoria demo de ${attacker.name}` : `${defender.name} defendió su plaza`,
-      createdAt: new Date().toISOString(),
-    };
-    demoState.battles.unshift(battle);
-    res.json({ battle, state: buildBootstrap() });
+    const clan = demoState.clans.find((c) => c.id === clanId);
+    if (!clan) {
+      res.status(404).json({ error: 'Clan no encontrado.' });
+      return;
+    }
+    if (demoState.profile.clanId !== clan.id) {
+      res.status(403).json({ error: 'Solo puedes aportar dinero a tu clan actual.' });
+      return;
+    }
+    if (demoState.clanDonatedToday + check.amount > CLAN_DAILY_CAP) {
+      res.status(400).json({
+        error: `Límite diario de aportación al clan alcanzado (${demoState.clanDonatedToday.toLocaleString('es-ES')}/${CLAN_DAILY_CAP.toLocaleString('es-ES')} GZC hoy). Vuelve mañana.`,
+      });
+      return;
+    }
+    if (!debitDemoTotal(check.amount)) {
+      res.status(400).json({ error: `Necesitas ${check.amount.toLocaleString('es-ES')} GZC para aportar.` });
+      return;
+    }
+    demoState.totalSpent += check.amount;
+    demoState.clanDonatedToday += check.amount;
+    demoState.clanTotalContributed += check.amount;
+    clan.xp += check.amount;
+    const breakdown = computeClanPassiveBreakdown(clan.memberCount, clan.xp);
+    clan.investedGzc = breakdown.investedGzc;
+    clan.memberIncomePerHour = breakdown.memberIncomePerHour;
+    clan.investmentIncomePerHour = breakdown.investmentIncomePerHour;
+    clan.totalIncomePerHour = breakdown.totalIncomePerHour;
+    clan.nextMilestoneRemainingGzc = breakdown.nextMilestoneRemainingGzc;
+    clan.level = breakdown.level;
+
+    const personal = computeClanMemberIncomeBreakdown({
+      memberCount: clan.memberCount,
+      clanTotalInvestedGzc: clan.investedGzc,
+      joinInvestedBaseline: demoState.clanJoinInvestedBaseline,
+    });
+
+    recordTx(
+      'clan_invest',
+      -check.amount,
+      `Aportación al ${clan.name}: +${check.amount.toLocaleString('es-ES')} GZC (tu renta: ${personal.totalIncomePerHour} GZC/h)`,
+    );
+    bumpMission('clan_invest', 1);
+    addXp(
+      Math.max(2, Math.floor(check.amount / 15)),
+      Math.max(1, Math.floor(check.amount / 50)),
+    );
+    res.json({
+      contributed: check.amount,
+      totalIncomePerHour: personal.totalIncomePerHour,
+      state: buildBootstrap(),
+    });
+  });
+
+  router.post('/clans/:id/challenge', (_req, res) => {
+    res.status(410).json({ error: 'Las batallas entre clanes han sido sustituidas por aportaciones pasivas.' });
   });
 
   router.post('/clans/:id/recover', (_req, res) => {
-    res.json({ state: buildBootstrap() });
+    res.status(410).json({ error: 'Los clanes ya no usan resistencia ni combates.' });
   });
 
   router.get('/clans/battles', (_req, res) => {
-    res.json({ battles: demoState.battles });
+    res.json({ battles: [] });
   });
 
   router.post('/missions/track', (req, res) => {
@@ -3322,7 +3531,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
   router.get('/rankings', (_req, res) => {
     const wallet = computeWallet();
     const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
-    const clanIncomeBonusPct = clan?.bonusType === 'income' ? clan.bonusPct : 0;
+    const clanIncomeBonusPct = 0;
     const propsList = demoState.properties
       .filter((p) => p.ownerUserId === 1)
       .map((p) => ({ name: p.name, level: p.level, incomePerHour: p.currentIncomePerHour }))
@@ -3342,6 +3551,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       propertiesBonusPct: demoState.incomeMultiplierPct + clanIncomeBonusPct,
       passiveItemsBasePerHour: wallet.passiveItemsIncomePerHour,
       clanCosmeticsBasePerHour: wallet.clanCosmeticsIncomePerHour,
+      clanPassiveBasePerHour: wallet.clanPassiveIncomePerHour,
       churchBasePerHour: computeChurchBasePerHour(demoState.churchTotalDonated),
       churchRankBonusPerHour: computeChurchRankBonusPerHour(churchRank, demoState.churchTotalDonated),
       churchRank,
@@ -4847,6 +5057,167 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     }
     demoLostForestState.updatedAt = new Date().toISOString();
     res.json({ ok: true, forestState: demoLostForestState, state: buildBootstrap(), boughtName: item.name });
+  });
+
+  // Las BackDooms — Local/Demo handlers (daily 10:00 Europe/Madrid reset)
+  const demoBackdoomsOpenedByDay = new Map<string, Set<string>>();
+  const demoBackdoomsEscapedDays = new Set<string>();
+  const getDemoBackdoomsOpened = (dayKey: string) => {
+    let set = demoBackdoomsOpenedByDay.get(dayKey);
+    if (!set) {
+      set = new Set<string>();
+      demoBackdoomsOpenedByDay.set(dayKey, set);
+    }
+    return set;
+  };
+
+  router.get('/backdooms/state', (_req, res) => {
+    const dayInfo = getBackdoomsDayInfo();
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const openedSet = getDemoBackdoomsOpened(dayInfo.dayKey);
+    const openedChestIds = [...openedSet];
+    const escapedToday = demoBackdoomsEscapedDays.has(dayInfo.dayKey);
+    const earnedToday =
+      openedChestIds.length * BACKDOOMS_NORMAL_CHEST_GZC +
+      (escapedToday ? BACKDOOMS_ESCAPE_BONUS_GZC : 0);
+    const vaultBalance = Number(demoState.vaultBalance ?? 0);
+
+    // Match production security contract: never send keyChestId to client.
+    res.json({
+      ok: true,
+      dayInfo,
+      openedChestIds,
+      totalChests: dailyMap.chests.length,
+      normalChestGzc: BACKDOOMS_NORMAL_CHEST_GZC,
+      escapeBonusGzc: BACKDOOMS_ESCAPE_BONUS_GZC,
+      hasKey: openedSet.has(dailyMap.keyChestId),
+      escapedToday,
+      earnedToday,
+      balance: demoState.balance,
+      vaultBalance,
+      totalBalance: demoState.balance + vaultBalance,
+    });
+  });
+
+  router.post('/backdooms/open-chest', (req, res) => {
+    const chestId = typeof req.body?.chestId === 'string' ? req.body.chestId.trim() : '';
+    const clientDayKey = typeof req.body?.dayKey === 'string' ? req.body.dayKey.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,64}$/.test(chestId)) {
+      res.status(400).json({ error: 'Identificador de cofre no válido.' });
+      return;
+    }
+    const dayInfo = getBackdoomsDayInfo();
+    if (clientDayKey && clientDayKey !== dayInfo.dayKey) {
+      res.status(409).json({
+        error: 'El laberinto acaba de reiniciarse a las 10:00. Vuelve a entrar para abrir los nuevos cofres.',
+        rotated: true,
+      });
+      return;
+    }
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const chestDef = dailyMap.chests.find((c) => c.id === chestId);
+    if (!chestDef) {
+      res.status(404).json({ error: 'Ese cofre no existe en el laberinto de hoy.' });
+      return;
+    }
+    const openedSet = getDemoBackdoomsOpened(dayInfo.dayKey);
+    const isKeyChest = chestDef.id === dailyMap.keyChestId;
+    const vaultBalance = Number(demoState.vaultBalance ?? 0);
+    if (openedSet.has(chestDef.id)) {
+      const openedChestIds = [...openedSet];
+      const earnedToday =
+        openedChestIds.length * BACKDOOMS_NORMAL_CHEST_GZC +
+        (demoBackdoomsEscapedDays.has(dayInfo.dayKey) ? BACKDOOMS_ESCAPE_BONUS_GZC : 0);
+      res.json({
+        ok: true,
+        saved: true,
+        alreadyOpened: true,
+        rewardGzc: 0,
+        isKeyChest,
+        hasKey: openedSet.has(dailyMap.keyChestId),
+        openedChestIds,
+        earnedToday,
+        balance: demoState.balance,
+        vaultBalance,
+        totalBalance: demoState.balance + vaultBalance,
+      });
+      return;
+    }
+    openedSet.add(chestDef.id);
+    demoState.balance += BACKDOOMS_NORMAL_CHEST_GZC;
+    demoState.totalEarned += BACKDOOMS_NORMAL_CHEST_GZC;
+    recordTx(
+      'backdooms_chest',
+      BACKDOOMS_NORMAL_CHEST_GZC,
+      isKeyChest ? 'Las BackDooms · Cofre de la llave' : 'Las BackDooms · Cofre',
+    );
+    bumpMission('earn_gzc', BACKDOOMS_NORMAL_CHEST_GZC);
+    const openedChestIds = [...openedSet];
+    const earnedToday =
+      openedChestIds.length * BACKDOOMS_NORMAL_CHEST_GZC +
+      (demoBackdoomsEscapedDays.has(dayInfo.dayKey) ? BACKDOOMS_ESCAPE_BONUS_GZC : 0);
+    res.json({
+      ok: true,
+      saved: true,
+      alreadyOpened: false,
+      rewardGzc: BACKDOOMS_NORMAL_CHEST_GZC,
+      isKeyChest,
+      hasKey: openedSet.has(dailyMap.keyChestId),
+      openedChestIds,
+      earnedToday,
+      balance: demoState.balance,
+      vaultBalance,
+      totalBalance: demoState.balance + vaultBalance,
+    });
+  });
+
+  router.post('/backdooms/escape', (req, res) => {
+    const dayInfo = getBackdoomsDayInfo();
+    const clientDayKey = typeof req.body?.dayKey === 'string' ? req.body.dayKey.trim() : '';
+    if (clientDayKey && clientDayKey !== dayInfo.dayKey) {
+      res.status(409).json({
+        error: 'El laberinto acaba de reiniciarse a las 10:00. Vuelve a entrar.',
+        rotated: true,
+      });
+      return;
+    }
+    const dailyMap = generateBackdoomsMap(dayInfo.dayKey);
+    const openedSet = getDemoBackdoomsOpened(dayInfo.dayKey);
+    if (!openedSet.has(dailyMap.keyChestId)) {
+      res.status(400).json({ error: 'Necesitas encontrar la llave antes de escapar.' });
+      return;
+    }
+    const vaultBalance = Number(demoState.vaultBalance ?? 0);
+    if (demoBackdoomsEscapedDays.has(dayInfo.dayKey)) {
+      const earnedToday =
+        openedSet.size * BACKDOOMS_NORMAL_CHEST_GZC + BACKDOOMS_ESCAPE_BONUS_GZC;
+      res.json({
+        ok: true,
+        firstEscapeToday: false,
+        bonusGzc: 0,
+        earnedToday,
+        balance: demoState.balance,
+        vaultBalance,
+        totalBalance: demoState.balance + vaultBalance,
+      });
+      return;
+    }
+    demoBackdoomsEscapedDays.add(dayInfo.dayKey);
+    demoState.balance += BACKDOOMS_ESCAPE_BONUS_GZC;
+    demoState.totalEarned += BACKDOOMS_ESCAPE_BONUS_GZC;
+    recordTx('backdooms_escape', BACKDOOMS_ESCAPE_BONUS_GZC, 'Las BackDooms · Escape diario');
+    bumpMission('earn_gzc', BACKDOOMS_ESCAPE_BONUS_GZC);
+    const earnedToday =
+      openedSet.size * BACKDOOMS_NORMAL_CHEST_GZC + BACKDOOMS_ESCAPE_BONUS_GZC;
+    res.json({
+      ok: true,
+      firstEscapeToday: true,
+      bonusGzc: BACKDOOMS_ESCAPE_BONUS_GZC,
+      earnedToday,
+      balance: demoState.balance,
+      vaultBalance,
+      totalBalance: demoState.balance + vaultBalance,
+    });
   });
 
   // Centro Comercial Área Sur (Jerez) demo handlers

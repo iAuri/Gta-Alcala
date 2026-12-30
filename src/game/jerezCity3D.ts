@@ -2036,14 +2036,12 @@ export function createJerezCityGroup(
     bumpScale: 0.1,
     roughness: 0.88,
   });
-  const glassBlueMat = new THREE.MeshPhysicalMaterial({
+  const glassBlueMat = new THREE.MeshStandardMaterial({
     color: 0x4690b5,
     map: rt.windowGlassTex,
-    roughness: 0.08,
-    metalness: 0.16,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    reflectivity: 0.96,
+    roughness: 0.14,
+    metalness: 0.48,
+    envMapIntensity: 1.35,
   });
   const roofTileTex = makeRoofTileTexture(anisotropy);
   const roofTileMat = new THREE.MeshStandardMaterial({
@@ -2066,12 +2064,11 @@ export function createJerezCityGroup(
     bumpScale: 0.14,
     roughness: 0.92,
   });
-  const azulejoMat = new THREE.MeshPhysicalMaterial({
+  const azulejoMat = new THREE.MeshStandardMaterial({
     map: rt.azulejoAlbedo,
-    roughness: 0.16,
-    metalness: 0.08,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.1,
+    roughness: 0.22,
+    metalness: 0.18,
+    envMapIntensity: 1.2,
   });
   const umbrellaCreamStripe = new THREE.MeshStandardMaterial({
     map: makeStripedUmbrellaTexture('#F8F2E4', '#B91C1C'),
@@ -2093,7 +2090,7 @@ export function createJerezCityGroup(
   const lampWorldCoords: Array<[number, number, number]> = [];
   let lampHeadMatRef: THREE.MeshStandardMaterial | null = null;
   let lampPoolMatRef: THREE.MeshBasicMaterial | null = null;
-  let areaSurCurtainMatRef: THREE.MeshPhysicalMaterial | null = null;
+  let areaSurCurtainMatRef: THREE.MeshStandardMaterial | null = null;
 
   // Facade PBR materials (albedo + bump + night emissive window maps!)
   const midFacadeSpecs: [string, string, number, number][] = [
@@ -3280,28 +3277,24 @@ export function createJerezCityGroup(
     });
 
     const curtainTex = makeCurtainWallTextures(anisotropy);
-    const curtainGlassMat = new THREE.MeshPhysicalMaterial({
+    const curtainGlassMat = new THREE.MeshStandardMaterial({
       map: curtainTex.map,
       bumpMap: curtainTex.bumpMap,
       bumpScale: 0.09,
       emissive: new THREE.Color(0xffdfa3),
       emissiveIntensity: 0,
-      roughness: 0.08,
-      metalness: 0.28,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      reflectivity: 0.96,
+      roughness: 0.14,
+      metalness: 0.45,
+      envMapIntensity: 1.35,
     });
     areaSurCurtainMatRef = curtainGlassMat;
 
-    const canopyGlassMat = new THREE.MeshPhysicalMaterial({
+    const canopyGlassMat = new THREE.MeshStandardMaterial({
       color: 0xaad0e6,
-      roughness: 0.06,
-      metalness: 0.18,
+      roughness: 0.14,
+      metalness: 0.35,
       transparent: true,
       opacity: 0.62,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
       depthWrite: false,
     });
 
@@ -3334,12 +3327,11 @@ export function createJerezCityGroup(
       roughness: 0.54,
       metalness: 0.16,
     });
-    const solarPanelMat = new THREE.MeshPhysicalMaterial({
+    const solarPanelMat = new THREE.MeshStandardMaterial({
       color: 0x162436,
-      roughness: 0.16,
-      metalness: 0.72,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.08,
+      roughness: 0.2,
+      metalness: 0.76,
+      envMapIntensity: 1.25,
     });
     const warmCeilingGlowMat = new THREE.MeshBasicMaterial({ color: 0xfff1d4 });
     const ledStripMat = new THREE.MeshBasicMaterial({ color: 0xf4f8ff });
@@ -4483,14 +4475,12 @@ export function createJerezCityGroup(
       roughness: 0.92,
       metalness: 0.02,
     });
-    const tintedGlassMat = new THREE.MeshPhysicalMaterial({
+    const tintedGlassMat = new THREE.MeshStandardMaterial({
       color: 0x0b1220,
-      roughness: 0.08,
-      metalness: 0.25,
+      roughness: 0.12,
+      metalness: 0.45,
       transparent: true,
-      opacity: 0.48,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      opacity: 0.52,
     });
     const neonCyanMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
     const neonMagentaMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
