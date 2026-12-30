@@ -72,6 +72,7 @@ import {
   rebalanceAuriTo170Once,
   rebalanceAuriTo360Once,
   rebalanceAuriTo360V2Once,
+  refundLastPropertyForAuriOnce,
   reconcileOwnedPropertiesByActualSpend,
   ensureJerezChurchTable,
   fetchEnrichedClans,
@@ -13670,6 +13671,7 @@ async function startServer() {
     await rebalanceAuriTo170Once();
     await rebalanceAuriTo360Once();
     await rebalanceAuriTo360V2Once();
+    await refundLastPropertyForAuriOnce();
     await ensureSeaTables();
   }
 

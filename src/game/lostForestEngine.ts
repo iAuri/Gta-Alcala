@@ -2415,7 +2415,7 @@ export class LostForestEngine {
       );
       this.sunLight.target.position.set(snapX, this.py, snapZ);
       this.sunLight.target.updateMatrixWorld();
-      if (!this.isSoftwareGl && (snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || this.frameCounter % 3 === 0)) {
+      if (!this.isSoftwareGl) {
         this.lastShadowSnapX = snapX;
         this.lastShadowSnapZ = snapZ;
         this.renderer.shadowMap.needsUpdate = true;

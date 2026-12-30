@@ -5568,29 +5568,20 @@ export class AlcalaMapEngine {
       const texelStep = (56 * 2) / 1536;
       const snapX = Math.round(tx / texelStep) * texelStep;
       const snapZ = Math.round(tz / texelStep) * texelStep;
-      const dirMoved =
-        Math.abs(wl.lightDir.x - this.lastLightDirX) > 0.008 ||
-        Math.abs(wl.lightDir.y - this.lastLightDirY) > 0.008 ||
-        Math.abs(wl.lightDir.z - this.lastLightDirZ) > 0.008;
-      const moved = snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || dirMoved;
-      if (moved) {
-        this.lastShadowSnapX = snapX;
-        this.lastShadowSnapZ = snapZ;
-        this.lastLightDirX = wl.lightDir.x;
-        this.lastLightDirY = wl.lightDir.y;
-        this.lastLightDirZ = wl.lightDir.z;
-        const sunDist = 96;
-        this.sunLight.target.position.set(snapX, 0, snapZ);
-        this.sunLight.position.set(
-          snapX + wl.lightDir.x * sunDist,
-          wl.lightDir.y * sunDist,
-          snapZ + wl.lightDir.z * sunDist,
-        );
-        this.sunLight.target.updateMatrixWorld();
-        this.studio.renderer.shadowMap.needsUpdate = true;
-      } else if (this.frameCounter % 16 === 0) {
-        this.studio.renderer.shadowMap.needsUpdate = true;
-      }
+      this.lastShadowSnapX = snapX;
+      this.lastShadowSnapZ = snapZ;
+      this.lastLightDirX = wl.lightDir.x;
+      this.lastLightDirY = wl.lightDir.y;
+      this.lastLightDirZ = wl.lightDir.z;
+      const sunDist = 96;
+      this.sunLight.target.position.set(snapX, 0, snapZ);
+      this.sunLight.position.set(
+        snapX + wl.lightDir.x * sunDist,
+        wl.lightDir.y * sunDist,
+        snapZ + wl.lightDir.z * sunDist,
+      );
+      this.sunLight.target.updateMatrixWorld();
+      this.studio.renderer.shadowMap.needsUpdate = true;
     }
 
     // Animated environment props & rippling water UVs (distant off-screen biomes strictly culled for max FPS)

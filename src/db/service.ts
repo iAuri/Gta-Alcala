@@ -3152,3 +3152,143 @@ export async function rebalanceAuriTo360V2Once(): Promise<void> {
   );
 }
 
+export const AURI_REFUND_LAST_PROPERTY_KEY = 'auri_refund_last_property_v1';
+
+export async function refundLastPropertyForAuriOnce(): Promise<void> {
+  const [alreadyDone] = await db
+    .select({ key: gameConfig.key })
+    .from(gameConfig)
+    .where(eq(gameConfig.key, AURI_REFUND_LAST_PROPERTY_KEY))
+    .limit(1);
+  if (alreadyDone) return;
+
+  const allUsers = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      nickname: profiles.nickname,
+    })
+    .from(users)
+    .leftJoin(profiles, eq(profiles.userId, users.id));
+
+  const auri =
+    allUsers.find((u) => isAuriAdminEmail(u.email)) ??
+    allUsers.find((u) => {
+      const nick = (u.nickname ?? '').trim().toLowerCase();
+      return nick === 'auri' || nick === 'aurii';
+    });
+
+  if (!auri) {
+    return;
+  }
+
+  await db.transaction(async (tx) => {
+    const [lastBuyTx] = await tx
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, auri.userId),
+          eq(transactions.type, 'property_buy'),
+        ),
+      )
+      .orderBy(desc(transactions.createdAt))
+      .limit(1);
+
+    let propToRefund: typeof properties.$inferSelect | undefined;
+    let refundAmount = 50000;
+
+    if (lastBuyTx) {
+      refundAmount = Math.abs(Number(lastBuyTx.amount || 0));
+      const refSlug = lastBuyTx.refId;
+      if (refSlug) {
+        const [p] = await tx
+          .select()
+          .from(properties)
+          .where(and(eq(properties.ownerUserId, auri.userId), eq(properties.slug, refSlug)))
+          .limit(1);
+        propToRefund = p;
+      }
+    }
+
+    if (!propToRefund) {
+      const owned = await tx
+        .select()
+        .from(properties)
+        .where(eq(properties.ownerUserId, auri.userId))
+        .orderBy(desc(properties.updatedAt))
+        .limit(1);
+      propToRefund = owned[0];
+      if (propToRefund) {
+        refundAmount = Math.max(refundAmount, Number(propToRefund.totalInvested || propToRefund.basePrice || 50000));
+      }
+    }
+
+    if (propToRefund) {
+      await tx
+        .update(properties)
+        .set({
+          ownerUserId: null,
+          level: 1,
+          baseIncomePerHour: 0,
+          totalInvested: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(properties.id, propToRefund.id));
+    }
+
+    const [wallet] = await tx
+      .select()
+      .from(wallets)
+      .where(eq(wallets.userId, auri.userId))
+      .limit(1);
+
+    const newBalance = Number(wallet?.balance ?? 0) + refundAmount;
+    const newTotalEarned = Number(wallet?.totalEarned ?? 0) + refundAmount;
+
+    await tx
+      .update(wallets)
+      .set({
+        balance: newBalance,
+        totalEarned: newTotalEarned,
+        updatedAt: new Date(),
+      })
+      .where(eq(wallets.userId, auri.userId));
+
+    await tx.insert(transactions).values({
+      userId: auri.userId,
+      type: 'property_refund',
+      amount: refundAmount,
+      balanceAfter: newBalance,
+      description: `Devolución por compra errónea${propToRefund ? ` de ${propToRefund.name}` : ''}`,
+      refId: propToRefund?.slug ?? lastBuyTx?.refId ?? 'refund',
+    });
+
+    const [prof] = await tx
+      .select({ propertiesBoughtCount: profiles.propertiesBoughtCount })
+      .from(profiles)
+      .where(eq(profiles.userId, auri.userId))
+      .limit(1);
+
+    const currentCount = Math.max(0, Number(prof?.propertiesBoughtCount ?? 1) - 1);
+    await tx
+      .update(profiles)
+      .set({ propertiesBoughtCount: currentCount })
+      .where(eq(profiles.userId, auri.userId));
+
+    await tx
+      .insert(gameConfig)
+      .values({
+        key: AURI_REFUND_LAST_PROPERTY_KEY,
+        value: JSON.stringify({
+          refundedProperty: propToRefund?.name ?? lastBuyTx?.refId ?? 'desconocida',
+          refundAmount,
+          at: new Date().toISOString(),
+        }),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing();
+  });
+}
+
+
