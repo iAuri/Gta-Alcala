@@ -254,12 +254,15 @@ import {
   FEED_PURCHASE_PACKAGES,
   FORAGE_HARVEST_COOLDOWN_MS,
   GESTATION_DURATION_MS,
+  LIVESTOCK_BIRTH_RECOVERY_DAYS,
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_PRODUCTS_BY_ID,
   LIVESTOCK_PARCEL_PRICE,
   LIVESTOCK_SPECIES_BY_ID,
+  MAX_OFFSPRING_PER_BIRTH,
   PRODUCING_FACILITY_IDS,
+  applyLivestockFeedRation,
   computeLivestockEconomics,
   computeMercadonaMarketQuotes,
   computeWelfarePct,
@@ -270,6 +273,7 @@ import {
   getFacilityUpgradeCost,
   getFeedMaxKg,
   getFreeForageGainKg,
+  getMotherRecoveryRemainingSec,
   getPendingUnitsByFacility,
   getSpeciesCapacity,
   getStorageMaxUnits,
@@ -10712,6 +10716,14 @@ app.post('/api/livestock/parcels/:propertyId/buy-animals', requireAuth, async (r
       else herd.adults += quantity;
       farm.animalExpensesGzc += totalCost;
       farm.totalExpensesGzc += totalCost;
+      const totalAnimalsAfterBuy = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+      farm.welfarePct = computeWelfarePct(
+        farm.feedKg,
+        totalAnimalsAfterBuy,
+        farm.waterPct,
+        farm.cleanlinessPct,
+        farm.feedSatietyPct,
+      );
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
       const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + totalCost;
       const [updatedProp] = await tx
@@ -10780,7 +10792,13 @@ app.post('/api/livestock/parcels/:propertyId/buy-feed', requireAuth, async (req:
       farm.feedExpensesGzc += pkg.costGzc;
       farm.totalExpensesGzc += pkg.costGzc;
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      farm.welfarePct = computeWelfarePct(
+        farm.feedKg,
+        totalAnimals,
+        farm.waterPct,
+        farm.cleanlinessPct,
+        farm.feedSatietyPct,
+      );
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
       const nextTotalInvested = Math.max(LIVESTOCK_PARCEL_PRICE, prop.totalInvested) + pkg.costGzc;
       const [updatedProp] = await tx
@@ -10842,7 +10860,13 @@ app.post('/api/livestock/parcels/:propertyId/produce-forage', requireAuth, async
       farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + gainKg) * 10) / 10);
       farm.lastForageAt = new Date(nowMs).toISOString();
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      farm.welfarePct = computeWelfarePct(
+        farm.feedKg,
+        totalAnimals,
+        farm.waterPct,
+        farm.cleanlinessPct,
+        farm.feedSatietyPct,
+      );
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
       return { prop, farm, gainKg };
     });
@@ -10936,22 +10960,19 @@ app.post('/api/livestock/parcels/:propertyId/care', requireAuth, async (req: Aut
           refId: prop.slug,
         });
       } else if (action === 'feed') {
-        if (farm.feedKg < 4) {
-          throw Object.assign(
-            new Error('No queda pienso suficiente en el silo. Compra pienso o cosecha forraje.'),
-            { status: 400 },
-          );
-        }
-        farm.feedKg = Math.round((farm.feedKg - 4) * 10) / 10;
-        farm.waterPct = Math.min(100, farm.waterPct + 3);
-        for (const sp of ['vaca', 'gallina', 'cerdo', 'oveja', 'cabra'] as LivestockSpeciesId[]) {
-          if (farm.herds[sp].young > 0) {
-            farm.herds[sp].growthProgress = Math.min(99, farm.herds[sp].growthProgress + 14);
-          }
+        const ration = applyLivestockFeedRation(farm);
+        if (!ration.ok) {
+          throw Object.assign(new Error(ration.error), { status: 400 });
         }
       }
       const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-      farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+      farm.welfarePct = computeWelfarePct(
+        farm.feedKg,
+        totalAnimals,
+        farm.waterPct,
+        farm.cleanlinessPct,
+        farm.feedSatietyPct,
+      );
       await saveLivestockFarmState(prop.id, prop.ownerUserId, farm, tx);
       let nextProp = prop;
       if (actionCostGzc > 0) {
@@ -11014,6 +11035,17 @@ app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: Au
           { status: 409 },
         );
       }
+      const recoveryRemSec = getMotherRecoveryRemainingSec(herd, nowMs);
+      if (recoveryRemSec > 0) {
+        const d = Math.floor(recoveryRemSec / 86400);
+        const h = Math.floor((recoveryRemSec % 86400) / 3600);
+        const m = Math.floor((recoveryRemSec % 3600) / 60);
+        const label = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}min`;
+        throw Object.assign(
+          new Error(`La madre está en recuperación postparto tras el último nacimiento. Faltan ${label} para volver a reproducirse.`),
+          { status: 409 },
+        );
+      }
       const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
       if (herd.adults < 2) {
         throw Object.assign(new Error(`Necesitas al menos 2 adultos de ${sp.name} para iniciar la reproducción.`), { status: 400 });
@@ -11030,10 +11062,7 @@ app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: Au
           { status: 400 },
         );
       }
-      const expectedOffspring = Math.min(
-        cap - (herd.adults + herd.young),
-        speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1,
-      );
+      const expectedOffspring = MAX_OFFSPRING_PER_BIRTH;
       const startedIso = new Date(nowMs).toISOString();
       const dueIso = new Date(nowMs + GESTATION_DURATION_MS).toISOString();
       herd.breeding = {
@@ -11053,7 +11082,14 @@ app.post('/api/livestock/parcels/:propertyId/breed', requireAuth, async (req: Au
       buildServerLivestockDetail(result.prop, result.farm),
       getBootstrapState(user.uid, user.email),
     ]);
-    res.json({ ok: true, breeding: result.breeding, gestationDays: 7, detail, state });
+    res.json({
+      ok: true,
+      breeding: result.breeding,
+      gestationDays: 7,
+      recoveryDays: LIVESTOCK_BIRTH_RECOVERY_DAYS,
+      detail,
+      state,
+    });
   } catch (error) {
     handleError(res, error, 'No se pudo iniciar la reproducción.');
   }

@@ -156,7 +156,14 @@ import {
   subscribeLightningStrikes,
 } from '../shared/worldWeather.ts';
 import { createWeatherSystem3D, type WeatherSystem3D } from './weatherSystem3D.ts';
-import { setWorldRainAmbience, sfx, stopWorldRainAmbience } from '../lib/audio.ts';
+import {
+  isMapWeatherAudioAllowed,
+  notifyReturnedToMapAudio,
+  setWorldRainAmbience,
+  sfx,
+  stopWorldRainAmbience,
+  stopWorldWeatherAudio,
+} from '../lib/audio.ts';
 import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
 
 interface FloatingPopup3D {
@@ -821,6 +828,7 @@ export class AlcalaMapEngine {
   private forestAnimator: ((elapsed: number) => void) | null = null;
   private jerezAnimator: ((elapsed: number) => void) | null = null;
   private jerezApplyDayNight: ((lighting: WorldLightingState) => void) | null = null;
+  private livestockApplyDayNight: ((lighting: WorldLightingState, stormLampBoost?: number) => void) | null = null;
   private lampWorldCoords: Array<[number, number, number]> = [];
   private pooledLampLights: THREE.PointLight[] = [];
   private alcalaLampHeadMat: THREE.MeshStandardMaterial | null = null;
@@ -1096,10 +1104,12 @@ export class AlcalaMapEngine {
         wx = camWx + dx * scale;
         wz = camWz + dz * scale;
       }
+      const strikeAgeMs = getSyncedNowMs() - strike.triggeredAtMs;
+      if (strikeAgeMs > 2500 || strikeAgeMs < -2500) return;
       const gy = getTerrainHeight(wx / WORLD_SCALE, wz / WORLD_SCALE);
       this.weatherSystem.triggerLightning(strike, wx, wz, gy);
-      if (!this.renderPaused) {
-        sfx.thunder(strike.thunderDelayMs, strike.intensity);
+      if (!this.renderPaused && isMapWeatherAudioAllowed()) {
+        sfx.thunder(strike.thunderDelayMs, strike.intensity, strike.triggeredAtMs);
       }
     });
 
@@ -1243,6 +1253,10 @@ export class AlcalaMapEngine {
     freezeStaticHierarchy(livestockInfra.group);
     this.scene.add(livestockInfra.group);
     this.staticClickables.push(...livestockInfra.hitProxies);
+    this.livestockApplyDayNight = livestockInfra.applyDayNight;
+    for (let i = 0; i < livestockInfra.lampWorldCoords.length; i++) {
+      this.lampWorldCoords.push(livestockInfra.lampWorldCoords[i]);
+    }
 
     const ganaderiaBanner = createLabelSprite('Zona Ganadera · Jerez Sur', {
       bg: 'rgba(20, 83, 45, 0.74)',
@@ -2043,7 +2057,7 @@ export class AlcalaMapEngine {
     const nextSig = summaries
       .map(
         (s) =>
-          `${s.slug}:${s.level}:${s.ownerUserId ?? 'n'}:${s.ownerName ?? ''}:${s.totalAnimals}:${Math.round(s.waterPct / 10)}:${Math.round(s.cleanlinessPct / 10)}:${Object.values(s.facilities).join('.')}:${s.pendingTotalUnits ?? 0}:${Object.values(s.pendingUnitsByFacility ?? {}).join(',')}`,
+          `${s.slug}:${s.level}:${s.ownerUserId ?? 'n'}:${s.ownerName ?? ''}:${s.totalAnimals}:${Math.round(s.waterPct / 10)}:${Math.round(s.cleanlinessPct / 5)}:${s.cleanlinessPct >= 92 ? 0 : 1}:${Object.values(s.facilities).join('.')}:${s.pendingTotalUnits ?? 0}:${Object.values(s.pendingUnitsByFacility ?? {}).join(',')}`,
       )
       .join('|');
     if (nextSig === this.livestockSummarySig) return;
@@ -3044,6 +3058,7 @@ export class AlcalaMapEngine {
       nextZoom = fitBoxZoom(7.8, 5.0, 1.1, 0.52);
     }
 
+    this.awakeningTime = 0;
     this.followPlayer = false;
     this.livestockFocusCoords = {
       x: p.mapX + lx * m2p,
@@ -3505,7 +3520,10 @@ export class AlcalaMapEngine {
   public setRenderPaused(paused: boolean) {
     if (this.renderPaused === paused) return;
     this.renderPaused = paused;
-    if (!paused && !this.destroyed) {
+    if (paused) {
+      stopWorldWeatherAudio();
+    } else if (!this.destroyed) {
+      notifyReturnedToMapAudio();
       this.handleResize();
       this.lastTime = performance.now();
       this.studio.renderer.render(this.scene, this.camera);
@@ -4252,6 +4270,7 @@ export class AlcalaMapEngine {
       if (this.alcalaLampPoolMat) {
         this.alcalaLampPoolMat.opacity = stormLampBoost * 0.44;
       }
+      this.livestockApplyDayNight?.(wl, stormLampBoost);
     }
 
     // 5. Varied lived-in Alcalá house & landmark windows (skip redundant material loops when steady!)
@@ -5452,7 +5471,7 @@ export class AlcalaMapEngine {
         entry.mat.color.copy(this._wetTmpColor);
       }
     }
-    setWorldRainAmbience(this.renderPaused ? 0 : this.curRain);
+    setWorldRainAmbience(this.renderPaused || !isMapWeatherAudioAllowed() ? 0 : this.curRain);
 
     // Keep procedural sky dome & dynamic 2-hour Day/Sunset/Night cycle synced
     this.skyDome.position.set(tx, ty, tz);

@@ -90,17 +90,9 @@ export function stepFishingFight(input: FishingFightTickInput): FishingFightTick
   let camShakeAdd = 0;
 
   if (!isTired) {
-    if (behavior === 'surge') {
-      if (input.reelHeld || playerPull !== 0 || bothPullPressed) {
-        roundEnergy = Math.min(100, roundEnergy + 12 * dt);
-      }
-    } else if (isCounterPull) {
-      const zoneMult = inSweetZone ? 1.22 : tension > sweetMax ? 0.48 : 0.34;
-      roundEnergy = Math.max(0, roundEnergy - 54 * zoneMult * rarityDrainMult * dt);
-    } else if (isWrongPull || bothPullPressed) {
-      roundEnergy = Math.min(100, roundEnergy + 20 * dt);
-    } else {
-      roundEnergy = Math.min(100, roundEnergy + 12 * dt);
+    if (isCounterPull) {
+      const zoneMult = inSweetZone ? 1.25 : tension > sweetMax ? 0.62 : 0.52;
+      roundEnergy = Math.max(0, roundEnergy - 62 * zoneMult * rarityDrainMult * dt);
     }
 
     const thrashWave = Math.sin(elapsed * (7.2 + fishSpeedFactor * 3.8)) * (7 + fishSpeedFactor * 5);
@@ -112,13 +104,13 @@ export function stepFishingFight(input: FishingFightTickInput): FishingFightTick
       dTension = (48 + fishSpeedFactor * 16) + thrashWave * 0.6;
       camShakeAdd = 0.12;
     } else if (isCounterPull) {
-      const climbBase = 32 + fishSpeedFactor * 12;
+      const climbBase = 24 + fishSpeedFactor * 9;
       dTension = climbBase + thrashWave;
     } else if (behavior === 'surge') {
-      dTension = (playerPull !== 0 ? 38 : 6) + thrashWave * 0.7;
+      dTension = (playerPull !== 0 ? 34 : 5) + thrashWave * 0.65;
     } else {
-      const coolRate = tension > sweetMax ? 36 : 26;
-      dTension = -coolRate + thrashWave * 0.4;
+      const coolRate = tension > sweetMax ? 38 : 28;
+      dTension = -coolRate + thrashWave * 0.38;
     }
     tension = THREE.MathUtils.clamp(tension + dTension * dt, 0, 100);
 

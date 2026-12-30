@@ -137,9 +137,12 @@ import {
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_PRODUCTS_BY_ID,
+  LIVESTOCK_BIRTH_RECOVERY_DAYS,
   LIVESTOCK_SPECIES_BY_ID,
+  MAX_OFFSPRING_PER_BIRTH,
   PRODUCING_FACILITY_IDS,
   advanceLivestockParcelState,
+  applyLivestockFeedRation,
   buildLivestockParcelSummary,
   computeLivestockEconomics,
   computeMercadonaMarketQuotes,
@@ -153,6 +156,7 @@ import {
   getFacilityUpgradeCost,
   getFeedMaxKg,
   getFreeForageGainKg,
+  getMotherRecoveryRemainingSec,
   getPendingUnitsByFacility,
   getSpeciesCapacity,
   getStorageMaxUnits,
@@ -4235,6 +4239,14 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     else herd.adults += qty;
     farm.animalExpensesGzc += totalCost;
     farm.totalExpensesGzc += totalCost;
+    const totalAnimalsAfterBuy = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
+    farm.welfarePct = computeWelfarePct(
+      farm.feedKg,
+      totalAnimalsAfterBuy,
+      farm.waterPct,
+      farm.cleanlinessPct,
+      farm.feedSatietyPct,
+    );
     prop.totalInvested = Math.max(prop.effectivePrice, prop.totalInvested) + totalCost;
     prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
     prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
@@ -4272,7 +4284,13 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     prop.baseIncomePerHour = balancedBaseIncomeForSpent(prop.totalInvested, prop.level);
     prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-    farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+    farm.welfarePct = computeWelfarePct(
+      farm.feedKg,
+      totalAnimals,
+      farm.waterPct,
+      farm.cleanlinessPct,
+      farm.feedSatietyPct,
+    );
     recordTx('livestock_feed', -pkg.costGzc, `Pienso (${pkg.feedKg} kg) para ${prop.name}`);
     addXp(8, 2);
     res.json({ ok: true, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
@@ -4300,7 +4318,13 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     farm.feedKg = Math.min(maxKg, Math.round((farm.feedKg + gainKg) * 10) / 10);
     farm.lastForageAt = new Date(nowMs).toISOString();
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-    farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+    farm.welfarePct = computeWelfarePct(
+      farm.feedKg,
+      totalAnimals,
+      farm.waterPct,
+      farm.cleanlinessPct,
+      farm.feedSatietyPct,
+    );
     addXp(10, 3);
     res.json({ ok: true, gainKg, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
   });
@@ -4356,14 +4380,10 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       farm.inventory.abono = (farm.inventory.abono ?? 0) + manureCollected;
       recordTx('livestock_care', -cost, `Limpieza de corrales en ${prop.name}`);
     } else if (action === 'feed') {
-      if (farm.feedKg < 4) {
-        res.status(400).json({ error: 'No queda pienso suficiente en el silo. Compra pienso o cosecha forraje.' });
+      const ration = applyLivestockFeedRation(farm);
+      if (!ration.ok) {
+        res.status(400).json({ error: ration.error });
         return;
-      }
-      farm.feedKg = Math.round((farm.feedKg - 4) * 10) / 10;
-      farm.waterPct = Math.min(100, farm.waterPct + 3);
-      for (const sp of ['vaca', 'gallina', 'cerdo', 'oveja', 'cabra'] as LivestockSpeciesId[]) {
-        if (farm.herds[sp].young > 0) farm.herds[sp].growthProgress = Math.min(99, farm.herds[sp].growthProgress + 14);
       }
     } else {
       res.status(400).json({ error: 'Acción de cuidado no válida.' });
@@ -4375,7 +4395,13 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       prop.currentIncomePerHour = balancedPropertyIncomeForPrice(prop.totalInvested);
     }
     const totalAnimals = Object.values(farm.herds).reduce((s, h) => s + h.adults + h.young, 0);
-    farm.welfarePct = computeWelfarePct(farm.feedKg, totalAnimals, farm.waterPct, farm.cleanlinessPct);
+    farm.welfarePct = computeWelfarePct(
+      farm.feedKg,
+      totalAnimals,
+      farm.waterPct,
+      farm.cleanlinessPct,
+      farm.feedSatietyPct,
+    );
     addXp(8, 2);
     res.json({ ok: true, manureCollected, costGzc: actionCostGzc, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
   });
@@ -4404,6 +4430,17 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       res.status(409).json({ error: `Los animales de esta especie ya están en gestación. Faltan ${label} para el nacimiento.` });
       return;
     }
+    const recoveryRemSec = getMotherRecoveryRemainingSec(herd, nowMs);
+    if (recoveryRemSec > 0) {
+      const d = Math.floor(recoveryRemSec / 86400);
+      const h = Math.floor((recoveryRemSec % 86400) / 3600);
+      const m = Math.floor((recoveryRemSec % 3600) / 60);
+      const label = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}min`;
+      res.status(409).json({
+        error: `La madre está en recuperación postparto tras el último nacimiento. Faltan ${label} para volver a reproducirse.`,
+      });
+      return;
+    }
     const cap = getSpeciesCapacity(speciesId, farm.facilities, prop.level);
     if (herd.adults < 2) {
       res.status(400).json({ error: `Necesitas al menos 2 adultos de ${sp.name} para iniciar la reproducción.` });
@@ -4417,7 +4454,7 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
       res.status(400).json({ error: `El recinto está al máximo (${cap} plazas). Amplía la instalación.` });
       return;
     }
-    const expectedOffspring = Math.min(cap - (herd.adults + herd.young), speciesId === 'gallina' || speciesId === 'cerdo' ? 2 : 1);
+    const expectedOffspring = MAX_OFFSPRING_PER_BIRTH;
     const startedIso = new Date(nowMs).toISOString();
     const dueIso = new Date(nowMs + GESTATION_DURATION_MS).toISOString();
     herd.breeding = {
@@ -4429,7 +4466,14 @@ export function createDevDemoRouter(worldTimeHooks?: DemoWorldTimeHooks): expres
     herd.breedProgress = 0;
     farm.lastBreedAssistAt = startedIso;
     addXp(12, 3);
-    res.json({ ok: true, breeding: herd.breeding, gestationDays: 7, detail: buildDemoLivestockDetail(prop, farm), state: buildBootstrap() });
+    res.json({
+      ok: true,
+      breeding: herd.breeding,
+      gestationDays: 7,
+      recoveryDays: LIVESTOCK_BIRTH_RECOVERY_DAYS,
+      detail: buildDemoLivestockDetail(prop, farm),
+      state: buildBootstrap(),
+    });
   });
 
   router.post('/livestock/parcels/:propertyId/collect-production', (req, res) => {

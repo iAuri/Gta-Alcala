@@ -4,6 +4,7 @@ import {
   LIVESTOCK_ZONE_BOUNDS,
   MERCADONA_AGRO_DOCK,
   PASEO_GANADERO_CENTER_X,
+  getDirtyPileCount,
   type LivestockParcelSpec,
   type LivestockParcelSummary,
   type LivestockSpeciesId,
@@ -17,7 +18,20 @@ import {
   to3DZ,
   type PropertyVisualHandles,
 } from './alcalaModels3D.ts';
-import type { ProceduralTextures } from './threeShared.ts';
+import { createLampGroundPoolTexture, type ProceduralTextures } from './threeShared.ts';
+import type { WorldLightingState } from '../shared/worldTime.ts';
+import {
+  createBuildingPBRMaterials,
+  createMediterraneanTree,
+  addWildGrassCluster,
+  addParcelEntranceGate,
+  buildCattleBarn,
+  buildMachineryShedAndSilos,
+  buildChickenCoopAndRun,
+  buildPigSty,
+  buildSheepGoatShelter,
+  type BuildingPBRMats,
+} from './livestockBuildingsPBR3D.ts';
 
 export interface LivestockBoxCollider {
   minX: number;
@@ -66,6 +80,9 @@ interface SharedMaterials {
   gravelMat: THREE.MeshStandardMaterial;
   soilMat: THREE.MeshStandardMaterial;
   mudMat: THREE.MeshStandardMaterial;
+  manureMat: THREE.MeshStandardMaterial;
+  slurryMat: THREE.MeshStandardMaterial;
+  dirtyStrawMat: THREE.MeshStandardMaterial;
   pastureMat: THREE.MeshStandardMaterial;
   whitePlasterMat: THREE.MeshStandardMaterial;
   creamPlasterMat: THREE.MeshStandardMaterial;
@@ -162,8 +179,16 @@ interface SharedAnimalGeometries {
 }
 
 let cachedMats: SharedMaterials | null = null;
+let cachedBuildingMats: BuildingPBRMats | null = null;
 let cachedGeos: SharedAnimalGeometries | null = null;
 const cachedSignTextures = new Map<string, THREE.CanvasTexture>();
+
+function getBuildingMats(): BuildingPBRMats {
+  if (!cachedBuildingMats) {
+    cachedBuildingMats = createBuildingPBRMaterials();
+  }
+  return cachedBuildingMats;
+}
 
 function seededRand(seed: number) {
   let s = (seed ^ 0x9e3779b9) >>> 0;
@@ -372,129 +397,11 @@ function getAnimalGeometries(): SharedAnimalGeometries {
   return cachedGeos;
 }
 
-function getLivestockMaterials(textures: ProceduralTextures): SharedMaterials {
+function getLivestockMaterials(_textures: ProceduralTextures): SharedMaterials {
   if (cachedMats) return cachedMats;
+  const bMats = getBuildingMats();
 
-  const cobbleTex = makeCanvasTexture(
-    256,
-    256,
-    (ctx) => {
-      ctx.fillStyle = '#8b8378';
-      ctx.fillRect(0, 0, 256, 256);
-      const rand = seededRand(9182);
-      for (let row = 0; row < 8; row++) {
-        const y = row * 32;
-        const offset = (row % 2) * 16;
-        for (let col = -1; col < 8; col++) {
-          const x = col * 32 + offset;
-          const v = 135 + Math.floor(rand() * 38);
-          ctx.fillStyle = `rgb(${v + 8}, ${v}, ${v - 10})`;
-          ctx.fillRect(x + 2, y + 2, 28, 28);
-          ctx.fillStyle = 'rgba(255,250,240,0.14)';
-          ctx.fillRect(x + 3, y + 3, 26, 4);
-        }
-      }
-    },
-    3,
-    18,
-  );
-
-  const gravelTex = makeCanvasTexture(
-    256,
-    256,
-    (ctx) => {
-      ctx.fillStyle = '#a4957e';
-      ctx.fillRect(0, 0, 256, 256);
-      const rand = seededRand(5521);
-      for (let i = 0; i < 1600; i++) {
-        const x = rand() * 256;
-        const y = rand() * 256;
-        const r = 1 + rand() * 2.8;
-        const g = 135 + Math.floor(rand() * 55);
-        ctx.fillStyle = `rgb(${g + 12}, ${g + 4}, ${g - 12})`;
-        ctx.fillRect(x, y, r, r);
-      }
-    },
-    4,
-    4,
-  );
-
-  const soilTex = makeCanvasTexture(
-    256,
-    256,
-    (ctx) => {
-      ctx.fillStyle = '#6f533a';
-      ctx.fillRect(0, 0, 256, 256);
-      const rand = seededRand(7741);
-      for (let i = 0; i < 1400; i++) {
-        const x = rand() * 256;
-        const y = rand() * 256;
-        const s = 1.5 + rand() * 4;
-        const b = 82 + Math.floor(rand() * 45);
-        ctx.fillStyle = `rgb(${b + 24}, ${b + 4}, ${b - 18})`;
-        ctx.fillRect(x, y, s, s);
-      }
-    },
-    3,
-    3,
-  );
-
-  const strawTex = makeCanvasTexture(
-    128,
-    128,
-    (ctx) => {
-      ctx.fillStyle = '#d4aa4f';
-      ctx.fillRect(0, 0, 128, 128);
-      const rand = seededRand(3319);
-      for (let i = 0; i < 240; i++) {
-        ctx.strokeStyle = rand() > 0.5 ? '#e6c36c' : '#b4872d';
-        ctx.lineWidth = 1.2;
-        const x = rand() * 128;
-        const y = rand() * 128;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + (rand() - 0.5) * 26, y + (rand() - 0.5) * 14);
-        ctx.stroke();
-      }
-    },
-    2,
-    2,
-  );
-
-  const galvTex = makeCanvasTexture(
-    128,
-    128,
-    (ctx) => {
-      ctx.fillStyle = '#adb7c2';
-      ctx.fillRect(0, 0, 128, 128);
-      for (let y = 0; y < 128; y += 8) {
-        ctx.fillStyle = y % 16 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(60,72,86,0.16)';
-        ctx.fillRect(0, y, 128, 3);
-      }
-    },
-    2,
-    4,
-  );
-
-  const pastureTex = makeCanvasTexture(
-    256,
-    256,
-    (ctx) => {
-      ctx.fillStyle = '#62833a';
-      ctx.fillRect(0, 0, 256, 256);
-      const rand = seededRand(6123);
-      for (let i = 0; i < 1200; i++) {
-        const x = rand() * 256;
-        const y = rand() * 256;
-        ctx.fillStyle = rand() > 0.45 ? 'rgba(130,162,72,0.4)' : 'rgba(66,98,38,0.4)';
-        ctx.fillRect(x, y, 2 + rand() * 3, 2 + rand() * 3);
-      }
-    },
-    5,
-    4,
-  );
-
-  // Procedural PBR animal textures
+  // Procedural PBR animal textures (buildings, roofs, soil, gravel & cobbles now use 512px PBR maps from livestockBuildingsPBR3D!)
   const holsteinTex = makeCanvasTexture(256, 256, (ctx) => {
     ctx.fillStyle = '#f3efe8';
     ctx.fillRect(0, 0, 256, 256);
@@ -509,7 +416,6 @@ function getLivestockMaterials(textures: ProceduralTextures): SharedMaterials {
       ctx.ellipse(cx, cy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
       ctx.fill();
     }
-    // subtle hair grain
     for (let i = 0; i < 900; i++) {
       ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(40,35,30,0.08)';
       ctx.fillRect(rand() * 256, rand() * 256, 1.5, 4);
@@ -555,48 +461,73 @@ function getLivestockMaterials(textures: ProceduralTextures): SharedMaterials {
     }
   });
 
+  const manureTex = makeCanvasTexture(128, 128, (ctx) => {
+    ctx.fillStyle = '#3f2916';
+    ctx.fillRect(0, 0, 128, 128);
+    const rand = seededRand(8142);
+    for (let i = 0; i < 420; i++) {
+      ctx.fillStyle = rand() > 0.48 ? 'rgba(89,61,34,0.55)' : 'rgba(34,21,10,0.6)';
+      ctx.beginPath();
+      ctx.arc(rand() * 128, rand() * 128, 1.5 + rand() * 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(176,144,74,0.42)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 45; i++) {
+      const x = rand() * 128;
+      const y = rand() * 128;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (rand() - 0.5) * 14, y + (rand() - 0.5) * 9);
+      ctx.stroke();
+    }
+  });
+
   cachedMats = {
-    cobbleMat: new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.88, metalness: 0.04 }),
-    graniteKerbMat: new THREE.MeshStandardMaterial({ color: 0xb7afa3, roughness: 0.82 }),
-    concreteMat: new THREE.MeshStandardMaterial({ color: 0xc5bfb3, map: textures.townStone, roughness: 0.9 }),
-    gravelMat: new THREE.MeshStandardMaterial({ map: gravelTex, roughness: 0.94 }),
-    soilMat: new THREE.MeshStandardMaterial({ map: soilTex, roughness: 0.96 }),
-    mudMat: new THREE.MeshStandardMaterial({ color: 0x4c3623, roughness: 0.65, metalness: 0.05 }),
-    pastureMat: new THREE.MeshStandardMaterial({ map: pastureTex, roughness: 0.92 }),
-    whitePlasterMat: new THREE.MeshStandardMaterial({ color: 0xf4efe6, map: textures.stucco, bumpMap: textures.stuccoBump, bumpScale: 0.04, roughness: 0.86 }),
-    creamPlasterMat: new THREE.MeshStandardMaterial({ color: 0xe9dec8, map: textures.stucco, bumpMap: textures.stuccoBump, bumpScale: 0.04, roughness: 0.84 }),
-    stoneBaseMat: new THREE.MeshStandardMaterial({ color: 0x8f8576, map: textures.townStone, bumpMap: textures.townStoneBump, bumpScale: 0.05, roughness: 0.9 }),
-    terracottaMat: new THREE.MeshStandardMaterial({ color: 0xc2613d, map: textures.terracotta, bumpMap: textures.terracottaBump, bumpScale: 0.06, roughness: 0.78 }),
-    woodDarkMat: new THREE.MeshStandardMaterial({ color: 0x5c3d24, roughness: 0.88 }),
-    woodPostMat: new THREE.MeshStandardMaterial({ color: 0x865934, roughness: 0.86 }),
-    barnRedMat: new THREE.MeshStandardMaterial({ color: 0x9b2c25, roughness: 0.76 }),
-    galvSteelMat: new THREE.MeshStandardMaterial({ map: galvTex, color: 0xcad3dc, metalness: 0.68, roughness: 0.34 }),
-    chromeMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.2 }),
-    darkIronMat: new THREE.MeshStandardMaterial({ color: 0x26292e, metalness: 0.55, roughness: 0.45 }),
-    wireMeshMat: new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      metalness: 0.55,
-      roughness: 0.45,
-      transparent: true,
-      opacity: 0.32,
-      side: THREE.DoubleSide,
+    cobbleMat: bMats.cobbleMat,
+    graniteKerbMat: bMats.graniteKerbMat,
+    concreteMat: bMats.concreteMat,
+    gravelMat: bMats.gravelMat,
+    soilMat: bMats.soilMat,
+    mudMat: bMats.mudMat,
+    manureMat: new THREE.MeshStandardMaterial({
+      map: manureTex,
+      bumpMap: manureTex,
+      bumpScale: 0.06,
+      roughness: 0.86,
+      metalness: 0.02,
     }),
-    strawMat: new THREE.MeshStandardMaterial({ map: strawTex, roughness: 0.92 }),
-    waterCleanMat: new THREE.MeshStandardMaterial({ color: 0x2b8db8, roughness: 0.14, metalness: 0.12 }),
-    waterLowMat: new THREE.MeshStandardMaterial({ color: 0x6f7f6d, roughness: 0.36 }),
-    tractorGreenMat: new THREE.MeshStandardMaterial({ color: 0x1d6f32, metalness: 0.35, roughness: 0.36 }),
-    tireRubberMat: new THREE.MeshStandardMaterial({ color: 0x1e2022, roughness: 0.86 }),
-    cabGlassMat: new THREE.MeshPhysicalMaterial({
-      color: 0x84b6d4,
-      roughness: 0.08,
+    slurryMat: new THREE.MeshStandardMaterial({
+      color: 0x2c1f12,
+      roughness: 0.24,
       metalness: 0.1,
-      transparent: true,
-      opacity: 0.52,
-      reflectivity: 0.95,
     }),
-    solarMat: new THREE.MeshStandardMaterial({ color: 0x1d3557, metalness: 0.65, roughness: 0.22 }),
-    mercadonaGreenMat: new THREE.MeshStandardMaterial({ color: 0x0f6b36, roughness: 0.45, metalness: 0.1 }),
-    mercadonaCreamMat: new THREE.MeshStandardMaterial({ color: 0xf7f4ea, roughness: 0.72 }),
+    dirtyStrawMat: new THREE.MeshStandardMaterial({
+      color: 0x705832,
+      map: bMats.strawMat.map,
+      roughness: 0.94,
+    }),
+    pastureMat: bMats.pastureMat,
+    whitePlasterMat: bMats.whitePlasterMat,
+    creamPlasterMat: bMats.creamPlasterMat,
+    stoneBaseMat: bMats.stoneBaseMat,
+    terracottaMat: bMats.terracottaMat,
+    woodDarkMat: bMats.woodDarkMat,
+    woodPostMat: bMats.woodPostMat,
+    barnRedMat: bMats.barnRedMat,
+    galvSteelMat: bMats.galvSteelMat,
+    chromeMat: bMats.chromeMat,
+    darkIronMat: bMats.darkIronMat,
+    wireMeshMat: bMats.chickenWireMat,
+    strawMat: bMats.strawMat,
+    waterCleanMat: bMats.waterCleanMat,
+    waterLowMat: bMats.waterLowMat,
+    tractorGreenMat: bMats.tractorGreenMat,
+    tireRubberMat: bMats.tireRubberMat,
+    cabGlassMat: bMats.windowGlassMat,
+    solarMat: bMats.solarMat,
+    mercadonaGreenMat: bMats.mercadonaGreenMat,
+    mercadonaCreamMat: bMats.mercadonaCreamMat,
     cowHideMat: new THREE.MeshStandardMaterial({ map: holsteinTex, roughness: 0.78, metalness: 0.02 }),
     cowDarkHeadMat: new THREE.MeshStandardMaterial({ color: 0x211e1c, roughness: 0.78 }),
     cowMuzzleMat: new THREE.MeshStandardMaterial({ color: 0xe6aba4, roughness: 0.55 }),
@@ -617,9 +548,9 @@ function getLivestockMaterials(textures: ProceduralTextures): SharedMaterials {
     sheepFaceMat: new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.8 }),
     goatCoatMat: new THREE.MeshStandardMaterial({ map: goatCoatTex, roughness: 0.84 }),
     goatBeardMat: new THREE.MeshStandardMaterial({ color: 0x3b2d23, roughness: 0.9 }),
-    leafOliveMat: new THREE.MeshStandardMaterial({ color: 0x5c7542, roughness: 0.88 }),
-    leafOakMat: new THREE.MeshStandardMaterial({ color: 0x43602d, roughness: 0.88 }),
-    lockGoldMat: new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.7, roughness: 0.3 }),
+    leafOliveMat: bMats.oliveLeafMat,
+    leafOakMat: bMats.oakLeafMat,
+    lockGoldMat: bMats.brassMat,
   };
 
   return cachedMats;
@@ -645,12 +576,12 @@ function getSignTexture(
       ctx.lineWidth = 8;
       ctx.strokeRect(8, 8, 496, 128);
       ctx.fillStyle = fg;
-      ctx.font = 'bold 31px system-ui, sans-serif';
+      ctx.font = 'bold 29px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(title, 256, 52);
       ctx.fillStyle = accent;
-      ctx.font = '600 22px system-ui, sans-serif';
+      ctx.font = '600 18px system-ui, sans-serif';
       ctx.fillText(subtitle, 256, 102);
     },
     1,
@@ -725,63 +656,75 @@ function addBox(
   return m;
 }
 
-function addPitchedRoof(
+function addPenManureAndDirt(
   parent: THREE.Object3D,
-  w: number,
-  d: number,
-  ridgeH: number,
-  baseY: number,
   cx: number,
   cz: number,
-  mat: THREE.Material,
+  halfW: number,
+  halfD: number,
+  cleanlinessPct: number,
+  seed: number,
+  mats: SharedMaterials,
   castShadow: boolean,
-  gableMat?: THREE.Material,
+  scaleFactor = 1.0,
 ) {
-  const halfD = d * 0.5 + 0.25;
-  const slopeLen = Math.hypot(halfD, ridgeH);
-  const angle = Math.atan2(ridgeH, halfD);
-  const overhangW = w + 0.48;
+  const pileCount = getDirtyPileCount(cleanlinessPct, true);
+  if (pileCount <= 0) return;
 
-  // North slope (-Z eave -> apex at cz)
-  const leftSlope = new THREE.Mesh(new THREE.BoxGeometry(overhangW, 0.14, slopeLen), mat);
-  leftSlope.position.set(cx, baseY + ridgeH * 0.5, cz - halfD * 0.5);
-  leftSlope.rotation.x = -angle;
-  leftSlope.castShadow = castShadow;
-  leftSlope.receiveShadow = true;
+  const r = seededRand(seed);
+  const dirtSeverity = Math.max(0, Math.min(1, (92 - cleanlinessPct) / 82));
+  const lumpGeo = new THREE.DodecahedronGeometry(0.24 * scaleFactor, 1);
 
-  // South slope (apex at cz -> +Z eave)
-  const rightSlope = new THREE.Mesh(new THREE.BoxGeometry(overhangW, 0.14, slopeLen), mat);
-  rightSlope.position.set(cx, baseY + ridgeH * 0.5, cz + halfD * 0.5);
-  rightSlope.rotation.x = angle;
-  rightSlope.castShadow = castShadow;
-  rightSlope.receiveShadow = true;
+  // Organic 3D manure mounds & scattered droppings
+  for (let i = 0; i < pileCount; i++) {
+    const px = cx + (r() * 2 - 1) * halfW * 0.78;
+    const pz = cz + (r() * 2 - 1) * halfD * 0.76;
+    const pileG = new THREE.Group();
+    pileG.position.set(px, 0.092, pz);
+    pileG.rotation.y = r() * Math.PI * 2;
 
-  // Seamless ridge cap along apex
-  const ridgeCap = new THREE.Mesh(new THREE.BoxGeometry(overhangW + 0.04, 0.12, 0.28), mat);
-  ridgeCap.position.set(cx, baseY + ridgeH + 0.03, cz);
-  ridgeCap.castShadow = castShadow;
-  ridgeCap.receiveShadow = true;
+    const clusterCount = dirtSeverity > 0.55 ? 4 : 3;
+    for (let j = 0; j < clusterCount; j++) {
+      const lump = new THREE.Mesh(lumpGeo, mats.manureMat);
+      const sx = (0.75 + r() * 0.65) * (0.85 + dirtSeverity * 0.45);
+      const sy = (0.42 + r() * 0.35) * (0.8 + dirtSeverity * 0.4);
+      const sz = (0.75 + r() * 0.65) * (0.85 + dirtSeverity * 0.45);
+      lump.scale.set(sx, sy, sz);
+      lump.position.set((r() - 0.5) * 0.38 * scaleFactor, 0.05 * scaleFactor, (r() - 0.5) * 0.38 * scaleFactor);
+      lump.castShadow = castShadow;
+      lump.receiveShadow = true;
+      pileG.add(lump);
+    }
 
-  parent.add(leftSlope, rightSlope, ridgeCap);
+    // Small soiled bedding/mud rim beneath larger heaps
+    if (i % 2 === 0 || dirtSeverity > 0.45) {
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry((0.46 + r() * 0.25) * scaleFactor, (0.55 + r() * 0.25) * scaleFactor, 0.035, 10),
+        i % 4 === 0 && dirtSeverity > 0.35 ? mats.slurryMat : mats.dirtyStrawMat,
+      );
+      rim.position.y = 0.012;
+      rim.receiveShadow = true;
+      pileG.add(rim);
+    }
+    parent.add(pileG);
+  }
 
-  // Solid triangular gable walls at ±w/2 so roof ends are cleanly closed
-  if (gableMat) {
-    const gableShape = new THREE.Shape();
-    gableShape.moveTo(-d * 0.5, 0);
-    gableShape.lineTo(d * 0.5, 0);
-    gableShape.lineTo(0, ridgeH);
-    gableShape.closePath();
-    const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
-      depth: 0.16,
-      bevelEnabled: false,
-    });
-    for (const endX of [cx - w * 0.5, cx + w * 0.5 - 0.16]) {
-      const gable = new THREE.Mesh(gableGeo, gableMat);
-      gable.rotation.y = Math.PI / 2;
-      gable.position.set(endX, baseY - 0.02, cz);
-      gable.castShadow = castShadow;
-      gable.receiveShadow = true;
-      parent.add(gable);
+  // Glossy dark muck & trampled mud puddles when dirty (< 68%)
+  if (cleanlinessPct < 68) {
+    const puddleCount = cleanlinessPct < 38 ? 3 : 2;
+    for (let p = 0; p < puddleCount; p++) {
+      const mx = cx + (r() * 2 - 1) * halfW * 0.55;
+      const mz = cz + (r() * 2 - 1) * halfD * 0.55;
+      const rad = (0.75 + r() * 0.65 + dirtSeverity * 0.55) * scaleFactor;
+      const puddle = new THREE.Mesh(
+        new THREE.CylinderGeometry(rad, rad * 1.12, 0.032, 12),
+        p === 0 ? mats.slurryMat : mats.mudMat,
+      );
+      puddle.scale.set(1.0 + r() * 0.45, 1, 0.78 + r() * 0.35);
+      puddle.rotation.y = r() * Math.PI;
+      puddle.position.set(mx, 0.095, mz);
+      puddle.receiveShadow = true;
+      parent.add(puddle);
     }
   }
 }
@@ -808,103 +751,32 @@ function buildFenceSegment(
   const postCount = Math.max(2, Math.round(len / 2.2) + 1);
   for (let i = 0; i < postCount; i++) {
     const pz = -len * 0.5 + (len * i) / Math.max(1, postCount - 1);
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, height, 0.11), mats.woodPostMat);
-    post.position.set(0, height * 0.5, pz);
+    // Stone collar footing grounding post into pasture/soil
+    const footing = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.18), mats.graniteKerbMat);
+    footing.position.set(0, 0.09, pz);
+    footing.receiveShadow = true;
+    segG.add(footing);
+
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.125, height, 0.125), mats.woodPostMat);
+    post.position.set(0, height * 0.5 + 0.04, pz);
     post.castShadow = castShadow;
     post.receiveShadow = true;
     segG.add(post);
+
+    // Chamfered cap crowning each ranch post
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.04, 0.155), mats.woodDarkMat);
+    cap.position.set(0, height + 0.055, pz);
+    segG.add(cap);
   }
-  for (const ry of [height * 0.42, height * 0.8]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.08, len), mats.woodDarkMat);
-    rail.position.set(0, ry, 0);
+  const rails = height >= 0.95 ? [height * 0.28, height * 0.58, height * 0.86] : [height * 0.42, height * 0.82];
+  for (const ry of rails) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.085, len), mats.woodDarkMat);
+    rail.position.set(0, ry + 0.04, 0);
     rail.castShadow = castShadow;
+    rail.receiveShadow = true;
     segG.add(rail);
   }
   parent.add(segG);
-}
-
-function buildTractorAndTrailer(
-  mats: SharedMaterials,
-  almacenLevel: number,
-  castShadow: boolean,
-): THREE.Group {
-  const g = new THREE.Group();
-
-  const tractor = new THREE.Group();
-  tractor.position.set(-1.35, 0, 0);
-
-  for (const tz of [-0.88, 0.88]) {
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.34, 16), mats.tireRubberMat);
-    tire.rotation.x = Math.PI / 2;
-    tire.position.set(-0.68, 0.56, tz);
-    tire.castShadow = castShadow;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.36, 12), mats.strawMat);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.copy(tire.position);
-    tractor.add(tire, rim);
-  }
-  for (const tz of [-0.76, 0.76]) {
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.24, 14), mats.tireRubberMat);
-    tire.rotation.x = Math.PI / 2;
-    tire.position.set(0.95, 0.36, tz);
-    tire.castShadow = castShadow;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.26, 10), mats.strawMat);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.copy(tire.position);
-    tractor.add(tire, rim);
-  }
-
-  addBox(tractor, 2.15, 0.34, 0.78, 0.1, 0.45, 0, mats.darkIronMat, castShadow);
-  addBox(tractor, 1.32, 0.68, 0.88, 0.55, 0.74, 0, mats.tractorGreenMat, castShadow);
-  addBox(tractor, 0.28, 0.42, 0.72, 1.32, 0.55, 0, mats.darkIronMat, castShadow);
-
-  const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.95, 8), mats.chromeMat);
-  exhaust.position.set(0.65, 1.68, 0.36);
-  tractor.add(exhaust);
-
-  addBox(tractor, 1.05, 1.05, 1.16, -0.58, 0.82, 0, mats.cabGlassMat, false);
-  addBox(tractor, 1.18, 0.12, 1.26, -0.58, 1.86, 0, mats.tractorGreenMat, castShadow);
-  for (const px of [-1.06, -0.1]) {
-    for (const pz of [-0.54, 0.54]) {
-      addBox(tractor, 0.08, 1.05, 0.08, px, 0.82, pz, mats.darkIronMat, false);
-    }
-  }
-
-  const trailer = new THREE.Group();
-  trailer.position.set(-3.95, 0, 0);
-  addBox(trailer, 1.25, 0.08, 0.12, 1.75, 0.46, 0, mats.darkIronMat, false);
-  for (const ax of [-0.55, 0.45]) {
-    for (const tz of [-0.88, 0.88]) {
-      const tw = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.24, 14), mats.tireRubberMat);
-      tw.rotation.x = Math.PI / 2;
-      tw.position.set(ax, 0.36, tz);
-      tw.castShadow = castShadow;
-      trailer.add(tw);
-    }
-  }
-  addBox(trailer, 2.75, 0.16, 1.68, -0.05, 0.54, 0, mats.darkIronMat, castShadow);
-  addBox(trailer, 2.75, 0.65, 0.08, -0.05, 0.7, -0.8, mats.barnRedMat, castShadow);
-  addBox(trailer, 2.75, 0.65, 0.08, -0.05, 0.7, 0.8, mats.barnRedMat, castShadow);
-  addBox(trailer, 0.08, 0.65, 1.68, -1.38, 0.7, 0, mats.barnRedMat, castShadow);
-  addBox(trailer, 0.08, 0.65, 1.68, 1.28, 0.7, 0, mats.barnRedMat, castShadow);
-
-  addBox(trailer, 0.92, 0.48, 0.68, -0.58, 0.72, -0.35, mats.strawMat, castShadow);
-  addBox(trailer, 0.92, 0.48, 0.68, 0.45, 0.72, 0.34, mats.strawMat, castShadow);
-  if (almacenLevel >= 2) {
-    addBox(trailer, 0.92, 0.48, 0.68, -0.05, 1.2, 0.0, mats.strawMat, castShadow);
-  }
-  if (almacenLevel >= 4) {
-    const hopper = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.65, 0.38, 0.92, 12),
-      mats.galvSteelMat,
-    );
-    hopper.position.set(2.45, 0.78, 0.2);
-    hopper.castShadow = castShadow;
-    g.add(hopper);
-  }
-
-  g.add(tractor, trailer);
-  return g;
 }
 
 type RigGeometryPart = Pick<
@@ -1305,28 +1177,6 @@ function buildSheepOrGoatRig(
   return { root, bodyPivot, headPivot, legs, kind: species };
 }
 
-function createTree(mats: SharedMaterials, olive: boolean, castShadow: boolean): THREE.Group {
-  const g = new THREE.Group();
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.85, 8), mats.woodDarkMat);
-  trunk.position.y = 0.92;
-  trunk.castShadow = castShadow;
-  g.add(trunk);
-
-  const leafMat = olive ? mats.leafOliveMat : mats.leafOakMat;
-  for (const [cx, cy, cz, r] of [
-    [0, 2.35, 0, 1.35],
-    [-0.75, 2.05, 0.45, 0.92],
-    [0.72, 2.1, -0.4, 0.95],
-  ]) {
-    const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), leafMat);
-    crown.position.set(cx, cy, cz);
-    crown.scale.set(1.15, 0.8, 1.1);
-    crown.castShadow = castShadow;
-    g.add(crown);
-  }
-  return g;
-}
-
 export interface LivestockPlotRenderResult {
   group: THREE.Group;
   hitProxy: THREE.Mesh;
@@ -1343,6 +1193,7 @@ export function buildLivestockParcelDiorama(
   isSoftwareGl: boolean,
 ): LivestockPlotRenderResult {
   const mats = getLivestockMaterials(textures);
+  const bMats = getBuildingMats();
   const geos = getAnimalGeometries();
   const castShadow = !isSoftwareGl;
   const sideSign = spec.column === 'west' ? 1 : -1; // gate faces central Paseo Ganadero
@@ -1444,35 +1295,9 @@ export function buildLivestockParcelDiorama(
   buildFenceSegment(group, sideSign * halfW, -halfD, sideSign * halfW, -2.9, mats, 0.96, castShadow);
   buildFenceSegment(group, sideSign * halfW, 1.9, sideSign * halfW, halfD, mats, 0.96, castShadow);
 
-  for (const gz of [-2.9, 1.9]) {
-    addBox(group, 0.3, 1.65, 0.3, sideSign * (halfW - 0.1), 0, gz, mats.stoneBaseMat, castShadow);
-  }
-
-  // Swinging double ranch gate leaves at z = -2.9..1.9 (4.8m span)
+  // Monumental Andalusian dressed-stone entrance piers, lanterns, overhead arch & forged-iron gate
   const gateX = sideSign * (halfW - 0.1);
-  const buildGateLeaf = (hingeZ: number, dirZ: number, openAngle: number) => {
-    const leafPivot = new THREE.Group();
-    leafPivot.position.set(gateX, 0, hingeZ);
-    leafPivot.rotation.y = openAngle;
-    const w = 2.25;
-    addBox(leafPivot, 0.07, 1.05, 0.08, 0, 0.05, dirZ * 0.05, mats.woodDarkMat, castShadow);
-    addBox(leafPivot, 0.07, 1.05, 0.08, 0, 0.05, dirZ * w, mats.woodDarkMat, castShadow);
-    for (const ry of [0.35, 0.7, 1.0]) {
-      addBox(leafPivot, 0.06, 0.09, w, 0, ry, dirZ * w * 0.5, mats.woodPostMat, castShadow);
-    }
-    group.add(leafPivot);
-  };
-
-  if (isOwnedByMe) {
-    // Gate swung cleanly open inward so owner enters freely
-    buildGateLeaf(-2.75, 1, sideSign * -1.35);
-    buildGateLeaf(1.75, -1, sideSign * 1.35);
-  } else {
-    // Closed double gate + brass lock bar blocking non-owners / unbought plots
-    buildGateLeaf(-2.75, 1, 0);
-    buildGateLeaf(1.75, -1, 0);
-    addBox(group, 0.18, 0.24, 0.22, gateX, 0.62, -0.5, mats.lockGoldMat, false);
-  }
+  addParcelEntranceGate(group, gateX, sideSign, isOwnedByMe, bMats, castShadow);
 
   // South-facing Parcel Signboard: "PARCELA DE <OWNER>" when owned!
   const romanNums = ['I', 'II', 'III', 'IV', 'V', 'VI'];
@@ -1493,9 +1318,11 @@ export function buildLivestockParcelDiorama(
     signAccent,
   );
   addBox(group, 0.14, 1.5, 0.14, sideSign * (halfW - 1.4), 0, halfD - 0.7, mats.darkIronMat, castShadow);
+  const signEdgeMat = new THREE.MeshStandardMaterial({ color: signBg, roughness: 0.75 });
+  const signFaceMat = new THREE.MeshBasicMaterial({ map: signTex });
   const signBoard = new THREE.Mesh(
     new THREE.BoxGeometry(4.1, 1.1, 0.14),
-    new THREE.MeshBasicMaterial({ map: signTex }),
+    [signEdgeMat, signEdgeMat, signEdgeMat, signEdgeMat, signFaceMat, signFaceMat],
   );
   signBoard.position.set(sideSign * (halfW - 1.4), 1.88, halfD - 0.7);
   group.add(signBoard);
@@ -1517,35 +1344,16 @@ export function buildLivestockParcelDiorama(
   const shedX = sideSign * 1.4;
   const shedZ = -8.4;
   if (facilities.almacen >= 1) {
-    const addSilo = (sx: number, sz: number, scaleH = 1) => {
-      const h = 4.6 * scaleH;
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(1.32, 1.32, h, 16), mats.galvSteelMat);
-      body.position.set(sx, h * 0.5 + 0.15, sz);
-      body.castShadow = castShadow;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(1.42, 1.15, 16), mats.galvSteelMat);
-      roof.position.set(sx, h + 0.7, sz);
-      roof.castShadow = castShadow;
-      const ladder = new THREE.Mesh(new THREE.BoxGeometry(0.32, h, 0.12), mats.darkIronMat);
-      ladder.position.set(sx, h * 0.5 + 0.15, sz + 1.34);
-      group.add(body, roof, ladder);
-    };
-    addSilo(-sideSign * 17.5, -8.2, 1.0);
-    if (facilities.almacen >= 2) {
-      addSilo(-sideSign * 17.5, -4.6, 0.86);
-    }
-
-    addBox(group, 9.2, 0.16, 5.4, shedX, 0, shedZ, mats.concreteMat, false);
-    for (const px of [-4.2, 0, 4.2]) {
-      for (const pz of [-2.4, 2.4]) {
-        addBox(group, 0.2, 3.0, 0.2, shedX + px, 0.16, shedZ + pz, mats.woodDarkMat, castShadow);
-      }
-    }
-    addPitchedRoof(group, 9.4, 5.6, 0.9, 3.14, shedX, shedZ, mats.galvSteelMat, castShadow);
-
-    const tractorRig = buildTractorAndTrailer(mats, facilities.almacen, castShadow);
-    tractorRig.position.set(shedX + 1.2, 0.16, shedZ + 0.2);
-    if (spec.column === 'east') tractorRig.rotation.y = Math.PI;
-    group.add(tractorRig);
+    buildMachineryShedAndSilos(
+      group,
+      shedX,
+      shedZ,
+      sideSign,
+      facilities.almacen,
+      spec.column,
+      bMats,
+      castShadow,
+    );
     addFacilityProxy('tractor', 'almacen', shedX, shedZ, 9.6, 4.4, 5.8);
   }
 
@@ -1555,46 +1363,31 @@ export function buildLivestockParcelDiorama(
   const barnX = -sideSign * 10.6;
   const barnZ = -7.6;
   if (facilities.establo >= 1) {
-    addBox(group, 10.8, 0.18, 7.2, barnX, 0, barnZ, mats.concreteMat, false);
-    addBox(group, 10.0, 0.95, 6.4, barnX, 0.18, barnZ, mats.stoneBaseMat, castShadow);
-    addBox(group, 9.8, 2.75, 6.2, barnX, 1.13, barnZ, mats.whitePlasterMat, castShadow);
-    addPitchedRoof(
+    buildCattleBarn(
       group,
-      10.0,
-      6.6,
-      1.85,
-      3.85,
       barnX,
       barnZ,
-      mats.terracottaMat,
+      sideSign,
+      facilities.establo,
+      facilities.almacen,
+      bMats,
       castShadow,
-      mats.whitePlasterMat,
     );
-    addBox(group, 2.7, 2.55, 0.16, barnX, 0.18, barnZ + 3.12, mats.barnRedMat, castShadow);
-    addBox(group, 0.1, 2.55, 0.2, barnX, 0.18, barnZ + 3.14, mats.woodDarkMat, false);
-    addBox(group, 1.4, 0.95, 0.16, barnX, 3.88, barnZ + 3.12, mats.woodDarkMat, false);
-    for (const wx of [-3.2, 3.2]) {
-      addBox(group, 1.25, 0.85, 0.16, barnX + wx, 1.85, barnZ + 3.12, mats.cabGlassMat, false);
-    }
-    if (facilities.establo >= 2) {
-      const milkTank = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 2.1, 16), mats.chromeMat);
-      milkTank.position.set(barnX + sideSign * 5.9, 1.18, barnZ + 1.1);
-      milkTank.castShadow = castShadow;
-      group.add(milkTank);
-    }
-    if (facilities.almacen >= 3) {
-      const roofAngle = Math.atan2(1.85, 6.6 * 0.5 + 0.25);
-      const solar = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.08, 2.1), mats.solarMat);
-      solar.position.set(barnX, 4.94, barnZ + 1.75);
-      solar.rotation.x = roofAngle;
-      group.add(solar);
-    }
 
-    // Cattle pen (soil top 0.095 > pastureBase top 0.06, mud top 0.125 > soil top 0.095)
+    // Cattle pen (soil top 0.095 > pastureBase top 0.06, manure & slurry scale with cleanlinessPct)
     addBox(group, 13.6, 0.055, 8.8, cowX, 0.04, cowZ, mats.soilMat, false);
-    if (cleanlinessPct < 65) {
-      addBox(group, 4.2, 0.055, 2.6, cowX - 2.1, 0.07, cowZ + 1.4, mats.mudMat, false);
-    }
+    addPenManureAndDirt(
+      group,
+      cowX,
+      cowZ + 0.35,
+      5.4,
+      3.1,
+      cleanlinessPct,
+      spec.index * 101 + 11,
+      mats,
+      castShadow,
+      1.15,
+    );
     buildFenceSegment(group, cowX - 6.7, cowZ - 4.3, cowX - 1.2, cowZ - 4.3, mats, 1.05, castShadow);
     buildFenceSegment(group, cowX + 1.2, cowZ - 4.3, cowX + 6.7, cowZ - 4.3, mats, 1.05, castShadow);
     buildFenceSegment(group, cowX - 6.7, cowZ + 4.3, cowX + 6.7, cowZ + 4.3, mats, 1.05, castShadow);
@@ -1623,28 +1416,32 @@ export function buildLivestockParcelDiorama(
   const coopZ = -8.0;
   if (facilities.gallinero >= 1) {
     addBox(group, 8.8, 0.055, 6.2, coopX, 0.04, coopZ, mats.soilMat, false);
+    addPenManureAndDirt(
+      group,
+      coopX - sideSign * 0.6,
+      coopZ + 0.55,
+      3.1,
+      1.9,
+      cleanlinessPct,
+      spec.index * 101 + 23,
+      mats,
+      castShadow,
+      0.68,
+    );
     buildFenceSegment(group, coopX - 4.3, coopZ - 3.0, coopX + 4.3, coopZ - 3.0, mats, 1.2, false);
     buildFenceSegment(group, coopX - 4.3, coopZ + 3.0, coopX - 0.9, coopZ + 3.0, mats, 1.2, false);
     buildFenceSegment(group, coopX + 0.9, coopZ + 3.0, coopX + 4.3, coopZ + 3.0, mats, 1.2, false);
     buildFenceSegment(group, coopX - 4.3, coopZ - 3.0, coopX - 4.3, coopZ + 3.0, mats, 1.2, false);
     buildFenceSegment(group, coopX + 4.3, coopZ - 3.0, coopX + 4.3, coopZ + 3.0, mats, 1.2, false);
-    addBox(group, 3.4, 1.85, 2.6, coopX + sideSign * 1.8, 0.45, coopZ - 1.1, mats.woodPostMat, castShadow);
-    addPitchedRoof(
+    buildChickenCoopAndRun(
       group,
-      3.5,
-      2.8,
-      0.85,
-      2.3,
-      coopX + sideSign * 1.8,
-      coopZ - 1.1,
-      mats.terracottaMat,
+      coopX,
+      coopZ,
+      sideSign,
+      facilities.gallinero,
+      bMats,
       castShadow,
-      mats.woodPostMat,
     );
-    addBox(group, 0.75, 0.1, 1.35, coopX + sideSign * 1.2, 0.22, coopZ + 0.75, mats.woodDarkMat, false);
-    if (facilities.gallinero >= 2) {
-      addBox(group, 2.4, 1.4, 2.1, coopX - sideSign * 2.1, 0.3, coopZ - 1.3, mats.woodPostMat, castShadow);
-    }
     addFacilityProxy('gallinero', 'gallinero', coopX, coopZ, 9.0, 4.0, 6.4);
     addPendingBadgeIfAny('gallinero', coopX + sideSign * 1.4, 4.9, coopZ - 1.0);
   }
@@ -1654,26 +1451,24 @@ export function buildLivestockParcelDiorama(
   const pigZ = 6.1;
   if (facilities.porqueriza >= 1) {
     addBox(group, 8.6, 0.055, 8.2, pigX, 0.04, pigZ, mats.soilMat, false);
-    addBox(group, 3.2, 0.055, 2.4, pigX - 1.2, 0.07, pigZ + 1.4, mats.mudMat, false);
+    addPenManureAndDirt(
+      group,
+      pigX - 0.3,
+      pigZ + 0.7,
+      3.1,
+      2.4,
+      cleanlinessPct,
+      spec.index * 101 + 37,
+      mats,
+      castShadow,
+      1.05,
+    );
     buildFenceSegment(group, pigX - 4.2, pigZ - 4.0, pigX - 0.9, pigZ - 4.0, mats, 0.9, castShadow);
     buildFenceSegment(group, pigX + 0.9, pigZ - 4.0, pigX + 4.2, pigZ - 4.0, mats, 0.9, castShadow);
     buildFenceSegment(group, pigX - 4.2, pigZ + 4.0, pigX + 4.2, pigZ + 4.0, mats, 0.9, castShadow);
     buildFenceSegment(group, pigX - 4.2, pigZ - 4.0, pigX - 4.2, pigZ + 4.0, mats, 0.9, castShadow);
     buildFenceSegment(group, pigX + 4.2, pigZ - 4.0, pigX + 4.2, pigZ + 4.0, mats, 0.9, castShadow);
-    addBox(group, 3.8, 1.55, 2.6, pigX + 1.4, 0.095, pigZ - 2.2, mats.creamPlasterMat, castShadow);
-    addPitchedRoof(
-      group,
-      4.0,
-      2.8,
-      0.65,
-      1.64,
-      pigX + 1.4,
-      pigZ - 2.2,
-      mats.terracottaMat,
-      castShadow,
-      mats.creamPlasterMat,
-    );
-    addBox(group, 2.0, 0.35, 0.68, pigX - 1.8, 0.095, pigZ - 2.8, mats.concreteMat, false);
+    buildPigSty(group, pigX, pigZ, bMats, castShadow);
     addFacilityProxy('cerdos', 'porqueriza', pigX, pigZ, 8.8, 3.6, 8.4);
     addPendingBadgeIfAny('porqueriza', pigX + 1.0, 4.1, pigZ - 1.8);
   }
@@ -1683,33 +1478,53 @@ export function buildLivestockParcelDiorama(
   const sheepZ = 5.9;
   if (facilities.ovino >= 1) {
     addBox(group, 10.6, 0.055, 8.4, sheepX, 0.04, sheepZ, mats.soilMat, false);
+    addPenManureAndDirt(
+      group,
+      sheepX - sideSign * 0.4,
+      sheepZ + 0.7,
+      3.9,
+      2.4,
+      cleanlinessPct,
+      spec.index * 101 + 53,
+      mats,
+      castShadow,
+      0.88,
+    );
     buildFenceSegment(group, sheepX - 5.2, sheepZ - 4.1, sheepX - 0.9, sheepZ - 4.1, mats, 0.92, castShadow);
     buildFenceSegment(group, sheepX + 0.9, sheepZ - 4.1, sheepX + 5.2, sheepZ - 4.1, mats, 0.92, castShadow);
     buildFenceSegment(group, sheepX - 5.2, sheepZ + 4.1, sheepX + 5.2, sheepZ + 4.1, mats, 0.92, castShadow);
     buildFenceSegment(group, sheepX - 5.2, sheepZ - 4.1, sheepX - 5.2, sheepZ + 4.1, mats, 0.92, castShadow);
     buildFenceSegment(group, sheepX + 5.2, sheepZ - 4.1, sheepX + 5.2, sheepZ + 4.1, mats, 0.92, castShadow);
-    addBox(group, 4.2, 1.7, 2.5, sheepX + sideSign * 2.1, 0.095, sheepZ - 2.2, mats.stoneBaseMat, castShadow);
-    addPitchedRoof(
-      group,
-      4.4,
-      2.7,
-      0.72,
-      1.79,
-      sheepX + sideSign * 2.1,
-      sheepZ - 2.2,
-      mats.woodDarkMat,
-      castShadow,
-      mats.stoneBaseMat,
-    );
-    addBox(group, 1.35, 0.68, 1.1, sheepX - sideSign * 2.2, 0.095, sheepZ - 2.5, mats.strawMat, castShadow);
+    buildSheepGoatShelter(group, sheepX, sheepZ, sideSign, bMats, castShadow);
     addFacilityProxy('ovino', 'ovino', sheepX, sheepZ, 10.8, 3.8, 8.6);
     addPendingBadgeIfAny('ovino', sheepX + sideSign * 1.5, 4.3, sheepZ - 1.8);
   }
 
-  // Corner olive tree for natural shade
-  const shadeTree = createTree(mats, spec.index % 2 === 0, castShadow);
+  // Authentic Mediterranean Olive & Holm Oak trees grounding parcel corners & yard shade
+  const shadeTree = createMediterraneanTree(bMats, spec.index % 2 === 0, castShadow, spec.index * 11 + 3);
   shadeTree.position.set(sideSign * 5.8, 0, -2.9);
   group.add(shadeTree);
+  const cornerTreeA = createMediterraneanTree(bMats, spec.index % 2 === 1, castShadow, spec.index * 17 + 7);
+  cornerTreeA.position.set(-sideSign * 18.2, 0, 10.4);
+  group.add(cornerTreeA);
+  const cornerTreeB = createMediterraneanTree(bMats, true, castShadow, spec.index * 23 + 13);
+  cornerTreeB.position.set(sideSign * 17.6, 0, -10.8);
+  group.add(cornerTreeB);
+
+  // Wild Andalusian grass tuft clusters grounding tree bases, corners & fence posts
+  for (const [gx, gz, sc] of [
+    [sideSign * 5.8, -2.4, 1.15],
+    [-sideSign * 17.6, 10.0, 1.2],
+    [sideSign * 17.2, -10.2, 1.05],
+    [-halfW + 1.4, -halfD + 1.1, 1.1],
+    [halfW - 1.8, -halfD + 1.0, 0.95],
+    [-halfW + 1.8, halfD - 1.0, 1.15],
+    [sideSign * 5.1, -3.5, 0.85],
+    [sideSign * 18.5, 5.2, 0.95],
+    [-sideSign * 6.4, 10.6, 1.05],
+  ] as const) {
+    addWildGrassCluster(group, gx, 0.055, gz, bMats, sc);
+  }
 
   // 8. SPAWN HYPERREALISTIC ANIMATED 3D ANIMALS BASED ON LIVE COUNTS
   const kindToSpecies: Record<AnimatedAnimalRig['kind'], LivestockSpeciesId> = {
@@ -2041,6 +1856,8 @@ export interface LivestockInfrastructureBundle {
   group: THREE.Group;
   hitProxies: THREE.Mesh[];
   boxColliders: LivestockBoxCollider[];
+  lampWorldCoords: Array<[number, number, number]>;
+  applyDayNight: (lighting: WorldLightingState, stormLampBoost?: number) => void;
 }
 
 export function createLivestockInfrastructure(
@@ -2048,6 +1865,7 @@ export function createLivestockInfrastructure(
   isSoftwareGl: boolean,
 ): LivestockInfrastructureBundle {
   const mats = getLivestockMaterials(textures);
+  const bMats = getBuildingMats();
   const castShadow = !isSoftwareGl;
   const group = new THREE.Group();
   const hitProxies: THREE.Mesh[] = [];
@@ -2091,46 +1909,153 @@ export function createLivestockInfrastructure(
     group.add(lane);
   }
 
+  // Multi-part Spanish LED streetlamps identical to Jerez (base, tapered pole, arm, emissive head, additive ground light pool + real PointLight coords)
+  const lampSpecs: Array<[number, number, number]> = [];
   for (const ly of [1860, 2060, 2230, 2440, 2650, 2860, 3070, 3240]) {
-    for (const side of [-1, 1]) {
+    for (const side of [-1, 1] as const) {
       const lx = paseoX + side * 5.2;
       const lz = to3DZ(ly);
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 3.2, 8), mats.darkIronMat);
-      lamp.position.set(lx, gy + 1.6, lz);
-      const bulb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.2, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
-      );
-      bulb.position.set(lx, gy + 3.25, lz);
-      group.add(lamp, bulb);
+      const yaw = side < 0 ? 0 : Math.PI;
+      lampSpecs.push([lx, lz, yaw]);
 
       if (ly === 2130 || ly === 2550 || ly === 2970) {
-        const tree = createTree(mats, side > 0, castShadow);
-        tree.position.set(paseoX + side * 7.2, gy, to3DZ(ly));
+        const tree = createMediterraneanTree(bMats, side > 0, castShadow, Math.round(ly * 3 + (side > 0 ? 1 : 2)));
+        tree.position.set(paseoX + side * 7.2, gy, lz);
         group.add(tree);
+        addWildGrassCluster(group, paseoX + side * 7.2, gy + 0.02, lz + 0.6, bMats, 1.1);
 
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.48, 1.85), mats.woodPostMat);
-        bench.position.set(paseoX + side * 3.15, gy + 0.24, to3DZ(ly + 32));
-        bench.castShadow = castShadow;
-        group.add(bench);
+        // Detailed timber park bench with iron legs & backrest
+        const bz = to3DZ(ly + 32);
+        const bx = paseoX + side * 3.15;
+        addBox(group, 0.56, 0.07, 1.85, bx, gy + 0.42, bz, mats.woodPostMat, castShadow);
+        addBox(group, 0.08, 0.44, 1.85, bx + side * 0.24, gy + 0.48, bz, mats.woodPostMat, castShadow);
+        for (const lo of [-0.75, 0.75]) {
+          addBox(group, 0.52, 0.42, 0.08, bx, gy, bz + lo, mats.darkIronMat, castShadow);
+        }
       }
     }
   }
 
-  // MERCADONA AGRO LOGISTICS DOCK & REFRIGERATED TRUCK
+  // Jerez streetlamps along cross-lanes bordering the 6 parcels
+  for (const laneY of [2025, 2440, 2860, 3270]) {
+    const isSouthEdge = laneY === 3270;
+    const lz = to3DZ(laneY) + (isSouthEdge ? 2.35 : -2.35);
+    const yaw = isSouthEdge ? Math.PI / 2 : -Math.PI / 2;
+    for (const mapX of [-2800, -2520, -1960, -1680]) {
+      lampSpecs.push([to3DX(mapX), lz, yaw]);
+    }
+  }
+
+  // Mercadona Agro dock flanking Jerez streetlamps
+  lampSpecs.push([to3DX(-2315), to3DZ(1910), 0]);
+  lampSpecs.push([to3DX(-2165), to3DZ(1910), Math.PI]);
+
+  // Two interior Jerez streetlamps inside each parcel along the central farmyard drive
+  for (const spec of LIVESTOCK_PARCELS) {
+    const sideSign = spec.column === 'west' ? 1 : -1;
+    const pcx = to3DX(spec.mapX);
+    const pcz = to3DZ(spec.mapY);
+    lampSpecs.push([pcx + sideSign * 14.2, pcz - 2.95, -Math.PI / 2]);
+    lampSpecs.push([pcx - sideSign * 1.8, pcz - 2.95, -Math.PI / 2]);
+  }
+
+  const lampWorldCoords: Array<[number, number, number]> = [];
+  const baseGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.55, 8);
+  baseGeo.translate(0, 0.275, 0);
+  const poleGeo = new THREE.CylinderGeometry(0.05, 0.08, 3.35, 8);
+  poleGeo.translate(0, 2.2, 0);
+  const armGeo = new THREE.BoxGeometry(0.82, 0.08, 0.09);
+  armGeo.translate(0.38, 3.84, 0);
+  const headGeo = new THREE.BoxGeometry(0.38, 0.11, 0.22);
+  headGeo.translate(0.75, 3.8, 0);
+  const poolGeo = new THREE.PlaneGeometry(7.6, 7.6);
+  poolGeo.rotateX(-Math.PI / 2);
+
+  const lampHeadMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e0d4,
+    emissive: new THREE.Color(0xffd07a),
+    emissiveIntensity: 0,
+    roughness: 0.25,
+  });
+  const lampPoolMat = new THREE.MeshBasicMaterial({
+    map: createLampGroundPoolTexture(),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+
+  const lampCount = lampSpecs.length;
+  const bInst = new THREE.InstancedMesh(baseGeo, mats.darkIronMat, lampCount);
+  const pInst = new THREE.InstancedMesh(poleGeo, mats.darkIronMat, lampCount);
+  const aInst = new THREE.InstancedMesh(armGeo, mats.darkIronMat, lampCount);
+  const hInst = new THREE.InstancedMesh(headGeo, lampHeadMat, lampCount);
+  const poolInst = new THREE.InstancedMesh(poolGeo, lampPoolMat, lampCount);
+  poolInst.renderOrder = 2;
+
+  const lampDummy = new THREE.Object3D();
+  for (let i = 0; i < lampCount; i++) {
+    const [wx, wz, yaw] = lampSpecs[i];
+    lampDummy.position.set(wx, gy, wz);
+    lampDummy.rotation.set(0, yaw, 0);
+    lampDummy.scale.setScalar(1);
+    lampDummy.updateMatrix();
+    bInst.setMatrixAt(i, lampDummy.matrix);
+    pInst.setMatrixAt(i, lampDummy.matrix);
+    aInst.setMatrixAt(i, lampDummy.matrix);
+    hInst.setMatrixAt(i, lampDummy.matrix);
+
+    const hx = wx + Math.cos(yaw) * 0.75;
+    const hz = wz - Math.sin(yaw) * 0.75;
+    lampWorldCoords.push([hx, gy + 3.6, hz]);
+    lampDummy.position.set(hx, gy + 0.125, hz);
+    lampDummy.rotation.set(0, 0, 0);
+    lampDummy.updateMatrix();
+    poolInst.setMatrixAt(i, lampDummy.matrix);
+  }
+  for (const inst of [bInst, pInst, aInst, hInst, poolInst]) {
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    group.add(inst);
+  }
+
+  // MERCADONA AGRO LOGISTICS DOCK & REFRIGERATED TRUCK (upgraded steel trusses, fascia & detailed cab)
   const dockG = new THREE.Group();
   dockG.position.set(to3DX(MERCADONA_AGRO_DOCK.x), gy, to3DZ(MERCADONA_AGRO_DOCK.y));
-  const dockPad = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.14, 7.2), mats.concreteMat);
+  const dockPad = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.14, 7.6), mats.concreteMat);
   dockPad.position.set(0, 0.05, 0);
   dockPad.receiveShadow = true;
   dockG.add(dockPad);
+  // Concrete kerb apron edges
+  for (const s of [-1, 1]) {
+    addBox(dockG, 11.8, 0.18, 0.22, 0, 0.02, s * 3.7, mats.graniteKerbMat, false);
+  }
 
-  for (const cx of [-4.6, 4.6]) {
+  for (const cx of [-4.6, 0, 4.6]) {
     for (const cz of [-2.6, 2.2]) {
-      addBox(dockG, 0.24, 3.6, 0.24, cx, 0.1, cz, mats.darkIronMat, castShadow);
+      if (cx === 0 && cz === 2.2) continue; // Keep front clear for truck entry
+      addBox(dockG, 0.36, 0.28, 0.36, cx, 0.1, cz, mats.graniteKerbMat, false);
+      addBox(dockG, 0.22, 3.55, 0.22, cx, 0.36, cz, mats.darkIronMat, castShadow);
     }
   }
-  addBox(dockG, 10.2, 0.28, 5.6, 0, 3.65, -0.2, mats.mercadonaGreenMat, castShadow);
+  // Steel roof rafters & fascia trim with sloped corrugated roof
+  for (const rx of [-4.6, -2.3, 0, 2.3, 4.6]) {
+    addBox(dockG, 0.12, 0.2, 5.4, rx, 3.68, -0.2, mats.darkIronMat, false);
+  }
+  const dockRoof = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.14, 5.8), bMats.galvSteelMat);
+  dockRoof.position.set(0, 4.02, -0.2);
+  dockRoof.rotation.x = 0.06;
+  dockRoof.castShadow = castShadow;
+  dockRoof.receiveShadow = true;
+  dockG.add(dockRoof);
+  addBox(dockG, 10.6, 0.42, 0.18, 0, 3.72, 2.66, mats.mercadonaGreenMat, castShadow);
+  addBox(dockG, 10.6, 0.34, 0.18, 0, 3.62, -3.02, mats.mercadonaGreenMat, castShadow);
+  for (const sx of [-5.25, 5.25]) {
+    addBox(dockG, 0.14, 0.38, 5.8, sx, 3.68, -0.2, mats.mercadonaGreenMat, false);
+  }
+
   const mercaTex = getSignTexture(
     'mercadona-agro-dock',
     'MERCADONA AGRO · JEREZ SUR',
@@ -2139,39 +2064,61 @@ export function createLivestockInfrastructure(
     '#FFFFFF',
     '#FDE047',
   );
+  const mercaEdgeMat = new THREE.MeshStandardMaterial({ color: 0x0f6b36, roughness: 0.5 });
+  const mercaFaceMat = new THREE.MeshBasicMaterial({ map: mercaTex });
   const mercaSign = new THREE.Mesh(
     new THREE.BoxGeometry(8.4, 1.15, 0.14),
-    new THREE.MeshBasicMaterial({ map: mercaTex }),
+    [mercaEdgeMat, mercaEdgeMat, mercaEdgeMat, mercaEdgeMat, mercaFaceMat, mercaFaceMat],
   );
-  mercaSign.position.set(0, 4.35, 2.58);
+  mercaSign.position.set(0, 4.65, 2.74);
   dockG.add(mercaSign);
 
+  // Detailed refrigerated delivery truck with headlights, grille, mirrors, bumper & wheel hubs
   const truckG = new THREE.Group();
   truckG.position.set(-1.8, 0.12, 0.1);
-  addBox(truckG, 2.4, 2.15, 4.6, 0, 0.65, -1.0, mats.mercadonaCreamMat, castShadow);
-  addBox(truckG, 2.44, 0.35, 4.64, 0, 1.45, -1.0, mats.mercadonaGreenMat, false);
-  addBox(truckG, 1.25, 0.55, 0.65, 0, 2.22, 1.55, mats.galvSteelMat, false);
-  addBox(truckG, 2.25, 1.65, 1.75, 0, 0.52, 2.15, mats.mercadonaCreamMat, castShadow);
-  addBox(truckG, 2.05, 0.72, 0.12, 0, 1.32, 3.02, mats.cabGlassMat, false);
+  // Insulated cargo box + green stripe + rear steel double-door seam
+  addBox(truckG, 2.4, 2.22, 4.65, 0, 0.65, -1.0, mats.mercadonaCreamMat, castShadow);
+  addBox(truckG, 2.44, 0.38, 4.68, 0, 1.48, -1.0, mats.mercadonaGreenMat, false);
+  addBox(truckG, 0.06, 2.08, 0.08, 0, 0.72, -3.33, mats.darkIronMat, false);
+  // Refrigeration thermo unit above cab
+  addBox(truckG, 1.32, 0.56, 0.68, 0, 2.28, 1.56, bMats.galvSmoothMat, false);
+  addBox(truckG, 1.0, 0.34, 0.08, 0, 2.38, 1.91, mats.darkIronMat, false);
+  // Cab body, windshield, radiator grille, steel bumper, headlights & wing mirrors
+  addBox(truckG, 2.26, 1.68, 1.78, 0, 0.52, 2.15, mats.mercadonaCreamMat, castShadow);
+  addBox(truckG, 2.08, 0.72, 0.12, 0, 1.34, 3.02, bMats.windowGlassMat, false);
+  addBox(truckG, 1.65, 0.45, 0.08, 0, 0.74, 3.04, mats.darkIronMat, false);
+  addBox(truckG, 2.34, 0.22, 0.24, 0, 0.44, 3.06, mats.darkIronMat, false);
+  for (const hx of [-0.88, 0.88]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.08), bMats.gateLanternGlassMat);
+    hl.position.set(hx, 0.76, 3.07);
+    truckG.add(hl);
+    // Wing mirror
+    addBox(truckG, 0.22, 0.06, 0.06, hx + (hx > 0 ? 0.32 : -0.32), 1.62, 2.65, mats.darkIronMat, false);
+    addBox(truckG, 0.08, 0.34, 0.12, hx + (hx > 0 ? 0.4 : -0.4), 1.48, 2.65, mats.darkIronMat, false);
+  }
   for (const tx of [-1.05, 1.05]) {
     for (const tz of [-2.3, -1.35, 2.15]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.28, 14), mats.tireRubberMat);
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.28, 16), mats.tireRubberMat);
       wheel.rotation.z = Math.PI / 2;
       wheel.position.set(tx, 0.42, tz);
       wheel.castShadow = castShadow;
-      truckG.add(wheel);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 10), mats.chromeMat);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.copy(wheel.position);
+      truckG.add(wheel, hub);
     }
   }
   dockG.add(truckG);
 
+  // Stacked timber pallets, produce crates & hay bales
   for (const [px, pz] of [
     [2.6, -1.1],
     [3.8, -1.1],
     [2.8, 0.6],
   ]) {
-    addBox(dockG, 0.95, 0.14, 0.95, px, 0.1, pz, mats.woodPostMat, false);
-    addBox(dockG, 0.78, 0.56, 0.78, px, 0.24, pz, mats.mercadonaGreenMat, castShadow);
-    addBox(dockG, 0.72, 0.45, 0.72, px, 0.8, pz, mats.strawMat, castShadow);
+    addBox(dockG, 0.98, 0.12, 0.98, px, 0.1, pz, bMats.woodPlankMat, false);
+    addBox(dockG, 0.82, 0.56, 0.82, px, 0.22, pz, mats.mercadonaGreenMat, castShadow);
+    addBox(dockG, 0.74, 0.46, 0.74, px, 0.78, pz, mats.strawMat, castShadow);
   }
 
   const dockHit = new THREE.Mesh(
@@ -2196,7 +2143,14 @@ export function createLivestockInfrastructure(
 
   group.add(dockG);
 
-  return { group, hitProxies, boxColliders };
+  const applyDayNight = (lighting: WorldLightingState, stormLampBoost = 0) => {
+    const effective = Math.max(lighting.lampFactor, stormLampBoost);
+    lampHeadMat.emissiveIntensity = effective * 2.8;
+    lampPoolMat.opacity = effective * 0.56;
+    bMats.gateLanternGlassMat.emissiveIntensity = effective * 3.0;
+  };
+
+  return { group, hitProxies, boxColliders, lampWorldCoords, applyDayNight };
 }
 
 export function buildLivestockParcelColliders(

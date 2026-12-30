@@ -113,10 +113,10 @@ test('pressing IZQ/DER cannot advance distance when TIRED — center RECOGER is 
   assert.equal(centerOnly.reelingActive, true);
 });
 
-test('holding counter-pull blindly climbs tension toward snap, while pulling wrong side recovers fatigue', () => {
+test('holding counter-pull blindly climbs tension toward snap, and fish stamina never regenerates', () => {
   const diff = computeEffectiveFishingDifficulty(commonFish, 'cana-bambu', 'anzuelo-hierro');
   let tension = 42;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     const out = stepFishingFight({
       dt: 0.05,
       elapsed: i * 0.05,
@@ -157,6 +157,47 @@ test('holding counter-pull blindly climbs tension toward snap, while pulling wro
     pullRight: false,
     reelHeld: false,
   });
-  assert.ok(wrong.roundEnergy > 60, 'pulling same side must restore fish fatigue energy');
+  assert.equal(wrong.roundEnergy, 60, 'pulling same side must never regenerate fish fatigue energy');
   assert.ok(wrong.fishDist > 20, 'pulling same side lets fish gain distance');
+
+  const idle = stepFishingFight({
+    dt: 1.0,
+    elapsed: 1.2,
+    species: commonFish,
+    diff,
+    behavior: 'dart_right',
+    tension: 45,
+    roundEnergy: 42,
+    fishDist: 20,
+    fishMaxDist: 24,
+    fishSideVel: 0,
+    fishAngleOffset: 0,
+    totalRounds: 2,
+    lakeRadius: 56,
+    pullLeft: false,
+    pullRight: false,
+    reelHeld: false,
+  });
+  assert.equal(idle.roundEnergy, 42, 'idle wait must never regenerate fish fatigue energy');
+
+  const surge = stepFishingFight({
+    dt: 1.0,
+    elapsed: 1.4,
+    species: commonFish,
+    diff,
+    behavior: 'surge',
+    tension: 45,
+    roundEnergy: 35,
+    fishDist: 20,
+    fishMaxDist: 24,
+    fishSideVel: 0,
+    fishAngleOffset: 0,
+    totalRounds: 2,
+    lakeRadius: 56,
+    pullLeft: true,
+    pullRight: false,
+    reelHeld: false,
+  });
+  assert.equal(surge.roundEnergy, 35, 'surge must never regenerate fish fatigue energy');
 });
+

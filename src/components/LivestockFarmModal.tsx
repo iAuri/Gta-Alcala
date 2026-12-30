@@ -23,13 +23,16 @@ import { sfx } from '../lib/audio.ts';
 import {
   FEED_PURCHASE_PACKAGES,
   FORAGE_HARVEST_COOLDOWN_MS,
+  LIVESTOCK_BIRTH_RECOVERY_DAYS,
   LIVESTOCK_FACILITIES,
   LIVESTOCK_PARCEL_PRICE,
   LIVESTOCK_PRODUCTS,
   LIVESTOCK_SPECIES,
+  MOTHER_RECOVERY_DURATION_MS,
   formatLivestockParcelName,
   getFacilityPendingUnits,
   getFacilityUpgradeCost,
+  getMotherRecoveryRemainingSec,
   type LivestockFacilityId,
   type LivestockParcelDetailResponse,
   type LivestockParcelSummary,
@@ -56,6 +59,7 @@ interface Props {
   initialPropertyId: number | null;
   initialTab?: FarmHudTab;
   initialSector?: LivestockFocusSector;
+  focusNonce?: number;
   profile: PlayerProfile;
   wallet: WalletInfo;
   properties: PropertyInfo[];
@@ -98,6 +102,14 @@ const SPECIES_TO_SECTOR: Record<LivestockSpeciesId, LivestockFocusSector> = {
   cabra: 'cabras',
 };
 
+const SECTOR_TO_SPECIES: Partial<Record<LivestockFocusSector, LivestockSpeciesId[]>> = {
+  vacas: ['vaca'],
+  gallinero: ['gallina'],
+  cerdos: ['cerdo'],
+  ovino: ['oveja', 'cabra'],
+  cabras: ['cabra'],
+};
+
 function formatDuration(totalSec: number): string {
   const sec = Math.max(0, Math.floor(totalSec));
   if (sec >= 86400) {
@@ -135,6 +147,7 @@ export const LivestockFarmModal: React.FC<Props> = ({
   initialPropertyId,
   initialTab = 'resumen',
   initialSector = 'general',
+  focusNonce = 0,
   profile,
   wallet,
   properties,
@@ -168,9 +181,26 @@ export const LivestockFarmModal: React.FC<Props> = ({
   const livestockPropsRef = useRef(livestockProps);
   livestockPropsRef.current = livestockProps;
   const dueRefetchedRef = useRef<Set<string>>(new Set());
+  const speciesCardRefs = useRef<Partial<Record<LivestockSpeciesId, HTMLDivElement | null>>>({});
+  const lastOpenSyncRef = useRef<{
+    open: boolean;
+    focusNonce: number;
+    initialPropertyId: number | null;
+  }>({ open: false, focusNonce: 0, initialPropertyId: null });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastOpenSyncRef.current.open = false;
+      return;
+    }
+    const prev = lastOpenSyncRef.current;
+    const isFreshSync =
+      !prev.open ||
+      prev.focusNonce !== focusNonce ||
+      prev.initialPropertyId !== initialPropertyId;
+    if (!isFreshSync) return;
+
+    lastOpenSyncRef.current = { open: true, focusNonce, initialPropertyId };
     const list = livestockPropsRef.current;
     setTab(initialTab);
     setExpanded(true);
@@ -182,7 +212,19 @@ export const LivestockFarmModal: React.FC<Props> = ({
       const firstMine = list.find((p) => p.ownerUserId === profile.userId);
       setSelectedPropId(firstMine?.id ?? list[0]?.id ?? null);
     }
-  }, [open, initialPropertyId, initialTab, initialSector, profile.userId]);
+  }, [open, initialPropertyId, initialTab, initialSector, focusNonce, profile.userId]);
+
+  useEffect(() => {
+    if (!open || tab !== 'ganado') return;
+    const targets = SECTOR_TO_SPECIES[activeSector];
+    if (!targets || targets.length === 0) return;
+    const primaryEl = speciesCardRefs.current[targets[0]];
+    if (!primaryEl) return;
+    const raf = window.requestAnimationFrame(() => {
+      primaryEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, tab, activeSector, focusNonce, detail?.propertyId]);
 
   useEffect(() => {
     onExpandedChange?.(open ? expanded : false);
@@ -231,13 +273,23 @@ export const LivestockFarmModal: React.FC<Props> = ({
     if (!open || !activeProp || !detail?.farm) return;
     const herds = detail.farm.herds;
     for (const sp of LIVESTOCK_SPECIES) {
-      const b = herds[sp.id]?.breeding;
-      if (!b?.dueAt) continue;
-      const key = `${activeProp.id}:${sp.id}:${b.dueAt}`;
-      if (nowMs >= Date.parse(b.dueAt) && !dueRefetchedRef.current.has(key)) {
-        dueRefetchedRef.current.add(key);
-        void fetchDetail(activeProp.id);
-        break;
+      const h = herds[sp.id];
+      const b = h?.breeding;
+      if (b?.dueAt) {
+        const key = `${activeProp.id}:${sp.id}:${b.dueAt}`;
+        if (nowMs >= Date.parse(b.dueAt) && !dueRefetchedRef.current.has(key)) {
+          dueRefetchedRef.current.add(key);
+          void fetchDetail(activeProp.id);
+          break;
+        }
+      }
+      if (h?.recoveryUntil) {
+        const recKey = `${activeProp.id}:${sp.id}:rec:${h.recoveryUntil}`;
+        if (nowMs >= Date.parse(h.recoveryUntil) && !dueRefetchedRef.current.has(recKey)) {
+          dueRefetchedRef.current.add(recKey);
+          void fetchDetail(activeProp.id);
+          break;
+        }
       }
     }
   }, [open, activeProp, detail?.farm, nowMs, fetchDetail]);
@@ -904,21 +956,42 @@ export const LivestockFarmModal: React.FC<Props> = ({
               const breedRemSec = activeBreed
                 ? Math.max(0, Math.ceil((breedDueMs - nowMs) / 1000))
                 : 0;
+              const recoveryRemSec = getMotherRecoveryRemainingSec(herd, nowMs);
+              const isRecovering = !activeBreed && recoveryRemSec > 0;
+              const recoveryTotalSec = MOTHER_RECOVERY_DURATION_MS / 1000;
+              const recoveryPct = isRecovering
+                ? Math.max(0, Math.min(100, ((recoveryTotalSec - recoveryRemSec) / Math.max(1, recoveryTotalSec)) * 100))
+                : 0;
               const canBreed =
                 cap > 0 &&
                 herd.adults >= 2 &&
                 !full &&
                 farm.welfarePct >= 55 &&
-                !activeBreed;
+                !activeBreed &&
+                !isRecovering;
               const sector = SPECIES_TO_SECTOR[sp.id];
               const facPending = getFacilityPendingUnits(farm.pendingByFacility, sp.facilityId);
+              const isFocusedSpecies = Boolean(SECTOR_TO_SPECIES[activeSector]?.includes(sp.id));
 
               return (
-                <div key={sp.id} className="px-3 py-2 space-y-1.5">
+                <div
+                  key={sp.id}
+                  ref={(el) => {
+                    speciesCardRefs.current[sp.id] = el;
+                  }}
+                  className={`px-3 py-2 space-y-1.5 transition-colors ${
+                    isFocusedSpecies ? 'bg-[#EDF5EF]/75 ring-1 ring-inset ring-[#0F6B36]/40' : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-display font-bold text-xs sm:text-sm text-[#1F1A17] truncate">
-                        {sp.pluralName}
+                      <div className="font-display font-bold text-xs sm:text-sm text-[#1F1A17] truncate flex items-center gap-1.5">
+                        <span className="truncate">{sp.pluralName}</span>
+                        {isFocusedSpecies && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#0F6B36] text-white text-[9px] font-bold uppercase tracking-wide shrink-0">
+                            Instalación activa
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] sm:text-xs font-mono-num text-[#4F443A]">
                         Ad: <strong className="text-emerald-800">{herd.adults}</strong> ·{' '}
@@ -970,10 +1043,29 @@ export const LivestockFarmModal: React.FC<Props> = ({
                           <div className="flex items-center justify-between text-[10px] text-emerald-900/85 font-mono-num">
                             <span>{Math.round(breedPct)}% completado</span>
                             <span>
-                              Nacimiento previsto: +{activeBreed.expectedOffspring}{' '}
-                              {sp.offspringName}
-                              {activeBreed.expectedOffspring > 1 ? 's' : ''}
+                              Nacimiento previsto: +1 {sp.offspringName}
                             </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {isRecovering && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono-num text-rose-950">
+                            <span className="font-sans font-bold">
+                              Recuperación de la madre tras el parto
+                            </span>
+                            <strong>{formatDuration(recoveryRemSec)}</strong>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-rose-200/80 overflow-hidden">
+                            <div
+                              className="h-full bg-rose-500 transition-all"
+                              style={{ width: `${recoveryPct.toFixed(1)}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-rose-900/85 font-mono-num">
+                            <span>{Math.round(recoveryPct)}% recuperada</span>
+                            <span>Espera de {LIVESTOCK_BIRTH_RECOVERY_DAYS} días postparto</span>
                           </div>
                         </div>
                       )}
@@ -994,17 +1086,23 @@ export const LivestockFarmModal: React.FC<Props> = ({
                         </div>
                       )}
 
-                      <details className="text-[11px] text-[#5C5147]">
-                        <summary className="cursor-pointer font-semibold text-[#4F443A]">
-                          Producción y gestación ({Math.round(herd.growthProgress)}% crecer · 7 días gestación)
-                        </summary>
-                        <p className="pt-1 font-mono-num text-[#241E1A]">
+                      <div className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F3] border border-[#E6DFD1] text-[11px] text-[#5C5147] space-y-0.5">
+                        <div className="font-semibold text-[#4F443A] flex items-center justify-between gap-2">
+                          <span>Producción y gestación</span>
+                          <span className="font-mono-num text-[10px] text-[#6B5B45]">
+                            {herd.young > 0
+                              ? `${Math.round(herd.growthProgress)}% crecer (2d)`
+                              : '2d crecer'}{' '}
+                            · 7d gest. · {LIVESTOCK_BIRTH_RECOVERY_DAYS}d recup.
+                          </span>
+                        </div>
+                        <p className="font-mono-num text-[#241E1A]">
                           Consumo: {sp.feedKgPerAnimalHour} kg/h ·{' '}
                           {sp.outputs
                             .map((o) => `${(o.unitsPerAdultHour * 24).toFixed(1)}/día ${o.productId}`)
                             .join(' + ')}
                         </p>
-                      </details>
+                      </div>
 
                       <div className="grid grid-cols-3 gap-1.5">
                         <button
@@ -1053,9 +1151,8 @@ export const LivestockFarmModal: React.FC<Props> = ({
                               `breed-${sp.id}`,
                               '/breed',
                               { speciesId: sp.id as LivestockSpeciesId },
-                              (j) => {
-                                const br = j.breeding as { expectedOffspring?: number } | undefined;
-                                return `Gestación iniciada (7 días reales). Previsto: +${String(br?.expectedOffspring ?? 1)} ${sp.offspringName}(s).`;
+                              () => {
+                                return `Gestación iniciada (7 días reales). Previsto: +1 ${sp.offspringName} (+${LIVESTOCK_BIRTH_RECOVERY_DAYS} días de recuperación).`;
                               },
                             )
                           }
@@ -1063,13 +1160,15 @@ export const LivestockFarmModal: React.FC<Props> = ({
                         >
                           {activeBreed
                             ? formatDuration(breedRemSec)
-                            : herd.adults < 2
-                              ? '2+ adultos'
-                              : full
-                                ? 'Lleno'
-                                : farm.welfarePct < 55
-                                  ? 'Bienestar <55%'
-                                  : sp.breedActionLabel}
+                            : isRecovering
+                              ? `Recup. ${formatDuration(recoveryRemSec)}`
+                              : herd.adults < 2
+                                ? '2+ adultos'
+                                : full
+                                  ? 'Lleno'
+                                  : farm.welfarePct < 55
+                                    ? 'Bienestar <55%'
+                                    : sp.breedActionLabel}
                         </button>
                       </div>
                     </>
@@ -1081,13 +1180,20 @@ export const LivestockFarmModal: React.FC<Props> = ({
         )}
 
         {/* TAB 3: CUIDADOS */}
-        {tab === 'cuidados' && farm && detail && (
+        {tab === 'cuidados' && farm && detail && (() => {
+          const totalCuidadosAnimals = Object.values(farm.herds).reduce(
+            (s, h) => s + h.adults + h.young,
+            0,
+          );
+          const satietyPct = Math.round(farm.feedSatietyPct ?? 100);
+          const rationKg = farm.feedKg >= 4 ? 4 : Math.round(farm.feedKg * 10) / 10;
+          return (
           <>
-            {/* Compact 2x2 Live Gauges */}
+            {/* Compact Live Gauges */}
             <div className="px-3 py-2 bg-[#FAF8F3] grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] font-mono-num">
               <div className="space-y-0.5">
                 <div className="flex justify-between">
-                  <span className="font-sans font-bold text-[#1F1A17]">Pienso</span>
+                  <span className="font-sans font-bold text-[#1F1A17]">Pienso (Silo)</span>
                   <strong>
                     {Math.round(farm.feedKg)}/{detail.feedMaxKg}kg
                   </strong>
@@ -1098,6 +1204,18 @@ export const LivestockFarmModal: React.FC<Props> = ({
                     style={{
                       width: `${Math.min(100, Math.round((farm.feedKg / Math.max(1, detail.feedMaxKg)) * 100))}%`,
                     }}
+                  />
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex justify-between">
+                  <span className="font-sans font-bold text-[#1F1A17]">Comida (Comederos)</span>
+                  <strong>{satietyPct}%</strong>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[#E5DEC7] overflow-hidden">
+                  <div
+                    className={`h-full ${satietyPct >= 70 ? 'bg-amber-600' : satietyPct >= 45 ? 'bg-amber-500' : 'bg-rose-600'}`}
+                    style={{ width: `${satietyPct}%` }}
                   />
                 </div>
               </div>
@@ -1122,9 +1240,9 @@ export const LivestockFarmModal: React.FC<Props> = ({
                   />
                 </div>
               </div>
-              <div className="space-y-0.5">
+              <div className="space-y-0.5 col-span-2">
                 <div className="flex justify-between">
-                  <span className="font-sans font-bold text-[#1F1A17]">Bienestar</span>
+                  <span className="font-sans font-bold text-[#1F1A17]">Bienestar general</span>
                   <strong>{Math.round(farm.welfarePct)}%</strong>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-[#E5DEC7] overflow-hidden">
@@ -1146,19 +1264,32 @@ export const LivestockFarmModal: React.FC<Props> = ({
             <div className="p-2.5 grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                disabled={farm.feedKg < 4 || actionBusy !== null}
+                disabled={
+                  totalCuidadosAnimals <= 0 ||
+                  farm.feedKg < 1 ||
+                  satietyPct >= 99 ||
+                  actionBusy !== null
+                }
                 onClick={() =>
                   void runLivestockAction(
                     'care-feed',
                     '/care',
                     { action: 'feed' },
-                    () => 'Ración fresca repartida (-4 kg pienso).',
+                    () => `Ración fresca repartida (-${rationKg} kg silo · comederos satisfechos).`,
                   )
                 }
                 className="h-9 sm:h-10 px-2 rounded-lg bg-[#8A5A2B] hover:bg-[#734A22] disabled:bg-[#E5DFD2] disabled:text-[#8A7B68] text-white text-[11px] sm:text-xs font-bold transition flex items-center justify-center gap-1 truncate"
               >
                 <Sprout className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Ración (-4kg)</span>
+                <span className="truncate">
+                  {totalCuidadosAnimals <= 0
+                    ? 'Sin animales'
+                    : satietyPct >= 99
+                      ? 'Comederos 100%'
+                      : farm.feedKg < 1
+                        ? 'Sin pienso'
+                        : `Ración (-${rationKg}kg)`}
+                </span>
               </button>
 
               <button
@@ -1268,7 +1399,8 @@ export const LivestockFarmModal: React.FC<Props> = ({
               </div>
             </details>
           </>
-        )}
+          );
+        })()}
 
         {/* TAB 4: MERCADONA AGRO */}
         {tab === 'mercadona' && farm && detail && (

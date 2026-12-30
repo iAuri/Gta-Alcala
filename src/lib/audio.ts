@@ -1,3 +1,12 @@
+import {
+  MAP_RETURN_THUNDER_GRACE_MS,
+  getEffectiveMapRainIntensity,
+  isOutdoorMapAudioScene,
+  shouldPlayMapAmbientAudio,
+  shouldPlayMapThunder,
+  shouldPlayMapWeatherAudio,
+} from './audioRules.ts';
+
 export type MusicScene =
   | 'map'
   | 'map-nature'
@@ -20,6 +29,91 @@ export type MusicScene =
   | 'pine-temple'
   | 'safehouse'
   | 'silent';
+
+let weatherBusGain: GainNode | null = null;
+const activeThunderNodes = new Set<AudioScheduledSourceNode>();
+let mapWeatherGraceUntilMs = 0;
+let lastObservedEffectiveScene: MusicScene | null = null;
+
+function holdAudioParam(param: AudioParam, now: number, fallbackValue?: number) {
+  const anyParam = param as AudioParam & { cancelAndHoldAtTime?: (cancelTime: number) => AudioParam };
+  if (typeof anyParam.cancelAndHoldAtTime === 'function') {
+    try {
+      anyParam.cancelAndHoldAtTime(now);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(fallbackValue ?? param.value, now);
+}
+
+function stopActiveThunderNodes() {
+  for (const node of Array.from(activeThunderNodes)) {
+    try {
+      node.onended = null;
+      node.stop();
+    } catch {
+      // already stopped
+    }
+    try {
+      node.disconnect();
+    } catch {
+      // ignore
+    }
+    activeThunderNodes.delete(node);
+  }
+}
+
+export function notifyReturnedToMapAudio() {
+  stopActiveThunderNodes();
+  mapWeatherGraceUntilMs = Date.now() + MAP_RETURN_THUNDER_GRACE_MS;
+}
+
+export function stopWorldWeatherAudio() {
+  stopActiveThunderNodes();
+  stopWorldRainAmbience();
+  syncWeatherBusGain();
+}
+
+function ensureWeatherBus(ctx: AudioContext): GainNode {
+  if (!weatherBusGain || weatherBusGain.context !== ctx) {
+    weatherBusGain = ctx.createGain();
+    weatherBusGain.gain.setValueAtTime(isMapWeatherAudioAllowed() ? 1 : 0, ctx.currentTime);
+    weatherBusGain.connect(ctx.destination);
+  }
+  return weatherBusGain;
+}
+
+function syncWeatherBusGain() {
+  const allowed = isMapWeatherAudioAllowed();
+  if (!allowed) {
+    stopActiveThunderNodes();
+  }
+  if (!weatherBusGain || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  holdAudioParam(weatherBusGain.gain, now);
+  weatherBusGain.gain.linearRampToValueAtTime(allowed ? 1 : 0, now + (allowed ? 0.08 : 0.015));
+}
+
+function handleSceneTransitionForWeather(nextEff: MusicScene | null) {
+  const wasOutdoor = isOutdoorMapAudioScene(lastObservedEffectiveScene);
+  const nowOutdoor = isOutdoorMapAudioScene(nextEff);
+  lastObservedEffectiveScene = nextEff;
+  if (!wasOutdoor && nowOutdoor) {
+    // Entering the game or returning from any modal/activity: drop stale thunder and start clean grace window
+    notifyReturnedToMapAudio();
+  } else if (!nowOutdoor) {
+    stopActiveThunderNodes();
+  }
+  syncWeatherBusGain();
+}
+
+export function isMapWeatherAudioAllowed(): boolean {
+  const hidden = typeof document !== 'undefined' && document.hidden;
+  return shouldPlayMapWeatherAudio(soundEnabled, getEffectiveScene(), hidden);
+}
 
 let audioCtx: AudioContext | null = null;
 let soundEnabled = true;
@@ -224,14 +318,28 @@ export const sfx = {
     playTone(987.77, 0.12, 'sine', 0.07, 0.05);
     playTone(1318.5, 0.22, 'sine', 0.075, 0.11);
   },
-  thunder: (delayMs = 180, intensity = 1.0) => {
-    const ctx = getCtx();
-    if (!ctx) return;
+  thunder: (delayMs = 180, intensity = 1.0, triggeredAtMs?: number) => {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const ctx = audioCtx;
+    if (
+      !shouldPlayMapThunder({
+        soundEnabled,
+        scene: getEffectiveScene(),
+        hidden,
+        audioRunning: Boolean(ctx && ctx.state === 'running'),
+        nowMs: Date.now(),
+        strikeTriggeredAtMs: triggeredAtMs,
+        mapGraceUntilMs: mapWeatherGraceUntilMs,
+      }) ||
+      !ctx
+    ) {
+      return;
+    }
     const clampedDelay = Math.max(0.02, Math.min(2.2, delayMs / 1000));
-    const amp = Math.max(0.25, Math.min(1.3, intensity));
+    const amp = Math.max(0.25, Math.min(1.15, intensity));
     const startAt = ctx.currentTime + clampedDelay;
 
-    // Generate 3.8s procedural brown/pink noise buffer once for authentic thunder rumble
+    // Generate 3.8s procedural brown/pink noise buffer for authentic thunder rumble
     const dur = 3.8;
     const sampleRate = ctx.sampleRate;
     const len = Math.floor(sampleRate * dur);
@@ -244,6 +352,13 @@ export const sfx = {
       data[i] = last * 3.1 + white * 0.22;
     }
 
+    const trackThunderNode = (node: AudioScheduledSourceNode) => {
+      activeThunderNodes.add(node);
+      node.onended = () => {
+        activeThunderNodes.delete(node);
+      };
+    };
+
     // 1. Sharp close electric crack / sky snap
     const crackSrc = ctx.createBufferSource();
     crackSrc.buffer = buf;
@@ -254,12 +369,14 @@ export const sfx = {
     crackFilter.Q.value = 0.7;
     const crackGain = ctx.createGain();
     crackGain.gain.setValueAtTime(0.0001, startAt);
-    crackGain.gain.linearRampToValueAtTime(0.32 * amp, startAt + 0.018);
+    crackGain.gain.linearRampToValueAtTime(0.3 * amp, startAt + 0.018);
     crackGain.gain.exponentialRampToValueAtTime(0.04 * amp, startAt + 0.18);
     crackGain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.95);
+    const weatherBus = ensureWeatherBus(ctx);
     crackSrc.connect(crackFilter);
     crackFilter.connect(crackGain);
-    crackGain.connect(ctx.destination);
+    crackGain.connect(weatherBus);
+    trackThunderNode(crackSrc);
     crackSrc.start(startAt);
     crackSrc.stop(startAt + 1.05);
 
@@ -272,13 +389,14 @@ export const sfx = {
     boomFilter.frequency.exponentialRampToValueAtTime(75, startAt + 2.8);
     const boomGain = ctx.createGain();
     boomGain.gain.setValueAtTime(0.0001, startAt);
-    boomGain.gain.linearRampToValueAtTime(0.56 * amp, startAt + 0.08);
-    boomGain.gain.exponentialRampToValueAtTime(0.19 * amp, startAt + 0.65);
-    boomGain.gain.linearRampToValueAtTime(0.28 * amp, startAt + 1.05); // cloud echo swell
+    boomGain.gain.linearRampToValueAtTime(0.5 * amp, startAt + 0.08);
+    boomGain.gain.exponentialRampToValueAtTime(0.18 * amp, startAt + 0.65);
+    boomGain.gain.linearRampToValueAtTime(0.25 * amp, startAt + 1.05); // cloud echo swell
     boomGain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
     boomSrc.connect(boomFilter);
     boomFilter.connect(boomGain);
-    boomGain.connect(ctx.destination);
+    boomGain.connect(weatherBus);
+    trackThunderNode(boomSrc);
     boomSrc.start(startAt);
     boomSrc.stop(startAt + dur);
   },
@@ -898,6 +1016,79 @@ export const sfx = {
     ng.connect(ctx.destination);
     n.start(now);
     n.stop(now + 0.2);
+  },
+  lakeTentacles: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Deep abyssal sub-bass groan rising through churning water swell
+    playSweepTone(ctx, { freq: 58, endFreq: 28, duration: 2.6, gain: 0.22, type: 'sine' }, now);
+    playSweepTone(ctx, { freq: 92, endFreq: 42, duration: 2.1, gain: 0.09, type: 'triangle' }, now + 0.15);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(220, now);
+    lp.frequency.exponentialRampToValueAtTime(640, now + 0.9);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 2.8);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.01, now);
+    ng.gain.linearRampToValueAtTime(0.16, now + 0.65);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 2.9);
+    n.connect(lp);
+    lp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 3.0);
+  },
+  lakeNessie: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Distant resonant whale/leviathan horn call drifting across misty water
+    playSweepTone(ctx, { freq: 148, endFreq: 96, duration: 2.8, gain: 0.14, type: 'triangle' }, now);
+    playSweepTone(ctx, { freq: 222, endFreq: 144, duration: 2.6, gain: 0.075, type: 'sine' }, now + 0.06);
+    playSweepTone(ctx, { freq: 74, endFreq: 52, duration: 3.1, gain: 0.15, type: 'sine' }, now + 0.2);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(420, now);
+    bp.frequency.exponentialRampToValueAtTime(210, now + 2.4);
+    bp.Q.value = 1.6;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.008, now);
+    ng.gain.linearRampToValueAtTime(0.08, now + 0.55);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 2.5);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 2.6);
+  },
+  lakeSlenderman: () => {
+    const ctx = getCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Faint dread sub-drone + subtle cold tape-static whisper
+    playSweepTone(ctx, { freq: 44, endFreq: 38, duration: 3.4, gain: 0.18, type: 'sine' }, now);
+    playSweepTone(ctx, { freq: 112, endFreq: 98, duration: 2.8, gain: 0.045, type: 'sawtooth' }, now + 0.12);
+    const n = ctx.createBufferSource();
+    n.buffer = getSoftNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2100, now);
+    bp.frequency.exponentialRampToValueAtTime(1150, now + 2.5);
+    bp.Q.value = 3.2;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.004, now);
+    ng.gain.linearRampToValueAtTime(0.055, now + 0.35);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    n.start(now);
+    n.stop(now + 2.7);
   },
 };
 
@@ -2498,7 +2689,12 @@ function ensureSchedulerRunning() {
       const ctx = ensureAudioContext();
       if (!ctx) return;
       if (ctx.state === 'suspended') {
-        void ctx.resume().then(() => tickScheduler());
+        notifyReturnedToMapAudio();
+        void ctx.resume().then(() => {
+          tickScheduler();
+          syncWorldRainPlayback(false);
+          syncWorldAmbientPlayback();
+        });
       } else {
         tickScheduler();
       }
@@ -2508,12 +2704,19 @@ function ensureSchedulerRunning() {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         retireAllChannels(audioCtx, true);
+        stopActiveThunderNodes();
+        stopRainAmbienceNodes();
+        stopAmbientNodes(true);
+        syncWeatherBusGain();
       } else {
+        notifyReturnedToMapAudio();
         const curr = getEffectiveScene();
         if (shouldMusicPlay() && curr && curr !== 'silent' && audioCtx?.state === 'running') {
           nextBarTime = audioCtx.currentTime + 0.12;
           tickScheduler();
         }
+        syncWorldRainPlayback(false);
+        syncWorldAmbientPlayback();
       }
     });
   }
@@ -2531,13 +2734,17 @@ function ensureSchedulerRunning() {
 export function setMusicScene(scene: MusicScene | null) {
   if (baseScene === scene) return;
   baseScene = scene;
-  if (scene || sceneOverrides.size > 0) {
+  const eff = getEffectiveScene();
+  handleSceneTransitionForWeather(eff);
+  if (eff && eff !== 'silent') {
     ensureSchedulerRunning();
     tickScheduler();
   } else {
     retireChannel(activeChannel, audioCtx, false);
     stopScheduler();
   }
+  syncWorldRainPlayback(!isOutdoorMapAudioScene(eff));
+  syncWorldAmbientPlayback(!isOutdoorMapAudioScene(eff));
 }
 
 export function pushMusicOverride(key: string, scene: MusicScene, priority = 10) {
@@ -2545,18 +2752,23 @@ export function pushMusicOverride(key: string, scene: MusicScene, priority = 10)
   if (existing && existing.scene === scene && existing.priority === priority) return;
   overrideSeq += 1;
   sceneOverrides.set(key, { scene, priority, seq: overrideSeq });
-  if (getEffectiveScene() === 'silent') {
+  const eff = getEffectiveScene();
+  handleSceneTransitionForWeather(eff);
+  if (eff === 'silent') {
     tickScheduler();
-    return;
+  } else {
+    ensureSchedulerRunning();
+    tickScheduler();
   }
-  ensureSchedulerRunning();
-  tickScheduler();
+  syncWorldRainPlayback(!isOutdoorMapAudioScene(eff));
+  syncWorldAmbientPlayback(!isOutdoorMapAudioScene(eff));
 }
 
 export function popMusicOverride(key: string) {
   if (!sceneOverrides.has(key)) return;
   sceneOverrides.delete(key);
   const eff = getEffectiveScene();
+  handleSceneTransitionForWeather(eff);
   if (eff && eff !== 'silent') {
     ensureSchedulerRunning();
     tickScheduler();
@@ -2564,6 +2776,8 @@ export function popMusicOverride(key: string) {
     retireAllChannels(audioCtx, true);
     stopScheduler();
   }
+  syncWorldRainPlayback(!isOutdoorMapAudioScene(eff));
+  syncWorldAmbientPlayback(!isOutdoorMapAudioScene(eff));
 }
 
 export function isSoundEnabled() {
@@ -2610,7 +2824,8 @@ export function setSoundEnabled(next: boolean) {
     // ignore storage errors
   }
   syncMusicPlayback();
-  syncWorldAmbientPlayback();
+  syncWorldAmbientPlayback(!next);
+  syncWorldRainPlayback(!next);
   notifyAudioSettings();
 }
 
@@ -2622,7 +2837,7 @@ export function setMusicEnabled(next: boolean) {
     // ignore storage errors
   }
   syncMusicPlayback();
-  syncWorldAmbientPlayback();
+  syncWorldAmbientPlayback(!next);
   notifyAudioSettings();
 }
 
@@ -2673,41 +2888,73 @@ function playGentleCricketChirp(ctx: AudioContext) {
   }
 }
 
-function stopAmbientNodes() {
+let ambientStopTimer: number | null = null;
+
+function stopAmbientNodes(immediate = false) {
   if (ambientTimer !== null) {
     window.clearInterval(ambientTimer);
     ambientTimer = null;
   }
-  if (ambientWindGain && audioCtx) {
+  if (ambientStopTimer !== null) {
+    window.clearTimeout(ambientStopTimer);
+    ambientStopTimer = null;
+  }
+  const oldSrc = ambientWindSrc;
+  const oldGain = ambientWindGain;
+  const oldFilter = ambientWindFilter;
+  ambientWindSrc = null;
+  ambientWindGain = null;
+  ambientWindFilter = null;
+
+  if (oldGain && audioCtx) {
     try {
       const now = audioCtx.currentTime;
-      ambientWindGain.gain.cancelScheduledValues(now);
-      ambientWindGain.gain.setValueAtTime(ambientWindGain.gain.value, now);
-      ambientWindGain.gain.linearRampToValueAtTime(0, now + 0.25);
+      oldGain.gain.cancelScheduledValues(now);
+      oldGain.gain.setValueAtTime(oldGain.gain.value, now);
+      if (immediate) {
+        oldGain.gain.setValueAtTime(0, now);
+      } else {
+        oldGain.gain.linearRampToValueAtTime(0, now + 0.16);
+      }
     } catch {
       // ignore teardown errors
     }
   }
-  if (ambientWindSrc) {
-    const oldSrc = ambientWindSrc;
-    ambientWindSrc = null;
-    window.setTimeout(() => {
+  if (oldSrc) {
+    if (immediate) {
       try {
         oldSrc.stop();
         oldSrc.disconnect();
       } catch {
         // ignore
       }
-    }, 300);
+      oldFilter?.disconnect();
+      oldGain?.disconnect();
+    } else {
+      ambientStopTimer = window.setTimeout(() => {
+        ambientStopTimer = null;
+        try {
+          oldSrc.stop();
+          oldSrc.disconnect();
+        } catch {
+          // ignore
+        }
+        oldFilter?.disconnect();
+        oldGain?.disconnect();
+      }, 220);
+    }
   }
-  ambientWindGain = null;
-  ambientWindFilter = null;
 }
 
-function syncWorldAmbientPlayback() {
-  if (!ambientPhase || !shouldMusicPlay()) {
-    stopAmbientNodes();
+function syncWorldAmbientPlayback(immediateStop = false) {
+  const hidden = typeof document !== 'undefined' && document.hidden;
+  if (!shouldPlayMapAmbientAudio(soundEnabled, musicEnabled, getEffectiveScene(), ambientPhase, hidden)) {
+    stopAmbientNodes(immediateStop);
     return;
+  }
+  if (ambientStopTimer !== null) {
+    window.clearTimeout(ambientStopTimer);
+    ambientStopTimer = null;
   }
   const ctx = ensureAudioContext();
   if (!ctx) return;
@@ -2746,17 +2993,19 @@ function syncWorldAmbientPlayback() {
     ambientPhase === 'day' ? 460 : ambientPhase === 'dawn' ? 390 : ambientPhase === 'sunset' ? 340 : 250;
 
   if (ambientWindGain && ambientWindFilter) {
-    ambientWindGain.gain.cancelScheduledValues(now);
-    ambientWindGain.gain.setValueAtTime(ambientWindGain.gain.value, now);
-    ambientWindGain.gain.linearRampToValueAtTime(targetGain, now + 0.8);
-    ambientWindFilter.frequency.cancelScheduledValues(now);
-    ambientWindFilter.frequency.setValueAtTime(ambientWindFilter.frequency.value, now);
-    ambientWindFilter.frequency.linearRampToValueAtTime(targetFreq, now + 0.8);
+    holdAudioParam(ambientWindGain.gain, now);
+    ambientWindGain.gain.linearRampToValueAtTime(targetGain, now + 1.1);
+    holdAudioParam(ambientWindFilter.frequency, now);
+    ambientWindFilter.frequency.linearRampToValueAtTime(targetFreq, now + 1.1);
   }
 
   if (ambientTimer === null) {
     ambientTimer = window.setInterval(() => {
-      if (!shouldMusicPlay() || !ambientPhase) return;
+      const h = typeof document !== 'undefined' && document.hidden;
+      if (!shouldPlayMapAmbientAudio(soundEnabled, musicEnabled, getEffectiveScene(), ambientPhase, h)) {
+        stopAmbientNodes(true);
+        return;
+      }
       if (ambientPhase === 'night' && audioCtx && audioCtx.state === 'running' && Math.random() < 0.42) {
         playGentleCricketChirp(audioCtx);
       } else if (ambientPhase === 'sunset' && audioCtx && audioCtx.state === 'running' && Math.random() < 0.14) {
@@ -2769,12 +3018,12 @@ function syncWorldAmbientPlayback() {
 export function setWorldAmbientPhase(phase: WorldAmbientPhase | null) {
   if (ambientPhase === phase) return;
   ambientPhase = phase;
-  syncWorldAmbientPlayback();
+  syncWorldAmbientPlayback(phase === null);
 }
 
 export function stopWorldAmbient() {
   ambientPhase = null;
-  stopAmbientNodes();
+  stopAmbientNodes(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -2783,9 +3032,15 @@ export function stopWorldAmbient() {
 let rainSrc: AudioBufferSourceNode | null = null;
 let rainGain: GainNode | null = null;
 let rainFilter: BiquadFilterNode | null = null;
-let lastRainAmbience = 0;
+let rainStopTimer: number | null = null;
+let desiredRainAmbience = 0;
+let appliedRainAmbience = 0;
 
 function stopRainAmbienceNodes() {
+  if (rainStopTimer !== null) {
+    window.clearTimeout(rainStopTimer);
+    rainStopTimer = null;
+  }
   try {
     rainSrc?.stop();
   } catch {
@@ -2797,28 +3052,48 @@ function stopRainAmbienceNodes() {
   rainSrc = null;
   rainFilter = null;
   rainGain = null;
+  appliedRainAmbience = 0;
 }
 
-export function setWorldRainAmbience(intensity: number) {
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(intensity) ? intensity : 0));
-  if (Math.abs(clamped - lastRainAmbience) < 0.02 && (clamped > 0.02 || !rainSrc)) {
+function syncWorldRainPlayback(immediateStop = false) {
+  syncWeatherBusGain();
+  const hidden = typeof document !== 'undefined' && document.hidden;
+  const effective = getEffectiveMapRainIntensity(
+    soundEnabled,
+    getEffectiveScene(),
+    desiredRainAmbience,
+    hidden,
+  );
+
+  if (effective <= 0.02) {
+    const mustCutImmediately = immediateStop || !soundEnabled || hidden || !isOutdoorMapAudioScene(getEffectiveScene());
+    if (mustCutImmediately || !rainGain || !audioCtx) {
+      stopRainAmbienceNodes();
+      return;
+    }
+    if (appliedRainAmbience <= 0.02 && rainStopTimer !== null) return;
+    appliedRainAmbience = 0;
+    const now = audioCtx.currentTime;
+    rainGain.gain.cancelScheduledValues(now);
+    rainGain.gain.setValueAtTime(rainGain.gain.value, now);
+    rainGain.gain.linearRampToValueAtTime(0.0001, now + 0.45);
+    if (rainStopTimer !== null) window.clearTimeout(rainStopTimer);
+    rainStopTimer = window.setTimeout(() => {
+      rainStopTimer = null;
+      const nowHidden = typeof document !== 'undefined' && document.hidden;
+      if (getEffectiveMapRainIntensity(soundEnabled, getEffectiveScene(), desiredRainAmbience, nowHidden) <= 0.02) {
+        stopRainAmbienceNodes();
+      }
+    }, 500);
     return;
   }
-  lastRainAmbience = clamped;
 
-  if (!soundEnabled || clamped <= 0.02) {
-    if (rainGain && audioCtx) {
-      const now = audioCtx.currentTime;
-      rainGain.gain.cancelScheduledValues(now);
-      rainGain.gain.setValueAtTime(rainGain.gain.value, now);
-      rainGain.gain.linearRampToValueAtTime(0.0001, now + 0.6);
-      window.setTimeout(() => {
-        if (lastRainAmbience <= 0.02 || !soundEnabled) stopRainAmbienceNodes();
-      }, 650);
-    } else {
-      stopRainAmbienceNodes();
-    }
+  if (Math.abs(effective - appliedRainAmbience) < 0.02 && rainSrc) {
     return;
+  }
+  if (rainStopTimer !== null) {
+    window.clearTimeout(rainStopTimer);
+    rainStopTimer = null;
   }
 
   const ctx = ensureAudioContext();
@@ -2860,19 +3135,23 @@ export function setWorldRainAmbience(intensity: number) {
     rainGain = gain;
   }
 
+  appliedRainAmbience = effective;
   const now = ctx.currentTime;
-  const targetGain = 0.012 + clamped * 0.055;
-  const targetFreq = 1100 + clamped * 950;
-  rainGain.gain.cancelScheduledValues(now);
-  rainGain.gain.setValueAtTime(rainGain.gain.value, now);
-  rainGain.gain.linearRampToValueAtTime(targetGain, now + 0.5);
-  rainFilter.frequency.cancelScheduledValues(now);
-  rainFilter.frequency.setValueAtTime(rainFilter.frequency.value, now);
-  rainFilter.frequency.linearRampToValueAtTime(targetFreq, now + 0.5);
+  const targetGain = 0.012 + effective * 0.055;
+  const targetFreq = 1100 + effective * 950;
+  holdAudioParam(rainGain.gain, now, 0.0001);
+  rainGain.gain.linearRampToValueAtTime(targetGain, now + 1.1);
+  holdAudioParam(rainFilter.frequency, now, targetFreq);
+  rainFilter.frequency.linearRampToValueAtTime(targetFreq, now + 0.9);
+}
+
+export function setWorldRainAmbience(intensity: number) {
+  desiredRainAmbience = Math.max(0, Math.min(1, Number.isFinite(intensity) ? intensity : 0));
+  syncWorldRainPlayback(false);
 }
 
 export function stopWorldRainAmbience() {
-  lastRainAmbience = 0;
+  desiredRainAmbience = 0;
   stopRainAmbienceNodes();
 }
 

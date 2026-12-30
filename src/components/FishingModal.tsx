@@ -67,6 +67,27 @@ import {
   stepFishingFight,
   type FishBehavior,
 } from '../game/fishingFightRules.ts';
+import { createLakeRandomEventsManager } from '../game/fishingLakeEvents3D.ts';
+import {
+  createLakeEventSchedulerState,
+  stepLakeEventScheduler,
+  type LakeEventKind,
+} from '../game/fishingRandomEvents.ts';
+import { resolveFishingLakeMood } from '../game/fishingLakeMood.ts';
+import {
+  WORLD_DAY_CYCLE_MS,
+  WORLD_TIME_EPOCH_MS,
+  createWorldLightingState,
+  evaluateWorldLighting,
+  getSyncedNowMs,
+  getWorldHourFloat,
+} from '../shared/worldTime.ts';
+import {
+  evaluateWorldWeather,
+  getWorldGameDayIndex,
+  getWorldWeatherControl,
+  subscribeWorldWeatherControl,
+} from '../shared/worldWeather.ts';
 import { SceneLoadingScreen } from './SceneLoadingScreen.tsx';
 
 async function postJson<T>(url: string, payload?: Record<string, unknown>): Promise<T> {
@@ -173,6 +194,10 @@ export function FishingModal({
   const [behaviorUi, setBehaviorUi] = useState<FishBehavior>('dart_left');
   const [counterBonusUi, setCounterBonusUi] = useState(false);
   const [overReelingUi, setOverReelingUi] = useState(false);
+  const [lakeEventUi, setLakeEventUi] = useState<{ kind: LakeEventKind | null; opacity: number }>({
+    kind: null,
+    opacity: 0,
+  });
 
   const isCapDone = fishRemaining <= 0;
   const isPracticeMode = isCapDone || fishCapReady;
@@ -792,6 +817,28 @@ export function FishingModal({
     const lake = createFishingLakeEnvironment(isSoftwareGl, maxAnisotropy);
     scene.add(lake.group);
 
+    // Sync initial lake atmosphere (day / rain / night with fireflies) with live world clock & weather!
+    const worldLighting = createWorldLightingState();
+    let weatherControl = getWorldWeatherControl();
+    const unsubWeather = subscribeWorldWeatherControl(() => {
+      weatherControl = getWorldWeatherControl();
+    });
+    const sampleLakeWorldMood = () => {
+      const syncedNowMs = getSyncedNowMs();
+      const hourFloat = getWorldHourFloat(syncedNowMs);
+      evaluateWorldLighting(hourFloat, worldLighting);
+      const gameDayIdx = getWorldGameDayIndex(syncedNowMs, WORLD_TIME_EPOCH_MS, WORLD_DAY_CYCLE_MS);
+      const weather = evaluateWorldWeather(weatherControl, gameDayIdx, hourFloat, syncedNowMs);
+      const mood = resolveFishingLakeMood({
+        rainIntensity: weather.rainIntensity,
+        weatherPhase: weather.phase,
+        lampFactor: worldLighting.lampFactor,
+      });
+      return { mood, rainIntensity: weather.rainIntensity };
+    };
+    const initWorldMood = sampleLakeWorldMood();
+    lake.applyLakeMoodInstant(initWorldMood.mood, initWorldMood.rainIntensity);
+
     const splashes = createLakeSplashSystem(scene, lake.splashTex);
     const ambientFish = createAmbientLakeFish(scene, maxAnisotropy, (sx, sz, amp) => {
       lake.addRipple(sx, sz, amp);
@@ -805,6 +852,19 @@ export function FishingModal({
       maxAnisotropy,
       (boats) => lake.setRemoteBoats(boats),
     );
+
+    const eventsMgr = createLakeRandomEventsManager(scene, maxAnisotropy, isSoftwareGl, {
+      addRipple: (rx, rz, amp) => lake.addRipple(rx, rz, amp),
+      emitSplash: (sx, sy, sz, count, spread, upSpeed, size, life) => {
+        splashes.emit(_tmpSplash.set(sx, sy, sz), count, spread, upSpeed, size, life);
+      },
+    });
+    const eventStorage = (() => {
+      try { return window.localStorage; } catch { return null; }
+    })();
+    const eventSched = createLakeEventSchedulerState(eventStorage);
+    let lastVigKind: LakeEventKind | null = null;
+    let lastVigOpacity = 0;
 
     const clampToLakeWater = (x: number, z: number): [number, number] => {
       const sr = getLakeShoreRadius(x, z) - 2.6;
@@ -989,7 +1049,6 @@ export function FishingModal({
     window.addEventListener('resize', onResize);
 
     const _tmpSplash = new THREE.Vector3();
-    const _dayFog = new THREE.Color(0xcde2ec);
     const _bossFog = new THREE.Color(0x281014);
     const _focusTarget = new THREE.Vector3();
     let rafId: number | null = null;
@@ -1012,14 +1071,49 @@ export function FishingModal({
       sim.camShake = Math.max(0, sim.camShake - dt * 2.4);
       sim.nibbleDip = Math.max(0, sim.nibbleDip - dt * 1.4);
 
-      // Update boss atmosphere smoothly
+      // Update boss atmosphere + daily rare lake event mood smoothly
       const targetBoss = (curPhase === 'waiting' || curPhase === 'bite' || curPhase === 'reeling') && rolledRef.current?.isMegalodon ? 1 : 0;
       sim.bossAmt = THREE.MathUtils.lerp(sim.bossAmt, targetBoss, Math.min(1, dt * 1.8));
       lake.setBossAtmosphere(sim.bossAmt);
-      (scene.fog as THREE.FogExp2).color.lerpColors(_dayFog, _bossFog, sim.bossAmt);
-      scene.background = (scene.fog as THREE.FogExp2).color;
-      sun.intensity = THREE.MathUtils.lerp(2.75, 1.15, sim.bossAmt);
-      hemi.intensity = THREE.MathUtils.lerp(1.05, 0.45, sim.bossAmt);
+      const curWorldMood = sampleLakeWorldMood();
+      lake.setLakeMood(curWorldMood.mood, curWorldMood.rainIntensity);
+
+      const canTriggerEvent = curPhase !== 'caught' && sim.bossAmt < 0.2;
+      const evStep = stepLakeEventScheduler(eventSched, elapsed, canTriggerEvent, eventStorage);
+      if (evStep.triggeredKind) {
+        eventsMgr.trigger(evStep.triggeredKind, sim.boatX, sim.boatZ, sim.yaw, elapsed);
+        if (evStep.triggeredKind === 'tentacles') sfx.lakeTentacles();
+        else if (evStep.triggeredKind === 'nessie') sfx.lakeNessie();
+        else sfx.lakeSlenderman();
+      }
+      eventsMgr.update(dt, elapsed, sim.boatX, sim.boatZ, sim.yaw, sim.bossAmt);
+      const evAtm = eventsMgr.getAtmosphereOverlay();
+      const activeEvKind = eventsMgr.getActiveKind();
+
+      const moodLight = lake.getMoodLighting();
+      const fogObj = scene.fog as THREE.FogExp2;
+      fogObj.color.copy(moodLight.fogColor).lerp(_bossFog, sim.bossAmt);
+      if (evAtm.strength > 0.001) {
+        fogObj.color.lerp(evAtm.fogColor, evAtm.strength * (1 - sim.bossAmt));
+      }
+      fogObj.density = moodLight.fogDensity + evAtm.fogDensityBoost * (1 - sim.bossAmt);
+      scene.background = fogObj.color;
+      sun.position.copy(moodLight.sunDir).multiplyScalar(85);
+      sun.color.copy(moodLight.sunColor);
+      sun.intensity = THREE.MathUtils.lerp(moodLight.sunIntensity, 1.15, sim.bossAmt) * evAtm.sunIntensityMul;
+      hemi.color.copy(moodLight.hemiSkyColor);
+      hemi.groundColor.copy(moodLight.hemiGroundColor);
+      hemi.intensity = THREE.MathUtils.lerp(moodLight.hemiIntensity, 0.45, sim.bossAmt) * evAtm.hemiIntensityMul;
+      bounceLight.color.copy(moodLight.bounceColor);
+      bounceLight.intensity = moodLight.bounceIntensity;
+      scene.environmentIntensity = moodLight.envIntensity;
+      renderer.toneMappingExposure = moodLight.exposure;
+
+      if (activeEvKind !== lastVigKind || Math.abs(evAtm.vignetteOpacity - lastVigOpacity) > 0.04) {
+        lastVigKind = activeEvKind;
+        lastVigOpacity = evAtm.vignetteOpacity;
+        setLakeEventUi({ kind: activeEvKind, opacity: evAtm.vignetteOpacity });
+      }
 
       // Track yaw velocity for realistic pendulum swing on dangling PBR bobber & hook!
       const rawYawVel = (sim.yaw - sim.prevYaw) / Math.max(0.001, dt);
@@ -1255,13 +1349,12 @@ export function FishingModal({
               sim.snapBannerTimer = 1.6;
             }
           } else if (sim.tiredTimer <= 0) {
-            sim.roundEnergy = 85;
-            const nextDir: 'dart_left' | 'dart_right' = sim.lastDartDir === 'dart_left' ? 'dart_right' : 'dart_left';
-            sim.behavior = nextDir;
-            sim.lastDartDir = nextDir;
-            sim.behaviorTimer = 1.3 + Math.random() * 0.6;
-            setBehaviorUi(nextDir);
-            setRoundBannerMsg('¡Recuperó fuerzas! Tira al lado contrario');
+            // Keep fish stamina at 0 — fish resistance NEVER regenerates!
+            sim.roundEnergy = 0;
+            sim.tiredTimer = 3.5;
+            sim.behavior = 'tired';
+            setBehaviorUi('tired');
+            setRoundBannerMsg('¡Sigue agotado! Mantén RECOGER');
             sim.snapBannerTimer = 1.5;
           }
         }
@@ -1458,6 +1551,7 @@ export function FishingModal({
       sceneCleanup = () => {
         if (rafId !== null) cancelAnimationFrame(rafId);
         if (swTimerId !== null) clearTimeout(swTimerId);
+        unsubWeather();
         unsubFishing?.();
         onSendWsRef.current?.({ type: 'fishing:leave' });
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -1466,6 +1560,7 @@ export function FishingModal({
         window.removeEventListener('pointercancel', onPointerEnd);
         window.removeEventListener('resize', onResize);
         clearSpecialFish();
+        eventsMgr.dispose();
         remoteAnglers.dispose();
         rig.dispose();
         ambientFish.dispose();
@@ -1534,6 +1629,22 @@ export function FishingModal({
             stageLabel={loadingStage}
             onCancel={onClose}
           />
+
+          {/* Subtle atmospheric radial dread vignette during rare lake sightings */}
+          {lakeEventUi.kind && lakeEventUi.opacity > 0.01 && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                opacity: lakeEventUi.opacity,
+                background:
+                  lakeEventUi.kind === 'slenderman'
+                    ? 'radial-gradient(circle at center, transparent 42%, rgba(12, 16, 20, 0.85) 100%)'
+                    : lakeEventUi.kind === 'tentacles'
+                      ? 'radial-gradient(circle at center, transparent 46%, rgba(8, 28, 34, 0.78) 100%)'
+                      : 'radial-gradient(circle at center, transparent 48%, rgba(28, 48, 58, 0.65) 100%)',
+              }}
+            />
+          )}
 
           {/* Clean Solid Top Bar (NO backdrop-blur over WebGL, NO pulsating dots!) */}
           <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2">

@@ -619,6 +619,7 @@ export const MapWorkspace: React.FC<Props> = ({
   const [livestockPropId, setLivestockPropId] = useState<number | null>(null);
   const [livestockTab, setLivestockTab] = useState<FarmHudTab>('resumen');
   const [livestockSector, setLivestockSector] = useState<LivestockFocusSector>('general');
+  const [livestockFocusNonce, setLivestockFocusNonce] = useState(0);
   const [livestockExpanded, setLivestockExpanded] = useState(true);
   const [livestockSummaries, setLivestockSummaries] = useState<LivestockParcelSummary[]>([]);
   const livestockOpenRef = useRef(false);
@@ -969,6 +970,9 @@ export const MapWorkspace: React.FC<Props> = ({
     if (lostForestOpen) {
       next = 'silent';
       priority = 35;
+    } else if (areaSurOpen) {
+      next = 'silent';
+      priority = 25;
     } else if (rhythmOpen) {
       next = 'silent';
       priority = 30;
@@ -1026,6 +1030,7 @@ export const MapWorkspace: React.FC<Props> = ({
   }, [
     isActive,
     lostForestOpen,
+    areaSurOpen,
     rhythmOpen,
     pineTempleOpen,
     livestockOpen,
@@ -1251,7 +1256,7 @@ export const MapWorkspace: React.FC<Props> = ({
         }
         setSelectedProp(p);
       },
-      onSelectLivestockFacility: (prop, sector) => {
+      onSelectLivestockFacility: (prop, sector, facilityId) => {
         setSelectedProp(null);
         setSelectedLandmark(null);
         setSelectedChest(null);
@@ -1261,8 +1266,9 @@ export const MapWorkspace: React.FC<Props> = ({
           return;
         }
         setLivestockPropId(prop.id);
-        setLivestockTab('resumen');
+        setLivestockTab(facilityId === 'almacen' ? 'cuidados' : 'ganado');
         setLivestockSector(sector);
+        setLivestockFocusNonce((n) => n + 1);
         setLivestockOpen(true);
         engineRef.current?.focusLivestockSector(prop, sector);
       },
@@ -1279,6 +1285,7 @@ export const MapWorkspace: React.FC<Props> = ({
         setLivestockPropId(prop.id);
         setLivestockTab('ganado');
         setLivestockSector(sector);
+        setLivestockFocusNonce((n) => n + 1);
         setLivestockOpen(true);
         engineRef.current?.focusLivestockSector(prop, sector);
       },
@@ -3129,6 +3136,7 @@ export const MapWorkspace: React.FC<Props> = ({
         initialPropertyId={livestockPropId}
         initialTab={livestockTab}
         initialSector={livestockSector}
+        focusNonce={livestockFocusNonce}
         profile={profile}
         wallet={wallet}
         properties={properties}

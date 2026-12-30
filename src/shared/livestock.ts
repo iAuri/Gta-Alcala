@@ -180,13 +180,13 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     offspringName: 'Ternero',
     breedActionLabel: 'Inseminar',
     facilityId: 'establo',
-    adultPrice: 37000,
-    youngPrice: 26500,
-    breedAssistCostGzc: 5500,
+    adultPrice: 74000,
+    youngPrice: 53000,
+    breedAssistCostGzc: 11000,
     baseCap: 4,
     capPerTier: 3,
-    feedKgPerAnimalHour: 0.65,
-    growMinutes: 45,
+    feedKgPerAnimalHour: 1.15,
+    growMinutes: 2880,
     breedMinutes: 10080,
     outputs: [
       { productId: 'leche', unitsPerAdultHour: 0.5 },
@@ -201,13 +201,13 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     offspringName: 'Pollito',
     breedActionLabel: 'Incubar',
     facilityId: 'gallinero',
-    adultPrice: 23000,
-    youngPrice: 19000,
-    breedAssistCostGzc: 1800,
+    adultPrice: 46000,
+    youngPrice: 38000,
+    breedAssistCostGzc: 3600,
     baseCap: 8,
     capPerTier: 6,
-    feedKgPerAnimalHour: 0.08,
-    growMinutes: 20,
+    feedKgPerAnimalHour: 0.16,
+    growMinutes: 2880,
     breedMinutes: 10080,
     outputs: [{ productId: 'huevos', unitsPerAdultHour: 0.125 }],
     description: 'Aves camperas seleccionadas con puesta constante de huevos camperos ecológicos para Mercadona.',
@@ -219,13 +219,13 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     offspringName: 'Lechón',
     breedActionLabel: 'Montar',
     facilityId: 'porqueriza',
-    adultPrice: 29500,
-    youngPrice: 22500,
-    breedAssistCostGzc: 3800,
+    adultPrice: 59000,
+    youngPrice: 45000,
+    breedAssistCostGzc: 7600,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 0.4,
-    growMinutes: 35,
+    feedKgPerAnimalHour: 0.72,
+    growMinutes: 2880,
     breedMinutes: 10080,
     outputs: [{ productId: 'carne', unitsPerAdultHour: 0.18 }],
     description: 'Cerdo de cebo ibérico tradicional andaluz con excelente cotización en charcutería y carnicería.',
@@ -237,13 +237,13 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     offspringName: 'Cordero',
     breedActionLabel: 'Montar',
     facilityId: 'ovino',
-    adultPrice: 25000,
-    youngPrice: 20200,
-    breedAssistCostGzc: 2800,
+    adultPrice: 50000,
+    youngPrice: 40400,
+    breedAssistCostGzc: 5600,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 0.25,
-    growMinutes: 30,
+    feedKgPerAnimalHour: 0.45,
+    growMinutes: 2880,
     breedMinutes: 10080,
     outputs: [
       { productId: 'lana', unitsPerAdultHour: 0.14 },
@@ -258,13 +258,13 @@ export const LIVESTOCK_SPECIES: LivestockSpeciesDef[] = [
     offspringName: 'Cabrito',
     breedActionLabel: 'Montar',
     facilityId: 'ovino',
-    adultPrice: 24500,
-    youngPrice: 19900,
-    breedAssistCostGzc: 2600,
+    adultPrice: 49000,
+    youngPrice: 39800,
+    breedAssistCostGzc: 5200,
     baseCap: 5,
     capPerTier: 4,
-    feedKgPerAnimalHour: 0.22,
-    growMinutes: 28,
+    feedKgPerAnimalHour: 0.4,
+    growMinutes: 2880,
     breedMinutes: 10080,
     outputs: [
       { productId: 'leche', unitsPerAdultHour: 0.22 },
@@ -375,8 +375,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Gallinero Campero',
     shortName: 'Gallinero',
     maxLevel: 5,
-    buildCost: 14000,
-    baseUpgradeCost: 20000,
+    buildCost: 35000,
+    baseUpgradeCost: 50000,
     effectLabel: 'Permite gallinas/pollitos (8 plazas iniciales, +6 por nivel) y puesta optimizada',
   },
   {
@@ -384,8 +384,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Aprisco Ovino y Caprino',
     shortName: 'Aprisco',
     maxLevel: 5,
-    buildCost: 18000,
-    baseUpgradeCost: 24000,
+    buildCost: 45000,
+    baseUpgradeCost: 60000,
     effectLabel: 'Permite ovejas y cabras (5 plazas c/u iniciales, +4 por nivel)',
   },
   {
@@ -393,8 +393,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Porqueriza Ibérica',
     shortName: 'Porqueriza',
     maxLevel: 5,
-    buildCost: 22000,
-    baseUpgradeCost: 28000,
+    buildCost: 55000,
+    baseUpgradeCost: 70000,
     effectLabel: 'Permite cerdos/lechones (5 plazas iniciales, +4 por nivel) y cebo higiénico',
   },
   {
@@ -402,8 +402,8 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Establo y Corral Bovino',
     shortName: 'Establo',
     maxLevel: 5,
-    buildCost: 30000,
-    baseUpgradeCost: 38000,
+    buildCost: 75000,
+    baseUpgradeCost: 95000,
     effectLabel: 'Permite vacas/terneros (4 plazas iniciales, +3 por nivel) y tanque de ordeño',
   },
   {
@@ -411,11 +411,13 @@ export const LIVESTOCK_FACILITIES: LivestockFacilityDef[] = [
     name: 'Silo, Nave y Tractor',
     shortName: 'Silo y Tractor',
     maxLevel: 5,
-    buildCost: 25000,
-    baseUpgradeCost: 32000,
+    buildCost: 62500,
+    baseUpgradeCost: 80000,
     effectLabel: '+220 kg pienso, +180 u. cámara fría, tractor agrícola y menor gasto de agua/limpieza',
   },
 ];
+
+export const WATER_REFILL_COST_GZC = 200;
 
 export const FEED_PURCHASE_PACKAGES = [
   { id: 'saco-50', label: '50 kg Pienso compuesto', feedKg: 50, costGzc: 320 },
@@ -426,6 +428,10 @@ export const FEED_PURCHASE_PACKAGES = [
 export const AVERAGE_FEED_COST_PER_KG = 5.7;
 export const FORAGE_HARVEST_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const GESTATION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+export const LIVESTOCK_GROWTH_DAYS = 2;
+export const LIVESTOCK_BIRTH_RECOVERY_DAYS = 2;
+export const MOTHER_RECOVERY_DURATION_MS = LIVESTOCK_BIRTH_RECOVERY_DAYS * 24 * 60 * 60 * 1000;
+export const MAX_OFFSPRING_PER_BIRTH = 1;
 export const BREED_ASSIST_COOLDOWN_MS = GESTATION_DURATION_MS;
 
 export function getFreeForageGainKg(facilities: Record<LivestockFacilityId, number>): number {
@@ -452,6 +458,7 @@ export interface HerdGroupState {
   growthProgress: number; // 0..100 towards next juvenile maturing
   breedProgress: number; // 0..100 towards active gestation birth
   breeding: ActiveBreedingProcess | null;
+  recoveryUntil: string | null; // ISO timestamp until mother finishes 2-day postpartum recovery
 }
 
 export interface LivestockSaleRecord {
@@ -473,6 +480,7 @@ export interface LivestockFarmState {
   herds: Record<LivestockSpeciesId, HerdGroupState>;
   facilities: Record<LivestockFacilityId, number>;
   feedKg: number;
+  feedSatietyPct: number;
   waterPct: number;
   cleanlinessPct: number;
   welfarePct: number;
@@ -583,11 +591,11 @@ export function createInitialLivestockFarmState(nowMs = Date.now()): LivestockFa
   const iso = new Date(nowMs).toISOString();
   return {
     herds: {
-      vaca: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
-      gallina: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
-      cerdo: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
-      oveja: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
-      cabra: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null },
+      vaca: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null, recoveryUntil: null },
+      gallina: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null, recoveryUntil: null },
+      cerdo: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null, recoveryUntil: null },
+      oveja: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null, recoveryUntil: null },
+      cabra: { adults: 0, young: 0, growthProgress: 0, breedProgress: 0, breeding: null, recoveryUntil: null },
     },
     facilities: {
       establo: 0,
@@ -597,9 +605,10 @@ export function createInitialLivestockFarmState(nowMs = Date.now()): LivestockFa
       almacen: 0,
     },
     feedKg: 0,
+    feedSatietyPct: 75,
     waterPct: 60,
     cleanlinessPct: 100,
-    welfarePct: 100,
+    welfarePct: 79,
     inventory: {
       leche: 0,
       huevos: 0,
@@ -649,9 +658,16 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
           breeding = {
             startedAt: new Date(startMs).toISOString(),
             dueAt: new Date(dueMs).toISOString(),
-            expectedOffspring: Math.max(1, Math.min(4, Math.floor(Number(h.breeding.expectedOffspring ?? 1)))),
+            expectedOffspring: MAX_OFFSPRING_PER_BIRTH,
             adultsReserved: Math.max(2, Math.floor(Number(h.breeding.adultsReserved ?? 2))),
           };
+        }
+      }
+      let recoveryUntil: string | null = null;
+      if (typeof h.recoveryUntil === 'string' && h.recoveryUntil.trim()) {
+        const recMs = Date.parse(h.recoveryUntil);
+        if (Number.isFinite(recMs)) {
+          recoveryUntil = new Date(recMs).toISOString();
         }
       }
       herds[sp.id] = {
@@ -670,6 +686,7 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
             )
           : 0,
         breeding,
+        recoveryUntil,
       };
     }
   }
@@ -697,10 +714,20 @@ export function normalizeLivestockFarmState(raw: unknown, nowMs = Date.now()): L
       if (fracVal > 0) pendingFracByFacility[facId][p.id] = fracVal;
     }
   }
+  const rawSatiety = obj.feedSatietyPct;
+  const hasSatiety =
+    rawSatiety !== undefined && rawSatiety !== null && Number.isFinite(Number(rawSatiety));
+  const resolvedFeedKg = Math.max(0, Number(obj.feedKg ?? fallback.feedKg));
+  const resolvedSatiety = hasSatiety
+    ? Math.max(0, Math.min(100, Number(rawSatiety)))
+    : resolvedFeedKg > 2
+      ? 80
+      : 55;
   return {
     herds,
     facilities,
-    feedKg: Math.max(0, Number(obj.feedKg ?? fallback.feedKg)),
+    feedKg: resolvedFeedKg,
+    feedSatietyPct: resolvedSatiety,
     waterPct: Math.max(0, Math.min(100, Number(obj.waterPct ?? fallback.waterPct))),
     cleanlinessPct: Math.max(0, Math.min(100, Number(obj.cleanlinessPct ?? fallback.cleanlinessPct))),
     welfarePct: Math.max(0, Math.min(100, Number(obj.welfarePct ?? fallback.welfarePct))),
@@ -821,6 +848,13 @@ export function getPendingValueGzc(
   return Math.round(total);
 }
 
+export function getMotherRecoveryRemainingSec(herd: HerdGroupState, nowMs = Date.now()): number {
+  if (!herd.recoveryUntil) return 0;
+  const recMs = Date.parse(herd.recoveryUntil);
+  if (!Number.isFinite(recMs)) return 0;
+  return Math.max(0, Math.ceil((recMs - nowMs) / 1000));
+}
+
 export function getActiveBreedMinRemainingSec(farm: LivestockFarmState, nowMs = Date.now()): number {
   let minSec: number | null = null;
   for (const sp of LIVESTOCK_SPECIES) {
@@ -834,10 +868,10 @@ export function getActiveBreedMinRemainingSec(farm: LivestockFarmState, nowMs = 
   return minSec ?? 0;
 }
 
-export function getWaterRefillCostGzc(waterPct: number, totalAnimals: number): number {
+export function getWaterRefillCostGzc(waterPct: number, _totalAnimals: number): number {
   const missing = Math.max(0, 100 - waterPct);
   if (missing < 1) return 0;
-  return Math.min(280, Math.max(15, Math.round(missing * (1.1 + totalAnimals * 0.14))));
+  return WATER_REFILL_COST_GZC;
 }
 
 export function getCleanMaintenanceCostGzc(cleanlinessPct: number, totalAnimals: number): number {
@@ -846,18 +880,67 @@ export function getCleanMaintenanceCostGzc(cleanlinessPct: number, totalAnimals:
   return Math.min(320, Math.max(20, Math.round(missing * (1.2 + totalAnimals * 0.16))));
 }
 
+export function getDirtyPileCount(cleanlinessPct: number, hasAnimals = true): number {
+  if (!hasAnimals && cleanlinessPct >= 92) return 0;
+  if (cleanlinessPct >= 92) return 0;
+  const dirtRatio = Math.max(0, Math.min(1, (92 - cleanlinessPct) / 82));
+  return Math.max(1, Math.min(12, Math.round(1 + dirtRatio * 11)));
+}
+
 export function computeWelfarePct(
-  feedKg: number,
+  _feedKg: number,
   totalAnimals: number,
   waterPct: number,
   cleanlinessPct: number,
+  feedSatietyPct = 100,
 ): number {
   const feedScore =
-    totalAnimals <= 0 ? 100 : Math.min(100, Math.round((feedKg / Math.max(6, totalAnimals * 1.35)) * 100));
+    totalAnimals <= 0 ? 100 : Math.max(0, Math.min(100, Math.round(feedSatietyPct)));
   return Math.max(
     10,
     Math.min(100, Math.round(feedScore * 0.36 + waterPct * 0.34 + cleanlinessPct * 0.3)),
   );
+}
+
+export function applyLivestockFeedRation(
+  farm: LivestockFarmState,
+): { ok: true; usedKg: number; satietyGain: number } | { ok: false; error: string } {
+  const totalAnimals = LIVESTOCK_SPECIES.reduce(
+    (sum, sp) => sum + farm.herds[sp.id].adults + farm.herds[sp.id].young,
+    0,
+  );
+  if (totalAnimals <= 0) {
+    return { ok: false, error: 'Compra animales primero antes de repartir ración.' };
+  }
+  if (farm.feedSatietyPct >= 99) {
+    return { ok: false, error: 'Los comederos ya están llenos al 100%.' };
+  }
+  if (farm.feedKg < 1) {
+    return {
+      ok: false,
+      error: 'No queda pienso suficiente en el silo. Compra pienso o cosecha forraje.',
+    };
+  }
+  const usedKg = farm.feedKg >= 4 ? 4 : Math.round(farm.feedKg * 10) / 10;
+  const prevSatiety = Math.max(0, Math.min(100, farm.feedSatietyPct));
+  const targetGain = Math.max(10, Math.round(42 * (usedKg / 4)));
+  farm.feedKg = Math.max(0, Math.round((farm.feedKg - usedKg) * 10) / 10);
+  farm.feedSatietyPct = Math.min(100, Math.round(prevSatiety + targetGain));
+  const satietyGain = Math.max(0, farm.feedSatietyPct - Math.round(prevSatiety));
+
+  for (const sp of LIVESTOCK_SPECIES) {
+    if (farm.herds[sp.id].young > 0) {
+      farm.herds[sp.id].growthProgress = Math.min(99, farm.herds[sp.id].growthProgress + 2.5);
+    }
+  }
+  farm.welfarePct = computeWelfarePct(
+    farm.feedKg,
+    totalAnimals,
+    farm.waterPct,
+    farm.cleanlinessPct,
+    farm.feedSatietyPct,
+  );
+  return { ok: true, usedKg, satietyGain };
 }
 
 export function computeLivestockEconomics(
@@ -892,11 +975,13 @@ export function computeLivestockEconomics(
     }
   }
 
-  // Average paid feed cost ~5.7 GZC/kg; hourly water & cleaning maintenance share
+  // Average paid feed cost ~5.7 GZC/kg; hourly water (200 GZC refill) & cleaning maintenance share
   const hourlyFeedCostGzc = hourlyFeedKg * AVERAGE_FEED_COST_PER_KG;
+  const waterDrainPerHr = (6.5 + totalAnimals * 0.42) * automationMitigation;
+  const cleanDrainPerHr = (4.8 + totalAnimals * 0.32) * automationMitigation;
   const hourlyMaintCostGzc =
     totalAnimals > 0
-      ? ((3.0 + totalAnimals * 0.16) * 1.15 + (3.4 + totalAnimals * 0.2) * 1.25) * automationMitigation
+      ? (waterDrainPerHr / 100) * WATER_REFILL_COST_GZC + cleanDrainPerHr * 1.4
       : 0;
 
   const dailyExpensesGzc = Math.round((hourlyFeedCostGzc + hourlyMaintCostGzc) * 24);
@@ -944,37 +1029,43 @@ function resolveDueGestations(s: LivestockFarmState, propertyLevel: number, nowM
     const b = h.breeding;
     if (!b) {
       h.breedProgress = 0;
-      continue;
-    }
-    const startMs = Date.parse(b.startedAt);
-    const dueMs = Date.parse(b.dueAt);
-    if (!Number.isFinite(startMs) || !Number.isFinite(dueMs) || dueMs <= startMs) {
-      h.breeding = null;
-      h.breedProgress = 0;
-      continue;
-    }
-    if (nowMs >= dueMs) {
-      // Gestation finished: atomically resolve birth ONCE and clear breeding so it can never duplicate
-      const cap = getSpeciesCapacity(sp.id, s.facilities, propertyLevel);
-      const freeSlots = Math.max(0, cap - (h.adults + h.young));
-      const births = Math.min(b.expectedOffspring, freeSlots);
-      if (births > 0) {
-        h.young += births;
-        s.recentBirths.unshift({
-          id: `${dueMs}-${sp.id}`,
-          atIso: new Date(dueMs).toISOString(),
-          speciesId: sp.id,
-          count: births,
-        });
-        s.recentBirths = s.recentBirths.slice(0, 6);
-      }
-      h.breeding = null;
-      h.breedProgress = 0;
     } else {
-      h.breedProgress = Math.max(
-        0,
-        Math.min(99.9, ((nowMs - startMs) / Math.max(1, dueMs - startMs)) * 100),
-      );
+      const startMs = Date.parse(b.startedAt);
+      const dueMs = Date.parse(b.dueAt);
+      if (!Number.isFinite(startMs) || !Number.isFinite(dueMs) || dueMs <= startMs) {
+        h.breeding = null;
+        h.breedProgress = 0;
+      } else if (nowMs >= dueMs) {
+        // Gestation finished: atomically resolve birth ONCE (strictly max 1 offspring) and start 2-day mother recovery
+        const cap = getSpeciesCapacity(sp.id, s.facilities, propertyLevel);
+        const freeSlots = Math.max(0, cap - (h.adults + h.young));
+        const births = Math.min(MAX_OFFSPRING_PER_BIRTH, b.expectedOffspring, freeSlots);
+        if (births > 0) {
+          h.young += births;
+          s.recentBirths.unshift({
+            id: `${dueMs}-${sp.id}`,
+            atIso: new Date(dueMs).toISOString(),
+            speciesId: sp.id,
+            count: births,
+          });
+          s.recentBirths = s.recentBirths.slice(0, 6);
+          h.recoveryUntil = new Date(dueMs + MOTHER_RECOVERY_DURATION_MS).toISOString();
+        }
+        h.breeding = null;
+        h.breedProgress = 0;
+      } else {
+        h.breedProgress = Math.max(
+          0,
+          Math.min(99.9, ((nowMs - startMs) / Math.max(1, dueMs - startMs)) * 100),
+        );
+      }
+    }
+
+    if (h.recoveryUntil) {
+      const recMs = Date.parse(h.recoveryUntil);
+      if (!Number.isFinite(recMs) || nowMs >= recMs) {
+        h.recoveryUntil = null;
+      }
     }
   }
 }
@@ -986,17 +1077,21 @@ export function advanceLivestockParcelState(
 ): LivestockFarmState {
   const s = normalizeLivestockFarmState(rawState, nowMs);
 
-  // Always resolve real-time 7-day gestations first using wall-clock timestamps (no multi-day clamp!)
-  resolveDueGestations(s, propertyLevel, nowMs);
-
   const lastMs = Date.parse(s.lastTickAt);
   const elapsedMs = Number.isFinite(lastMs) ? Math.max(0, Math.min(7 * 24 * 3600 * 1000, nowMs - lastMs)) : 0;
   if (elapsedMs < 15000) {
+    resolveDueGestations(s, propertyLevel, nowMs);
     const totalAnimals = LIVESTOCK_SPECIES.reduce(
       (sum, sp) => sum + s.herds[sp.id].adults + s.herds[sp.id].young,
       0,
     );
-    s.welfarePct = computeWelfarePct(s.feedKg, totalAnimals, s.waterPct, s.cleanlinessPct);
+    s.welfarePct = computeWelfarePct(
+      s.feedKg,
+      totalAnimals,
+      s.waterPct,
+      s.cleanlinessPct,
+      s.feedSatietyPct,
+    );
     return s;
   }
 
@@ -1028,15 +1123,24 @@ export function advanceLivestockParcelState(
       const feedRatio = neededFeed <= 0 ? 1 : Math.min(1, s.feedKg / neededFeed);
       s.feedKg = Math.max(0, Math.round((s.feedKg - neededFeed) * 100) / 100);
 
-      const waterDecay = (3.0 + totalAnimals * 0.16) * automationMitigation * dtHours;
-      const cleanDecay = (3.4 + totalAnimals * 0.2) * automationMitigation * dtHours;
-      s.waterPct = Math.max(8, Math.round((s.waterPct - waterDecay) * 10) / 10);
-      s.cleanlinessPct = Math.max(10, Math.round((s.cleanlinessPct - cleanDecay) * 10) / 10);
+      // Faster water & cleanliness decay, plus feed satiety drain (accelerated if silo is dry)
+      const satietyDecay =
+        feedRatio >= 0.85
+          ? (3.2 + totalAnimals * 0.18) * dtHours
+          : (10.5 + totalAnimals * 0.52) * (1 - feedRatio * 0.45) * dtHours;
+      s.feedSatietyPct = Math.max(8, Math.round((s.feedSatietyPct - satietyDecay) * 10) / 10);
 
-      const feedWell = feedRatio >= 0.95 ? Math.min(100, s.feedKg > 1.5 ? 100 : 65) : Math.round(feedRatio * 55);
-      s.welfarePct = Math.max(
-        10,
-        Math.min(100, Math.round(feedWell * 0.36 + s.waterPct * 0.34 + s.cleanlinessPct * 0.3)),
+      const waterDecay = (6.5 + totalAnimals * 0.42) * automationMitigation * dtHours;
+      const cleanDecay = (4.8 + totalAnimals * 0.32) * automationMitigation * dtHours;
+      s.waterPct = Math.max(5, Math.round((s.waterPct - waterDecay) * 10) / 10);
+      s.cleanlinessPct = Math.max(8, Math.round((s.cleanlinessPct - cleanDecay) * 10) / 10);
+
+      s.welfarePct = computeWelfarePct(
+        s.feedKg,
+        totalAnimals,
+        s.waterPct,
+        s.cleanlinessPct,
+        s.feedSatietyPct,
       );
 
       const healthFactor = s.welfarePct >= 75 ? 1.0 : s.welfarePct >= 50 ? 0.68 : 0.28;
@@ -1048,9 +1152,9 @@ export function advanceLivestockParcelState(
         const facLvl = Math.max(1, s.facilities[sp.facilityId] ?? 1);
         const facProdMult = 1 + (facLvl - 1) * 0.15;
 
-        // Grow young -> adult
+        // Grow young -> adult (2 real days = 2880 min baseline)
         if (h.young > 0) {
-          h.growthProgress += (dtMinutes / sp.growMinutes) * 100 * (0.45 + healthFactor * 0.65);
+          h.growthProgress += (dtMinutes / sp.growMinutes) * 100 * (0.85 + healthFactor * 0.27);
           while (h.growthProgress >= 100 && h.young > 0) {
             h.growthProgress -= 100;
             h.young -= 1;
@@ -1078,9 +1182,29 @@ export function advanceLivestockParcelState(
         }
       }
     } else {
-      s.welfarePct = computeWelfarePct(s.feedKg, 0, s.waterPct, s.cleanlinessPct);
+      s.welfarePct = computeWelfarePct(
+        s.feedKg,
+        0,
+        s.waterPct,
+        s.cleanlinessPct,
+        s.feedSatietyPct,
+      );
     }
   }
+
+  // Resolve real-time 7-day gestations AFTER advancing prior elapsed time so newborns do not retroactively age
+  resolveDueGestations(s, propertyLevel, nowMs);
+  const finalTotalAnimals = LIVESTOCK_SPECIES.reduce(
+    (sum, sp) => sum + s.herds[sp.id].adults + s.herds[sp.id].young,
+    0,
+  );
+  s.welfarePct = computeWelfarePct(
+    s.feedKg,
+    finalTotalAnimals,
+    s.waterPct,
+    s.cleanlinessPct,
+    s.feedSatietyPct,
+  );
 
   s.lastTickAt = new Date(nowMs).toISOString();
   return s;

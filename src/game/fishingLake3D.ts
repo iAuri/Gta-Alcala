@@ -6,11 +6,32 @@ import {
   type LakeEnvironmentMaterials,
 } from './huntingPBR3D.ts';
 import { MAX_LAKE_SHADER_BOATS } from '../shared/fishingLake.ts';
+import type { FishingLakeMood } from './fishingLakeMood.ts';
 
 /** Daytime sun direction sweeping golden reflections across the mountain pine lake. */
 export const LAKE_SUN_DIR = new THREE.Vector3(0.46, 0.34, -0.82).normalize();
+/** Moon direction positioned over the lakefront horizon for silvery night water reflections. */
+export const LAKE_MOON_DIR = new THREE.Vector3(0.32, 0.27, -0.91).normalize();
 export const LAKE_RADIUS = 56;
 export const MAX_LAKE_RIPPLES = 8;
+
+export interface FishingLakeMoodLighting {
+  rainMix: number;
+  nightMix: number;
+  lightningFlash: number;
+  fogColor: THREE.Color;
+  fogDensity: number;
+  sunColor: THREE.Color;
+  sunIntensity: number;
+  sunDir: THREE.Vector3;
+  hemiSkyColor: THREE.Color;
+  hemiGroundColor: THREE.Color;
+  hemiIntensity: number;
+  bounceColor: THREE.Color;
+  bounceIntensity: number;
+  exposure: number;
+  envIntensity: number;
+}
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -502,6 +523,44 @@ function createLakeSplashSpriteTex(): THREE.CanvasTexture {
   return tex;
 }
 
+function createLanternHaloTex(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,248,210,1)');
+  g.addColorStop(0.22, 'rgba(255,198,98,0.82)');
+  g.addColorStop(0.55, 'rgba(255,148,54,0.28)');
+  g.addColorStop(1, 'rgba(255,120,24,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createRainRingTex(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = 'rgba(218,236,248,0.78)';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.arc(64, 64, 48, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(218,236,248,0.38)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.arc(64, 64, 30, 0, Math.PI * 2);
+  ctx.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export interface FishingLakeEnvironment {
   group: THREE.Group;
   boatGroup: THREE.Group;
@@ -510,6 +569,9 @@ export interface FishingLakeEnvironment {
   splashTex: THREE.CanvasTexture;
   addRipple: (x: number, z: number, amp?: number) => void;
   setBossAtmosphere: (amount: number) => void;
+  setLakeMood: (mood: FishingLakeMood, rainIntensity?: number) => void;
+  applyLakeMoodInstant: (mood: FishingLakeMood, rainIntensity?: number) => void;
+  getMoodLighting: () => FishingLakeMoodLighting;
   setBoatAnchor: (x: number, z: number, yaw: number) => void;
   setRemoteBoats: (boats: Array<{ x: number; z: number; yaw: number }>) => void;
   update: (elapsed: number, cameraPos: THREE.Vector3) => void;
@@ -605,7 +667,12 @@ export function createFishingLakeEnvironment(
     uTime: { value: 0 },
     uCamPos: { value: new THREE.Vector3(0, 1.8, 0) },
     uSunDir: { value: LAKE_SUN_DIR.clone() },
+    uMoonDir: { value: LAKE_MOON_DIR.clone() },
     uBossAmt: { value: 0 },
+    uRainMix: { value: 0 },
+    uRainFlash: { value: 0 },
+    uNightMix: { value: 0 },
+    uPierLanternPos: { value: new THREE.Vector3(-12.5, 2.75, -LAKE_RADIUS + 10.6) },
     uRipples: { value: rippleData },
     uBoats: { value: boatCutoutData },
     uFogColor: { value: new THREE.Color(0xcde2ec) },
@@ -640,7 +707,12 @@ export function createFishingLakeEnvironment(
       uniform float uTime;
       uniform vec3 uCamPos;
       uniform vec3 uSunDir;
+      uniform vec3 uMoonDir;
       uniform float uBossAmt;
+      uniform float uRainMix;
+      uniform float uRainFlash;
+      uniform float uNightMix;
+      uniform vec3 uPierLanternPos;
       uniform vec4 uRipples[${MAX_LAKE_RIPPLES}];
       uniform vec4 uBoats[${MAX_LAKE_SHADER_BOATS}];
       uniform vec3 uFogColor;
@@ -698,7 +770,7 @@ export function createFishingLakeEnvironment(
         float mx = lakeMicro(vWorldPos.xz + vec2(eps, 0.0));
         float mz = lakeMicro(vWorldPos.xz + vec2(0.0, eps));
         float rippleFade = exp(-camDist * 0.012);
-        vec2 nOff = vec2((mc - mx) * 1.45, (mc - mz) * 1.45) * rippleFade;
+        vec2 nOff = vec2((mc - mx) * 1.45, (mc - mz) * 1.45) * rippleFade * (1.0 + uRainMix * 0.55);
 
         float ringFoam = 0.0;
         for (int i = 0; i < ${MAX_LAKE_RIPPLES}; i++) {
@@ -727,6 +799,16 @@ export function createFishingLakeEnvironment(
         vec3 skyZen = mix(vec3(0.11, 0.38, 0.72), vec3(0.08, 0.04, 0.07), uBossAmt);
         vec3 skyMid = mix(vec3(0.42, 0.70, 0.90), vec3(0.28, 0.07, 0.09), uBossAmt);
         vec3 skyHor = mix(vec3(0.84, 0.91, 0.96), vec3(0.36, 0.10, 0.12), uBossAmt);
+        if (uRainMix > 0.001) {
+          skyZen = mix(skyZen, vec3(0.11, 0.15, 0.21) + vec3(0.28, 0.35, 0.44) * uRainFlash, uRainMix * (1.0 - uBossAmt));
+          skyMid = mix(skyMid, vec3(0.25, 0.31, 0.38) + vec3(0.34, 0.40, 0.48) * uRainFlash, uRainMix * (1.0 - uBossAmt));
+          skyHor = mix(skyHor, vec3(0.37, 0.44, 0.50) + vec3(0.38, 0.44, 0.52) * uRainFlash, uRainMix * (1.0 - uBossAmt));
+        }
+        if (uNightMix > 0.001) {
+          skyZen = mix(skyZen, vec3(0.015, 0.035, 0.10), uNightMix * (1.0 - uBossAmt));
+          skyMid = mix(skyMid, vec3(0.04, 0.085, 0.20), uNightMix * (1.0 - uBossAmt));
+          skyHor = mix(skyHor, vec3(0.085, 0.15, 0.28), uNightMix * (1.0 - uBossAmt));
+        }
         vec3 reflCol = mix(skyHor, skyMid, pow(rH, 0.48));
         reflCol = mix(reflCol, skyZen, smoothstep(0.2, 0.82, rH));
 
@@ -736,12 +818,19 @@ export function createFishingLakeEnvironment(
         float pineMask = 1.0 - smoothstep(pineSil - 0.035, pineSil + 0.035, rH);
         vec3 pineRefl = mix(vec3(0.08, 0.21, 0.11), vec3(0.16, 0.29, 0.14), vnoise(vec2(rAng * 12.0, rH * 14.0)));
         pineRefl = mix(pineRefl, vec3(0.06, 0.03, 0.04), uBossAmt);
+        if (uRainMix > 0.001) pineRefl = mix(pineRefl, vec3(0.06, 0.11, 0.10), uRainMix * (1.0 - uBossAmt));
+        if (uNightMix > 0.001) pineRefl = mix(pineRefl, vec3(0.02, 0.05, 0.065), uNightMix * (1.0 - uBossAmt));
         reflCol = mix(reflCol, pineRefl, pineMask * 0.72);
 
-        // Soft solar halo inside the water reflection
+        // Soft solar halo inside the water reflection (dimmed in rain, replaced by silvery moon at night)
         float rSun = max(dot(R, L), 0.0);
+        float sunFade = (1.0 - uRainMix * 0.88) * (1.0 - uNightMix);
         reflCol += mix(vec3(1.0, 0.90, 0.66), vec3(0.95, 0.25, 0.15), uBossAmt)
-                 * (pow(rSun, 12.0) * 0.42 + pow(rSun, 85.0) * 1.15);
+                 * (pow(rSun, 12.0) * 0.42 + pow(rSun, 85.0) * 1.15) * max(0.0, sunFade + uBossAmt);
+        if (uNightMix > 0.001) {
+          float rMoon = max(dot(R, normalize(uMoonDir)), 0.0);
+          reflCol += vec3(0.72, 0.84, 1.0) * (pow(rMoon, 16.0) * 0.5 + pow(rMoon, 110.0) * 1.35) * uNightMix * (1.0 - uBossAmt);
+        }
 
         // 2. Depth gradient matching curved lake cove + sunlit shallow caustics!
         float ang = atan(vWorldPos.z, vWorldPos.x);
@@ -760,23 +849,44 @@ export function createFishingLakeEnvironment(
         vec3 deepWater = mix(vec3(0.03, 0.18, 0.24), vec3(0.06, 0.03, 0.06), uBossAmt);
         vec3 midWater = mix(vec3(0.06, 0.36, 0.36), vec3(0.18, 0.04, 0.06), uBossAmt);
         vec3 shallowWater = mix(vec3(0.18, 0.52, 0.44), vec3(0.24, 0.08, 0.08), uBossAmt);
+        if (uRainMix > 0.001) {
+          deepWater = mix(deepWater, vec3(0.03, 0.08, 0.12), uRainMix * (1.0 - uBossAmt));
+          midWater = mix(midWater, vec3(0.07, 0.16, 0.20), uRainMix * (1.0 - uBossAmt));
+          shallowWater = mix(shallowWater, vec3(0.12, 0.23, 0.24), uRainMix * (1.0 - uBossAmt));
+        }
+        if (uNightMix > 0.001) {
+          deepWater = mix(deepWater, vec3(0.01, 0.04, 0.08), uNightMix * (1.0 - uBossAmt));
+          midWater = mix(midWater, vec3(0.025, 0.09, 0.14), uNightMix * (1.0 - uBossAmt));
+          shallowWater = mix(shallowWater, vec3(0.045, 0.14, 0.17), uNightMix * (1.0 - uBossAmt));
+        }
         vec3 body = mix(deepWater, midWater, clamp(vWaveH * 2.0 + 0.48, 0.0, 1.0));
         body = mix(body, shallowWater, shallow * 0.72);
-        body += vec3(0.45, 0.85, 0.72) * caustic * 0.26 * (1.0 - uBossAmt);
+        body += vec3(0.45, 0.85, 0.72) * caustic * 0.26 * (1.0 - uBossAmt) * (1.0 - uRainMix * 0.78) * (1.0 - uNightMix * 0.75);
 
         vec3 col = mix(body, reflCol, clamp(fresnel * 0.88 + 0.08, 0.08, 0.92));
 
-        // 3. HDR crisp sun specular sparkles across ripples
+        // 3. HDR crisp sun specular sparkles across ripples (moonlight shimmer at night!)
         vec3 H = normalize(V + L);
         float ndoth = max(dot(N, H), 0.0);
         float specTight = pow(ndoth, mix(420.0, 90.0, clamp(camDist / 120.0, 0.0, 1.0))) * 2.6;
         float specWide = pow(ndoth, 42.0) * 0.32;
-        col += mix(vec3(1.0, 0.95, 0.78), vec3(1.0, 0.35, 0.22), uBossAmt) * (specTight + specWide);
+        col += mix(vec3(1.0, 0.95, 0.78), vec3(1.0, 0.35, 0.22), uBossAmt) * (specTight + specWide) * max(0.0, sunFade + uBossAmt);
+        if (uNightMix > 0.001) {
+          vec3 Hm = normalize(V + normalize(uMoonDir));
+          float mdoth = max(dot(N, Hm), 0.0);
+          float mSpec = pow(mdoth, mix(280.0, 75.0, clamp(camDist / 120.0, 0.0, 1.0))) * 1.9 + pow(mdoth, 36.0) * 0.24;
+          col += vec3(0.76, 0.88, 1.0) * mSpec * uNightMix * (1.0 - uBossAmt);
+          // Warm pier lantern reflection streak across ripples near the dock
+          float pDist = length(vWorldPos.xz - uPierLanternPos.xz);
+          float pPool = exp(-pDist * pDist * 0.012);
+          col += vec3(1.0, 0.66, 0.24) * pPool * (0.28 + 0.16 * sin(uTime * 3.1 + mc * 5.0)) * uNightMix * (1.0 - uBossAmt);
+        }
 
         // 4. Interactive splash ripple foam highlights + shoreline gentle lap foam
         float shoreLap = smoothstep(2.2, 0.1, shoreDist) * (0.35 + 0.45 * sin(shoreDist * 2.4 - uTime * 2.1));
         float totalFoam = clamp(ringFoam + shoreLap * 0.65, 0.0, 0.92);
-        col = mix(col, vec3(0.95, 0.98, 1.0), totalFoam * (1.0 - uBossAmt * 0.4));
+        vec3 foamTint = mix(vec3(0.95, 0.98, 1.0), vec3(0.68, 0.78, 0.88), max(uRainMix * 0.55, uNightMix * 0.72));
+        col = mix(col, foamTint, totalFoam * (1.0 - uBossAmt * 0.4));
 
         // 5. Seamless atmospheric horizon fog
         float fogAmt = 1.0 - exp(-pow(camDist * 0.0085, 1.55));
@@ -1022,6 +1132,382 @@ export function createFishingLakeEnvironment(
   const boatGroup = buildPbrRowboatMesh(boatAssets, isSoftwareGl);
   group.add(boatGroup);
 
+  // 7. Dedicated RAIN Mode FX (zero visual impact in 'day' mode!)
+  const rainGroup = new THREE.Group();
+  rainGroup.visible = false;
+  group.add(rainGroup);
+
+  const rainStreakCount = isSoftwareGl ? 680 : 1200;
+  const rainSpanXZ = 44;
+  const rainSpanY = 24;
+  const rainPositions = new Float32Array(rainStreakCount * 6);
+  const rainSeeds = new Float32Array(rainStreakCount * 3); // x, y, z offsets
+  for (let i = 0; i < rainStreakCount; i++) {
+    rainSeeds[i * 3] = (rand() - 0.5) * rainSpanXZ;
+    rainSeeds[i * 3 + 1] = rand() * rainSpanY;
+    rainSeeds[i * 3 + 2] = (rand() - 0.5) * rainSpanXZ;
+  }
+  const rainGeo = trackGeo(new THREE.BufferGeometry());
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  const rainMat = trackMat(new THREE.LineBasicMaterial({
+    color: 0xd0e4f6,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  }));
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.frustumCulled = false;
+  rainLines.renderOrder = 8;
+  rainGroup.add(rainLines);
+
+  // Floating concentric raindrop impact rings dancing across the water surface
+  const rainRingTex = createRainRingTex();
+  texs.push(rainRingTex);
+  const rainRingCount = isSoftwareGl ? 32 : 46;
+  const rainRingGeo = trackGeo(new THREE.PlaneGeometry(1.5, 1.5));
+  rainRingGeo.rotateX(-Math.PI / 2);
+  const rainRings: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    age: number;
+    life: number;
+    ox: number;
+    oz: number;
+  }> = [];
+  for (let i = 0; i < rainRingCount; i++) {
+    const rMat = trackMat(new THREE.MeshBasicMaterial({
+      map: rainRingTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    }));
+    const rMesh = new THREE.Mesh(rainRingGeo, rMat);
+    const a = rand() * Math.PI * 2;
+    const rad = 2.0 + rand() * 19;
+    rMesh.position.set(Math.cos(a) * rad, 0.14, Math.sin(a) * rad);
+    rMesh.renderOrder = 3;
+    rainGroup.add(rMesh);
+    rainRings.push({
+      mesh: rMesh,
+      mat: rMat,
+      age: rand() * 1.0,
+      life: 0.68 + rand() * 0.42,
+      ox: Math.cos(a) * rad,
+      oz: Math.sin(a) * rad,
+    });
+  }
+
+  // 8. Dedicated NIGHT Mode Sky Dome + Moon + Stars + Pier/Boat Lanterns + Glowing Fireflies!
+  const nightSkyUniforms = {
+    uTime: { value: 0 },
+    uMoonDir: { value: LAKE_MOON_DIR.clone() },
+    uOpacity: { value: 0 },
+  };
+  const nightSkyGeo = trackGeo(new THREE.SphereGeometry(254, 40, 24));
+  const nightSkyMat = trackMat(new THREE.ShaderMaterial({
+    uniforms: nightSkyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    transparent: true,
+    fog: false,
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 vDir;
+      uniform float uTime;
+      uniform vec3 uMoonDir;
+      uniform float uOpacity;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+      float fbm(vec2 p) {
+        float v = 0.0; float a = 0.5;
+        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p *= 2.05; a *= 0.5; }
+        return v;
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 zenith = vec3(0.015, 0.032, 0.095);
+        vec3 mid = vec3(0.042, 0.088, 0.195);
+        vec3 horizon = vec3(0.085, 0.145, 0.27);
+        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.28, h));
+        col = mix(col, zenith, smoothstep(0.24, 0.85, h));
+
+        // Wispy silver moonlit night clouds
+        float mDot = max(dot(d, normalize(uMoonDir)), 0.0);
+        if (d.y > 0.02) {
+          vec2 cuv = d.xz / (d.y + 0.16) * 1.55 + vec2(uTime * 0.008, uTime * 0.003);
+          float cl = smoothstep(0.46, 0.82, fbm(cuv));
+          vec3 cloudCol = mix(vec3(0.05, 0.08, 0.15), vec3(0.28, 0.36, 0.52), pow(mDot, 5.0) * 0.85);
+          col = mix(col, cloudCol, cl * smoothstep(0.02, 0.2, d.y) * 0.45);
+        }
+
+        // Crisp silvery full moon with realistic angular size, maria craters & atmospheric corona
+        col += vec3(0.42, 0.58, 0.90) * pow(mDot, 16.0) * 0.40;
+        col += vec3(0.75, 0.86, 1.0) * pow(mDot, 140.0) * 0.50;
+        float moonDisc = smoothstep(0.9968, 0.9977, mDot);
+        if (moonDisc > 0.001) {
+          vec3 mUp = normalize(vec3(0.0, 1.0, 0.0) - uMoonDir * uMoonDir.y);
+          vec3 mRight = normalize(cross(mUp, uMoonDir));
+          vec3 rel = d - uMoonDir * mDot;
+          vec2 mUv = vec2(dot(rel, mRight), dot(rel, mUp)) * 15.0;
+          float craters = fbm(mUv * 1.9 + vec2(2.3, 4.1));
+          vec3 moonTex = mix(vec3(0.68, 0.75, 0.86), vec3(0.99, 0.99, 1.0), smoothstep(0.28, 0.76, craters));
+          col = mix(col, moonTex * 1.15, moonDisc);
+        }
+
+        gl_FragColor = vec4(col, uOpacity);
+      }
+    `,
+  }));
+  const nightSkyMesh = new THREE.Mesh(nightSkyGeo, nightSkyMat);
+  nightSkyMesh.visible = false;
+  nightSkyMesh.renderOrder = -1;
+  group.add(nightSkyMesh);
+
+  const nightGroup = new THREE.Group();
+  nightGroup.visible = false;
+  group.add(nightGroup);
+
+  // Twinkling 3D starfield above the pines
+  const starCount = isSoftwareGl ? 240 : 380;
+  const starPos = new Float32Array(starCount * 3);
+  const starPhase = new Float32Array(starCount);
+  for (let i = 0; i < starCount; i++) {
+    const theta = rand() * Math.PI * 2;
+    const phi = Math.acos(0.14 + rand() * 0.86);
+    const sr = 235;
+    starPos[i * 3] = sr * Math.sin(phi) * Math.cos(theta);
+    starPos[i * 3 + 1] = sr * Math.cos(phi);
+    starPos[i * 3 + 2] = sr * Math.sin(phi) * Math.sin(theta);
+    starPhase[i] = rand() * Math.PI * 2;
+  }
+  const starGeo = trackGeo(new THREE.BufferGeometry());
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
+  const starMat = trackMat(new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uOpacity: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      uniform float uTime;
+      varying float vTwinkle;
+      void main() {
+        vTwinkle = 0.52 + 0.48 * sin(uTime * 1.9 + aPhase * 6.283);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = 1.9 + 1.4 * vTwinkle;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying float vTwinkle;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float glow = smoothstep(0.5, 0.05, d);
+        gl_FragColor = vec4(vec3(0.86, 0.93, 1.0) * vTwinkle, glow * uOpacity * vTwinkle);
+      }
+    `,
+  }));
+  const starPoints = new THREE.Points(starGeo, starMat);
+  nightGroup.add(starPoints);
+
+  // Warm iron lantern on the wooden pier + glowing brass lantern on the rowboat bow (hidden in day mode!)
+  const lanternHaloTex = createLanternHaloTex();
+  texs.push(lanternHaloTex);
+  const ironMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x20242a, metalness: 0.78, roughness: 0.42 }));
+  const amberGlassMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffe49c }));
+  const lanternHaloMat = trackMat(new THREE.SpriteMaterial({
+    map: lanternHaloTex,
+    color: 0xffc66e,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }));
+
+  const pierLanternLocalPos = new THREE.Vector3(1.8, 3.05, 7.2);
+  const pierLanternPost = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.08, 2.2, 8)), ironMat);
+  pierLanternPost.position.set(1.8, 2.2, 7.2);
+  const pierLanternGlass = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.14, 0.34, 8)), amberGlassMat);
+  pierLanternGlass.position.set(1.8, 3.38, 7.2);
+  const pierLanternCap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.24, 0.16, 8)), ironMat);
+  pierLanternCap.position.set(1.8, 3.62, 7.2);
+  const pierLanternHalo = new THREE.Sprite(lanternHaloMat);
+  pierLanternHalo.position.set(1.8, 3.38, 7.2);
+  pierLanternHalo.scale.set(4.6, 4.6, 1);
+  const pierLanternLight = new THREE.PointLight(0xffb554, 0, 34, 1.35);
+  pierLanternLight.position.set(1.8, 3.35, 7.2);
+
+  // Place pier lantern inside nightGroup transformed to match pierGroup world transform
+  const pierLanternWorld = new THREE.Group();
+  pierLanternWorld.position.copy(pierGroup.position);
+  pierLanternWorld.rotation.copy(pierGroup.rotation);
+  pierLanternWorld.add(pierLanternPost, pierLanternGlass, pierLanternCap, pierLanternHalo, pierLanternLight);
+  nightGroup.add(pierLanternWorld);
+  pierLanternWorld.updateMatrixWorld(true);
+  const pierLanternWorldPos = pierLanternLocalPos.clone().applyMatrix4(pierLanternWorld.matrixWorld);
+  waterUniforms.uPierLanternPos.value.copy(pierLanternWorldPos);
+
+  // Cozy brass bow lantern tucked on the rowboat bow (hidden in day mode!)
+  const boatLanternGroup = new THREE.Group();
+  boatLanternGroup.visible = false;
+  const bLanternBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.095, 0.05, 10)), boatAssets.brassMat);
+  const bLanternGlass = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.068, 0.062, 0.16, 10)), amberGlassMat);
+  bLanternGlass.position.y = 0.105;
+  const bLanternCap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.095, 0.075, 10)), boatAssets.brassMat);
+  bLanternCap.position.y = 0.22;
+  const bLanternHalo = new THREE.Sprite(lanternHaloMat);
+  bLanternHalo.position.y = 0.11;
+  bLanternHalo.scale.set(1.45, 1.45, 1);
+  const boatLanternLight = new THREE.PointLight(0xffc06a, 0, 14, 1.45);
+  boatLanternLight.position.set(0, 0.35, 0.12);
+  boatLanternGroup.add(bLanternBase, bLanternGlass, bLanternCap, bLanternHalo, boatLanternLight);
+  boatLanternGroup.position.set(0, 0.85, -2.18);
+  boatGroup.add(boatLanternGroup);
+
+  // Animated bioluminescent 3D FIREFLIES (luciérnagas) orbiting reeds, water, pier & around the rowboat!
+  const fireflyCount = isSoftwareGl ? 76 : 108;
+  interface FireflyData {
+    cx: number;
+    cy: number;
+    cz: number;
+    rx: number;
+    ry: number;
+    rz: number;
+    speed: number;
+    phase: number;
+    pulseSpeed: number;
+    pulsePhase: number;
+  }
+  const fireflies: FireflyData[] = [];
+  const ffPos = new Float32Array(fireflyCount * 3);
+  const ffPulse = new Float32Array(fireflyCount);
+  const ffSize = new Float32Array(fireflyCount);
+
+  for (let i = 0; i < fireflyCount; i++) {
+    let cx = 0;
+    let cy = 1.4;
+    let cz = 0;
+    let rx = 2.6;
+    let ry = 0.75;
+    let rz = 2.6;
+    if (i < 38) {
+      // Foreground ring near the boat & open water so fireflies surround the angler immediately!
+      const ang = (i / 38) * Math.PI * 2 + (rand() - 0.5) * 0.4;
+      const dist = 3.8 + rand() * 16.5;
+      cx = Math.cos(ang) * dist;
+      cz = Math.sin(ang) * dist;
+      cy = 0.65 + rand() * 2.6;
+      rx = 1.5 + rand() * 2.8;
+      ry = 0.42 + rand() * 0.85;
+      rz = 1.5 + rand() * 2.8;
+    } else if (i < 54) {
+      // Magical glowing swarm near the wooden pier & lantern
+      cx = pierLanternWorldPos.x + (rand() - 0.5) * 14;
+      cz = pierLanternWorldPos.z + (rand() - 0.5) * 14;
+      cy = 1.1 + rand() * 3.1;
+      rx = 1.8 + rand() * 2.6;
+      ry = 0.55 + rand() * 0.9;
+      rz = 1.8 + rand() * 2.6;
+    } else {
+      // 360° shoreline reeds, boulders & lily pads ring
+      const ang = rand() * Math.PI * 2;
+      const sr = getLakeShoreRadius(Math.cos(ang) * 50, Math.sin(ang) * 50);
+      const dist = sr - 6.0 + rand() * 9.5;
+      cx = Math.cos(ang) * dist;
+      cz = Math.sin(ang) * dist;
+      cy = 0.85 + rand() * 3.9;
+      rx = 2.2 + rand() * 3.4;
+      ry = 0.65 + rand() * 1.1;
+      rz = 2.2 + rand() * 3.4;
+    }
+    fireflies.push({
+      cx,
+      cy,
+      cz,
+      rx,
+      ry,
+      rz,
+      speed: 0.28 + rand() * 0.48,
+      phase: rand() * Math.PI * 2,
+      pulseSpeed: 1.4 + rand() * 2.2,
+      pulsePhase: rand() * Math.PI * 2,
+    });
+    ffPos[i * 3] = cx;
+    ffPos[i * 3 + 1] = cy;
+    ffPos[i * 3 + 2] = cz;
+    ffPulse[i] = 1;
+    ffSize[i] = i < 38 ? 20 + rand() * 18 : 22 + rand() * 18;
+  }
+
+  const ffGeo = trackGeo(new THREE.BufferGeometry());
+  const ffPosAttr = new THREE.BufferAttribute(ffPos, 3);
+  const ffPulseAttr = new THREE.BufferAttribute(ffPulse, 1);
+  ffGeo.setAttribute('position', ffPosAttr);
+  ffGeo.setAttribute('aPulse', ffPulseAttr);
+  ffGeo.setAttribute('aSize', new THREE.BufferAttribute(ffSize, 1));
+  const ffMat = trackMat(new THREE.ShaderMaterial({
+    uniforms: { uOpacity: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute float aPulse;
+      attribute float aSize;
+      varying float vPulse;
+      void main() {
+        vPulse = aPulse;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(3.0, -mv.z);
+        gl_PointSize = clamp(aSize * (16.0 / dist) * (0.55 + 0.55 * aPulse), 4.0, 42.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying float vPulse;
+      void main() {
+        vec2 uv = gl_PointCoord - vec2(0.5);
+        float d = length(uv);
+        if (d > 0.5) discard;
+        float core = smoothstep(0.16, 0.0, d);
+        float halo = pow(smoothstep(0.5, 0.0, d), 2.1);
+        vec3 col = mix(vec3(0.68, 1.0, 0.24), vec3(1.0, 0.96, 0.55), clamp(core + 0.35, 0.0, 1.0));
+        float alpha = (core * 1.15 + halo * 0.72) * vPulse * uOpacity;
+        gl_FragColor = vec4(col * (1.1 + core * 0.9), alpha);
+      }
+    `,
+  }));
+  const fireflyPoints = new THREE.Points(ffGeo, ffMat);
+  fireflyPoints.frustumCulled = false;
+  fireflyPoints.renderOrder = 7;
+  nightGroup.add(fireflyPoints);
+
+  // Real flickering warm PointLights tethered to lead fireflies so they ACTUALLY illuminate boat, reeds & water!
+  const fireflyLights = [0, 8, 18, 42].map((idx) => {
+    const pl = new THREE.PointLight(0xd9ff62, 0, 22, 1.35);
+    nightGroup.add(pl);
+    return { light: pl, idx };
+  });
+
   const addRipple = (x: number, z: number, amp = 1.0) => {
     rippleData[rippleCursor].set(x, z, lastElapsed, amp);
     rippleCursor = (rippleCursor + 1) % MAX_LAKE_RIPPLES;
@@ -1051,8 +1537,140 @@ export function createFishingLakeEnvironment(
 
   let targetBoss = 0;
   let curBoss = 0;
+  let targetRain = 0;
+  let curRain = 0;
+  let targetNight = 0;
+  let curNight = 0;
+  let rainRippleCooldown = 0.2;
+  let lightningTimer = 6.5 + rand() * 7.5;
+  let lightningFlash = 0;
+  let prevUpdateElapsed = -1;
+
   const _dayFog = new THREE.Color(0xcde2ec);
+  const _rainFog = new THREE.Color(0x1b2530);
+  const _nightFog = new THREE.Color(0x0c192d);
   const _bossFog = new THREE.Color(0x281014);
+
+  const _daySunColor = new THREE.Color(0xfff1cc);
+  const _rainSunColor = new THREE.Color(0x9cb3c7);
+  const _nightSunColor = new THREE.Color(0x9bc0ff);
+  const _dayHemiSky = new THREE.Color(0xbbe6ff);
+  const _rainHemiSky = new THREE.Color(0x60788c);
+  const _nightHemiSky = new THREE.Color(0x2b4675);
+  const _dayHemiGround = new THREE.Color(0x456b4e);
+  const _rainHemiGround = new THREE.Color(0x1b2624);
+  const _nightHemiGround = new THREE.Color(0x11201c);
+  const _dayBounceColor = new THREE.Color(0x6ee7d4);
+  const _rainBounceColor = new THREE.Color(0x3c5864);
+  const _nightBounceColor = new THREE.Color(0x2b5878);
+
+  const _moodFogColor = _dayFog.clone();
+  const _moodSunColor = _daySunColor.clone();
+  const _moodSunDir = LAKE_SUN_DIR.clone();
+  const _moodHemiSky = _dayHemiSky.clone();
+  const _moodHemiGround = _dayHemiGround.clone();
+  const _moodBounceColor = _dayBounceColor.clone();
+
+  const _moodLighting: FishingLakeMoodLighting = {
+    rainMix: 0,
+    nightMix: 0,
+    lightningFlash: 0,
+    fogColor: _moodFogColor,
+    fogDensity: 0.0085,
+    sunColor: _moodSunColor,
+    sunIntensity: 2.75,
+    sunDir: _moodSunDir,
+    hemiSkyColor: _moodHemiSky,
+    hemiGroundColor: _moodHemiGround,
+    hemiIntensity: 1.05,
+    bounceColor: _moodBounceColor,
+    bounceIntensity: 0.45,
+    exposure: 1.06,
+    envIntensity: 1.0,
+  };
+
+  const setLakeMood = (mood: FishingLakeMood, rainIntensity = 0.78) => {
+    if (mood === 'rain') {
+      targetRain = THREE.MathUtils.clamp(Math.max(0.55, rainIntensity), 0, 1);
+      targetNight = 0;
+    } else if (mood === 'night') {
+      targetRain = 0;
+      targetNight = 1;
+    } else {
+      targetRain = 0;
+      targetNight = 0;
+    }
+  };
+
+  const applyLakeMoodInstant = (mood: FishingLakeMood, rainIntensity = 0.78) => {
+    setLakeMood(mood, rainIntensity);
+    curRain = targetRain;
+    curNight = targetNight;
+  };
+
+  const recomputeMoodLighting = () => {
+    // Strictly preserve exact original day-mode values when curRain === 0 && curNight === 0!
+    _moodFogColor.copy(_dayFog);
+    _moodSunColor.copy(_daySunColor);
+    _moodSunDir.copy(LAKE_SUN_DIR);
+    _moodHemiSky.copy(_dayHemiSky);
+    _moodHemiGround.copy(_dayHemiGround);
+    _moodBounceColor.copy(_dayBounceColor);
+
+    let fogDensity = 0.0085;
+    let sunIntensity = 2.75;
+    let hemiIntensity = 1.05;
+    let bounceIntensity = 0.45;
+    let exposure = 1.06;
+    let envIntensity = 1.0;
+
+    if (curRain > 0.001) {
+      const rainFogT = Math.min(1, curRain * 1.45);
+      _moodFogColor.lerp(_rainFog, rainFogT);
+      _moodSunColor.lerp(_rainSunColor, curRain);
+      _moodHemiSky.lerp(_rainHemiSky, curRain);
+      _moodHemiGround.lerp(_rainHemiGround, curRain);
+      _moodBounceColor.lerp(_rainBounceColor, curRain);
+      fogDensity = THREE.MathUtils.lerp(fogDensity, 0.015, curRain);
+      sunIntensity = THREE.MathUtils.lerp(sunIntensity, 0.85, curRain);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.72, curRain);
+      bounceIntensity = THREE.MathUtils.lerp(bounceIntensity, 0.2, curRain);
+      exposure = THREE.MathUtils.lerp(exposure, 0.98, curRain);
+      envIntensity = THREE.MathUtils.lerp(envIntensity, 0.42, curRain);
+    }
+
+    if (curNight > 0.001) {
+      _moodFogColor.lerp(_nightFog, curNight);
+      _moodSunColor.lerp(_nightSunColor, curNight);
+      _moodSunDir.lerp(LAKE_MOON_DIR, curNight).normalize();
+      _moodHemiSky.lerp(_nightHemiSky, curNight);
+      _moodHemiGround.lerp(_nightHemiGround, curNight);
+      _moodBounceColor.lerp(_nightBounceColor, curNight);
+      fogDensity = THREE.MathUtils.lerp(fogDensity, 0.0112, curNight);
+      sunIntensity = THREE.MathUtils.lerp(sunIntensity, 0.68, curNight);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.58, curNight);
+      bounceIntensity = THREE.MathUtils.lerp(bounceIntensity, 0.26, curNight);
+      exposure = THREE.MathUtils.lerp(exposure, 1.12, curNight);
+      envIntensity = THREE.MathUtils.lerp(envIntensity, 0.28, curNight);
+    }
+
+    if (lightningFlash > 0.001 && curRain > 0.05) {
+      const f = lightningFlash * curRain * (1 - curBoss);
+      sunIntensity += f * 1.15;
+      hemiIntensity += f * 0.42;
+      _moodFogColor.lerp(new THREE.Color(0x9fb4c8), f * 0.35);
+    }
+
+    _moodLighting.rainMix = curRain;
+    _moodLighting.nightMix = curNight;
+    _moodLighting.lightningFlash = lightningFlash;
+    _moodLighting.fogDensity = fogDensity;
+    _moodLighting.sunIntensity = sunIntensity;
+    _moodLighting.hemiIntensity = hemiIntensity;
+    _moodLighting.bounceIntensity = bounceIntensity;
+    _moodLighting.exposure = exposure;
+    _moodLighting.envIntensity = envIntensity;
+  };
 
   return {
     group,
@@ -1063,23 +1681,153 @@ export function createFishingLakeEnvironment(
     addRipple,
     setBoatAnchor,
     setRemoteBoats,
+    setLakeMood,
+    applyLakeMoodInstant,
+    getMoodLighting: () => _moodLighting,
     setBossAtmosphere: (amount: number) => {
       targetBoss = THREE.MathUtils.clamp(amount, 0, 1);
     },
     update: (elapsed: number, cameraPos: THREE.Vector3) => {
+      const dt = prevUpdateElapsed < 0 ? 0.016 : Math.min(0.08, Math.max(0.001, elapsed - prevUpdateElapsed));
+      prevUpdateElapsed = elapsed;
       lastElapsed = elapsed;
+
+      const blendStep = Math.min(1, dt * 1.4);
       curBoss = THREE.MathUtils.lerp(curBoss, targetBoss, 0.04);
+      curRain = Math.abs(curRain - targetRain) < 0.002 ? targetRain : THREE.MathUtils.lerp(curRain, targetRain, blendStep);
+      curNight = Math.abs(curNight - targetNight) < 0.002 ? targetNight : THREE.MathUtils.lerp(curNight, targetNight, blendStep);
+
+      // Gentle occasional distant sheet lightning during rain mode (never blinding!)
+      if (curRain > 0.25 && curBoss < 0.2) {
+        lightningTimer -= dt;
+        if (lightningTimer <= 0) {
+          lightningFlash = 0.65 + rand() * 0.35;
+          lightningTimer = 7.5 + rand() * 8.5;
+        }
+        lightningFlash = Math.max(0, lightningFlash - dt * 2.4);
+      } else {
+        lightningFlash = 0;
+      }
+
+      recomputeMoodLighting();
 
       sky.uniforms.uTime.value = elapsed;
       sky.uniforms.uSunDir.value.copy(LAKE_SUN_DIR);
       sky.uniforms.uBloodMix.value = curBoss * 0.72;
-      sky.uniforms.uStormMix.value = curBoss * 0.85;
+      sky.uniforms.uStormMix.value = Math.max(curBoss * 0.85, curRain * 0.96);
+      sky.uniforms.uLightning.value = lightningFlash * curRain * 0.62;
+
       waterUniforms.uTime.value = elapsed;
       waterUniforms.uCamPos.value.copy(cameraPos);
       waterUniforms.uBossAmt.value = curBoss;
-      waterUniforms.uFogColor.value.lerpColors(_dayFog, _bossFog, curBoss);
+      waterUniforms.uRainMix.value = curRain;
+      waterUniforms.uRainFlash.value = lightningFlash * curRain;
+      waterUniforms.uNightMix.value = curNight;
+      waterUniforms.uFogColor.value.copy(_moodFogColor).lerp(_bossFog, curBoss);
+
+      const dayFxVis = Math.max(0, (1 - curRain * 1.1) * (1 - curNight * 1.1));
       godRayMat.uniforms.uTime.value = elapsed;
-      godRayMat.uniforms.uIntensity.value = 0.12 * (1 - curBoss * 0.85);
+      godRayMat.uniforms.uIntensity.value = 0.12 * (1 - curBoss * 0.85) * dayFxVis;
+      motes.visible = dayFxVis > 0.04;
+      moteMat.opacity = 0.6 * dayFxVis;
+
+      // Update RAIN FX only when raining (zero overhead & zero pixels in day mode!)
+      const showRain = curRain > 0.01;
+      rainGroup.visible = showRain;
+      if (showRain) {
+        rainMat.opacity = curRain * 0.56;
+        const posAttr = rainGeo.attributes.position as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const fallSpeed = 20.5;
+        const slantX = 1.05;
+        const slantZ = -0.58;
+        const streakLen = 1.35 + curRain * 0.65;
+        for (let i = 0; i < rainStreakCount; i++) {
+          const sx = rainSeeds[i * 3];
+          const sy = rainSeeds[i * 3 + 1];
+          const sz = rainSeeds[i * 3 + 2];
+          let y = sy - elapsed * fallSpeed;
+          y = ((y % rainSpanY) + rainSpanY) % rainSpanY;
+          const x = cameraPos.x + sx + (rainSpanY - y) * 0.055;
+          const z = cameraPos.z + sz - (rainSpanY - y) * 0.032;
+          const base = i * 6;
+          arr[base] = x;
+          arr[base + 1] = y - 1.5;
+          arr[base + 2] = z;
+          arr[base + 3] = x + slantX * 0.06 * streakLen;
+          arr[base + 4] = y - 1.5 + streakLen;
+          arr[base + 5] = z + slantZ * 0.06 * streakLen;
+        }
+        posAttr.needsUpdate = true;
+
+        rainRippleCooldown -= dt;
+        if (rainRippleCooldown <= 0) {
+          const a = rand() * Math.PI * 2;
+          const d = 2.6 + rand() * 19;
+          addRipple(boatAnchorX + Math.cos(a) * d, boatAnchorZ + Math.sin(a) * d, 0.28 + curRain * 0.16);
+          rainRippleCooldown = THREE.MathUtils.lerp(0.24, 0.1, curRain);
+        }
+
+        for (const r of rainRings) {
+          r.age += dt;
+          if (r.age >= r.life) {
+            r.age = 0;
+            const a = rand() * Math.PI * 2;
+            const rad = 2.2 + rand() * 21;
+            r.ox = boatAnchorX + Math.cos(a) * rad;
+            r.oz = boatAnchorZ + Math.sin(a) * rad;
+          }
+          const p = r.age / r.life;
+          r.mesh.position.set(r.ox, sampleLakeWave(r.ox, r.oz, elapsed, curBoss) + 0.06, r.oz);
+          const sc = 0.28 + p * 1.55;
+          r.mesh.scale.set(sc, sc, sc);
+          r.mat.opacity = (1 - p) * (1 - p) * 0.72 * curRain;
+        }
+      }
+
+      // Update NIGHT SKY, STARS, LANTERNS & GLOWING FIREFLIES only when night!
+      const showNight = curNight > 0.01;
+      nightSkyMesh.visible = showNight;
+      nightGroup.visible = showNight;
+      boatLanternGroup.visible = showNight;
+      if (showNight) {
+        const effectiveNight = curNight * (1 - curBoss * 0.7);
+        nightSkyUniforms.uTime.value = elapsed;
+        nightSkyUniforms.uOpacity.value = effectiveNight;
+        starMat.uniforms.uTime.value = elapsed;
+        starMat.uniforms.uOpacity.value = effectiveNight * 0.95;
+
+        const lanternFlicker = 0.92 + Math.sin(elapsed * 5.2) * 0.05 + Math.cos(elapsed * 8.7) * 0.03;
+        lanternHaloMat.opacity = effectiveNight * 0.85 * lanternFlicker;
+        pierLanternLight.intensity = effectiveNight * 5.8 * lanternFlicker;
+        boatLanternLight.intensity = effectiveNight * 3.2 * lanternFlicker;
+
+        ffMat.uniforms.uOpacity.value = effectiveNight;
+        for (let i = 0; i < fireflyCount; i++) {
+          const f = fireflies[i];
+          const t = elapsed * f.speed + f.phase;
+          const fx = f.cx + Math.sin(t) * f.rx + Math.cos(t * 0.63) * (f.rx * 0.35);
+          const fy = f.cy + Math.sin(t * 1.35 + f.phase) * f.ry;
+          const fz = f.cz + Math.cos(t * 0.87) * f.rz + Math.sin(t * 0.52) * (f.rz * 0.35);
+          ffPos[i * 3] = fx;
+          ffPos[i * 3 + 1] = fy;
+          ffPos[i * 3 + 2] = fz;
+          const p = 0.5 + 0.5 * Math.sin(elapsed * f.pulseSpeed + f.pulsePhase);
+          ffPulse[i] = 0.25 + p * p * 1.15;
+        }
+        ffPosAttr.needsUpdate = true;
+        ffPulseAttr.needsUpdate = true;
+
+        for (const fl of fireflyLights) {
+          const i = fl.idx;
+          fl.light.position.set(ffPos[i * 3], ffPos[i * 3 + 1], ffPos[i * 3 + 2]);
+          fl.light.intensity = effectiveNight * (1.2 + ffPulse[i] * 2.1);
+        }
+      } else {
+        pierLanternLight.intensity = 0;
+        boatLanternLight.intensity = 0;
+        for (const fl of fireflyLights) fl.light.intensity = 0;
+      }
 
       // Gentle buoyant wooden rowboat bobbing + pitching across lake ripples (raised dry floorboards!)
       const boatY = sampleLakeWave(boatAnchorX, boatAnchorZ, elapsed, curBoss);
@@ -1088,11 +1836,12 @@ export function createFishingLakeEnvironment(
       boatGroup.position.y = boatY + 0.09;
       boatGroup.rotation.order = 'YXZ';
       boatGroup.rotation.y = boatAnchorYaw;
-      boatGroup.rotation.z = Math.sin(elapsed * 1.15) * (0.016 + curBoss * 0.028);
-      boatGroup.rotation.x = Math.cos(elapsed * 0.92 + 0.5) * (0.012 + curBoss * 0.022);
+      boatGroup.rotation.z = Math.sin(elapsed * 1.15) * (0.016 + curBoss * 0.028 + curRain * 0.012);
+      boatGroup.rotation.x = Math.cos(elapsed * 0.92 + 0.5) * (0.012 + curBoss * 0.022 + curRain * 0.008);
 
-      // Gently animate distant circling birds
+      // Gently animate distant circling birds (calmly roosted during rain/night!)
       for (const b of birds) {
+        b.mesh.visible = dayFxVis > 0.12;
         const a = elapsed * b.speed + b.phase;
         b.mesh.position.set(Math.cos(a) * b.radius, b.y + Math.sin(elapsed * 1.4 + b.phase) * 0.8, Math.sin(a) * b.radius);
         b.mesh.rotation.y = -a + Math.PI / 2;
