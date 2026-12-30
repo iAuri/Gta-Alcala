@@ -13,6 +13,12 @@ import {
   SOUTH_PINE_SPOT,
   SUPERMARKET_SPOT,
 } from '../shared/constants.ts';
+import {
+  BACKDOOMS_ENTRANCE_SPOT,
+  BACKDOOMS_ESCAPE_BONUS_GZC,
+  BACKDOOMS_NAME,
+  BACKDOOMS_NORMAL_CHEST_GZC,
+} from '../shared/backdooms.ts';
 import { PLATFORMER_LEVELS, PLATFORMER_PORTAL } from '../shared/platformer.ts';
 import { countDungeonRelics, LOST_FOREST_ENTRANCE_SPOT } from '../shared/lostForest.ts';
 import { authFetch } from '../lib/firebase.ts';
@@ -44,6 +50,7 @@ interface LiveActivityCaps {
   pineTemple?: CapProgress;
   rhythm?: CapProgress;
   lostForest?: CapProgress;
+  backdooms?: CapProgress;
 }
 
 interface ActivityEntry {
@@ -91,7 +98,8 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
       fetchJson('/api/pine-temple/state'),
       fetchJson('/api/rhythm/status'),
       fetchJson('/api/lost-forest/state'),
-    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market, temple, rhythm, forest]) => {
+      fetchJson('/api/backdooms/state'),
+    ]).then(([fish, hunt, fair, hwy, mine, sea, sub, market, temple, rhythm, forest, backdooms]) => {
       if (cancelled) return;
       const next: LiveActivityCaps = {};
 
@@ -186,6 +194,22 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
           extraNote: `${seals}/3 sellos · Reinicio semanal`,
         };
       }
+      if (backdooms.status === 'fulfilled' && backdooms.value) {
+        const openedCount = Array.isArray(backdooms.value.openedChestIds)
+          ? backdooms.value.openedChestIds.length
+          : 0;
+        const totalChests = Number(backdooms.value.totalChests ?? 19);
+        const normalChestGzc = Number(backdooms.value.normalChestGzc ?? BACKDOOMS_NORMAL_CHEST_GZC);
+        const escapeBonusGzc = Number(backdooms.value.escapeBonusGzc ?? BACKDOOMS_ESCAPE_BONUS_GZC);
+        const escapedToday = Boolean(backdooms.value.escapedToday);
+        const hasKey = Boolean(backdooms.value.hasKey);
+        const dailyCap = totalChests * normalChestGzc + escapeBonusGzc;
+        next.backdooms = {
+          earned: Number(backdooms.value.earnedToday ?? 0),
+          cap: dailyCap,
+          extraNote: `${openedCount}/${totalChests} cofres${escapedToday ? ' · Escape hecho' : hasKey ? ' · Llave encontrada' : ''}`,
+        };
+      }
 
       setCaps(next);
       setLoading(false);
@@ -202,7 +226,7 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
     const ownedUniqueCars = new Set(cars.map((c) => c.modelSlug)).size;
     const totalCars = CAR_MODELS.length;
 
-    return [
+    const list: ActivityEntry[] = [
       {
         key: 'pasos-al-ritmo',
         name: 'Pasos al Ritmo',
@@ -215,15 +239,47 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         extraNote: caps.rhythm?.extraNote,
       },
       {
-        key: 'bosque-perdido',
-        name: 'El Bosque Perdido 3D',
-        subtitle: 'Jerez Norte · Aventura',
-        x: LOST_FOREST_ENTRANCE_SPOT.x,
-        y: LOST_FOREST_ENTRANCE_SPOT.y,
-        current: caps.lostForest?.earned,
-        target: caps.lostForest?.cap,
-        unit: 'pasos',
-        extraNote: caps.lostForest?.extraNote ?? 'Rodea Área Sur por el oeste ↑',
+        key: 'caza',
+        name: 'Cazar en el bosque',
+        subtitle: 'Pinar / Cabaña',
+        x: HUNTING_CABIN_SPOT.x,
+        y: HUNTING_CABIN_SPOT.y,
+        current: caps.hunting?.earned,
+        target: caps.hunting?.cap,
+        unit: 'GZC',
+        extraNote: caps.hunting?.extraNote,
+      },
+      {
+        key: 'pesca',
+        name: 'Pesca',
+        subtitle: 'Lago',
+        x: LAKE_CENTER.x,
+        y: LAKE_CENTER.y,
+        current: caps.fishing?.earned,
+        target: caps.fishing?.cap,
+        unit: 'GZC',
+        extraNote: caps.fishing?.extraNote,
+      },
+      {
+        key: 'mina',
+        name: 'Mina de la Sierra',
+        subtitle: 'Cueva 3D',
+        x: MINE_SPOT.x,
+        y: MINE_SPOT.y + 20,
+        current: caps.mine?.earned,
+        target: caps.mine?.cap,
+        unit: 'GZC',
+        extraNote: caps.mine?.extraNote,
+      },
+      {
+        key: 'submarino',
+        name: 'Submarino Abisal',
+        subtitle: 'Puerto · Arpón 3D',
+        x: OCEAN_PIER_TIP.x,
+        y: OCEAN_PIER_TIP.y,
+        current: caps.submarine?.earned,
+        target: caps.submarine?.cap,
+        unit: 'GZC',
       },
       {
         key: 'sendero-pinar',
@@ -237,6 +293,17 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         extraNote: caps.pineTemple?.extraNote,
       },
       {
+        key: 'autovia',
+        name: 'Carrera Online',
+        subtitle: 'Solo / Multi · Coche propio',
+        x: HIGHWAY_SPOT.x,
+        y: HIGHWAY_SPOT.y,
+        current: caps.highway?.earned,
+        target: caps.highway?.cap,
+        unit: 'GZC',
+        requiresCar: cars.length === 0,
+      },
+      {
         key: 'supermercado',
         name: 'Supermercado Mercadona',
         subtitle: 'El Prado · Caja 1 3D',
@@ -244,16 +311,6 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         y: SUPERMARKET_SPOT.y,
         current: caps.supermarket?.earned,
         target: caps.supermarket?.cap,
-        unit: 'GZC',
-      },
-      {
-        key: 'submarino',
-        name: 'Submarino Abisal',
-        subtitle: 'Puerto · Arpón 3D',
-        x: OCEAN_PIER_TIP.x,
-        y: OCEAN_PIER_TIP.y,
-        current: caps.submarine?.earned,
-        target: caps.submarine?.cap,
         unit: 'GZC',
       },
       {
@@ -268,39 +325,6 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         extraNote: 'Límite según tu barco/tabla',
       },
       {
-        key: 'mina',
-        name: 'Mina de la Sierra',
-        subtitle: 'Cueva 3D',
-        x: MINE_SPOT.x,
-        y: MINE_SPOT.y + 20,
-        current: caps.mine?.earned,
-        target: caps.mine?.cap,
-        unit: 'GZC',
-        extraNote: caps.mine?.extraNote,
-      },
-      {
-        key: 'pesca',
-        name: 'Pesca',
-        subtitle: 'Lago',
-        x: LAKE_CENTER.x,
-        y: LAKE_CENTER.y,
-        current: caps.fishing?.earned,
-        target: caps.fishing?.cap,
-        unit: 'GZC',
-        extraNote: caps.fishing?.extraNote,
-      },
-      {
-        key: 'caza',
-        name: 'Cazar en el bosque',
-        subtitle: 'Pinar / Cabaña',
-        x: HUNTING_CABIN_SPOT.x,
-        y: HUNTING_CABIN_SPOT.y,
-        current: caps.hunting?.earned,
-        target: caps.hunting?.cap,
-        unit: 'GZC',
-        extraNote: caps.hunting?.extraNote,
-      },
-      {
         key: 'atracciones',
         name: 'Atracciones',
         subtitle: 'Parque',
@@ -311,15 +335,26 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         unit: 'GZC',
       },
       {
-        key: 'autovia',
-        name: 'Carrera Online',
-        subtitle: 'Solo / Multi · Coche propio',
-        x: HIGHWAY_SPOT.x,
-        y: HIGHWAY_SPOT.y,
-        current: caps.highway?.earned,
-        target: caps.highway?.cap,
+        key: 'backdooms',
+        name: BACKDOOMS_NAME,
+        subtitle: 'Playa Sur · Terror 3D',
+        x: BACKDOOMS_ENTRANCE_SPOT.x,
+        y: BACKDOOMS_ENTRANCE_SPOT.y,
+        current: caps.backdooms?.earned,
+        target: caps.backdooms?.cap,
         unit: 'GZC',
-        requiresCar: cars.length === 0,
+        extraNote: caps.backdooms?.extraNote,
+      },
+      {
+        key: 'bosque-perdido',
+        name: 'El Bosque Perdido 3D',
+        subtitle: 'Jerez Norte · Aventura',
+        x: LOST_FOREST_ENTRANCE_SPOT.x,
+        y: LOST_FOREST_ENTRANCE_SPOT.y,
+        current: caps.lostForest?.earned,
+        target: caps.lostForest?.cap,
+        unit: 'pasos',
+        extraNote: caps.lostForest?.extraNote ?? 'Rodea Área Sur por el oeste ↑',
       },
       {
         key: 'mundos',
@@ -342,6 +377,12 @@ export const ActivitiesMenuPanel: React.FC<ActivitiesMenuPanelProps> = ({
         unit: 'coches',
       },
     ];
+    return list.sort((a, b) => {
+      // "Pasos al Ritmo" always stays first even if new activities are added later.
+      if (a.key === 'pasos-al-ritmo') return -1;
+      if (b.key === 'pasos-al-ritmo') return 1;
+      return 0;
+    });
   }, [caps, cars, platformerProgress]);
 
   if (!open) return null;
