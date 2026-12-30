@@ -83,7 +83,7 @@ export const ClansPanel: React.FC<Props> = ({
   const [confirmJoinId, setConfirmJoinId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const contribSectionRef = useRef<HTMLDivElement | null>(null);
 
   const totalFunds = (wallet?.balance ?? 0) + (wallet?.vaultBalance ?? 0);
   const step = clanMembership?.step ?? CLAN_DONATION_STEP;
@@ -204,7 +204,10 @@ export const ClansPanel: React.FC<Props> = ({
 
       {/* Active clan passive investment panel */}
       {myClan && myClanMetrics && personalBreakdown && (
-        <div className="rounded-2xl bg-[#241E1A] text-white border border-[#3B312B] p-5 space-y-4">
+        <div
+          ref={contribSectionRef}
+          className="rounded-2xl bg-[#241E1A] text-white border border-[#3B312B] p-5 space-y-4 scroll-mt-24"
+        >
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -286,7 +289,6 @@ export const ClansPanel: React.FC<Props> = ({
                     Aportar (de {step} en {step}, máx. {maxSingle})
                   </label>
                   <input
-                    ref={inputRef}
                     id="clan-contribute-amount"
                     type="number"
                     min={minDonation}
@@ -435,7 +437,12 @@ export const ClansPanel: React.FC<Props> = ({
                 {isMine ? (
                   <button
                     type="button"
-                    onClick={() => inputRef.current?.focus()}
+                    onClick={() =>
+                      contribSectionRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'center',
+                      })
+                    }
                     className="w-full py-2.5 px-3 rounded-xl bg-[#3F5A36] text-white text-xs font-semibold hover:bg-[#32492B] transition min-h-[40px]"
                   >
                     Tu clan definitivo · Aportar dinero al clan

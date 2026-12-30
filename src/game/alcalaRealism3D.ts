@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getWestOceanShoreX, isPointOnPavedRoad, UNDERSEA_TUNNEL } from '../shared/constants.ts';
+import { isTouchMobileDevice } from '../lib/graphics.ts';
 
 // ---------------------------------------------------------------------------
 // Deterministic Noise Helpers (seamless tileable 2D + 3D fBm for geology)
@@ -602,16 +603,16 @@ export function getRealismTextures(maxAnisotropy = 8): RealismTextures {
 
       // Subtle light organic micro-grain strokes for realistic close-up ground feel
       const rand = seededRand(44921);
-      for (let i = 0; i < 2000; i++) {
+      for (let i = 0; i < 700; i++) {
         const gx = rand() * w;
         const gy = rand() * h;
-        const len = 3 + rand() * 7;
+        const len = 4 + rand() * 8;
         const ang = -Math.PI / 2 + (rand() - 0.5) * 1.6;
         ctx.strokeStyle =
           rand() > 0.6
-            ? 'rgba(255, 252, 238, 0.22)'
-            : 'rgba(175, 178, 160, 0.20)';
-        ctx.lineWidth = 1.0;
+            ? 'rgba(255, 252, 238, 0.25)'
+            : 'rgba(175, 178, 160, 0.22)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(gx, gy);
         ctx.lineTo(gx + Math.cos(ang) * len, gy + Math.sin(ang) * len);
@@ -1378,7 +1379,7 @@ export function createHyperRealMeadowGrass(
       );
   };
 
-  const maxCount = isSoftwareGl ? 460 : 720;
+  const maxCount = isSoftwareGl ? 320 : isTouchMobileDevice() ? 320 : 560;
   const inst = new THREE.InstancedMesh(tuftGeo, tuftMat, maxCount);
   inst.receiveShadow = true;
 
@@ -2542,11 +2543,11 @@ function getChestTextures(maxAnisotropy: number): ChestTextureBundle {
       const rand = seededRand(7302);
       ctx.fillStyle = '#531340';
       ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 2400; i++) {
+      for (let i = 0; i < 800; i++) {
         const x = rand() * w;
         const y = rand() * h;
-        ctx.fillStyle = rand() > 0.5 ? 'rgba(148, 56, 126, 0.14)' : 'rgba(28, 6, 22, 0.2)';
-        ctx.fillRect(x, y, 2, 2);
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(148, 56, 126, 0.16)' : 'rgba(28, 6, 22, 0.22)';
+        ctx.fillRect(x, y, 3, 3);
       }
       // Diamond quilted tufting lines
       ctx.strokeStyle = 'rgba(24, 4, 18, 0.55)';
@@ -3413,12 +3414,12 @@ export function createHyperRealMercadonaGroup(maxAnisotropy: number): THREE.Grou
       // Base weathered charcoal asphalt
       ctx.fillStyle = '#3A3E43';
       ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 6500; i++) {
+      for (let i = 0; i < 2000; i++) {
         const x = rand() * w;
         const y = rand() * h;
         const v = 46 + Math.floor(rand() * 34);
         ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
-        ctx.fillRect(x, y, 2, 2);
+        ctx.fillRect(x, y, 3, 3);
       }
       // Subtle tire wear lanes across drive aisle
       ctx.fillStyle = 'rgba(28, 30, 34, 0.25)';

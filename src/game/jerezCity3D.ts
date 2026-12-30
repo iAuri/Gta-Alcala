@@ -147,6 +147,7 @@ export interface JerezCityBundle {
   boxColliders: JerezCityBoxCollider[];
   hitProxies: THREE.Mesh[];
   lampWorldCoords: Array<[number, number, number]>;
+  dynamicObjects: THREE.Object3D[];
   applyDayNight: (lighting: WorldLightingState) => void;
   animate: (elapsed: number) => void;
 }
@@ -435,15 +436,15 @@ function makeAsphaltRoadTextures(anisotropy: number): {
   bCtx.fillStyle = '#787878';
   bCtx.fillRect(0, 0, 512, 512);
 
-  for (let i = 0; i < 14000; i++) {
-    const x = (i * 131 + (i % 7) * 19) % 512;
-    const y = (i * 227 + (i % 5) * 31) % 512;
+  for (let i = 0; i < 3200; i++) {
+    const x = (i * 197 + (i % 7) * 19) % 512;
+    const y = (i * 313 + (i % 5) * 31) % 512;
     const v = 26 + (i % 46);
     ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillRect(x, y, 3, 3);
     const bv = 90 + (i % 90);
     bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   ctx.strokeStyle = 'rgba(18, 20, 24, 0.24)';
   ctx.lineWidth = 1.2;
@@ -506,11 +507,11 @@ function makeJerezSidewalkTextures(anisotropy: number): {
       bCtx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
     }
   }
-  for (let i = 0; i < 4500; i++) {
+  for (let i = 0; i < 1300; i++) {
     const x = (i * 149) % s;
     const y = (i * 251) % s;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(60,52,40,0.07)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.07)' : 'rgba(60,52,40,0.08)';
+    ctx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -553,14 +554,14 @@ function makeGraniteCurbTextures(anisotropy: number): {
     bCtx.fillStyle = '#484848';
     bCtx.fillRect(x, 0, 3, s);
   }
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 1100; i++) {
     const x = (i * 89) % s;
     const y = (i * 173) % s;
     const light = i % 3 === 0;
-    ctx.fillStyle = light ? 'rgba(255,255,250,0.18)' : 'rgba(48,44,40,0.2)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = light ? 'rgba(255,255,250,0.2)' : 'rgba(48,44,40,0.22)';
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = light ? '#D8D8D8' : '#808080';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -608,19 +609,19 @@ function makeJerezParkGrassTextures(anisotropy: number): {
     ctx.fill();
   }
   const rnd = seededRand(8831);
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 1800; i++) {
     const x = rnd() * s;
     const y = rnd() * s;
-    const len = 3 + rnd() * 6;
+    const len = 4 + rnd() * 7;
     const ang = -Math.PI / 2 + (rnd() - 0.5) * 1.4;
-    ctx.strokeStyle = rnd() > 0.45 ? 'rgba(138,184,78,0.34)' : 'rgba(44,78,28,0.36)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = rnd() > 0.45 ? 'rgba(138,184,78,0.38)' : 'rgba(44,78,28,0.4)';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
     ctx.stroke();
     bCtx.fillStyle = rnd() > 0.5 ? '#B6B6B6' : '#585858';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -669,11 +670,11 @@ function makeAshlarStoneTextures(anisotropy: number): {
       bCtx.fillRect(x + off + 3, r * rh + 3, 90, rh - 6);
     }
   }
-  for (let i = 0; i < 3600; i++) {
+  for (let i = 0; i < 1000; i++) {
     const x = (i * 113) % s;
     const y = (i * 197) % s;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,252,244,0.07)' : 'rgba(72,60,44,0.09)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,252,244,0.08)' : 'rgba(72,60,44,0.1)';
+    ctx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -708,13 +709,13 @@ function makeLimeStuccoTextures(baseHex: string, anisotropy: number): {
   bCtx.fillStyle = '#909090';
   bCtx.fillRect(0, 0, s, s);
 
-  for (let i = 0; i < 3600; i++) {
+  for (let i = 0; i < 1000; i++) {
     const x = (i * 97) % s;
     const y = (i * 181) % s;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(65,48,28,0.08)';
-    ctx.fillRect(x, y, 3, 3);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(65,48,28,0.09)';
+    ctx.fillRect(x, y, 4, 4);
     bCtx.fillStyle = i % 2 === 0 ? '#AEAEAE' : '#747474';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -903,13 +904,13 @@ function makeArchitecturalConcreteTextures(baseHex: string, anisotropy: number):
     bCtx.fillStyle = '#484848';
     bCtx.fillRect(0, y, s, 2);
   }
-  for (let i = 0; i < 3200; i++) {
+  for (let i = 0; i < 900; i++) {
     const x = (i * 83) % s;
     const y = (i * 157) % s;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.09)';
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = i % 2 === 0 ? '#A4A4A4' : '#6A6A6A';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -947,13 +948,13 @@ function makeRedCarpetTextures(anisotropy: number): {
   ctx.fillStyle = '#D4A448';
   ctx.fillRect(10, 0, 8, s);
   ctx.fillRect(s - 18, 0, 8, s);
-  for (let i = 0; i < 4000; i++) {
+  for (let i = 0; i < 1000; i++) {
     const x = (i * 71) % s;
     const y = (i * 139) % s;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,210,210,0.06)' : 'rgba(40,4,12,0.12)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,210,210,0.08)' : 'rgba(40,4,12,0.14)';
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = i % 2 === 0 ? '#A2A2A2' : '#646464';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -1003,14 +1004,14 @@ function makeOstioneraStoneTextures(anisotropy: number): {
     }
   }
   // Authentic porous fossil-shell stone pitting of Jerez's piedra ostionera
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 1800; i++) {
     const x = (i * 97 + (i % 13) * 11) % 512;
     const y = (i * 193 + (i % 7) * 23) % 512;
     const dark = i % 3 !== 0;
-    ctx.fillStyle = dark ? 'rgba(88,65,36,0.22)' : 'rgba(248,236,208,0.18)';
-    ctx.fillRect(x, y, dark ? 2 : 1, dark ? 2 : 1);
+    ctx.fillStyle = dark ? 'rgba(88,65,36,0.24)' : 'rgba(248,236,208,0.2)';
+    ctx.fillRect(x, y, dark ? 3 : 2, dark ? 3 : 2);
     bCtx.fillStyle = dark ? '#383838' : '#e0e0e0';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -1056,13 +1057,13 @@ function makeFacadeTextures(
   bCtx.fillRect(0, 0, 512, 512);
 
   // Rich Mediterranean lime-stucco plaster variation
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 1100; i++) {
     const x = (i * 137) % 512;
     const y = (i * 211) % 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(65,48,30,0.07)';
-    ctx.fillRect(x, y, 4, 4);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(65,48,30,0.09)';
+    ctx.fillRect(x, y, 5, 5);
     bCtx.fillStyle = i % 2 === 0 ? '#CECECE' : '#A0A0A0';
-    bCtx.fillRect(x, y, 3, 3);
+    bCtx.fillRect(x, y, 4, 4);
   }
 
   // Stone base plinth course along ground floor
@@ -1341,11 +1342,11 @@ function makePlazaTileTextures(anisotropy: number): {
       bCtx.fillRect(x + 3, y + 3, step - 6, step - 6);
     }
   }
-  for (let i = 0; i < 3500; i++) {
+  for (let i = 0; i < 1000; i++) {
     const x = (i * 109) % 512;
     const y = (i * 179) % 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(70,58,42,0.08)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(70,58,42,0.09)';
+    ctx.fillRect(x, y, 3, 3);
   }
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -1491,13 +1492,13 @@ function makePrecastConcreteTextures(anisotropy: number): {
   }
 
   // Fine mineral concrete grain
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 1800; i++) {
     const x = (i * 151) % size;
     const y = (i * 227) % size;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(60,56,50,0.06)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.07)' : 'rgba(60,56,50,0.08)';
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = i % 2 === 0 ? '#E2E2E2' : '#BEBEBE';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
 
   const map = new THREE.CanvasTexture(c);
@@ -1861,14 +1862,14 @@ function makeParkingAsphaltTextures(anisotropy: number): {
     ctx.fill();
   }
 
-  for (let i = 0; i < 11000; i++) {
+  for (let i = 0; i < 2800; i++) {
     const x = (i * 193) % size;
     const y = (i * 317) % size;
     const light = i % 3 === 0;
-    ctx.fillStyle = light ? 'rgba(180,184,190,0.16)' : 'rgba(16,18,22,0.22)';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = light ? 'rgba(180,184,190,0.18)' : 'rgba(16,18,22,0.24)';
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = light ? '#B4B4B4' : '#585858';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
 
   const map = new THREE.CanvasTexture(c);
@@ -1904,15 +1905,15 @@ function makeGravelRoofTextures(anisotropy: number): {
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 1600; i++) {
     const x = (i * 73) % size;
     const y = (i * 139) % size;
     const t = i % 4;
     ctx.fillStyle =
       t === 0 ? '#96948D' : t === 1 ? '#6A6964' : t === 2 ? '#8A8479' : '#595854';
-    ctx.fillRect(x, y, 2, 2);
+    ctx.fillRect(x, y, 3, 3);
     bCtx.fillStyle = t === 0 ? '#D0D0D0' : t === 1 ? '#505050' : '#A0A0A0';
-    bCtx.fillRect(x, y, 2, 2);
+    bCtx.fillRect(x, y, 3, 3);
   }
 
   const map = new THREE.CanvasTexture(c);
@@ -1942,6 +1943,7 @@ export function createJerezCityGroup(
   const boxColliders: JerezCityBoxCollider[] = [];
   const hitProxies: THREE.Mesh[] = [];
   const fountainAnimators: ((elapsed: number) => void)[] = [];
+  const dynamicObjects: THREE.Object3D[] = [];
   const rand = seededRand(11408);
 
   const anisotropy = textures.townStone.anisotropy || 8;
@@ -3003,11 +3005,11 @@ export function createJerezCityGroup(
           bCtx.fillRect(x + off + 3, r * rh + 3, 82, rh - 6);
         }
       }
-      for (let i = 0; i < 3600; i++) {
+      for (let i = 0; i < 1000; i++) {
         const x = (i * 113) % s;
         const y = (i * 197) % s;
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,235,205,0.08)' : 'rgba(68,40,18,0.1)';
-        ctx.fillRect(x, y, 2, 2);
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,235,205,0.09)' : 'rgba(68,40,18,0.12)';
+        ctx.fillRect(x, y, 3, 3);
       }
       const map = new THREE.CanvasTexture(c);
       map.colorSpace = THREE.SRGBColorSpace;
@@ -3074,6 +3076,7 @@ export function createJerezCityGroup(
       );
       f.group.position.set(fx, 0.12, 0);
       g.add(f.group);
+      dynamicObjects.push(f.group);
       fountainAnimators.push(f.animate);
       circleColliders.push({
         cx: cx + fx / WORLD_SCALE,
@@ -4589,6 +4592,7 @@ export function createJerezCityGroup(
       cone.position.set(rx, 5.95, 0.21);
       mg.add(housing, ring, cone);
       pulseRings.push(ring);
+      dynamicObjects.push(ring);
     }
 
     // 6. Sculptural vertical blade landmark tower on west facade corner
@@ -4621,6 +4625,7 @@ export function createJerezCityGroup(
       bar.position.set(wx, 1.2 + baseH * 0.5, 1.03);
       mg.add(bar);
       eqBars.push({ mesh: bar, phase: idx * 0.72, baseH });
+      dynamicObjects.push(bar);
 
       addBox(mg, 0.34, 3.55, 0.06, wx, 0.7, 0.93, darkSteelMat);
     });
@@ -4801,6 +4806,7 @@ export function createJerezCityGroup(
       0.56,
     );
     parkFountain.group.position.set(0, 0.08, 0);
+    dynamicObjects.push(parkFountain.group);
     fountainAnimators.push(parkFountain.animate);
     pg.add(lawn, crossA, crossB, parkFountain.group);
     group.add(pg);
@@ -5004,6 +5010,9 @@ export function createJerezCityGroup(
 
   // Animated update loop (shimmering azulejo fountains + traffic lights + palm breeze!)
   const palmCrowns = realTreesBundle.palmCrowns;
+  for (let i = 0; i < palmCrowns.length; i++) {
+    dynamicObjects.push(palmCrowns[i]);
+  }
   const animate = (elapsed: number) => {
     for (let i = 0; i < fountainAnimators.length; i++) {
       fountainAnimators[i](elapsed);
@@ -5042,5 +5051,5 @@ export function createJerezCityGroup(
     }
   };
 
-  return { group, circleColliders, boxColliders, hitProxies, lampWorldCoords, applyDayNight, animate };
+  return { group, circleColliders, boxColliders, hitProxies, lampWorldCoords, dynamicObjects, applyDayNight, animate };
 }

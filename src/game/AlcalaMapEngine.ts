@@ -181,9 +181,19 @@ import {
   stopWorldRainAmbience,
   stopWorldWeatherAudio,
 } from '../lib/audio.ts';
-import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
+import {
+  computeTargetPixelRatio,
+  isTouchMobileDevice,
+  shouldRenderPacedFrame,
+  subscribeGraphicsSettings,
+} from '../lib/graphics.ts';
 import { updateSharedCarLightingMood } from './carLights3D.ts';
-import { isWithinCullRadiusSq } from './worldCulling.ts';
+import {
+  LOST_FOREST_CULL_BOUNDS,
+  drainWarmupQueueBatch,
+  extractUniqueTexturesFromTree,
+  isWithinCullRadiusSq,
+} from './worldCulling.ts';
 
 interface FloatingPopup3D {
   sprite: THREE.Sprite;
@@ -841,10 +851,10 @@ export class AlcalaMapEngine {
   private lastShadowSnapX = Number.NaN;
   private lastShadowSnapZ = Number.NaN;
   private frameCounter = 0;
-  private smoothFrameMs = 16.7;
   private currentPixelRatio = 1;
   private targetMaxPixelRatio = 1.5;
-  private lastResAdjustAt = 0;
+  private lastPacedRenderAt = 0;
+  private readonly isMobileDevice = isTouchMobileDevice();
   private landmarkSpinners: THREE.Object3D[] = [];
   private landmarkAnimators: ((elapsed: number) => void)[] = [];
   private sectorCullItems: Array<{ group: THREE.Object3D; wx: number; wz: number; radius: number }> = [];
@@ -866,6 +876,9 @@ export class AlcalaMapEngine {
   private forestAnimator: ((elapsed: number) => void) | null = null;
   private jerezAnimator: ((elapsed: number) => void) | null = null;
   private jerezApplyDayNight: ((lighting: WorldLightingState) => void) | null = null;
+  private textureWarmupQueue: THREE.Texture[] = [];
+  private readonly warmedTextures = new Set<THREE.Texture>();
+  private readonly queuedTextures = new Set<THREE.Texture>();
   private livestockApplyDayNight: ((lighting: WorldLightingState, stormLampBoost?: number) => void) | null = null;
   private lampWorldCoords: Array<[number, number, number]> = [];
   private pooledLampLights: THREE.PointLight[] = [];
@@ -1045,7 +1058,8 @@ export class AlcalaMapEngine {
 
     if (!this.studio.isSoftwareGl) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
+      const shadowSize = this.isMobileDevice ? 512 : 1024;
+      sun.shadow.mapSize.set(shadowSize, shadowSize);
       sun.shadow.camera.near = 10;
       sun.shadow.camera.far = 215;
       const d = 46;
@@ -1324,6 +1338,13 @@ export class AlcalaMapEngine {
     for (let i = 0; i < jerezCity.lampWorldCoords.length; i++) {
       this.lampWorldCoords.push(jerezCity.lampWorldCoords[i]);
     }
+    const jerezDynamicExclude = new Set<THREE.Object3D>();
+    for (let i = 0; i < jerezCity.dynamicObjects.length; i++) {
+      jerezCity.dynamicObjects[i].traverse((obj) => {
+        jerezDynamicExclude.add(obj);
+      });
+    }
+    freezeStaticHierarchy(jerezCity.group, jerezDynamicExclude);
     this.scene.add(jerezCity.group);
     this.staticClickables.push(...jerezCity.hitProxies);
     this.sectorCullItems.push({ group: jerezCity.group, wx: to3DX(-2290), wz: to3DZ(960), radius: 215 });
@@ -1334,7 +1355,7 @@ export class AlcalaMapEngine {
       this.sectorCullItems.push({ group: this.alcalaStreetlampsGroup, wx: to3DX(950), wz: to3DZ(720), radius: 210 });
     }
     this.collectNightWindowMaterials(this.scene, this.alcalaStaticNightWindows, 17);
-    const poolCount = this.studio.isSoftwareGl ? 3 : 6;
+    const poolCount = this.studio.isSoftwareGl || this.isMobileDevice ? 3 : 6;
     for (let i = 0; i < poolCount; i++) {
       const pl = new THREE.PointLight(0xffcf80, 0, 28, 1.6);
       pl.position.set(0, -100, 0);
@@ -1349,6 +1370,7 @@ export class AlcalaMapEngine {
       scale: 0.044,
     });
     jerezBanner.position.set(to3DX(-2240), 19.5, to3DZ(970));
+    freezeStaticHierarchy(jerezBanner);
     this.scene.add(jerezBanner);
     this.sectorCullItems.push({ group: jerezBanner, wx: to3DX(-2240), wz: to3DZ(970), radius: 215 });
 
@@ -1370,6 +1392,7 @@ export class AlcalaMapEngine {
       scale: 0.04,
     });
     ganaderiaBanner.position.set(to3DX(-2240), 17.5, to3DZ(2520));
+    freezeStaticHierarchy(ganaderiaBanner);
     this.scene.add(ganaderiaBanner);
     this.sectorCullItems.push({ group: ganaderiaBanner, wx: to3DX(-2240), wz: to3DZ(2520), radius: 195 });
 
@@ -1380,9 +1403,9 @@ export class AlcalaMapEngine {
     this.staticClickables.push(...lostForestEntrance.hitProxies);
     this.sectorCullItems.push({
       group: lostForestEntrance.group,
-      wx: to3DX(LOST_FOREST_ENTRANCE_SPOT.x),
-      wz: to3DZ(LOST_FOREST_ENTRANCE_SPOT.y),
-      radius: 140,
+      wx: to3DX(LOST_FOREST_CULL_BOUNDS.x),
+      wz: to3DZ(LOST_FOREST_CULL_BOUNDS.y),
+      radius: LOST_FOREST_CULL_BOUNDS.radius,
     });
 
     // Las BackDooms — Yellow liminal doorway entrance near Casa de la Laja clearing
@@ -1458,6 +1481,7 @@ export class AlcalaMapEngine {
       );
       alcalaLabelsGroup.add(spr);
     }
+    freezeStaticHierarchy(alcalaLabelsGroup);
     this.scene.add(alcalaLabelsGroup);
     this.sectorCullItems.push({ group: alcalaLabelsGroup, wx: to3DX(940), wz: to3DZ(680), radius: 205 });
 
@@ -1510,7 +1534,7 @@ export class AlcalaMapEngine {
       const g = new THREE.Group();
       const deck = new THREE.Mesh(
         new THREE.BoxGeometry(0.82, 0.12, 2.75),
-        new THREE.MeshPhysicalMaterial({ color: 0x0ea5e9, roughness: 0.22, clearcoat: 0.9 }),
+        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.2, metalness: 0.08 }),
       );
       deck.position.y = 0.06;
       const stripe = new THREE.Mesh(
@@ -1520,7 +1544,7 @@ export class AlcalaMapEngine {
       stripe.position.y = 0.065;
       const nose = new THREE.Mesh(
         new THREE.ConeGeometry(0.41, 0.55, 8),
-        new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.24, clearcoat: 0.9 }),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.06 }),
       );
       nose.rotation.x = Math.PI / 2;
       nose.scale.set(1, 1, 0.18);
@@ -2003,6 +2027,49 @@ export class AlcalaMapEngine {
 
       this.studio.renderer.compile(this.scene, this.camera);
 
+      // Full-world 16x16 offscreen pre-warm: forces WebGL2/ANGLE to upload ALL VBOs,
+      // index buffers, InstancedMesh matrices, VAOs, textures, mipmaps, bounding spheres,
+      // forward shaders, shadow-depth shaders, and GPU driver PSOs across Alcalá, Jerez,
+      // Ganadería, and every biome BEFORE gameplay begins (0% visual/resolution change).
+      const restoreCulled: THREE.Object3D[] = [];
+      this.scene.traverse((obj) => {
+        if (obj.visible && obj.frustumCulled) {
+          obj.frustumCulled = false;
+          restoreCulled.push(obj);
+        }
+      });
+
+      this.camera.updateMatrixWorld();
+      const warmupRt = new THREE.WebGLRenderTarget(16, 16, {
+        depthBuffer: true,
+        stencilBuffer: false,
+        generateMipmaps: false,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+      });
+      const prevRt = this.studio.renderer.getRenderTarget();
+      this.studio.renderer.shadowMap.needsUpdate = true;
+      this.studio.renderer.setRenderTarget(warmupRt);
+      this.studio.renderer.clear(true, true, false);
+      this.studio.renderer.render(this.scene, this.camera);
+      this.studio.renderer.setRenderTarget(prevRt);
+      warmupRt.dispose();
+
+      // Re-compute real shadow map centered on player spawn on frame 1
+      this.studio.renderer.shadowMap.needsUpdate = true;
+
+      for (let i = 0; i < restoreCulled.length; i++) {
+        restoreCulled[i].frustumCulled = true;
+      }
+
+      // Mark all scene textures warmed by the offscreen pre-warm pass
+      const prewarmedTextures = extractUniqueTexturesFromTree<THREE.Texture>([this.scene]);
+      for (let i = 0; i < prewarmedTextures.length; i++) {
+        this.warmedTextures.add(prewarmedTextures[i]);
+        this.queuedTextures.add(prewarmedTextures[i]);
+      }
+      this.textureWarmupQueue.length = 0;
+
       for (const slot of this.muzzleFlashPool) slot.group.visible = false;
       for (const puff of this.exhaustPuffPool) puff.mesh.visible = false;
       this.scene.remove(warmupGroup);
@@ -2043,10 +2110,23 @@ export class AlcalaMapEngine {
     this.remotePlayers = remotePlayers;
     this.hasPendingIncome = hasPendingIncome;
 
+    const prevPropsSig = this.lastPropertiesSig;
+    const prevChestsSig = this.lastChestsSig;
     this.syncSelfAvatar(profile);
     this.syncProperties();
     this.syncChests();
     this.syncRemotePlayers();
+    if (!this.studio.isSoftwareGl) {
+      if (prevPropsSig !== this.lastPropertiesSig) {
+        this.enqueueObjectTextures(this.propertiesGroup);
+      }
+      if (prevChestsSig !== this.lastChestsSig) {
+        this.enqueueObjectTextures(this.chestsGroup);
+      }
+      if (isInitialSync) {
+        this.enqueueObjectTextures(this.remotePlayersGroup);
+      }
+    }
 
     if (isInitialSync) {
       const resolved = this.resolveCollisions(profile.posX, profile.posY, PLAYER_COLLIDER_RADIUS);
@@ -3776,8 +3856,6 @@ export class AlcalaMapEngine {
     } else if (!this.destroyed) {
       notifyReturnedToMapAudio();
       this.currentPixelRatio = this.targetMaxPixelRatio;
-      this.smoothFrameMs = 16.6;
-      this.lastResAdjustAt = performance.now();
       this.handleResize();
       this.forceLightingRefresh();
       this.lastTime = performance.now();
@@ -4255,8 +4333,22 @@ export class AlcalaMapEngine {
     }
   }
 
+  private enqueueObjectTextures(root: THREE.Object3D) {
+    if (this.studio.isSoftwareGl) return;
+    const found = extractUniqueTexturesFromTree<THREE.Texture>([root], this.queuedTextures);
+    for (let i = 0; i < found.length; i++) {
+      const tex = found[i];
+      if (!this.warmedTextures.has(tex)) {
+        this.textureWarmupQueue.push(tex);
+      }
+    }
+  }
+
   public destroy() {
     this.destroyed = true;
+    this.textureWarmupQueue = [];
+    this.warmedTextures.clear();
+    this.queuedTextures.clear();
     this.unsubscribeGraphics?.();
     this.unsubscribeLightning?.();
     stopWorldRainAmbience();
@@ -4518,7 +4610,7 @@ export class AlcalaMapEngine {
     this.sunLight.intensity = wl.sunIntensity * sunDim + flashBoost * 0.65;
 
     // 3. Jerez skyscrapers, apartments, storefronts, Área Sur exterior facade & lamps (throttled when idle)
-    if (flash > 0.02 || this.elapsed - this.lastJerezLightingAt > 0.16) {
+    if (flash > 0.02 || this.elapsed - this.lastJerezLightingAt > 0.5) {
       this.lastJerezLightingAt = this.elapsed;
       this.jerezApplyDayNight?.(wl);
     }
@@ -4633,8 +4725,6 @@ export class AlcalaMapEngine {
     }
     if (this.destroyed || this.renderPaused) return;
     this.lastTime = performance.now();
-    this.smoothFrameMs = 16.6;
-    this.lastResAdjustAt = performance.now();
     this.currentPixelRatio = this.targetMaxPixelRatio;
     this.handleResize();
     this.forceLightingRefresh();
@@ -4648,8 +4738,6 @@ export class AlcalaMapEngine {
   private handleContextRestored = () => {
     if (this.destroyed) return;
     this.lastTime = performance.now();
-    this.smoothFrameMs = 16.6;
-    this.lastResAdjustAt = performance.now();
     this.currentPixelRatio = this.targetMaxPixelRatio;
     this.handleResize();
     this.forceLightingRefresh();
@@ -4658,8 +4746,11 @@ export class AlcalaMapEngine {
 
   private handleResize = () => {
     const rect = this.mountEl.getBoundingClientRect();
-    this.width = Math.max(300, rect.width || window.innerWidth);
-    this.height = Math.max(300, rect.height || window.innerHeight);
+    const rawW = rect.width || window.innerWidth;
+    const rawH = rect.height || window.innerHeight;
+    if (rawW < 120 || rawH < 120) return;
+    this.width = Math.max(300, Math.round(rawW));
+    this.height = Math.max(300, Math.round(rawH));
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
     this.studio.renderer.setPixelRatio(this.currentPixelRatio);
@@ -4933,6 +5024,21 @@ export class AlcalaMapEngine {
 
   private update(dt: number) {
     this.elapsed += dt;
+
+    // Progressively pre-upload Jerez & hidden-sector GPU textures while playing in Alcalá
+    if (!this.studio.isSoftwareGl && this.frameCounter > 2 && this.textureWarmupQueue.length > 0) {
+      const maxCount = this.isMobileDevice ? 2 : 4;
+      const maxMs = this.isMobileDevice ? 2.5 : 4.0;
+      drainWarmupQueueBatch(
+        this.textureWarmupQueue,
+        this.warmedTextures,
+        (tex) => {
+          this.studio.renderer.initTexture(tex);
+        },
+        maxCount,
+        maxMs,
+      );
+    }
 
     // Player movement relative to current camera yaw
     let sx = this.inputPaused ? 0 : this.joyDx;
@@ -5878,12 +5984,35 @@ export class AlcalaMapEngine {
         Math.abs(wl.lightDir.x - this.lastLightDirX) > 0.003 ||
         Math.abs(wl.lightDir.y - this.lastLightDirY) > 0.003 ||
         Math.abs(wl.lightDir.z - this.lastLightDirZ) > 0.003;
-      const dynamicActive = this.cars.length > 0 || this.remoteAvatars.size > 0;
+      let dynamicActive = this.drivenCarId !== null;
+      if (!dynamicActive) {
+        for (let i = 0; i < this.cars.length; i++) {
+          const c = this.cars[i];
+          if (
+            c.mesh.visible &&
+            c.mode === 'cruise' &&
+            c.currentSpeed > 1 &&
+            isWithinCullRadiusSq(tx, tz, to3DX(c.x), to3DZ(c.y), 52)
+          ) {
+            dynamicActive = true;
+            break;
+          }
+        }
+      }
+      if (!dynamicActive && this.remoteAvatars.size > 0) {
+        for (const rp of this.remoteAvatars.values()) {
+          if (isWithinCullRadiusSq(tx, tz, to3DX(rp.curX), to3DZ(rp.curY), 52)) {
+            dynamicActive = true;
+            break;
+          }
+        }
+      }
+      const shadowMoveInterval = this.isMobileDevice ? 4 : 3;
       const shouldRefreshShadow =
-        this.frameCounter <= 2 ||
-        snapMoved ||
+        this.frameCounter === 1 ||
         sunMoved ||
-        (dynamicActive && this.frameCounter % 3 === 0);
+        (snapMoved && this.frameCounter % shadowMoveInterval === 0) ||
+        (dynamicActive && this.frameCounter % 4 === 0);
       if (shouldRefreshShadow) {
         if (snapMoved || sunMoved) {
           this.lastShadowSnapX = snapX;
@@ -5918,17 +6047,19 @@ export class AlcalaMapEngine {
         const s = this.sectorCullItems[i];
         s.group.visible = isWithinCullRadiusSq(tx, tz, s.wx, s.wz, s.radius);
       }
+      const lmCullRadius = this.isMobileDevice ? 155 : 195;
+      const chestCullRadius = this.isMobileDevice ? 135 : 165;
       for (let i = 0; i < this.landmarkCullHandles.length; i++) {
         const lm = this.landmarkCullHandles[i];
-        lm.group.visible = isWithinCullRadiusSq(tx, tz, lm.wx, lm.wz, 195);
+        lm.group.visible = isWithinCullRadiusSq(tx, tz, lm.wx, lm.wz, lmCullRadius);
       }
       for (let i = 0; i < this.propertyHandles.length; i++) {
         const h = this.propertyHandles[i];
-        h.group.visible = isWithinCullRadiusSq(tx, tz, h.group.position.x, h.group.position.z, 195);
+        h.group.visible = isWithinCullRadiusSq(tx, tz, h.group.position.x, h.group.position.z, lmCullRadius);
       }
       for (let i = 0; i < this.chestHandles.length; i++) {
         const ch = this.chestHandles[i];
-        ch.group.visible = isWithinCullRadiusSq(tx, tz, ch.group.position.x, ch.group.position.z, 165);
+        ch.group.visible = isWithinCullRadiusSq(tx, tz, ch.group.position.x, ch.group.position.z, chestCullRadius);
       }
     }
 
@@ -5978,7 +6109,7 @@ export class AlcalaMapEngine {
     if (nearView(-2240, 970, 220)) {
       this.jerezAnimator?.(this.elapsed);
     }
-    if (nearView(LOST_FOREST_ENTRANCE_SPOT.x, LOST_FOREST_ENTRANCE_SPOT.y, 160)) {
+    if (nearView(LOST_FOREST_CULL_BOUNDS.x, LOST_FOREST_CULL_BOUNDS.y, LOST_FOREST_CULL_BOUNDS.radius)) {
       this.lostForestAnimator?.(this.elapsed);
     }
     if (nearView(BACKDOOMS_ENTRANCE_SPOT.x, BACKDOOMS_ENTRANCE_SPOT.y, 140)) {
@@ -6601,13 +6732,32 @@ export class AlcalaMapEngine {
         car.mesh.visible = false;
         continue;
       }
-      car.mesh.visible = isWithinCullRadiusSq(tx, tz, to3DX(car.x), to3DZ(car.y), 195);
+      car.mesh.visible = isWithinCullRadiusSq(
+        tx,
+        tz,
+        to3DX(car.x),
+        to3DZ(car.y),
+        this.isMobileDevice ? 155 : 195,
+      );
       if (car.mode !== 'cruise' || car.route.length === 0) continue;
 
       let targetPt = car.route[car.routeIdx];
       let dx = targetPt[0] - car.x;
       let dy = targetPt[1] - car.y;
       let distToWp = Math.hypot(dx, dy);
+      if (!car.mesh.visible) {
+        const stepFar = Math.max(8, car.cruiseSpeed * 0.75) * dt;
+        if (distToWp <= stepFar || distToWp < 22) {
+          car.routeIdx = (car.routeIdx + 1) % car.route.length;
+        } else {
+          const invD = 1 / distToWp;
+          car.x += dx * invD * stepFar;
+          car.y += dy * invD * stepFar;
+          car.headingRad = Math.atan2(dy, dx);
+        }
+        car.currentSpeed = car.cruiseSpeed * 0.75;
+        continue;
+      }
       if (distToWp < 22) {
         car.routeIdx = (car.routeIdx + 1) % car.route.length;
         targetPt = car.route[car.routeIdx];
@@ -6818,27 +6968,24 @@ export class AlcalaMapEngine {
   private tick = () => {
     if (this.destroyed) return;
     const now = performance.now();
+    // Pace 120Hz/144Hz gaming phones smoothly to 60 FPS so frame budget stays 16.6ms (no thermal throttling/tirones)
+    if (
+      !this.studio.isSoftwareGl &&
+      this.isMobileDevice &&
+      !shouldRenderPacedFrame(this.lastPacedRenderAt, now, 60)
+    ) {
+      this.scheduleNextTick();
+      return;
+    }
+    this.lastPacedRenderAt = now;
     const rawMs = now - this.lastTime;
     const dt = Math.min(0.05, Math.max(0.001, rawMs / 1000));
     this.lastTime = now;
     if (!this.renderPaused) {
-      if (!this.studio.isSoftwareGl && rawMs > 0 && rawMs < 75) {
-        this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawMs * 0.08;
-        if (this.elapsed > 2.2 && now - this.lastResAdjustAt > 900 && getGraphicsQualityMode() === 'auto') {
-          const minCrispPr = Math.min(1.0, this.targetMaxPixelRatio);
-          let nextPr = this.currentPixelRatio;
-          if (this.smoothFrameMs > 24.5 && nextPr > minCrispPr) {
-            nextPr = Math.max(minCrispPr, Math.round((nextPr - 0.15) * 100) / 100);
-          } else if (this.smoothFrameMs < 17.5 && nextPr < this.targetMaxPixelRatio) {
-            nextPr = Math.min(this.targetMaxPixelRatio, Math.round((nextPr + 0.15) * 100) / 100);
-          }
-          if (nextPr !== this.currentPixelRatio) {
-            this.currentPixelRatio = nextPr;
-            this.studio.renderer.setPixelRatio(nextPr);
-            this.studio.renderer.setSize(this.width, this.height, false);
-          }
-          this.lastResAdjustAt = now;
-        }
+      if (!this.studio.isSoftwareGl && this.currentPixelRatio !== this.targetMaxPixelRatio) {
+        this.currentPixelRatio = this.targetMaxPixelRatio;
+        this.studio.renderer.setPixelRatio(this.currentPixelRatio);
+        this.studio.renderer.setSize(this.width, this.height, false);
       }
       this.update(dt);
       this.studio.renderer.render(this.scene, this.camera);

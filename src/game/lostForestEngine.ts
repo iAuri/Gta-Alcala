@@ -3225,7 +3225,7 @@ export class LostForestEngine {
 
 
 
-    if (!this.isSoftwareGl && this.elapsed > 2.5 && this.frameCounter % 45 === 0 && getGraphicsQualityMode() === 'auto') {
+    if (!this.isSoftwareGl && this.elapsed > 4.0 && this.frameCounter % 60 === 0 && getGraphicsQualityMode() === 'auto') {
       const nativeDpr = window.devicePixelRatio || 1;
       const crispFloor = Math.min(nativeDpr, 1.5);
       if (this.smoothFrameMs > 34 && this.currentPixelRatio > crispFloor) {

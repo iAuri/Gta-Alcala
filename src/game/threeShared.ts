@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { AvatarEmoteId } from '../shared/emotes.ts';
-import { computeTargetPixelRatio } from '../lib/graphics.ts';
+import { computeTargetPixelRatio, isTouchMobileDevice } from '../lib/graphics.ts';
 
 export function detectSoftwareGl(): boolean {
   try {
@@ -270,6 +270,7 @@ export function createLampGroundPoolTexture(): THREE.CanvasTexture {
 
 export function createStudioRenderer(container: HTMLElement): StudioRendererBundle {
   const isSoftwareGl = detectSoftwareGl();
+  const isMobile = isTouchMobileDevice();
   const renderer = new THREE.WebGLRenderer({
     antialias: !isSoftwareGl,
     powerPreference: 'high-performance',
@@ -279,7 +280,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   renderer.toneMappingExposure = 0.96;
   renderer.setPixelRatio(computeTargetPixelRatio(isSoftwareGl));
   renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -295,7 +296,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   container.appendChild(renderer.domElement);
 
   const envMap = buildAndalusianEnvMap(renderer);
-  const maxAnisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  const maxAnisotropy = Math.min(isMobile ? 4 : 8, renderer.capabilities.getMaxAnisotropy() || 1);
 
   const afterDraw = (cb: () => void, setTimerId: (id: number) => void) => {
     const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -980,18 +981,20 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   const padX = 22;
   const cw = Math.max(120, Math.ceil(Math.max(w1, w2) + padX * 2));
   const ch = hasSub ? 70 : 44;
+  const isMobile = isTouchMobileDevice();
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2;
   const maxSsForWidth = 1024 / Math.max(1, cw);
   const maxSsForHeight = 1024 / Math.max(1, ch);
-  const ss = Math.max(1, Math.min(3, Math.max(2, Math.ceil(dpr)), maxSsForWidth, maxSsForHeight));
+  const desiredSs = !isMobile && dpr >= 2.25 ? 3 : 2;
+  const ss = Math.max(1, Math.min(desiredSs, Math.floor(maxSsForWidth) || 1, Math.floor(maxSsForHeight) || 1));
   canvas.width = Math.round(cw * ss);
   canvas.height = Math.round(ch * ss);
   ctx.scale(canvas.width / cw, canvas.height / ch);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  ctx.fillStyle = opts.bg ?? 'rgba(36, 30, 26, 0.88)';
-  ctx.strokeStyle = opts.border ?? 'rgba(255, 255, 255, 0.45)';
+  ctx.fillStyle = opts.bg ?? 'rgba(36, 30, 26, 0.90)';
+  ctx.strokeStyle = opts.border ?? 'rgba(255, 255, 255, 0.5)';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.roundRect(3, 3, cw - 6, ch - 6, 12);
@@ -1014,15 +1017,16 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 1;
+  tex.anisotropy = isMobile ? 2 : 4;
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthWrite: false,
+    fog: false,
   });
   const sprite = new THREE.Sprite(mat);
   const scale = opts.scale ?? 0.036;
