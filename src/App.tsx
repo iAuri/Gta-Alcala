@@ -1313,6 +1313,31 @@ export default function App() {
     }
   };
 
+  const handlePurchaseSafehouseDecor = async (
+    kind: 'item' | 'wall' | 'floor' | 'expansion',
+    id: string,
+  ): Promise<{ ok: boolean; error?: string; spent?: number }> => {
+    try {
+      const res = await authFetch('/api/safehouse/decor/purchase', {
+        method: 'POST',
+        body: JSON.stringify({ kind, id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg = data.error ?? 'No se pudo completar la compra.';
+        showToast(msg, 'err');
+        return { ok: false, error: msg };
+      }
+      sfx.buy();
+      setGameState(data.state as BootstrapResponse);
+      return { ok: true, spent: Number(data.spent ?? 0) };
+    } catch {
+      const msg = 'Error de conexión al comprar decoración.';
+      showToast(msg, 'err');
+      return { ok: false, error: msg };
+    }
+  };
+
   const handleWithdrawVault = async (amount: number): Promise<boolean> => {
     setBusyKey('vault-withdraw');
     try {
@@ -2377,6 +2402,7 @@ export default function App() {
           onServiceCar={handleServiceCar}
           onDepositVault={handleDepositVault}
           onWithdrawVault={handleWithdrawVault}
+          onPurchaseDecor={handlePurchaseSafehouseDecor}
           onRenameProperty={handleRenameProperty}
         />
       )}

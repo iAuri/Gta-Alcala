@@ -350,10 +350,9 @@ export function buildEscalatorGroup(
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: '#dff4ff',
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.34,
     roughness: 0.08,
-    metalness: 0.1,
-    transmission: 0.35,
+    metalness: 0.14,
     depthWrite: false,
   });
   const stripMat = new THREE.MeshStandardMaterial({

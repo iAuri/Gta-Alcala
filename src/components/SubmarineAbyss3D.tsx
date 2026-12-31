@@ -306,7 +306,7 @@ export const SubmarineAbyss3D: React.FC<SubmarineAbyss3DProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = !isSoftwareGl && initialQ.shadows;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     let adaptivePixelRatio = isSoftwareGl
       ? 1
       : Math.min(window.devicePixelRatio || 1, initialQ.maxPixelRatio);

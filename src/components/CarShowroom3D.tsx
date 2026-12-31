@@ -689,7 +689,7 @@ export const CarShowroom3D: React.FC<CarShowroom3DProps> = ({
     renderer.toneMappingExposure = mode === 'dealership' ? 1.18 : 1.14;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';

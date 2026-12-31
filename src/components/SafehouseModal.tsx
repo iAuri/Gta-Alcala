@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ArrowUpFromLine,
   Banknote,
-  BedDouble,
   Car,
   Check,
   Droplets,
@@ -13,7 +12,6 @@ import {
   Gauge,
   Home,
   Leaf,
-  Lock,
   Paintbrush,
   Pencil,
   Scissors,
@@ -43,12 +41,17 @@ import {
   POLLEN_DAILY_SELL_CAP,
   POLLEN_MAX_SELL_PRICE,
   POLLEN_MIN_SELL_PRICE,
-  ZONES,
   computeAdvancedPotState,
   computeCarServiceCost,
   computeEffectiveCarStats,
   getGrowPotStageLabel,
 } from '../shared/constants.ts';
+import {
+  createDefaultSafehouseLayout,
+  loadSafehouseLayoutLocal,
+  saveSafehouseLayoutLocal,
+  type SafehouseLayoutState,
+} from '../shared/safehouseLayout.ts';
 import { authFetch } from '../lib/firebase.ts';
 import { sfx } from '../lib/audio.ts';
 import type {
@@ -61,6 +64,7 @@ import type {
 } from '../shared/types.ts';
 import { CarShowroom3D } from './CarShowroom3D.tsx';
 import { GrowRoom3D } from './GrowRoom3D.tsx';
+import { SafehouseInterior3D } from './SafehouseInterior3D.tsx';
 import { VaultRoom3D } from './VaultRoom3D.tsx';
 
 type WorkshopCategory = 'paint' | 'wheels' | 'spoiler' | 'tint' | 'neon' | 'perf';
@@ -103,6 +107,10 @@ interface Props {
   onServiceCar?: (carId: number, action: 'repair' | 'refuel' | 'full') => Promise<void>;
   onDepositVault?: (amount: number) => Promise<boolean>;
   onWithdrawVault?: (amount: number) => Promise<boolean>;
+  onPurchaseDecor?: (
+    kind: 'item' | 'wall' | 'floor' | 'expansion',
+    id: string,
+  ) => Promise<{ ok: boolean; error?: string; spent?: number }>;
   onRenameProperty?: (propId: number, newName: string) => Promise<void>;
 }
 
@@ -133,6 +141,7 @@ export const SafehouseModal: React.FC<Props> = ({
   onServiceCar,
   onDepositVault,
   onWithdrawVault,
+  onPurchaseDecor,
   onRenameProperty,
 }) => {
   const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>(initialView);
@@ -154,8 +163,23 @@ export const SafehouseModal: React.FC<Props> = ({
   const [vaultTransferDir, setVaultTransferDir] = useState<'deposit' | 'withdraw' | null>(null);
   const [pollenRemaining, setPollenRemaining] = useState<number>(POLLEN_DAILY_SELL_CAP);
   const [pollenCapReady, setPollenCapReady] = useState(false);
+  const [houseLayout, setHouseLayout] = useState<SafehouseLayoutState>(() =>
+    createDefaultSafehouseLayout(),
+  );
   const isPollenCapDone = pollenRemaining <= 0;
   const isPollenPracticeMode = isPollenCapDone || pollenCapReady;
+
+  useEffect(() => {
+    if (!open || !property) return;
+    setHouseLayout(loadSafehouseLayoutLocal(profile.userId, property.id));
+  }, [open, property?.id, profile.userId]);
+
+  const handleLayoutChange = (next: SafehouseLayoutState) => {
+    setHouseLayout(next);
+    if (property) {
+      saveSafehouseLayoutLocal(profile.userId, property.id, next);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -237,8 +261,6 @@ export const SafehouseModal: React.FC<Props> = ({
 
   if (!open || !property) return null;
 
-  const zoneMeta = ZONES.find((z) => z.id === property.zone);
-
   // Live local preview of pots between server updates
   const livePots = growPots.map((pot) => {
     if (pot.stage === 'empty' || !pot.plantedAt) return pot;
@@ -258,18 +280,8 @@ export const SafehouseModal: React.FC<Props> = ({
     return computed.info;
   });
 
-  const growingCount = livePots.filter((p) => p.stage !== 'empty' && !p.readyToHarvest).length;
-  const readyCount = livePots.filter((p) => p.readyToHarvest).length;
-  const needsWaterCount = livePots.filter((p) => p.needsWater).length;
-
-  const growSummaryText =
-    readyCount > 0
-      ? `${readyCount} lista${readyCount > 1 ? 's' : ''} para cortar`
-      : needsWaterCount > 0
-        ? `${needsWaterCount} necesita${needsWaterCount > 1 ? 'n' : ''} agua`
-        : growingCount > 0
-          ? `${growingCount} en crecimiento`
-          : '3 macetas vacías';
+  const activeCar =
+    cars.find((c) => c.id === selectedCarId) ?? cars.find((c) => c.isActive) ?? cars[0] ?? null;
 
   const handleWaterClick = async (slotIndex: number) => {
     setSelectedPotSlot(slotIndex);
@@ -290,327 +302,175 @@ export const SafehouseModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#161915] text-[#F4F1EA] select-none overflow-hidden">
-      {/* Top Bar */}
-      <header className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-[#1D211B] pt-safe">
-        <div className="flex items-center gap-3 min-w-0">
-          {view !== 'hub' ? (
-            <button
-              type="button"
-              onClick={() => {
-                sfx.tap();
-                setDraft(null);
-                onClose();
-              }}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-[#F4F1EA] transition"
-              aria-label="Salir al mapa"
-              title="Salir directamente al mapa"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </button>
-          ) : (
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#3F5A36] text-[#D9F99D]">
-              <Home className="h-5 w-5" />
+      {/* Persistent Multi-Room PBR 3D Safehouse Interior (paused when a nested overlay is open) */}
+      <SafehouseInterior3D
+        property={property}
+        wallet={wallet}
+        pollenGrams={profile.pollenGrams}
+        pots={livePots}
+        activeCar={activeCar}
+        layout={houseLayout}
+        paused={view !== 'hub' || isRenaming}
+        onLayoutChange={handleLayoutChange}
+        onPurchaseDecor={onPurchaseDecor}
+        onOpenStation={(station) => {
+          setDraft(null);
+          if (station === 'vault') {
+            setVaultInput('');
+            setVaultMode('deposit');
+          }
+          setView(station);
+        }}
+        onExitHouse={() => {
+          setDraft(null);
+          onClose();
+        }}
+        onOpenRename={() => {
+          setRenameInput(property.name);
+          setRenameError(null);
+          setIsRenaming(true);
+        }}
+      />
+
+      {/* Rename House Dialog Overlay */}
+      {isRenaming && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/65 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#172015] border-2 border-emerald-500/70 p-4 sm:p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Cambiar nombre de la casa</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRenaming(false)}
+                className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-          )}
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h2 className="font-display text-lg sm:text-xl font-bold leading-tight truncate text-white">
-                {view === 'grow'
-                  ? 'Cuarto de cultivo'
-                  : view === 'garage'
-                    ? 'Taller de coches'
-                    : view === 'vault'
-                      ? 'Caja fuerte privada'
-                      : property.name}
-              </h2>
-              {view === 'hub' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sfx.tap();
-                    setRenameInput(property.name);
-                    setRenameError(null);
-                    setIsRenaming(true);
-                  }}
-                  className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition shrink-0"
-                  title="Cambiar nombre de la casa"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-[#D9F99D]" />
-                </button>
-              )}
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={renameInput}
+                onChange={(e) => setRenameInput(e.target.value)}
+                maxLength={40}
+                placeholder="Escribe el nuevo nombre de la casa..."
+                className="flex-1 px-4 py-2.5 rounded-xl bg-black/40 border border-white/20 text-white text-sm focus:outline-none focus:border-emerald-400 placeholder:text-white/30"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSaveRename();
+                  if (e.key === 'Escape') setIsRenaming(false);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveRename()}
+                disabled={isSavingName || !renameInput.trim()}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm min-h-[40px]"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isSavingName ? 'Guardando…' : 'Guardar'}</span>
+              </button>
             </div>
-            <p className="text-xs text-[#B7BEB0] truncate">
-              {view === 'grow'
-                ? `${property.name} · 3 macetas interiores`
-                : view === 'garage'
-                  ? `${property.name} · Personalización y mecánica`
-                  : view === 'vault'
-                    ? `${property.name} · Dinero protegido ante muertes y robos`
-                    : `Piso franco · ${zoneMeta?.name ?? property.zone}`}
+            {renameError && (
+              <p className="text-xs text-rose-400 font-semibold">{renameError}</p>
+            )}
+            <p className="text-[11px] text-[#8C9A86]">
+              Este nombre se actualizará en el mapa 3D, panel de negocios y a todos los jugadores conectados.
             </p>
           </div>
         </div>
+      )}
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="hidden sm:flex items-center gap-3 text-xs font-mono-num text-[#D7DDD0]">
-            <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
-            <span aria-hidden="true" className="text-white/25">·</span>
-            <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
-            </span>
-            <span aria-hidden="true" className="text-white/25">·</span>
-            <span className="text-amber-300 font-semibold">
-              {profile.pollenGrams}g polen
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              sfx.tap();
-              onClose();
-            }}
-            className="flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition whitespace-nowrap"
-          >
-            <X className="h-4 w-4" />
-            <span>Salir</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Mobile compact balance & vault strip */}
-      <div className="sm:hidden shrink-0 flex items-center justify-between gap-2 px-4 py-2 bg-[#1A1E18] border-b border-white/5 text-[11px] font-mono-num text-[#D7DDD0]">
-        <span>Efectivo: {wallet.balance.toLocaleString('es-ES')}</span>
-        <span className="text-emerald-300 font-semibold">
-          Caja: {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
-        </span>
-        <span className="text-amber-300 font-semibold">{profile.pollenGrams}g</span>
-      </div>
-
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-10 py-6 pb-safe">
-        {view === 'hub' ? (
-          <div className="max-w-4xl mx-auto space-y-6">
-            {/* House rename card right where circled by the user */}
-            <div className="rounded-2xl bg-[#1E251B] border border-[#3D5236] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#374C30] border border-[#527248] text-[#D9F99D] flex items-center justify-center shrink-0 shadow-inner">
-                  <Home className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold text-[#A7C499] uppercase tracking-wider flex items-center gap-1.5">
-                    <span>Nombre de la casa</span>
-                    <span className="text-white/20">·</span>
-                    <span className="text-[#84947E] font-normal">{zoneMeta?.name ?? property.zone}</span>
-                  </div>
-                  <div className="text-base sm:text-lg font-bold text-white truncate font-display">
-                    {property.name}
-                  </div>
-                </div>
-              </div>
-
-              {!isRenaming && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sfx.tap();
-                    setRenameInput(property.name);
-                    setRenameError(null);
-                    setIsRenaming(true);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-[#374C30] hover:bg-[#46603E] active:scale-95 text-white text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 border border-[#587B4E] shadow-sm min-h-[40px]"
-                  title="Cambiar el nombre de tu casa"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-[#D9F99D]" />
-                  <span>Cambiar nombre</span>
-                </button>
-              )}
-            </div>
-
-            {/* Inline Rename Form */}
-            {isRenaming && (
-              <div className="rounded-2xl bg-[#172015] border-2 border-emerald-500/70 p-4 sm:p-5 space-y-3 shadow-2xl animate-in fade-in duration-150">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>Cambiar nombre de la casa</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsRenaming(false)}
-                    className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={renameInput}
-                    onChange={(e) => setRenameInput(e.target.value)}
-                    maxLength={40}
-                    placeholder="Escribe el nuevo nombre de la casa..."
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-black/40 border border-white/20 text-white text-sm focus:outline-none focus:border-emerald-400 placeholder:text-white/30"
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleSaveRename();
-                      if (e.key === 'Escape') setIsRenaming(false);
-                    }}
-                  />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveRename()}
-                      disabled={isSavingName || !renameInput.trim()}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm min-h-[40px]"
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>{isSavingName ? 'Guardando…' : 'Guardar nombre'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsRenaming(false)}
-                      className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/80 text-xs font-semibold transition min-h-[40px]"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                </div>
-                {renameError && (
-                  <p className="text-xs text-rose-400 font-semibold">{renameError}</p>
-                )}
-                <p className="text-[11px] text-[#8C9A86]">
-                  Este nombre se actualizará en tu mapa 3D, panel de negocios y a todos los jugadores conectados.
-                </p>
-              </div>
-            )}
-            {/* Atmospheric interior hero banner */}
-            <div className="rounded-2xl bg-[#20261E] border border-white/10 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-              <div className="space-y-2 max-w-xl">
-                <p className="text-xs font-medium text-[#A7C499]">Interior de tu piso franco</p>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold text-white text-balance">
-                  Tu refugio privado en {zoneMeta?.name ?? property.zone}
-                </h1>
-                <p className="text-sm text-[#C4CCC0] leading-relaxed">
-                  Elige una actividad dentro de casa. Cuida tus macetas interiores para cosechar
-                  polen y véndeselo a los vecinos del pueblo cuando lo lleves encima.
-                </p>
-              </div>
-              <div className="text-left sm:text-right font-mono-num shrink-0">
-                <div className="text-xs text-[#9EA899]">Polen guardado</div>
-                <div className="text-2xl font-bold text-amber-300">{profile.pollenGrams}g</div>
-                <div className="text-[11px] text-[#9EA899] mt-0.5">
-                  Venta en pueblo: {POLLEN_MIN_SELL_PRICE}–{POLLEN_MAX_SELL_PRICE} GZC/g
-                </div>
-              </div>
-            </div>
-
-            {/* Activities grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Active activity: Cultivo interior */}
-              <button
-                type="button"
-                onClick={() => {
-                  sfx.tap();
-                  setView('grow');
-                }}
-                className="group text-left rounded-2xl bg-[#212B1E] hover:bg-[#273423] border border-[#4B6B40] p-5 sm:p-6 transition flex flex-col justify-between gap-4 min-h-[156px]"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#3F5A36] text-[#D9F99D]">
-                    <Leaf className="h-6 w-6" />
-                  </div>
-                  <span className="text-xs font-semibold text-amber-300">{growSummaryText}</span>
-                </div>
-                <div>
-                  <h3 className="font-display text-xl font-bold text-white">
-                    Plantación interior
-                  </h3>
-                  <p className="text-sm text-[#C2CEBC] mt-1 leading-relaxed">
-                    3 macetas con crecimiento en tiempo real (5h). Riégalas cuando se sequen,
-                    córtalas al madurar y guarda el polen en tu inventario.
-                  </p>
-                </div>
-              </button>
-
-              {/* Upcoming activity 1 */}
-              <div className="rounded-2xl bg-[#1C201B] border border-white/10 p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[156px] opacity-70">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/10 text-[#C4CCC0]">
-                    <BedDouble className="h-6 w-6" />
-                  </div>
-                  <span className="flex items-center gap-1 text-xs text-[#9EA899]">
-                    <Lock className="h-3.5 w-3.5" />
-                    Próximamente
-                  </span>
-                </div>
-                <div>
-                  <h3 className="font-display text-xl font-bold text-white">Zona de descanso</h3>
-                  <p className="text-sm text-[#9EA899] mt-1 leading-relaxed">
-                    Próxima actividad disponible para recuperar salud y descansar tras moverte por
-                    Alcalá.
-                  </p>
-                </div>
-              </div>
-
-              {/* Active activity: Caja fuerte privada */}
-              <button
-                type="button"
-                onClick={() => {
-                  sfx.tap();
-                  setVaultInput('');
-                  setVaultMode('deposit');
-                  setView('vault');
-                }}
-                className="group text-left rounded-2xl bg-[#1A2622] hover:bg-[#21312C] border border-emerald-500/45 p-5 sm:p-6 transition flex flex-col justify-between gap-4 min-h-[156px]"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-                    <Vault className="h-6 w-6" />
-                  </div>
-                  <span className="font-mono-num text-xs font-semibold text-emerald-300">
-                    {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')} GZC
-                  </span>
-                </div>
-                <div>
-                  <h3 className="font-display text-xl font-bold text-white">Caja fuerte privada</h3>
-                  <p className="text-sm text-[#BFD0C9] mt-1 leading-relaxed">
-                    Guarda tus GazulCoins bajo llave para protegerlos de robos y muertes en la calle.
-                  </p>
-                </div>
-              </button>
-
-              {/* Active activity 2: Taller de coches */}
+      {/* Nested Station Overlays (Grow Room, Vault, Car Workshop) — core logic preserved intact */}
+      {view !== 'hub' && (
+        <div className="fixed inset-0 z-55 flex flex-col bg-[#161915] text-[#F4F1EA] overflow-hidden">
+          <header className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-[#1D211B] pt-safe">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => {
                   sfx.tap();
                   setDraft(null);
-                  setView('garage');
+                  setView('hub');
                 }}
-                className="group text-left rounded-2xl bg-[#24201A] hover:bg-[#2E281F] border border-amber-500/45 p-5 sm:p-6 transition flex flex-col justify-between gap-4 min-h-[156px]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-[#F4F1EA] transition"
+                aria-label="Volver a la casa"
+                title="Volver al interior de la casa"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
-                    <Wrench className="h-6 w-6" />
-                  </div>
-                  <span className="text-xs font-semibold text-amber-300">
-                    {cars.length > 0
-                      ? `${cars.length} coche${cars.length > 1 ? 's' : ''} en garaje`
-                      : 'Sin coche aún'}
-                  </span>
-                </div>
-                <div>
-                  <h3 className="font-display text-xl font-bold text-white">Taller de coches</h3>
-                  <p className="text-sm text-[#D6CEC2] mt-1 leading-relaxed">
-                    Cambia la pintura, llantas, alerón, cristales y espejos tintados, neón y motor de
-                    tu coche con vista en vivo.
-                  </p>
-                </div>
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="font-display text-lg sm:text-xl font-bold leading-tight truncate text-white">
+                  {view === 'grow'
+                    ? 'Cuarto de cultivo'
+                    : view === 'garage'
+                      ? 'Taller de coches'
+                      : 'Caja fuerte privada'}
+                </h2>
+                <p className="text-xs text-[#B7BEB0] truncate">
+                  {view === 'grow'
+                    ? `${property.name} · 3 macetas interiores`
+                    : view === 'garage'
+                      ? `${property.name} · Personalización y mecánica`
+                      : `${property.name} · Dinero protegido ante muertes y robos`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <div className="hidden sm:flex items-center gap-3 text-xs font-mono-num text-[#D7DDD0]">
+                <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
+                <span aria-hidden="true" className="text-white/25">·</span>
+                <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
+                </span>
+                <span aria-hidden="true" className="text-white/25">·</span>
+                <span className="text-amber-300 font-semibold">
+                  {profile.pollenGrams}g polen
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.tap();
+                  setDraft(null);
+                  setView('hub');
+                }}
+                className="hidden sm:flex items-center gap-1.5 px-3 h-10 rounded-xl bg-[#2E4229] hover:bg-[#3A5334] text-[#D9F99D] text-xs font-semibold transition whitespace-nowrap"
+              >
+                <Home className="h-3.5 w-3.5" />
+                <span>Casa</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.tap();
+                  setDraft(null);
+                  onClose();
+                }}
+                className="flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition whitespace-nowrap"
+              >
+                <X className="h-4 w-4" />
+                <span>Salir</span>
               </button>
             </div>
+          </header>
+
+          {/* Mobile compact balance & vault strip */}
+          <div className="sm:hidden shrink-0 flex items-center justify-between gap-2 px-4 py-2 bg-[#1A1E18] border-b border-white/5 text-[11px] font-mono-num text-[#D7DDD0]">
+            <span>Efectivo: {wallet.balance.toLocaleString('es-ES')}</span>
+            <span className="text-emerald-300 font-semibold">
+              Caja: {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
+            </span>
+            <span className="text-amber-300 font-semibold">{profile.pollenGrams}g</span>
           </div>
-        ) : view === 'grow' ? (
+
+          <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-10 py-6 pb-safe">
+            {view === 'grow' ? (
           <div className="max-w-5xl mx-auto space-y-4">
             {/* Header strip */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
@@ -1071,7 +931,9 @@ export const SafehouseModal: React.FC<Props> = ({
             onServiceCar={onServiceCar}
           />
         )}
-      </main>
+          </main>
+        </div>
+      )}
     </div>
   );
 };

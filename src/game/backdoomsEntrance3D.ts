@@ -152,9 +152,7 @@ export function buildBackdoomsEntrance3D(maxAnisotropy = 8): {
   tube.position.set(0, 4.52, 0.1);
   group.add(tube);
 
-  const glowLight = new THREE.PointLight(0xffdf6a, 12, 16, 1.8);
-  glowLight.position.set(0, 3.8, 1.0);
-  group.add(glowLight);
+  // Flickering fluorescent glow is driven by emissive materials above (avoids extra global PointLight cost)
 
   // Subtle floor warning rim leading inside
   const rim = new THREE.Mesh(
@@ -204,7 +202,6 @@ export function buildBackdoomsEntrance3D(maxAnisotropy = 8): {
         : 0.9 + Math.sin(elapsed * 2.1) * 0.1;
     fluorMat.emissiveIntensity = 2.2 * fl;
     interiorGlowMat.emissiveIntensity = 0.8 + fl * 0.25;
-    glowLight.intensity = 11 * fl;
     const pulse = 1 + Math.sin(elapsed * 2.4) * 0.04;
     rim.scale.set(pulse, pulse, 1);
   };

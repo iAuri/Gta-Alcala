@@ -5987,11 +5987,7 @@ export function createFairgroundGroup(
     }
   }
 
-  if (!isSoftwareGl) {
-    const arenaLight = new THREE.PointLight(0xffdca0, 3.2, 16, 1.6);
-    arenaLight.position.set(0, 3.55, 0);
-    bumperGroup.add(arenaLight);
-  }
+  // Warm marquee glow is conveyed by emissive bulbs above (avoids extra global PointLight cost)
 
   const bumperCars: THREE.Group[] = [];
   const bcColors = [0xdc2626, 0x2563eb, 0x059669, 0xd97706, 0x7c3aed];
@@ -7067,9 +7063,7 @@ export function createRealisticForestGroup(
     }),
   );
   lanternGlow.position.set(2.2, 2.05, 3.35);
-  const lanternLight = new THREE.PointLight(0xf59e0b, 3.2, 8, 1.6);
-  lanternLight.position.set(2.2, 2.05, 3.35);
-  cabinGroup.add(lanternPost, lanternGlow, lanternLight);
+  cabinGroup.add(lanternPost, lanternGlow);
 
   // Carved wooden signboard
   const signMesh = new THREE.Mesh(
@@ -7272,8 +7266,9 @@ export function createRealisticForestGroup(
       (puff.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.42;
     }
 
-    // 6. Porch lantern living flicker
-    lanternLight.intensity = 2.8 + Math.sin(elapsed * 12.0) * 0.45;
+    // 6. Porch lantern living flicker (emissive glow without extra global PointLight)
+    (lanternGlow.material as THREE.MeshStandardMaterial).emissiveIntensity =
+      1.95 + Math.sin(elapsed * 12.0) * 0.35;
   };
 
   return { group, cabinHitProxy, forestHitProxy, colliders: forestColliders, animate };

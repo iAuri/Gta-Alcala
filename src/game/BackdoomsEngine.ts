@@ -18,6 +18,7 @@ import { BackdoomsAudioEngine } from './backdoomsAudio.ts';
 import { createMrDoomModel, type DoomAnimState, type DoomRig } from './backdoomsDoomModel.ts';
 import { createBackdoomsTextures, type BackdoomsPbrSet } from './backdoomsTextures.ts';
 import { createWireEntityModel, type WireAnimState, type WireEntityRig } from './backdoomsWireModel.ts';
+import { computeTargetPixelRatio, shouldRenderPacedFrame } from '../lib/graphics.ts';
 
 export type BackdoomsMonsterId = 'doom' | 'wire';
 
@@ -185,6 +186,7 @@ export class BackdoomsEngine {
   private escaped = false;
   private dead = false;
   private lastTime = performance.now();
+  private lastPacedRenderAt = 0;
   private elapsed = 0;
 
   // Player state
@@ -289,11 +291,10 @@ export class BackdoomsEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2),
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setPixelRatio(computeTargetPixelRatio(this.isSoftwareGl));
+    this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const rect = mountEl.getBoundingClientRect();
     const w = Math.max(300, Math.round(rect.width || window.innerWidth));
@@ -2586,6 +2587,11 @@ export class BackdoomsEngine {
   private tick = () => {
     if (this.destroyed) return;
     const now = performance.now();
+    if (!this.isSoftwareGl && !shouldRenderPacedFrame(this.lastPacedRenderAt, now, 60)) {
+      this.scheduleNextTick();
+      return;
+    }
+    this.lastPacedRenderAt = now;
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     if (!this.paused) {

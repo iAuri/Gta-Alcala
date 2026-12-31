@@ -280,7 +280,7 @@ export function createStudioRenderer(container: HTMLElement): StudioRendererBund
   renderer.toneMappingExposure = 0.96;
   renderer.setPixelRatio(computeTargetPixelRatio(isSoftwareGl));
   renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -981,12 +981,9 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   const padX = 22;
   const cw = Math.max(120, Math.ceil(Math.max(w1, w2) + padX * 2));
   const ch = hasSub ? 70 : 44;
-  const isMobile = isTouchMobileDevice();
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2;
   const maxSsForWidth = 1024 / Math.max(1, cw);
   const maxSsForHeight = 1024 / Math.max(1, ch);
-  const desiredSs = !isMobile && dpr >= 2.25 ? 3 : 2;
-  const ss = Math.max(1, Math.min(desiredSs, Math.floor(maxSsForWidth) || 1, Math.floor(maxSsForHeight) || 1));
+  const ss = Math.max(1, Math.min(2, Math.floor(maxSsForWidth) || 1, Math.floor(maxSsForHeight) || 1));
   canvas.width = Math.round(cw * ss);
   canvas.height = Math.round(ch * ss);
   ctx.scale(canvas.width / cw, canvas.height / ch);
@@ -1020,7 +1017,7 @@ export function createLabelSprite(text: string, opts: LabelSpriteOptions = {}): 
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = isMobile ? 2 : 4;
+  tex.anisotropy = isTouchMobileDevice() ? 2 : 4;
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({
     map: tex,

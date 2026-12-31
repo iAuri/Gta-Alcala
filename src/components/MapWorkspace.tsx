@@ -3209,8 +3209,8 @@ export const MapWorkspace: React.FC<Props> = ({
             );
           }}
           onGearStateSync={(nextGear) => onGearStateSync?.(nextGear)}
+          shopOpen={laCorachaOpen}
           onOpenGearShop={() => {
-            setFishingOpen(false);
             setLaCorachaDefaultTab('gear');
             setLaCorachaOpen(true);
           }}
@@ -3234,8 +3234,8 @@ export const MapWorkspace: React.FC<Props> = ({
             );
           }}
           onHuntGearSync={(nextGear) => onHuntGearSync?.(nextGear)}
+          shopOpen={laCorachaOpen}
           onOpenHuntShop={() => {
-            setHuntingOpen(false);
             setLaCorachaDefaultTab('hunt-gear');
             setLaCorachaOpen(true);
           }}

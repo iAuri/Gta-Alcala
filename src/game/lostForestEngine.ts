@@ -47,7 +47,12 @@ import {
   type ForestTexturePack,
 } from './lostForestModels3D.ts';
 import { LostForestAudio } from './lostForestAudio.ts';
-import { computeTargetPixelRatio, getGraphicsQualityMode, subscribeGraphicsSettings } from '../lib/graphics.ts';
+import {
+  computeTargetPixelRatio,
+  getGraphicsQualityMode,
+  shouldRenderPacedFrame,
+  subscribeGraphicsSettings,
+} from '../lib/graphics.ts';
 import { detectSoftwareGl, freezeStaticHierarchy } from './threeShared.ts';
 import {
   createWorldLightingState,
@@ -220,6 +225,7 @@ export class LostForestEngine {
   private smoothFrameMs = 16.6;
   private frameCounter = 0;
   private lastLoopPerfMs = performance.now();
+  private lastPacedRenderAt = 0;
   private lastShadowSnapX = Number.POSITIVE_INFINITY;
   private lastShadowSnapZ = Number.POSITIVE_INFINITY;
   private unsubscribeGraphics?: () => void;
@@ -383,7 +389,7 @@ export class LostForestEngine {
     this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
@@ -442,7 +448,7 @@ export class LostForestEngine {
     this.camera.add(this.viewModels.root);
     this.scene.add(this.camera);
 
-    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 1);
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy() || 1);
     this.textures = createForestTexturePack(maxAniso);
 
     // Three-point warm/cool enchanted woodland lighting + pooled dynamic PointLights (keeps shader uniform count low)
@@ -2407,17 +2413,24 @@ export class LostForestEngine {
       const shadowTexel = (58 * 2) / 1024;
       const snapX = Math.round(this.px / shadowTexel) * shadowTexel;
       const snapZ = Math.round(this.pz / shadowTexel) * shadowTexel;
-      const lDist = 72;
-      this.sunLight.position.set(
-        snapX + wl.lightDir.x * lDist,
-        this.py + Math.max(26, wl.lightDir.y * lDist),
-        snapZ + wl.lightDir.z * lDist,
-      );
-      this.sunLight.target.position.set(snapX, this.py, snapZ);
-      this.sunLight.target.updateMatrixWorld();
-      if (!this.isSoftwareGl) {
-        this.lastShadowSnapX = snapX;
-        this.lastShadowSnapZ = snapZ;
+      const snapMoved =
+        Math.abs(snapX - this.lastShadowSnapX) > 0.005 ||
+        Math.abs(snapZ - this.lastShadowSnapZ) > 0.005;
+      if (snapMoved) {
+        const lDist = 72;
+        this.sunLight.position.set(
+          snapX + wl.lightDir.x * lDist,
+          this.py + Math.max(26, wl.lightDir.y * lDist),
+          snapZ + wl.lightDir.z * lDist,
+        );
+        this.sunLight.target.position.set(snapX, this.py, snapZ);
+        this.sunLight.target.updateMatrixWorld();
+        if (!this.isSoftwareGl) {
+          this.lastShadowSnapX = snapX;
+          this.lastShadowSnapZ = snapZ;
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+      } else if (!this.isSoftwareGl && this.frameCounter % 24 === 0) {
         this.renderer.shadowMap.needsUpdate = true;
       }
 
@@ -3218,22 +3231,24 @@ export class LostForestEngine {
   private loop = () => {
     if (this.disposed) return;
     const nowMs = performance.now();
+    if (!this.isSoftwareGl && !shouldRenderPacedFrame(this.lastPacedRenderAt, nowMs, 60)) {
+      this.frameId = requestAnimationFrame(this.loop);
+      return;
+    }
+    this.lastPacedRenderAt = nowMs;
     const rawFrameMs = Math.min(80, Math.max(4, nowMs - this.lastLoopPerfMs));
     this.lastLoopPerfMs = nowMs;
     this.smoothFrameMs = this.smoothFrameMs * 0.92 + rawFrameMs * 0.08;
     this.frameCounter++;
 
-
-
     if (!this.isSoftwareGl && this.elapsed > 4.0 && this.frameCounter % 60 === 0 && getGraphicsQualityMode() === 'auto') {
-      const nativeDpr = window.devicePixelRatio || 1;
-      const crispFloor = Math.min(nativeDpr, 1.5);
-      if (this.smoothFrameMs > 34 && this.currentPixelRatio > crispFloor) {
+      const crispFloor = 1.0;
+      if (this.smoothFrameMs > 28 && this.currentPixelRatio > crispFloor) {
         this.currentPixelRatio = Math.max(crispFloor, +(this.currentPixelRatio - 0.15).toFixed(2));
         this.renderer.setPixelRatio(this.currentPixelRatio);
         this.onResize();
-      } else if (this.smoothFrameMs < 21 && this.currentPixelRatio < this.targetMaxPixelRatio) {
-        this.currentPixelRatio = Math.min(this.targetMaxPixelRatio, +(this.currentPixelRatio + 0.15).toFixed(2));
+      } else if (this.smoothFrameMs < 16.5 && this.currentPixelRatio < this.targetMaxPixelRatio) {
+        this.currentPixelRatio = Math.min(this.targetMaxPixelRatio, +(this.currentPixelRatio + 0.1).toFixed(2));
         this.renderer.setPixelRatio(this.currentPixelRatio);
         this.onResize();
       }

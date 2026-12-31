@@ -131,6 +131,7 @@ interface HuntingModalProps {
   ) => void;
   onHuntGearSync?: (gear: PlayerHuntingGearState) => void;
   onOpenHuntShop?: () => void;
+  shopOpen?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -164,6 +165,7 @@ export function HuntingModal({
   onHuntSuccess,
   onHuntGearSync,
   onOpenHuntShop,
+  shopOpen = false,
   onNotify,
 }: HuntingModalProps) {
   const huntGear = huntingGear ?? createDefaultHuntingGearState();
@@ -475,6 +477,38 @@ export function HuntingModal({
       clearTimers();
     };
   }, [open, clearTimers, disposeActiveAnimal]);
+
+  // Refresh daily hunting sell cap right after closing the in-blind La Coracha shop overlay
+  const prevShopOpenRef = useRef(shopOpen);
+  useEffect(() => {
+    const wasOpen = prevShopOpenRef.current;
+    prevShopOpenRef.current = shopOpen;
+    if (!open || !wasOpen || shopOpen) return;
+    let cancelled = false;
+    void authFetch('/api/hunting/sell-status')
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          earnedToday?: number;
+          dailyCap?: number;
+          remaining?: number;
+          inventoryValue?: number;
+          capReadyToSell?: boolean;
+        };
+        if (cancelled) return;
+        const dailyCap = Number(data.dailyCap ?? HUNT_DAILY_SELL_CAP);
+        const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+        const rem = Math.max(0, Number(data.remaining ?? dailyCap - earnedToday));
+        const invVal = Math.max(0, Number(data.inventoryValue ?? 0));
+        setHuntRemaining(rem);
+        setHuntInventoryValue(invVal);
+        setHuntCapReady(Boolean(data.capReadyToSell) || (rem > 0 && invVal >= rem));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, shopOpen]);
 
   // Mount full-screen Three.js 3D AAA Hunting Blind World once when open && nearCabin
   useEffect(() => {
@@ -928,9 +962,9 @@ export function HuntingModal({
     };
   }, [open, nearCabin, disposeActiveAnimal, pickNew3DVelocity, spawnGhostBurst]);
 
-  // Keyboard shortcuts: R = preview fast reload in idle, Esc = close
+  // Keyboard shortcuts: R = preview fast reload in idle, Esc = close (paused while shop overlay is open)
   useEffect(() => {
-    if (!open) return;
+    if (!open || shopOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'r' || e.key === 'R') {
         if (phaseRef.current === 'idle') {
@@ -945,7 +979,7 @@ export function HuntingModal({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose, huntGear.ammo]);
+  }, [open, shopOpen, onClose, huntGear.ammo]);
 
   const finishMiss = useCallback(
     async (reason: string) => {
@@ -1663,13 +1697,20 @@ export function HuntingModal({
       />
 
       {webglError && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0b1710] p-6 text-center">
-          <div className="max-w-xs space-y-2 rounded-2xl border border-amber-400/40 bg-black/75 p-5">
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0b1710] p-6 text-center">
+          <div className="max-w-xs space-y-3 rounded-2xl border border-amber-400/40 bg-black/75 p-5">
             <AlertTriangle className="mx-auto h-7 w-7 text-amber-300" />
             <p className="text-sm font-bold">No se pudo iniciar la vista 3D</p>
             <p className="text-xs text-slate-300">
               Tu navegador no permite WebGL en este momento. Inténtalo de nuevo en otra pestaña.
             </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full rounded-xl bg-emerald-700 hover:bg-emerald-600 py-2.5 text-sm font-bold text-white transition"
+            >
+              Salir
+            </button>
           </div>
         </div>
       )}
@@ -1689,7 +1730,7 @@ export function HuntingModal({
       />
 
       {/* Minimal Top HUD Strip */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-3 p-3.5 sm:p-4">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3.5 sm:p-4">
         <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-[#0a140e]/85 px-3 py-2 shadow-lg">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-300/35 bg-black/45 text-amber-300">
             <Crosshair className="h-4 w-4" />
@@ -1722,11 +1763,11 @@ export function HuntingModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/18 bg-[#0a140e]/88 px-3 text-xs font-bold text-white hover:bg-[#14261c] shadow-lg transition"
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/25 bg-[#0a140e]/92 px-3 text-xs font-bold text-white hover:bg-[#14261c] shadow-lg transition"
             aria-label="Salir del puesto de caza"
           >
             <X className="h-4 w-4" />
-            <span className="hidden sm:inline">Salir</span>
+            <span>Salir</span>
           </button>
         </div>
       </div>
@@ -1863,13 +1904,35 @@ export function HuntingModal({
           )}
 
           {phase === 'idle' && isPracticeMode && (
-            <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-amber-400/50 bg-[#2a1a07]/94 px-3 py-2 text-[11px] text-amber-100 shadow-lg">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
-              <span>
-                {huntCapReady
-                  ? `Ya llevas suficientes piezas para llegar a ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha.`
-                  : `Cupo diario completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`}
-              </span>
+            <div className="pointer-events-auto flex w-full max-w-md flex-col gap-2.5 rounded-xl border border-amber-400/50 bg-[#2a1a07]/95 px-3.5 py-3 text-[11px] text-amber-100 shadow-lg">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <span>
+                  {huntCapReady
+                    ? `Ya llevas suficientes piezas para llegar a ${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC hoy. Véndelas en La Coracha.`
+                    : `Cupo diario completado (${HUNT_DAILY_SELL_CAP.toLocaleString('es-ES')} GZC). Se reinicia a las 10:00 h.`}
+                </span>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                {onOpenHuntShop && (
+                  <button
+                    type="button"
+                    onClick={onOpenHuntShop}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300/40 bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-white transition"
+                  >
+                    <ShoppingBag className="h-3.5 w-3.5" />
+                    La Coracha
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/25 bg-white/12 hover:bg-white/20 px-3 py-1.5 text-[11px] font-bold text-white transition"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Salir
+                </button>
+              </div>
             </div>
           )}
 

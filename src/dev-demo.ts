@@ -131,6 +131,13 @@ import {
 } from './shared/pineTemple.ts';
 import { PLATFORMER_LEVELS, getPlatformerLevel } from './shared/platformer.ts';
 import {
+  DECOR_CATALOG_BY_ID,
+  EXPANSION_WINGS_BY_ID,
+  FLOOR_FINISHES_BY_ID,
+  WALL_FINISHES_BY_ID,
+  type SafehouseExpansionId,
+} from './shared/safehouseLayout.ts';
+import {
   FEED_PURCHASE_PACKAGES,
   FORAGE_HARVEST_COOLDOWN_MS,
   GESTATION_DURATION_MS,
@@ -1393,6 +1400,55 @@ export function createDevDemoRouter(
       createdAt: new Date().toISOString(),
     });
     res.json({ ok: true, withdrawn: amount, state: buildBootstrap() });
+  });
+
+  router.post('/safehouse/decor/purchase', (req, res) => {
+    const kind = String(req.body?.kind ?? '');
+    const id = String(req.body?.id ?? '');
+    if (!demoState.profile.safehousePropertyId) {
+      res.status(400).json({ error: 'Necesitas establecer una casa (piso franco) para comprar decoración.' });
+      return;
+    }
+    let price = 0;
+    let label = '';
+    if (kind === 'item') {
+      const def = DECOR_CATALOG_BY_ID.get(id);
+      if (!def) { res.status(404).json({ error: 'Ese mueble no existe en el catálogo.' }); return; }
+      price = def.price;
+      label = def.name;
+    } else if (kind === 'wall') {
+      const def = WALL_FINISHES_BY_ID.get(id);
+      if (!def) { res.status(404).json({ error: 'Esa pintura de pared no existe.' }); return; }
+      price = def.price;
+      label = `Pintura: ${def.name}`;
+    } else if (kind === 'floor') {
+      const def = FLOOR_FINISHES_BY_ID.get(id);
+      if (!def) { res.status(404).json({ error: 'Ese acabado de suelo no existe.' }); return; }
+      price = def.price;
+      label = `Suelo: ${def.name}`;
+    } else if (kind === 'expansion') {
+      const def = EXPANSION_WINGS_BY_ID.get(id as SafehouseExpansionId);
+      if (!def) { res.status(404).json({ error: 'Esa ampliación no existe.' }); return; }
+      price = def.price;
+      label = def.name;
+    } else {
+      res.status(400).json({ error: 'Artículo de decoración inválido.' });
+      return;
+    }
+    if (!debitDemoTotal(price)) {
+      res.status(400).json({ error: 'No tienes suficientes GazulCoins.' });
+      return;
+    }
+    demoState.totalSpent += price;
+    demoState.transactions.unshift({
+      id: demoState.nextId++,
+      type: 'safehouse_decor',
+      amount: -price,
+      balanceAfter: demoState.balance,
+      description: `Compra en casa: ${label} (-${price.toLocaleString('es-ES')} GZC)`,
+      createdAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, spent: price, label, state: buildBootstrap() });
   });
 
   router.post('/cars/buy', (req, res) => {

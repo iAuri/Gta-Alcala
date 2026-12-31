@@ -17,6 +17,13 @@ import {
   ACTIVITY_PROTECTION_MESSAGE,
   isProtectedMoneyActivity,
 } from './src/shared/activityProtection.ts';
+import {
+  DECOR_CATALOG_BY_ID,
+  EXPANSION_WINGS_BY_ID,
+  FLOOR_FINISHES_BY_ID,
+  WALL_FINISHES_BY_ID,
+  type SafehouseExpansionId,
+} from './src/shared/safehouseLayout.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { db } from './src/db/index.ts';
@@ -559,6 +566,8 @@ function mapTxToCategoryAndLabel(type: string, description: string): { category:
     case 'pollen_sale':
     case 'safehouse_plant':
       return { category: 'home', label: 'estuvo en su casa' };
+    case 'safehouse_decor':
+      return { category: 'home', label: 'decoró su casa' };
     case 'vault_deposit':
     case 'vault_withdraw':
       return { category: 'bank', label: 'fue al Banco' };
@@ -3397,6 +3406,94 @@ app.post('/api/safehouse/vault/withdraw', requireAuth, async (req: AuthRequest, 
     res.json({ ok: true, withdrawn: amount, state });
   } catch (error) {
     handleError(res, error, 'No se pudo retirar el dinero de la caja fuerte.');
+  }
+});
+
+const decorPurchaseSchema = z.object({
+  kind: z.enum(['item', 'wall', 'floor', 'expansion']),
+  id: z.string().min(1).max(64),
+});
+
+app.post('/api/safehouse/decor/purchase', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const parsed = decorPurchaseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Artículo de decoración inválido.' });
+      return;
+    }
+    const { kind, id } = parsed.data;
+
+    let price = 0;
+    let label = '';
+    if (kind === 'item') {
+      const def = DECOR_CATALOG_BY_ID.get(id);
+      if (!def) {
+        res.status(404).json({ error: 'Ese mueble no existe en el catálogo.' });
+        return;
+      }
+      price = def.price;
+      label = def.name;
+    } else if (kind === 'wall') {
+      const def = WALL_FINISHES_BY_ID.get(id);
+      if (!def) {
+        res.status(404).json({ error: 'Esa pintura de pared no existe.' });
+        return;
+      }
+      price = def.price;
+      label = `Pintura: ${def.name}`;
+    } else if (kind === 'floor') {
+      const def = FLOOR_FINISHES_BY_ID.get(id);
+      if (!def) {
+        res.status(404).json({ error: 'Ese acabado de suelo no existe.' });
+        return;
+      }
+      price = def.price;
+      label = `Suelo: ${def.name}`;
+    } else {
+      const def = EXPANSION_WINGS_BY_ID.get(id as SafehouseExpansionId);
+      if (!def) {
+        res.status(404).json({ error: 'Esa ampliación no existe.' });
+        return;
+      }
+      price = def.price;
+      label = def.name;
+    }
+
+    if (!Number.isFinite(price) || price <= 0) {
+      res.status(400).json({ error: 'Precio no válido.' });
+      return;
+    }
+
+    const user = await loadAccount(req);
+    await db.transaction(async (tx) => {
+      const [prof] = await tx
+        .select({ safehousePropertyId: profiles.safehousePropertyId })
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .limit(1);
+      if (!prof?.safehousePropertyId) {
+        throw Object.assign(new Error('Necesitas establecer una casa (piso franco) para comprar decoración.'), { status: 400 });
+      }
+
+      const updatedW = await debitTotalFunds(tx, user.id, price);
+      if (!updatedW) {
+        throw Object.assign(new Error('No tienes suficientes GazulCoins.'), { status: 400 });
+      }
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'safehouse_decor',
+        amount: -price,
+        balanceAfter: updatedW.balance,
+        description: `Compra en casa: ${label} (-${price.toLocaleString('es-ES')} GZC)`,
+        refId: `${kind}:${id}`,
+      });
+    });
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({ ok: true, spent: price, label, state });
+  } catch (error) {
+    handleError(res, error, 'No se pudo completar la compra de decoración.');
   }
 });
 

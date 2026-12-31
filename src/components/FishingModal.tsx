@@ -141,6 +141,7 @@ interface FishingModalProps {
   ) => void;
   onGearStateSync?: (gear: PlayerFishingGearState) => void;
   onOpenGearShop?: () => void;
+  shopOpen?: boolean;
   onNotify: (msg: string) => void;
   onSendWs?: (payload: Record<string, unknown>) => void;
   onSubscribeFishing?: (cb: (msg: Record<string, unknown>) => void) => () => void;
@@ -154,6 +155,7 @@ export function FishingModal({
   onCatchSuccess,
   onGearStateSync,
   onOpenGearShop,
+  shopOpen = false,
   onNotify,
   onSendWs,
   onSubscribeFishing,
@@ -357,6 +359,34 @@ export function FishingModal({
       clearTimers();
     };
   }, [open, clearTimers]);
+
+  // Refresh daily sell cap right after closing the in-lake La Coracha shop overlay
+  const prevShopOpenRef = useRef(shopOpen);
+  useEffect(() => {
+    const wasOpen = prevShopOpenRef.current;
+    prevShopOpenRef.current = shopOpen;
+    if (!open || !wasOpen || shopOpen) return;
+    let cancelled = false;
+    void authFetch('/api/fishing/sell-status')
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          earnedToday?: number;
+          dailyCap?: number;
+          remaining?: number;
+          capReadyToSell?: boolean;
+        };
+        if (cancelled) return;
+        const dailyCap = Number(data.dailyCap ?? FISH_DAILY_SELL_CAP);
+        const earnedToday = Math.max(0, Number(data.earnedToday ?? 0));
+        setFishRemaining(Math.max(0, Number(data.remaining ?? dailyCap - earnedToday)));
+        setFishCapReady(Boolean(data.capReadyToSell));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, shopOpen]);
 
   const finishMiss = useCallback(
     (reason: string) => {
@@ -696,10 +726,17 @@ export function FishingModal({
     setPhase('reeling');
   }, [gear.equippedRodSlug, gear.equippedHookSlug]);
 
-  // Keyboard shortcuts (Space: charge/release cast, strike, hold reel | A/D or Arrows: counter-pull rod)
+  // Keyboard shortcuts (Space: charge/release cast, strike, hold reel | A/D or Arrows: counter-pull rod | Esc: close Equipo drawer)
   useEffect(() => {
-    if (!open) return;
+    if (!open || shopOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showGearDrawer) {
+          e.preventDefault();
+          setShowGearDrawer(false);
+        }
+        return;
+      }
       const k = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
@@ -740,7 +777,7 @@ export function FishingModal({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [open, startChargingCast, releaseCast, handleHookBite]);
+  }, [open, shopOpen, showGearDrawer, startChargingCast, releaseCast, handleHookBite]);
 
   // Mount & run full 360° Ray-Traced-Look Three.js Pine Lake scene!
   useEffect(() => {
@@ -1693,60 +1730,97 @@ export function FishingModal({
 
           {/* Collapsible Gear & Odds Drawer */}
           {showGearDrawer && (
-            <div className="absolute top-16 left-3 w-72 max-w-[calc(100vw-24px)] rounded-2xl bg-slate-950/95 border border-white/15 p-3.5 shadow-2xl space-y-2.5 text-left">
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
-                  <p className="text-cyan-200 font-semibold">Caña · Nv.{equippedRodDef.tier}</p>
-                  <p className="font-bold text-white truncate">{equippedRodDef.name}</p>
-                  <p className="font-mono-num text-[10px] text-slate-300">
-                    {equippedRodDef.maxDurability === 0 ? 'Usos: ∞' : `Usos: ${equippedRodState?.usesLeft ?? 0}`}
-                  </p>
-                </div>
-                <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
-                  <p className="text-amber-200 font-semibold">Anzuelo · Nv.{equippedHookDef.tier}</p>
-                  <p className="font-bold text-white truncate">{equippedHookDef.name}</p>
-                  <p className="font-mono-num text-[10px] text-slate-300">
-                    {equippedHookDef.packSize === 0 ? 'Stock: ∞' : `Stock: x${equippedHookState?.quantity ?? 0}`}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-300 px-0.5">
-                <span>Común <strong>{activeProbs.comun}%</strong></span>
-                <span>Normal <strong className="text-emerald-300">{activeProbs.normal}%</strong></span>
-                <span>Épico <strong className="text-violet-300">{activeProbs.epico}%</strong></span>
-                <span>Leg. <strong className="text-amber-300">{activeProbs.legendario}%</strong></span>
-              </div>
-              <div className="rounded-lg bg-black/40 border border-white/10 p-2">
-                <div className="flex justify-between text-[10px] font-semibold text-slate-200">
-                  <span>{gear.megalodonReady ? 'Megalodón listo' : 'Racha Megalodón'}</span>
-                  <span className="font-mono-num text-amber-300">{Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}</span>
-                </div>
-                <div className="mt-1 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                  <div className="h-full bg-gradient-to-r from-cyan-400 to-red-500" style={{ width: `${pityPct}%` }} />
-                </div>
-                {gear.megalodonReady && (
+            <>
+              <div
+                className="fixed inset-0 z-20"
+                onClick={() => setShowGearDrawer(false)}
+                aria-hidden="true"
+              />
+              <div
+                role="dialog"
+                aria-label="Equipo de pesca"
+                className="absolute top-16 left-3 z-30 w-72 max-w-[calc(100vw-24px)] rounded-2xl bg-slate-950/95 border border-white/15 p-3.5 shadow-2xl space-y-2.5 text-left"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Wrench className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <p className="text-xs font-bold text-white truncate">Equipo · Nv.{gear.effectiveTier}</p>
+                  </div>
                   <button
                     type="button"
-                    disabled={surrendering}
-                    onClick={() => void handleSurrenderMegalodon(true)}
-                    className="mt-2 w-full inline-flex items-center justify-center gap-1 rounded-lg border border-amber-300/40 bg-red-950/70 py-1.5 text-[10px] font-bold text-amber-100"
+                    onClick={() => setShowGearDrawer(false)}
+                    aria-label="Cerrar equipo"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 text-white transition"
                   >
-                    <Flag className="h-3 w-3" />
-                    Rendirse (reiniciar racha)
+                    <X className="h-4 w-4" />
                   </button>
-                )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
+                    <p className="text-cyan-200 font-semibold">Caña · Nv.{equippedRodDef.tier}</p>
+                    <p className="font-bold text-white truncate">{equippedRodDef.name}</p>
+                    <p className="font-mono-num text-[10px] text-slate-300">
+                      {equippedRodDef.maxDurability === 0 ? 'Usos: ∞' : `Usos: ${equippedRodState?.usesLeft ?? 0}`}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.06] border border-white/10 p-2">
+                    <p className="text-amber-200 font-semibold">Anzuelo · Nv.{equippedHookDef.tier}</p>
+                    <p className="font-bold text-white truncate">{equippedHookDef.name}</p>
+                    <p className="font-mono-num text-[10px] text-slate-300">
+                      {equippedHookDef.packSize === 0 ? 'Stock: ∞' : `Stock: x${equippedHookState?.quantity ?? 0}`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-300 px-0.5">
+                  <span>Común <strong>{activeProbs.comun}%</strong></span>
+                  <span>Normal <strong className="text-emerald-300">{activeProbs.normal}%</strong></span>
+                  <span>Épico <strong className="text-violet-300">{activeProbs.epico}%</strong></span>
+                  <span>Leg. <strong className="text-amber-300">{activeProbs.legendario}%</strong></span>
+                </div>
+                <div className="rounded-lg bg-black/40 border border-white/10 p-2">
+                  <div className="flex justify-between text-[10px] font-semibold text-slate-200">
+                    <span>{gear.megalodonReady ? 'Megalodón listo' : 'Racha Megalodón'}</span>
+                    <span className="font-mono-num text-amber-300">{Math.min(castsSinceLegendary, MEGALODON_PITY_THRESHOLD)}/{MEGALODON_PITY_THRESHOLD}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                    <div className="h-full bg-gradient-to-r from-cyan-400 to-red-500" style={{ width: `${pityPct}%` }} />
+                  </div>
+                  {gear.megalodonReady && (
+                    <button
+                      type="button"
+                      disabled={surrendering}
+                      onClick={() => void handleSurrenderMegalodon(true)}
+                      className="mt-2 w-full inline-flex items-center justify-center gap-1 rounded-lg border border-amber-300/40 bg-red-950/70 py-1.5 text-[10px] font-bold text-amber-100"
+                    >
+                      <Flag className="h-3 w-3" />
+                      Rendirse (reiniciar racha)
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {onOpenGearShop && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGearDrawer(false);
+                        onOpenGearShop();
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 py-2 text-xs font-bold text-white transition"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      Tienda La Coracha
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowGearDrawer(false)}
+                    className="rounded-xl border border-white/15 bg-white/10 hover:bg-white/20 px-3 py-2 text-xs font-bold text-white transition"
+                  >
+                    Cerrar
+                  </button>
+                </div>
               </div>
-              {onOpenGearShop && (
-                <button
-                  type="button"
-                  onClick={onOpenGearShop}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 py-2 text-xs font-bold text-white transition"
-                >
-                  <ShoppingBag className="h-3.5 w-3.5" />
-                  Tienda La Coracha
-                </button>
-              )}
-            </div>
+            </>
           )}
 
           {/* Subtle 360° Look Hint */}

@@ -1078,7 +1078,7 @@ export const HighwayModal: React.FC<Props> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = !isSoftwareGl && initQ.shadows;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = true;
 
     const maxAnisotropy = isSoftwareGl
@@ -3767,7 +3767,7 @@ export const HighwayModal: React.FC<Props> = ({
           {/* Bottom Touch Controls (driving) OR Spectator Mode Bar */}
           {spectateInfo ? (
             <div className="absolute bottom-4 left-3 right-3 z-20 flex flex-col items-center gap-2 pointer-events-none">
-              <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-slate-950/92 border border-sky-400/50 px-4 py-3 shadow-2xl backdrop-blur-sm space-y-2.5">
+              <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-slate-950/95 border border-sky-400/50 px-4 py-3 shadow-2xl space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-300 text-[10px] font-black uppercase tracking-wider shrink-0">

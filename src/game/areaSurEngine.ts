@@ -62,6 +62,10 @@ import {
   type AvatarRig,
 } from './threeShared.ts';
 import {
+  computeTargetPixelRatio,
+  shouldRenderPacedFrame,
+} from '../lib/graphics.ts';
+import {
   createWorldLightingState,
   evaluateWorldLighting,
   getWorldHourFloat,
@@ -264,6 +268,7 @@ export class AreaSurEngine {
   private readonly _lookVec = new THREE.Vector3();
   private readonly _worldLighting = createWorldLightingState();
   private lastMoodApplyAt = -999;
+  private lastPacedRenderAt = 0;
 
   constructor(container: HTMLElement, callbacks: AreaSurEngineCallbacks) {
     this.container = container;
@@ -282,14 +287,16 @@ export class AreaSurEngine {
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(computeTargetPixelRatio(this.isSoftwareGl));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     if (!this.isSoftwareGl) {
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
     }
     container.appendChild(this.renderer.domElement);
 
@@ -1737,6 +1744,10 @@ export class AreaSurEngine {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
     const now = performance.now();
+    if (!this.isSoftwareGl && !shouldRenderPacedFrame(this.lastPacedRenderAt, now, 60)) {
+      return;
+    }
+    this.lastPacedRenderAt = now;
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.elapsed += dt;

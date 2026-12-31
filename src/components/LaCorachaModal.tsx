@@ -123,6 +123,19 @@ export function LaCorachaModal({
     }
   }, [open, defaultTab]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
   const gear = fishingGear ?? createDefaultFishingGearState();
   const huntGear = huntingGear ?? createDefaultHuntingGearState();
   const equippedShotgunDef =
@@ -388,7 +401,7 @@ export function LaCorachaModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 select-none"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 select-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

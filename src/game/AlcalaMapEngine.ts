@@ -183,6 +183,7 @@ import {
 } from '../lib/audio.ts';
 import {
   computeTargetPixelRatio,
+  getGraphicsQualityMode,
   isTouchMobileDevice,
   shouldRenderPacedFrame,
   subscribeGraphicsSettings,
@@ -853,6 +854,7 @@ export class AlcalaMapEngine {
   private frameCounter = 0;
   private currentPixelRatio = 1;
   private targetMaxPixelRatio = 1.5;
+  private smoothFrameMs = 16.6;
   private lastPacedRenderAt = 0;
   private readonly isMobileDevice = isTouchMobileDevice();
   private landmarkSpinners: THREE.Object3D[] = [];
@@ -1355,7 +1357,7 @@ export class AlcalaMapEngine {
       this.sectorCullItems.push({ group: this.alcalaStreetlampsGroup, wx: to3DX(950), wz: to3DZ(720), radius: 210 });
     }
     this.collectNightWindowMaterials(this.scene, this.alcalaStaticNightWindows, 17);
-    const poolCount = this.studio.isSoftwareGl || this.isMobileDevice ? 3 : 6;
+    const poolCount = this.studio.isSoftwareGl || this.isMobileDevice ? 3 : 4;
     for (let i = 0; i < poolCount; i++) {
       const pl = new THREE.PointLight(0xffcf80, 0, 28, 1.6);
       pl.position.set(0, -100, 0);
@@ -2027,18 +2029,8 @@ export class AlcalaMapEngine {
 
       this.studio.renderer.compile(this.scene, this.camera);
 
-      // Full-world 16x16 offscreen pre-warm: forces WebGL2/ANGLE to upload ALL VBOs,
-      // index buffers, InstancedMesh matrices, VAOs, textures, mipmaps, bounding spheres,
-      // forward shaders, shadow-depth shaders, and GPU driver PSOs across Alcalá, Jerez,
-      // Ganadería, and every biome BEFORE gameplay begins (0% visual/resolution change).
-      const restoreCulled: THREE.Object3D[] = [];
-      this.scene.traverse((obj) => {
-        if (obj.visible && obj.frustumCulled) {
-          obj.frustumCulled = false;
-          restoreCulled.push(obj);
-        }
-      });
-
+      // Pre-warm shaders & currently visible district into a tiny 16x16 offscreen target
+      // (off-screen districts stream their textures smoothly via textureWarmupQueue during gameplay).
       this.camera.updateMatrixWorld();
       const warmupRt = new THREE.WebGLRenderTarget(16, 16, {
         depthBuffer: true,
@@ -2058,17 +2050,17 @@ export class AlcalaMapEngine {
       // Re-compute real shadow map centered on player spawn on frame 1
       this.studio.renderer.shadowMap.needsUpdate = true;
 
-      for (let i = 0; i < restoreCulled.length; i++) {
-        restoreCulled[i].frustumCulled = true;
-      }
-
-      // Mark all scene textures warmed by the offscreen pre-warm pass
+      // Mark already-visible textures warmed and enqueue remaining districts progressively
       const prewarmedTextures = extractUniqueTexturesFromTree<THREE.Texture>([this.scene]);
       for (let i = 0; i < prewarmedTextures.length; i++) {
-        this.warmedTextures.add(prewarmedTextures[i]);
-        this.queuedTextures.add(prewarmedTextures[i]);
+        const tex = prewarmedTextures[i];
+        this.queuedTextures.add(tex);
+        if (tex.version > 0) {
+          this.warmedTextures.add(tex);
+        } else {
+          this.textureWarmupQueue.push(tex);
+        }
       }
-      this.textureWarmupQueue.length = 0;
 
       for (const slot of this.muzzleFlashPool) slot.group.visible = false;
       for (const puff of this.exhaustPuffPool) puff.mesh.visible = false;
@@ -6007,12 +5999,12 @@ export class AlcalaMapEngine {
           }
         }
       }
-      const shadowMoveInterval = this.isMobileDevice ? 4 : 3;
+      const shadowMoveInterval = 6;
       const shouldRefreshShadow =
         this.frameCounter === 1 ||
         sunMoved ||
         (snapMoved && this.frameCounter % shadowMoveInterval === 0) ||
-        (dynamicActive && this.frameCounter % 4 === 0);
+        (dynamicActive && this.frameCounter % 8 === 0);
       if (shouldRefreshShadow) {
         if (snapMoved || sunMoved) {
           this.lastShadowSnapX = snapX;
@@ -6968,10 +6960,9 @@ export class AlcalaMapEngine {
   private tick = () => {
     if (this.destroyed) return;
     const now = performance.now();
-    // Pace 120Hz/144Hz gaming phones smoothly to 60 FPS so frame budget stays 16.6ms (no thermal throttling/tirones)
+    // Pace high-refresh displays (120Hz/144Hz/240Hz PC & gaming phones) cleanly to 60 FPS
     if (
       !this.studio.isSoftwareGl &&
-      this.isMobileDevice &&
       !shouldRenderPacedFrame(this.lastPacedRenderAt, now, 60)
     ) {
       this.scheduleNextTick();
@@ -6982,10 +6973,30 @@ export class AlcalaMapEngine {
     const dt = Math.min(0.05, Math.max(0.001, rawMs / 1000));
     this.lastTime = now;
     if (!this.renderPaused) {
-      if (!this.studio.isSoftwareGl && this.currentPixelRatio !== this.targetMaxPixelRatio) {
-        this.currentPixelRatio = this.targetMaxPixelRatio;
-        this.studio.renderer.setPixelRatio(this.currentPixelRatio);
-        this.studio.renderer.setSize(this.width, this.height, false);
+      if (!this.studio.isSoftwareGl) {
+        const clampedMs = Math.min(120, Math.max(4, rawMs));
+        this.smoothFrameMs = this.smoothFrameMs * 0.92 + clampedMs * 0.08;
+        if (this.elapsed > 3.5 && this.frameCounter % 45 === 0 && getGraphicsQualityMode() === 'auto') {
+          if (this.smoothFrameMs > 26 && this.currentPixelRatio > 1.0) {
+            this.currentPixelRatio = Math.max(1.0, +(this.currentPixelRatio - 0.15).toFixed(2));
+            this.studio.renderer.setPixelRatio(this.currentPixelRatio);
+            this.studio.renderer.setSize(this.width, this.height, false);
+          } else if (this.smoothFrameMs < 15.5 && this.currentPixelRatio < this.targetMaxPixelRatio) {
+            this.currentPixelRatio = Math.min(
+              this.targetMaxPixelRatio,
+              +(this.currentPixelRatio + 0.1).toFixed(2),
+            );
+            this.studio.renderer.setPixelRatio(this.currentPixelRatio);
+            this.studio.renderer.setSize(this.width, this.height, false);
+          }
+        } else if (
+          getGraphicsQualityMode() !== 'auto' &&
+          this.currentPixelRatio !== this.targetMaxPixelRatio
+        ) {
+          this.currentPixelRatio = this.targetMaxPixelRatio;
+          this.studio.renderer.setPixelRatio(this.currentPixelRatio);
+          this.studio.renderer.setSize(this.width, this.height, false);
+        }
       }
       this.update(dt);
       this.studio.renderer.render(this.scene, this.camera);
