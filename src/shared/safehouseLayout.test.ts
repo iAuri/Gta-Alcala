@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DECOR_CATALOG,
+  DOORWAY_DEFS,
   EXPANSION_WINGS,
   FLOOR_FINISHES,
+  ROOM_DEFS,
+  ROOM_ORDER,
   WALL_FINISHES,
   clampInsideSafehouse,
   createDefaultSafehouseLayout,
@@ -11,6 +14,7 @@ import {
   getRotatedFootprint,
   getVisibleRoomsFrom,
   isFacingTarget,
+  isRoomAbandoned,
   normalizeSafehouseLayout,
   snapToGrid,
   validateDecorPlacement,
@@ -29,6 +33,62 @@ test('getRotatedFootprint swaps width and depth on quarter turns', () => {
   assert.deepEqual(getRotatedFootprint({ width: 2.6, depth: 1.5 }, 3), { width: 1.5, depth: 2.6 });
 });
 
+test('all 10 rooms have zero pairwise interior overlaps', () => {
+  assert.equal(ROOM_ORDER.length, 10);
+  const eps = 1e-6;
+  for (let i = 0; i < ROOM_ORDER.length; i++) {
+    const a = ROOM_DEFS[ROOM_ORDER[i]];
+    for (let j = i + 1; j < ROOM_ORDER.length; j++) {
+      const b = ROOM_DEFS[ROOM_ORDER[j]];
+      const overlapX = Math.min(a.bounds.maxX, b.bounds.maxX) - Math.max(a.bounds.minX, b.bounds.minX);
+      const overlapZ = Math.min(a.bounds.maxZ, b.bounds.maxZ) - Math.max(a.bounds.minZ, b.bounds.minZ);
+      assert.ok(
+        overlapX <= eps || overlapZ <= eps,
+        `Rooms ${a.id} and ${b.id} overlap (${overlapX.toFixed(2)}m x ${overlapZ.toFixed(2)}m)`,
+      );
+    }
+  }
+});
+
+test('every doorway connects two rooms on a shared wall segment', () => {
+  const eps = 0.05;
+  for (const d of DOORWAY_DEFS) {
+    const a = ROOM_DEFS[d.from].bounds;
+    const b = ROOM_DEFS[d.to].bounds;
+    assert.ok(a && b, `Doorway ${d.id} references unknown room`);
+    if (d.orientation === 'ns') {
+      const sharesHorizontal =
+        Math.abs(a.minZ - b.maxZ) < eps || Math.abs(a.maxZ - b.minZ) < eps;
+      assert.ok(sharesHorizontal, `Doorway ${d.id} ns rooms do not share a Z wall`);
+    } else {
+      const sharesVertical =
+        Math.abs(a.minX - b.maxX) < eps || Math.abs(a.maxX - b.minX) < eps;
+      assert.ok(sharesVertical, `Doorway ${d.id} ew rooms do not share an X wall`);
+    }
+  }
+});
+
+test('starter safehouse is completely empty, abandoned, and all 6 expansions start raw', () => {
+  const base = createDefaultSafehouseLayout();
+  assert.equal(base.version, 2);
+  assert.equal(base.placedItems.length, 0);
+  assert.equal(base.ownedCatalogIds.length, 0);
+  assert.deepEqual(base.unlockedExpansions, []);
+
+  assert.equal(base.roomFinishes.living.wall, 'abandoned_plaster');
+  assert.equal(base.roomFinishes.living.floor, 'worn_subfloor');
+  assert.equal(isRoomAbandoned(base.roomFinishes.living), true);
+
+  for (const wing of EXPANSION_WINGS) {
+    const rf = base.roomFinishes[wing.roomId];
+    assert.equal(rf.wall, 'abandoned_plaster', `Expansion ${wing.roomId} must start with abandoned plaster`);
+    assert.equal(rf.floor, 'worn_subfloor', `Expansion ${wing.roomId} must start with worn subfloor`);
+    assert.equal(isRoomAbandoned(rf), true);
+  }
+
+  assert.equal(isRoomAbandoned({ wall: 'warm_plaster', floor: 'oak_parquet' }), false);
+});
+
 test('room lookup respects locked vs unlocked expansion wings', () => {
   assert.equal(getRoomAtPoint(0, 0, []), 'living');
   assert.equal(getRoomAtPoint(0, -7, []), 'grow');
@@ -37,149 +97,165 @@ test('room lookup respects locked vs unlocked expansion wings', () => {
   assert.equal(getRoomAtPoint(-3, 7, []), null);
   assert.equal(getRoomAtPoint(-3, 7, ['lounge']), 'lounge');
   assert.equal(getRoomAtPoint(3, 7, ['studio']), 'studio');
+  assert.equal(getRoomAtPoint(-7.8, -7.5, []), null);
+  assert.equal(getRoomAtPoint(-7.8, -7.5, ['kitchen']), 'kitchen');
+  assert.equal(getRoomAtPoint(7.8, -7.5, ['bathroom']), 'bathroom');
+  assert.equal(getRoomAtPoint(10.0, 7.5, ['gym']), 'gym');
+  assert.equal(getRoomAtPoint(18.0, 0, ['cinema']), 'cinema');
 });
 
-test('portal visibility culls non-adjacent rooms unless overview mode is active', () => {
+test('visibility always returns all unlocked rooms to prevent black doorway walls', () => {
   const fromVault = getVisibleRoomsFrom('vault', []);
   assert.equal(fromVault.has('vault'), true);
   assert.equal(fromVault.has('living'), true);
-  assert.equal(fromVault.has('garage'), false);
-  assert.equal(fromVault.has('grow'), false);
+  assert.equal(fromVault.has('garage'), true);
+  assert.equal(fromVault.has('grow'), true);
+  assert.equal(fromVault.has('kitchen'), false);
 
-  const fromLiving = getVisibleRoomsFrom('living', ['lounge']);
-  assert.equal(fromLiving.has('living'), true);
-  assert.equal(fromLiving.has('grow'), true);
-  assert.equal(fromLiving.has('vault'), true);
-  assert.equal(fromLiving.has('garage'), true);
-  assert.equal(fromLiving.has('lounge'), true);
-  assert.equal(fromLiving.has('studio'), false);
+  const withKitchen = getVisibleRoomsFrom('vault', ['kitchen', 'gym']);
+  assert.equal(withKitchen.has('kitchen'), true);
+  assert.equal(withKitchen.has('gym'), true);
+  assert.equal(withKitchen.has('cinema'), false);
 
-  const overview = getVisibleRoomsFrom('vault', ['lounge', 'studio'], true);
-  assert.equal(overview.size, 6);
+  const overview = getVisibleRoomsFrom('living', EXPANSION_WINGS.map((w) => w.id), true);
+  assert.equal(overview.size, 10);
 });
 
-test('validateDecorPlacement enforces walls, reserved grow/vault/garage sockets, and rug stacking', () => {
-  const base = createDefaultSafehouseLayout();
-
-  // Starter items should all pass validation
-  for (let i = 0; i < base.placedItems.length; i++) {
-    const it = base.placedItems[i];
-    const check = validateDecorPlacement(it, base.placedItems, base.unlockedExpansions, it.instanceId);
-    assert.equal(check.valid, true, `Starter item ${it.instanceId} should be valid: ${check.reason}`);
-  }
-
+test('validateDecorPlacement enforces walls, reserved bays, expansion locks, and rug stacking', () => {
   // Blocking grow bay is rejected
-  const inGrow = validateDecorPlacement(
-    { catalogId: 'armchair_leather', x: 0, z: -8.5, rotSteps: 0 },
-    [],
-    [],
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'armchair_leather', x: 0, z: -8.5, rotSteps: 0 }, [], []).valid,
+    false,
   );
-  assert.equal(inGrow.valid, false);
-
   // Blocking vault door is rejected
-  const inVault = validateDecorPlacement(
-    { catalogId: 'bookshelf', x: -10, z: 0, rotSteps: 0 },
-    [],
-    [],
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'bookshelf', x: -10, z: 0, rotSteps: 0 }, [], []).valid,
+    false,
   );
-  assert.equal(inVault.valid, false);
-
   // Blocking garage lift is rejected
-  const inGarage = validateDecorPlacement(
-    { catalogId: 'tool_cabinet', x: 10.5, z: 0, rotSteps: 0 },
-    [],
-    [],
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'tool_cabinet', x: 10.5, z: 0, rotSteps: 0 }, [], []).valid,
+    false,
   );
-  assert.equal(inGarage.valid, false);
 
-  // Locked lounge is rejected, unlocked lounge succeeds
-  const lockedLounge = validateDecorPlacement(
-    { catalogId: 'bar_table', x: -3.2, z: 8.2, rotSteps: 0 },
-    [],
-    [],
+  // Locked expansion rejected, unlocked succeeds
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'kitchen_island', x: -7.8, z: -7.2, rotSteps: 0 }, [], []).valid,
+    false,
   );
-  assert.equal(lockedLounge.valid, false);
-  const unlockedLounge = validateDecorPlacement(
-    { catalogId: 'bar_table', x: -3.2, z: 8.2, rotSteps: 0 },
+  const kitchenOk = validateDecorPlacement(
+    { catalogId: 'kitchen_island', x: -7.8, z: -7.2, rotSteps: 0 },
     [],
-    ['lounge'],
+    ['kitchen'],
   );
-  assert.equal(unlockedLounge.valid, true);
-  assert.equal(unlockedLounge.roomId, 'lounge');
+  assert.equal(kitchenOk.valid, true);
+  assert.equal(kitchenOk.roomId, 'kitchen');
+
+  const bathOk = validateDecorPlacement(
+    { catalogId: 'freestanding_tub', x: 8.6, z: -8.5, rotSteps: 0 },
+    [],
+    ['bathroom'],
+  );
+  assert.equal(bathOk.valid, true);
+  assert.equal(bathOk.roomId, 'bathroom');
+
+  const gymOk = validateDecorPlacement(
+    { catalogId: 'treadmill_pro', x: 8.2, z: 8.8, rotSteps: 0 },
+    [],
+    ['gym'],
+  );
+  assert.equal(gymOk.valid, true);
+  assert.equal(gymOk.roomId, 'gym');
+
+  const cinemaOk = validateDecorPlacement(
+    { catalogId: 'cinema_screen', x: 20.9, z: 0, rotSteps: 3 },
+    [],
+    ['cinema'],
+  );
+  assert.equal(cinemaOk.valid, true);
+  assert.equal(cinemaOk.roomId, 'cinema');
 
   // Overlapping solid item fails, rug underneath succeeds
-  const overlap = validateDecorPlacement(
-    { catalogId: 'coffee_table', x: -2.6, z: -0.3, rotSteps: 0 },
-    base.placedItems,
-    [],
+  const existing = [
+    { instanceId: 'c1', catalogId: 'coffee_table', x: -2.6, z: -0.3, rotSteps: 0 as const, roomId: 'living' as const },
+  ];
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'armchair_leather', x: -2.6, z: -0.3, rotSteps: 0 }, existing, []).valid,
+    false,
   );
-  assert.equal(overlap.valid, false);
-  const rugStack = validateDecorPlacement(
-    { catalogId: 'persian_rug', x: -2.6, z: -0.3, rotSteps: 0 },
-    base.placedItems,
-    [],
+  assert.equal(
+    validateDecorPlacement({ catalogId: 'persian_rug', x: -2.6, z: -0.3, rotSteps: 0 }, existing, []).valid,
+    true,
   );
-  assert.equal(rugStack.valid, true);
-
-  // New entertainment & decor items validate inside living room
-  for (const id of ['smart_tv_stand', 'tv_credenza', 'fireplace_modern', 'arcade_cabinet', 'pool_table', 'round_jute_rug']) {
-    const res = validateDecorPlacement(
-      { catalogId: id, x: 2.2, z: -0.2, rotSteps: 0 },
-      [],
-      [],
-    );
-    assert.equal(res.valid, true, `Catalog item ${id} should fit cleanly in living room: ${res.reason}`);
-  }
 });
 
-test('clampInsideSafehouse allows open doorways and blocks locked wings', () => {
-  // Walk north from living into grow through open doorway
+test('clampInsideSafehouse allows open doorways and blocks locked expansion wings', () => {
   const intoGrow = clampInsideSafehouse(0, -3.5, 0, -4.6, []);
   assert.equal(intoGrow.z, -4.6);
 
-  // Try walking south into locked lounge -> blocked at wall
   const blockedLounge = clampInsideSafehouse(-3.25, 4.0, -3.25, 5.2, []);
   assert.ok(blockedLounge.z <= 4.16);
 
-  // Once unlocked, walking straight into lounge works
   const openLounge = clampInsideSafehouse(-3.25, 4.0, -3.25, 5.2, ['lounge']);
   assert.equal(openLounge.roomId, 'lounge');
+
+  const blockedKitchen = clampInsideSafehouse(-3.6, -5.45, -5.2, -5.45, []);
+  assert.ok(blockedKitchen.x >= -4.2);
+
+  const openKitchen = clampInsideSafehouse(-3.6, -5.45, -5.2, -5.45, ['kitchen']);
+  assert.equal(openKitchen.roomId, 'kitchen');
+
+  const openBathroom = clampInsideSafehouse(3.6, -5.45, 5.2, -5.45, ['bathroom']);
+  assert.equal(openBathroom.roomId, 'bathroom');
+
+  const openGym = clampInsideSafehouse(10.0, 3.6, 10.0, 5.2, ['gym']);
+  assert.equal(openGym.roomId, 'gym');
+
+  const openCinema = clampInsideSafehouse(13.8, 0, 15.6, 0, ['cinema']);
+  assert.equal(openCinema.roomId, 'cinema');
 });
 
 test('isFacingTarget gates exit door prompt by camera direction', () => {
-  // Standing near front exit door (0, 3.2), door is at (0, 4.2) (south, +Z).
-  // yaw = 0 looks toward -Z (north, into living room) -> must NOT match
   assert.equal(isFacingTarget(0, 3.2, 0, 0, 4.2, 0.58), false);
-  // yaw = Math.PI looks toward +Z (south, straight at the door) -> MUST match
   assert.equal(isFacingTarget(0, 3.2, Math.PI, 0, 4.2, 0.58), true);
-  // yaw = Math.PI / 2 looks sideways (-X, west) -> must NOT match
   assert.equal(isFacingTarget(0, 3.2, Math.PI / 2, 0, 4.2, 0.58), false);
-  // Slightly angled toward door (~30 deg off center) -> MUST match
   assert.equal(isFacingTarget(0, 3.2, Math.PI - 0.5, 0, 4.2, 0.58), true);
-  // Slightly over threshold (~60 deg off center) -> must NOT match
   assert.equal(isFacingTarget(0, 3.2, Math.PI - 1.1, 0, 4.2, 0.58), false);
 });
 
-test('every decor item, wall finish, floor finish, and expansion carries a positive GZC price', () => {
-  assert.ok(DECOR_CATALOG.length >= 25);
+test('all decor items, expansions, and non-starter finishes carry positive GZC prices', () => {
+  assert.ok(DECOR_CATALOG.length >= 45, `Expected >=45 catalog items, got ${DECOR_CATALOG.length}`);
+  assert.equal(EXPANSION_WINGS.length, 6);
   for (const item of DECOR_CATALOG) {
     assert.ok(item.price > 0, `Decor item ${item.id} must have price > 0`);
   }
   for (const wf of WALL_FINISHES) {
-    assert.ok(wf.price > 0, `Wall finish ${wf.id} must have price > 0`);
+    if (wf.isStarterAbandoned) {
+      assert.equal(wf.price, 0, `Starter wall ${wf.id} must cost 0`);
+    } else {
+      assert.ok(wf.price > 0, `Wall finish ${wf.id} must have price > 0`);
+    }
   }
   for (const ff of FLOOR_FINISHES) {
-    assert.ok(ff.price > 0, `Floor finish ${ff.id} must have price > 0`);
+    if (ff.isStarterAbandoned) {
+      assert.equal(ff.price, 0, `Starter floor ${ff.id} must cost 0`);
+    } else {
+      assert.ok(ff.price > 0, `Floor finish ${ff.id} must have price > 0`);
+    }
   }
   for (const wing of EXPANSION_WINGS) {
     assert.ok(wing.price > 0, `Expansion wing ${wing.id} must have price > 0`);
   }
 });
 
-test('normalizeSafehouseLayout safely recovers from malformed input', () => {
+test('normalizeSafehouseLayout handles empty arrays, invalid IDs, and all 6 expansions', () => {
+  const empty = normalizeSafehouseLayout({ placedItems: [], unlockedExpansions: [] });
+  assert.equal(empty.placedItems.length, 0);
+  assert.equal(empty.unlockedExpansions.length, 0);
+
   const recovered = normalizeSafehouseLayout({
     lightingMood: 'invalid',
-    unlockedExpansions: ['lounge', 'nope'],
+    unlockedExpansions: ['lounge', 'kitchen', 'bathroom', 'gym', 'cinema', 'studio', 'nope'],
     placedItems: [
       { instanceId: 'ok', catalogId: 'floor_lamp', x: -4.2, z: 1.5, rotSteps: 1 },
       { instanceId: 'bad', catalogId: 'missing_item', x: 0, z: 0, rotSteps: 0 },
@@ -187,7 +263,7 @@ test('normalizeSafehouseLayout safely recovers from malformed input', () => {
     ],
   });
   assert.equal(recovered.lightingMood, 'warm');
-  assert.deepEqual(recovered.unlockedExpansions, ['lounge']);
+  assert.deepEqual(recovered.unlockedExpansions, ['lounge', 'kitchen', 'bathroom', 'gym', 'cinema', 'studio']);
   assert.equal(recovered.placedItems.length, 1);
   assert.equal(recovered.placedItems[0].instanceId, 'ok');
 });

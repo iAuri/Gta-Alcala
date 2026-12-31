@@ -3,7 +3,6 @@ import {
   Award,
   Bike,
   Building2,
-  ChevronDown,
   CircleDot,
   Droplets,
   Flower2,
@@ -42,6 +41,7 @@ interface Props {
   onFocusOnMap: (prop: PropertyInfo) => void;
   onSetSafehouse: (id: number) => void;
   onEnterSafehouse: (prop: PropertyInfo, initialView?: 'hub' | 'grow' | 'garage' | 'vault') => void;
+  onVisitHouse?: (userId: number, propertyId?: number) => void;
   onNotify?: (text: string) => void;
 }
 
@@ -130,11 +130,11 @@ export const PropertiesPanel: React.FC<Props> = ({
   onFocusOnMap,
   onSetSafehouse,
   onEnterSafehouse,
+  onVisitHouse,
   onNotify,
 }) => {
   const [tab, setTab] = useState<'mias' | 'pasivos' | 'propiedades'>('mias');
   const [zoneFilter, setZoneFilter] = useState<string>('todas');
-  const [houseMenuOpen, setHouseMenuOpen] = useState(false);
   const totalFunds = wallet.balance + Number(wallet.vaultBalance ?? 0);
 
   const myProps = properties.filter((p) => p.ownerUserId === profile.userId);
@@ -158,10 +158,6 @@ export const PropertiesPanel: React.FC<Props> = ({
       onNotify?.('Compra primero una casa o propiedad para tener acceso a las estancias de tu hogar.');
       setTab('propiedades');
     }
-  };
-
-  const handleOpenVault = () => {
-    handleOpenSafehouseActivity('vault');
   };
 
   return (
@@ -189,7 +185,7 @@ export const PropertiesPanel: React.FC<Props> = ({
             {wallet.incomeMultiplierPct}%
           </div>
         </div>
-        <div className="flex flex-col gap-2 shrink-0 w-full sm:w-auto">
+        <div className="flex flex-col gap-2 shrink-0 w-full sm:w-auto sm:max-w-[260px]">
           <button
             onClick={onCollectIncome}
             disabled={wallet.pendingIncome <= 0 || busyKey === 'collect'}
@@ -197,109 +193,27 @@ export const PropertiesPanel: React.FC<Props> = ({
           >
             {busyKey === 'collect' ? 'Recogiendo…' : 'Recoger renta'}
           </button>
-          <button
-            onClick={handleOpenVault}
-            className="w-full px-5 py-2.5 rounded-xl bg-[#241E1A] text-amber-200 hover:bg-[#352C26] hover:text-amber-100 text-xs font-bold transition whitespace-nowrap shrink-0 min-h-[40px] flex items-center justify-center gap-2 border border-amber-900/30 shadow-xs"
-            title="Entrar directamente a la caja fuerte privada y cámara acorazada"
-          >
-            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Caja fuerte privada</span>
-          </button>
-
-          {/* Botón de estancias de la casa (Polen, Taller del coche y más) */}
-          <div className="relative w-full">
+          {mySafehouse ? (
             <button
               type="button"
-              onClick={() => setHouseMenuOpen((prev) => !prev)}
-              className="w-full px-4 py-2.5 rounded-xl bg-[#1D271B] text-[#D8F8B0] hover:bg-[#283827] text-xs font-bold transition whitespace-nowrap shrink-0 min-h-[40px] flex items-center justify-between gap-2 border border-[#44623B] shadow-xs"
-              title="Estancias de la casa: Cultivo de polen, taller del coche y todas las salas"
+              onClick={() => handleOpenSafehouseActivity('hub')}
+              className="w-full px-5 py-2.5 rounded-xl bg-[#1D271B] text-[#D8F8B0] hover:bg-[#283827] text-xs font-bold transition whitespace-nowrap shrink-0 min-h-[40px] flex items-center justify-center gap-2 border border-[#44623B] shadow-xs"
+              title="Entrar en tu casa"
             >
-              <div className="flex items-center gap-2 truncate">
-                <Home className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="truncate">Estancias de la casa</span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-950/80 text-emerald-300 border border-emerald-700/60 font-semibold">
-                  Polen · Taller
-                </span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-emerald-300 transition-transform duration-200 ${
-                    houseMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </div>
+              <Home className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Entrar en casa</span>
             </button>
-
-            {/* Accesos directos rápidos de 1 toque: Polen y Taller del coche */}
-            <div className="grid grid-cols-2 gap-1.5 mt-1.5 w-full">
-              <button
-                type="button"
-                onClick={() => handleOpenSafehouseActivity('grow')}
-                className="py-1.5 px-2 rounded-lg bg-[#1B271A] hover:bg-[#253723] text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-emerald-800/40 transition truncate shadow-2xs"
-                title="Entrar directo al cultivo de polen"
-              >
-                <Leaf className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">Polen ({profile.pollenGrams}g)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenSafehouseActivity('garage')}
-                className="py-1.5 px-2 rounded-lg bg-[#272118] hover:bg-[#362E21] text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-amber-800/40 transition truncate shadow-2xs"
-                title="Entrar directo al taller del coche y personalización"
-              >
-                <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="truncate">Taller coche</span>
-              </button>
-            </div>
-
-            {/* Dropdown con todas las estancias del refugio (ampliable si se crean más cosas dentro de la casa) */}
-            {houseMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setHouseMenuOpen(false)}
-                />
-                <div className="absolute right-0 top-full mt-2 w-full sm:w-72 z-50 rounded-2xl bg-[#172015] border border-[#3E5C38] shadow-2xl p-2 flex flex-col gap-1 animate-in fade-in slide-in-from-top-2 duration-150">
-                  <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-[#A7C499] uppercase tracking-wider truncate">
-                      {mySafehouse?.name ?? 'Tu casa'}
-                    </span>
-                    <span className="text-[10px] text-[#7A8A74] shrink-0">
-                      {SAFEHOUSE_ACTIVITIES.length} estancias
-                    </span>
-                  </div>
-                  {SAFEHOUSE_ACTIVITIES.map((act) => {
-                    const Icon = act.icon;
-                    return (
-                      <button
-                        key={act.id}
-                        type="button"
-                        onClick={() => {
-                          setHouseMenuOpen(false);
-                          handleOpenSafehouseActivity(act.id);
-                        }}
-                        className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 transition flex items-center gap-3 group"
-                      >
-                        <div
-                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${act.colorClass}`}
-                        >
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-white group-hover:text-[#D8F8B0] transition truncate">
-                            {act.name}
-                          </div>
-                          <div className="text-[10px] text-[#9EA899] truncate">
-                            {act.desc}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleOpenSafehouseActivity('hub')}
+              className="w-full px-4 py-2.5 rounded-xl bg-[#F4EFE5] text-[#5C4F42] hover:bg-[#EAE1D0] text-xs font-semibold transition text-center whitespace-normal leading-snug min-h-[40px] flex items-center justify-center gap-2 border border-[#DDD3C1]"
+              title="Compra primero una propiedad para poder entrar en tu casa"
+            >
+              <Home className="w-4 h-4 text-[#8B7963] shrink-0" />
+              <span>Compra primero una propiedad para poder entrar en tu casa</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -558,9 +472,23 @@ export const PropertiesPanel: React.FC<Props> = ({
                           </button>
                         </>
                       ) : isOtherOwned ? (
-                        <div className="flex-1 text-center py-2 text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] rounded-xl min-h-[40px] flex items-center justify-center">
-                          Ocupada
-                        </div>
+                        p.ownerUserId && onVisitHouse ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sfx.tap();
+                              onVisitHouse(p.ownerUserId!, p.id);
+                            }}
+                            className="flex-1 px-4 py-2 rounded-xl bg-[#2E4B3E] hover:bg-[#233A30] text-white text-xs font-semibold transition min-h-[40px] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Home className="w-3.5 h-3.5 shrink-0" />
+                            <span>Visitar casa</span>
+                          </button>
+                        ) : (
+                          <div className="flex-1 text-center py-2 text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] rounded-xl min-h-[40px] flex items-center justify-center">
+                            Ocupada
+                          </div>
+                        )
                       ) : alreadyOwnsOtherLivestock ? (
                         <button
                           type="button"

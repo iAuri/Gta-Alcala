@@ -404,6 +404,7 @@ export interface RankingEntry {
   vaultBalance?: number;
   incomePerHour?: number;
   incomeBreakdown?: IncomeBreakdown;
+  hasSafehouse?: boolean;
 }
 
 export interface GameConfig {
@@ -750,6 +751,24 @@ export interface FishingLakeRemotePlayer {
   fishSpeciesSlug: string | null;
   fishJumpArc: number;
   fishSideVel: number;
+  updatedAt: number;
+}
+
+export interface SafehouseRemotePlayer {
+  uid: string;
+  userId: number;
+  nickname: string;
+  shirtColor: string;
+  pantsColor: string;
+  hatStyle: string;
+  clanColor: string | null;
+  isOwner: boolean;
+  ownerUserId: number;
+  roomId: string;
+  x: number;
+  z: number;
+  yaw: number;
+  moving: boolean;
   updatedAt: number;
 }
 

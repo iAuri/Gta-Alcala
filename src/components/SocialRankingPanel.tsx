@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Banknote, ChevronDown, Gauge, ReceiptText, Send, ShieldCheck, TrendingUp, Trophy, Users } from 'lucide-react';
+import { Banknote, ChevronDown, Gauge, Home, ReceiptText, Send, ShieldCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { CAR_MODELS_BY_SLUG, getWorldAreaActivityLabel } from '../shared/constants.ts';
 import type {
@@ -19,6 +19,7 @@ interface Props {
   onSendMessage: (body: string) => Promise<void>;
   onJoinRoom: (code: string) => Promise<void>;
   onCreateRoom: (name: string) => Promise<string | null>;
+  onVisitHouse?: (userId: number) => void;
 }
 
 interface RankingsPayload {
@@ -51,6 +52,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
   onSendMessage,
   onJoinRoom,
   onCreateRoom,
+  onVisitHouse,
 }) => {
   const [section, setSection] = useState<'ranking' | 'amigos' | 'movimientos'>('ranking');
   const [rankTab, setRankTab] = useState<RankTab>('richest');
@@ -308,6 +310,17 @@ export const SocialRankingPanel: React.FC<Props> = ({
                                   isExpanded ? 'rotate-180' : ''
                                 }`}
                               />
+                            </button>
+                          )}
+                          {onVisitHouse && row.hasSafehouse && row.userId !== profile.userId && (
+                            <button
+                              type="button"
+                              onClick={() => onVisitHouse(row.userId)}
+                              className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[#1D271B] hover:bg-[#2A3927] text-[#D8F8B0] border border-[#44623B] px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap"
+                              title={`Visitar la casa de ${row.name} como invitado`}
+                            >
+                              <Home className="w-3 h-3 shrink-0" />
+                              <span>Visitar casa</span>
                             </button>
                           )}
                         </div>

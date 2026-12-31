@@ -51,6 +51,83 @@ function makeCanvasTexture(
   return tex;
 }
 
+function buildStageNormalRoughness(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  minR: number,
+  maxR: number,
+  repeatX: number,
+  repeatY: number,
+  anisotropy: number,
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+  const nc = document.createElement('canvas');
+  nc.width = w;
+  nc.height = h;
+  const nctx = nc.getContext('2d')!;
+  const nimg = nctx.createImageData(w, h);
+  const rc = document.createElement('canvas');
+  rc.width = w;
+  rc.height = h;
+  const rctx = rc.getContext('2d')!;
+  const rimg = rctx.createImageData(w, h);
+
+  const sample = (x: number, y: number) => src[(((y % h) + h) % h * w + (((x % w) + w) % w)) * 4] / 255;
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const c = sample(x, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+      let nx = -dX * strength;
+      let ny = -dY * strength;
+      let nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      const idx = (y * w + x) * 4;
+      nimg.data[idx] = clamp((nx * 0.5 + 0.5) * 255);
+      nimg.data[idx + 1] = clamp((ny * 0.5 + 0.5) * 255);
+      nimg.data[idx + 2] = clamp((nz * 0.5 + 0.5) * 255);
+      nimg.data[idx + 3] = 255;
+      const rb = clamp((minR + (1 - c) * (maxR - minR)) * 255);
+      rimg.data[idx] = rb;
+      rimg.data[idx + 1] = rb;
+      rimg.data[idx + 2] = rb;
+      rimg.data[idx + 3] = 255;
+    }
+  }
+  nctx.putImageData(nimg, 0, 0);
+  rctx.putImageData(rimg, 0, 0);
+
+  const normalMap = new THREE.CanvasTexture(nc);
+  normalMap.colorSpace = THREE.NoColorSpace;
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(repeatX, repeatY);
+  normalMap.anisotropy = anisotropy;
+
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(repeatX, repeatY);
+  roughnessMap.anisotropy = anisotropy;
+  return { normalMap, roughnessMap };
+}
+
 /**
  * Disposes geometries and materials inside a dynamically replaced car subtree
  * while keeping shared procedural car textures alive for subsequent rebuilds.
@@ -342,82 +419,109 @@ function buildWorkshopStage(
   scene.background = new THREE.Color('#10110f');
   scene.fog = new THREE.Fog('#10110f', 10, 22);
 
-  // Industrial speckled epoxy garage bay floor
+  // Industrial speckled epoxy garage bay floor with joint normals & calibrated sheen
+  const epoxyH = document.createElement('canvas');
+  epoxyH.width = 512;
+  epoxyH.height = 512;
+  const epoxyHCtx = epoxyH.getContext('2d')!;
   const epoxyTex = makeCanvasTexture(
     512,
     512,
     (ctx, w, h) => {
       ctx.fillStyle = '#1f2321';
       ctx.fillRect(0, 0, w, h);
+      epoxyHCtx.fillStyle = '#A8A8A8';
+      epoxyHCtx.fillRect(0, 0, w, h);
 
-      // Subtle concrete tile joints
       ctx.strokeStyle = 'rgba(10, 12, 10, 0.55)';
       ctx.lineWidth = 3;
-      ctx.strokeRect(2, 2, w / 2 - 4, h / 2 - 4);
-      ctx.strokeRect(w / 2 + 2, 2, w / 2 - 4, h / 2 - 4);
-      ctx.strokeRect(2, h / 2 + 2, w / 2 - 4, h / 2 - 4);
-      ctx.strokeRect(w / 2 + 2, h / 2 + 2, w / 2 - 4, h / 2 - 4);
+      epoxyHCtx.strokeStyle = '#303030';
+      epoxyHCtx.lineWidth = 4;
+      for (const [rx, ry] of [
+        [2, 2],
+        [w / 2 + 2, 2],
+        [2, h / 2 + 2],
+        [w / 2 + 2, h / 2 + 2],
+      ]) {
+        ctx.strokeRect(rx, ry, w / 2 - 4, h / 2 - 4);
+        epoxyHCtx.strokeRect(rx, ry, w / 2 - 4, h / 2 - 4);
+      }
 
-      // Epoxy speckles
       for (let i = 0; i < 650; i++) {
         const x = makeSeededHash(i, 1, 88) * w;
         const y = makeSeededHash(i, 2, 88) * h;
         const r = 1 + makeSeededHash(i, 3, 88) * 1.8;
         ctx.fillStyle = i % 3 === 0 ? 'rgba(203,213,225,0.08)' : 'rgba(15,23,42,0.16)';
         ctx.fillRect(x, y, r, r);
+        epoxyHCtx.fillStyle = i % 3 === 0 ? '#C0C0C0' : '#8A8A8A';
+        epoxyHCtx.fillRect(x, y, r, r);
       }
     },
     { repeatX: 5, repeatY: 5, anisotropy: maxAnisotropy },
   );
   ownedTextures.push(epoxyTex);
+  const epoxyMaps = buildStageNormalRoughness(epoxyH, 0.9, 0.24, 0.52, 5, 5, maxAnisotropy);
+  ownedTextures.push(epoxyMaps.normalMap, epoxyMaps.roughnessMap);
 
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(20, 20),
     new THREE.MeshStandardMaterial({
       map: epoxyTex,
-      roughness: 0.34,
-      metalness: 0.24,
+      normalMap: epoxyMaps.normalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughnessMap: epoxyMaps.roughnessMap,
+      roughness: 1,
+      metalness: 0.22,
     }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
 
-  // Yellow hazard bay boundary rectangle around the lift
-  const stripeMat = new THREE.MeshBasicMaterial({
+  // Yellow hazard bay boundary rectangle around the lift (single continuous strips, zero corner overlap)
+  const stripeMat = new THREE.MeshStandardMaterial({
     color: '#eab308',
-    transparent: true,
-    opacity: 0.65,
+    roughness: 0.58,
+    metalness: 0.08,
   });
-  const frontStripe = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 0.09), stripeMat);
+  const frontStripe = new THREE.Mesh(new THREE.PlaneGeometry(5.28, 0.09), stripeMat);
   frontStripe.rotation.x = -Math.PI / 2;
-  frontStripe.position.set(0, 0.006, 1.95);
+  frontStripe.position.set(0, 0.008, 1.95);
   scene.add(frontStripe);
   const backStripe = frontStripe.clone();
   backStripe.position.z = -1.95;
   scene.add(backStripe);
-  const leftStripe = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 3.99), stripeMat);
+  const leftStripe = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 3.81), stripeMat);
   leftStripe.rotation.x = -Math.PI / 2;
-  leftStripe.position.set(-2.6, 0.006, 0);
+  leftStripe.position.set(-2.595, 0.008, 0);
   scene.add(leftStripe);
   const rightStripe = leftStripe.clone();
-  rightStripe.position.x = 2.6;
+  rightStripe.position.x = 2.595;
   scene.add(rightStripe);
 
-  // Ribbed industrial steel back & side walls
+  // Ribbed industrial steel back & side walls with corrugated normal/roughness maps
+  const wallH = document.createElement('canvas');
+  wallH.width = 256;
+  wallH.height = 256;
+  const wallHCtx = wallH.getContext('2d')!;
   const wallTex = makeCanvasTexture(
     256,
     256,
     (ctx, w, h) => {
       ctx.fillStyle = '#252825';
       ctx.fillRect(0, 0, w, h);
+      wallHCtx.fillStyle = '#909090';
+      wallHCtx.fillRect(0, 0, w, h);
       for (let x = 0; x < w; x += 24) {
         ctx.fillStyle = '#1b1d1b';
         ctx.fillRect(x, 0, 8, h);
         ctx.fillStyle = '#30342f';
         ctx.fillRect(x + 8, 0, 4, h);
+        wallHCtx.fillStyle = '#484848';
+        wallHCtx.fillRect(x, 0, 8, h);
+        wallHCtx.fillStyle = '#C8C8C8';
+        wallHCtx.fillRect(x + 8, 0, 4, h);
       }
-      // Subtle lower dado band
       ctx.fillStyle = '#1c1917';
       ctx.fillRect(0, h * 0.62, w, h * 0.38);
       ctx.fillStyle = '#d97706';
@@ -426,10 +530,15 @@ function buildWorkshopStage(
     { repeatX: 6, repeatY: 1, anisotropy: maxAnisotropy },
   );
   ownedTextures.push(wallTex);
+  const wallMaps = buildStageNormalRoughness(wallH, 1.35, 0.44, 0.78, 6, 1, maxAnisotropy);
+  ownedTextures.push(wallMaps.normalMap, wallMaps.roughnessMap);
 
   const wallMat = new THREE.MeshStandardMaterial({
     map: wallTex,
-    roughness: 0.72,
+    normalMap: wallMaps.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: wallMaps.roughnessMap,
+    roughness: 1,
     metalness: 0.42,
     side: THREE.DoubleSide,
   });
@@ -570,11 +679,12 @@ function buildWorkshopStage(
   wallSign.position.set(0, 3.05, -5.5);
   scene.add(wallSign);
 
-  // Heavy-duty yellow/amber hydraulic scissor-lift runways under the car
+  // Heavy-duty hydraulic scissor-lift runways with crossbeams & rubber wheel chocks
   const turntableGroup = new THREE.Group();
   const plinthTopY = 0.16;
-  const liftSteel = new THREE.MeshStandardMaterial({ color: '#333638', roughness: 0.45, metalness: 0.68 });
-  const liftAmber = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.38, metalness: 0.35 });
+  const liftSteel = new THREE.MeshStandardMaterial({ color: '#2B3034', roughness: 0.38, metalness: 0.76 });
+  const liftAmber = new THREE.MeshPhysicalMaterial({ color: '#D97706', roughness: 0.32, metalness: 0.38, clearcoat: 0.45 });
+  const jackPadMat = new THREE.MeshStandardMaterial({ color: '#141517', roughness: 0.88 });
 
   for (const zSide of [-0.78, 0.78]) {
     const deck = new THREE.Mesh(new THREE.BoxGeometry(3.92, 0.08, 0.64), liftSteel);
@@ -593,11 +703,19 @@ function buildWorkshopStage(
     legB.position.x = 1.1;
     turntableGroup.add(legB);
 
+    const chock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.5), jackPadMat);
+    chock.position.set(1.85, plinthTopY + 0.03, zSide);
+    turntableGroup.add(chock);
+
     const ramp = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.05, 0.6), liftSteel);
     ramp.position.set(-2.14, 0.055, zSide);
     ramp.rotation.z = 0.24;
     turntableGroup.add(ramp);
   }
+  // Hydraulic equalizer bridge bar between runways
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 1.56), liftSteel);
+  bridge.position.set(0, 0.04, 0);
+  turntableGroup.add(bridge);
 
   scene.add(turntableGroup);
 

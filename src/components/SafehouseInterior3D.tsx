@@ -5,13 +5,14 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   Compass,
   Grid,
+  Hand,
   Home,
   Lock,
-  Moon,
   Move,
   Paintbrush,
   Pencil,
@@ -19,12 +20,12 @@ import {
   RotateCw,
   ShieldCheck,
   Sofa,
-  Sun,
-  Sunrise,
   Trash2,
   Undo2,
+  Users,
   X,
 } from 'lucide-react';
+import { VirtualJoystick } from './VirtualJoystick.tsx';
 import {
   DECOR_CATALOG,
   DECOR_CATALOG_BY_ID,
@@ -39,10 +40,15 @@ import {
   type PlacedDecorItem,
   type SafehouseExpansionId,
   type SafehouseLayoutState,
-  type SafehouseLightingMood,
   type SafehouseRoomId,
 } from '../shared/safehouseLayout.ts';
-import type { GrowPotInfo, PlayerCarInfo, PropertyInfo, WalletInfo } from '../shared/types.ts';
+import type {
+  GrowPotInfo,
+  PlayerCarInfo,
+  PropertyInfo,
+  SafehouseRemotePlayer,
+  WalletInfo,
+} from '../shared/types.ts';
 import {
   SafehouseInteriorEngine,
   type InteractHint,
@@ -57,6 +63,10 @@ const CATEGORY_LABELS: Array<{ id: DecorCategory | 'all'; label: string }> = [
   { id: 'ocio', label: 'Ocio / TV' },
   { id: 'asientos', label: 'Asientos' },
   { id: 'mesas', label: 'Mesas' },
+  { id: 'cocina', label: 'Cocina' },
+  { id: 'bano', label: 'Baño' },
+  { id: 'gym', label: 'Gym' },
+  { id: 'cine', label: 'Cine' },
   { id: 'iluminacion', label: 'Luz' },
   { id: 'almacenaje', label: 'Muebles' },
   { id: 'decoracion', label: 'Deco' },
@@ -71,6 +81,14 @@ export interface SafehouseInterior3DProps {
   activeCar: PlayerCarInfo | null;
   layout: SafehouseLayoutState;
   paused: boolean;
+  readOnly?: boolean;
+  guestOwnerName?: string;
+  ownerUserId: number;
+  myUid?: string;
+  pantsColor?: string;
+  onSendWs?: (payload: Record<string, unknown>) => void;
+  onSubscribeSafehouse?: (cb: (msg: Record<string, unknown>) => void) => () => void;
+  onRemoteLayoutUpdate?: (next: SafehouseLayoutState) => void;
   onLayoutChange: (next: SafehouseLayoutState) => void;
   onPurchaseDecor?: (
     kind: 'item' | 'wall' | 'floor' | 'expansion',
@@ -89,6 +107,14 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
   activeCar,
   layout,
   paused,
+  readOnly = false,
+  guestOwnerName,
+  ownerUserId,
+  myUid,
+  pantsColor,
+  onSendWs,
+  onSubscribeSafehouse,
+  onRemoteLayoutUpdate,
   onLayoutChange,
   onPurchaseDecor,
   onOpenStation,
@@ -100,6 +126,10 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const purchasingRef = useRef(false);
+  const onSendWsRef = useRef(onSendWs);
+  onSendWsRef.current = onSendWs;
+  const onRemoteLayoutRef = useRef(onRemoteLayoutUpdate);
+  onRemoteLayoutRef.current = onRemoteLayoutUpdate;
 
   const [currentRoom, setCurrentRoom] = useState<SafehouseRoomId>('living');
   const [interactHint, setInteractHint] = useState<InteractHint | null>(null);
@@ -110,16 +140,22 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [rotSteps, setRotSteps] = useState<0 | 1 | 2 | 3>(0);
   const [gridSnap, setGridSnap] = useState(true);
+  const [editDragMode, setEditDragMode] = useState<'orbit' | 'pan'>('orbit');
   const [paintRoom, setPaintRoom] = useState<SafehouseRoomId>('living');
   const [toast, setToast] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<SafehouseLayoutState[]>([]);
   const [purchasing, setPurchasing] = useState(false);
+  const [remotePlayersList, setRemotePlayersList] = useState<SafehouseRemotePlayer[]>([]);
+  const [ghostPreview, setGhostPreview] = useState<{
+    x: number;
+    z: number;
+    valid: boolean;
+    reason?: string;
+  } | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const [dockHeight, setDockHeight] = useState(60);
 
-  // Touch joystick state
-  const joyBaseRef = useRef<{ x: number; y: number } | null>(null);
-  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-
-  const editMode = dockTab === 'furniture' || dockTab === 'paint' || dockTab === 'expand';
+  const editMode = !readOnly && (dockTab === 'furniture' || dockTab === 'paint' || dockTab === 'expand');
   const totalWealth = Math.max(0, Number(wallet.balance ?? 0)) + Math.max(0, Number(wallet.vaultBalance ?? 0));
 
   const showToast = (msg: string) => {
@@ -137,15 +173,18 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
   const handleInteractRef = useRef<(id: SafehouseInteractId) => void>(() => {});
   handleInteractRef.current = (id) => {
     sfx.tap();
+    if (id === 'door_exit') {
+      onExitHouse();
+      return;
+    }
+    if (readOnly) return;
     if (id === 'grow_bay') {
       onOpenStation('grow');
     } else if (id === 'vault_bay') {
       onOpenStation('vault');
     } else if (id === 'garage_bay') {
       onOpenStation('garage');
-    } else if (id === 'door_exit') {
-      onExitHouse();
-    } else if (id === 'expansion_lounge' || id === 'expansion_studio') {
+    } else if (id.startsWith('expansion_')) {
       setDockTab('expand');
       setDockOpen(true);
     }
@@ -153,7 +192,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
 
   const handlePlacementClickRef = useRef<(x: number, z: number, valid: boolean, reason?: string) => void>(() => {});
   handlePlacementClickRef.current = (x, z, valid, reason) => {
-    if (purchasingRef.current) return;
+    if (readOnly || purchasingRef.current) return;
     const activeCatId = placingCatalogId;
     if (!activeCatId) return;
     if (!valid) {
@@ -248,6 +287,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
         vaultBalance: Number(wallet.vaultBalance ?? 0),
         cashBalance: Number(wallet.balance ?? 0),
         activeCar,
+        readOnly,
       },
       {
         onRoomChange: (rid) => {
@@ -258,6 +298,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
         onInteract: (id) => handleInteractRef.current(id),
         onPlacementClick: (x, z, valid, reason) =>
           handlePlacementClickRef.current(x, z, valid, reason),
+        onGhostPreviewChange: (preview) => setGhostPreview(preview),
         onSelectPlacedItem: (instanceId) => {
           setSelectedInstanceId(instanceId);
           setPlacingCatalogId(null);
@@ -271,7 +312,21 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [property.id]);
+  }, [property.id, readOnly]);
+
+  // Measure bottom dock height dynamically so the adaptive touchpad & confirm bar never overlap it
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) setDockHeight(Math.round(h));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Sync live game state (grow pots, vault balance, cash, car, layout)
   useEffect(() => {
@@ -284,29 +339,138 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
     });
   }, [layout, pots, wallet.vaultBalance, wallet.balance, activeCar]);
 
+  // Auto-drop furniture in hand whenever leaving the Muebles section
+  useEffect(() => {
+    if (dockTab !== 'furniture') {
+      setPlacingCatalogId(null);
+      setSelectedInstanceId(null);
+      setGhostPreview(null);
+    }
+  }, [dockTab]);
+
+  // Sync drag mode (orbit vs pan) for Edit mode
+  useEffect(() => {
+    engineRef.current?.setEditDragMode(editDragMode);
+  }, [editDragMode]);
+
   // Sync edit mode / ghost preview
   useEffect(() => {
+    const activePlacing = dockTab === 'furniture' && editMode ? placingCatalogId : null;
+    const activeSelected = dockTab === 'furniture' && editMode ? selectedInstanceId : null;
+    const movingSource =
+      activePlacing && activeSelected
+        ? layoutRef.current.placedItems.find((i) => i.instanceId === activeSelected)
+        : null;
     engineRef.current?.setEditState({
       mode: editMode ? 'edit' : 'explore',
-      catalogId: editMode ? placingCatalogId : null,
+      catalogId: activePlacing,
       rotSteps,
       gridSnap,
-      selectedInstanceId: editMode ? selectedInstanceId : null,
+      selectedInstanceId: activeSelected,
+      initialGhostPos: movingSource ? { x: movingSource.x, z: movingSource.z } : null,
     });
-  }, [editMode, placingCatalogId, rotSteps, gridSnap, selectedInstanceId]);
+  }, [editMode, dockTab, placingCatalogId, rotSteps, gridSnap, selectedInstanceId]);
 
   // Pause background 3D loop when nested Grow/Vault/Garage overlay is open
   useEffect(() => {
     engineRef.current?.setPaused(paused);
   }, [paused]);
 
-  // R rotates item during Edit mode; Escape cancels active placement
+  // Real-time WebSocket multiplayer sync inside this house (owner + all guests see each other)
+  useEffect(() => {
+    if (!ownerUserId || !onSubscribeSafehouse) return;
+    const localMap = new Map<string, SafehouseRemotePlayer>();
+    const pushList = () => {
+      const list = [...localMap.values()];
+      setRemotePlayersList(list);
+      engineRef.current?.setRemotePlayers(list);
+    };
+
+    const unsub = onSubscribeSafehouse((msg) => {
+      const type = String(msg.type ?? '');
+      if (type === 'safehouse:presence_init' && Number(msg.ownerUserId) === ownerUserId && Array.isArray(msg.players)) {
+        localMap.clear();
+        for (const p of msg.players as SafehouseRemotePlayer[]) {
+          if (myUid && p.uid === myUid) continue;
+          localMap.set(p.uid, p);
+        }
+        pushList();
+      } else if (type === 'safehouse:player_joined' && msg.player) {
+        const p = msg.player as SafehouseRemotePlayer;
+        if (p.ownerUserId !== ownerUserId || (myUid && p.uid === myUid)) return;
+        localMap.set(p.uid, p);
+        pushList();
+        showToast(`${p.nickname} entró en la casa`);
+      } else if (type === 'safehouse:player_moved' && msg.player) {
+        const p = msg.player as SafehouseRemotePlayer;
+        if (p.ownerUserId !== ownerUserId || (myUid && p.uid === myUid)) return;
+        localMap.set(p.uid, p);
+        engineRef.current?.upsertRemotePlayer(p);
+      } else if (type === 'safehouse:player_left' && typeof msg.uid === 'string') {
+        if (localMap.delete(msg.uid)) {
+          engineRef.current?.removeRemotePlayer(msg.uid);
+          setRemotePlayersList([...localMap.values()]);
+        }
+      } else if (type === 'safehouse:layout_updated' && Number(msg.ownerUserId) === ownerUserId && msg.layout) {
+        if (readOnly && onRemoteLayoutRef.current) {
+          onRemoteLayoutRef.current(msg.layout as SafehouseLayoutState);
+        }
+      }
+    });
+
+    const sendEnter = () => {
+      const pose = engineRef.current?.getPlayerPose();
+      onSendWsRef.current?.({
+        type: 'safehouse:enter',
+        ownerUserId,
+        pantsColor,
+        x: pose?.x ?? 0,
+        z: pose?.z ?? 2.8,
+        yaw: pose?.yaw ?? 0,
+        roomId: pose?.roomId ?? 'living',
+      });
+    };
+    sendEnter();
+
+    let lastSent = '';
+    const moveTimer = window.setInterval(() => {
+      const pose = engineRef.current?.getPlayerPose();
+      if (!pose) return;
+      const sig = `${pose.x}|${pose.z}|${pose.yaw}|${pose.roomId}|${pose.moving ? 1 : 0}`;
+      if (sig === lastSent) return;
+      lastSent = sig;
+      onSendWsRef.current?.({
+        type: 'safehouse:move',
+        ownerUserId,
+        x: pose.x,
+        z: pose.z,
+        yaw: pose.yaw,
+        roomId: pose.roomId,
+        moving: pose.moving,
+      });
+    }, 100);
+
+    return () => {
+      window.clearInterval(moveTimer);
+      unsub();
+      onSendWsRef.current?.({ type: 'safehouse:leave', ownerUserId });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerUserId, myUid, onSubscribeSafehouse, readOnly]);
+
+  // R rotates item during Edit mode; Enter confirms placement; Escape cancels active placement
   useEffect(() => {
     if (paused) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (editMode && (e.key === 'r' || e.key === 'R')) {
         setRotSteps((r) => ((r + 1) % 4) as 0 | 1 | 2 | 3);
+      } else if (editMode && e.key === 'Enter' && placingCatalogId) {
+        e.preventDefault();
+        const ghost = engineRef.current?.getGhostPreview();
+        if (ghost) {
+          handlePlacementClickRef.current(ghost.x, ghost.z, ghost.valid, ghost.reason);
+        }
       } else if (e.key === 'Escape' && (placingCatalogId || selectedInstanceId)) {
         setPlacingCatalogId(null);
         setSelectedInstanceId(null);
@@ -330,11 +494,6 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
 
   const unlockedRooms = ROOM_ORDER.filter((id) => isRoomUnlocked(id, layout.unlockedExpansions));
   const currentRoomDef = ROOM_DEFS[currentRoom];
-
-  const handleSetMood = (mood: SafehouseLightingMood) => {
-    sfx.tap();
-    commitLayout({ ...layout, lightingMood: mood }, false);
-  };
 
   const handleUndo = () => {
     if (undoStack.length === 0) return;
@@ -527,29 +686,25 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
     })();
   };
 
-  // Virtual touch joystick handlers
-  const handleJoyStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const rect = e.currentTarget.getBoundingClientRect();
-    joyBaseRef.current = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  const handleConfirmPlacement = () => {
+    if (!placingCatalogId || purchasingRef.current) return;
+    const ghost = ghostPreview ?? engineRef.current?.getGhostPreview();
+    if (!ghost) {
+      sfx.lose();
+      showToast('Toca el suelo para posicionar el objeto');
+      return;
+    }
+    handlePlacementClickRef.current(ghost.x, ghost.z, ghost.valid, ghost.reason);
   };
-  const handleJoyMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!joyBaseRef.current) return;
-    const maxR = 32;
-    const dx = e.clientX - joyBaseRef.current.x;
-    const dy = e.clientY - joyBaseRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    const clamp = dist > maxR ? maxR / dist : 1;
-    const nx = dx * clamp;
-    const ny = dy * clamp;
-    setJoyKnob({ x: nx, y: ny });
-    engineRef.current?.setTouchMove(nx / maxR, -ny / maxR);
+
+  const handleCancelPlacement = () => {
+    sfx.tap();
+    setPlacingCatalogId(null);
+    setSelectedInstanceId(null);
   };
-  const handleJoyEnd = () => {
-    joyBaseRef.current = null;
-    setJoyKnob({ x: 0, y: 0 });
-    engineRef.current?.setTouchMove(0, 0);
-  };
+
+  const activePlacingDef = placingCatalogId ? DECOR_CATALOG_BY_ID.get(placingCatalogId) ?? null : null;
+  const showConfirmBar = Boolean(editMode && dockTab === 'furniture' && activePlacingDef && !paused);
 
   return (
     <div className="relative flex-1 w-full h-full overflow-hidden bg-[#121612]">
@@ -565,38 +720,55 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-display text-sm sm:text-base font-bold text-white truncate">
-                {property.name}
+                {readOnly ? `INVITADO · Casa de ${guestOwnerName || 'Vecino'}` : property.name}
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  sfx.tap();
-                  onOpenRename();
-                }}
-                className="p-1 rounded-md text-[#B7C4AF] hover:text-white hover:bg-white/10 transition shrink-0"
-                title="Renombrar casa"
-                aria-label="Renombrar casa"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.tap();
+                    onOpenRename();
+                  }}
+                  className="p-1 rounded-md text-[#B7C4AF] hover:text-white hover:bg-white/10 transition shrink-0"
+                  title="Renombrar casa"
+                  aria-label="Renombrar casa"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="text-[11px] text-[#9FAF98] truncate">
-              {editMode ? 'Vista de edición y decoración' : currentRoomDef.name}
+              {readOnly
+                ? `${property.name} · Solo lectura · ${currentRoomDef.name}`
+                : editMode
+                  ? 'Vista de edición y decoración'
+                  : currentRoomDef.name}
             </div>
           </div>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <div className="hidden md:flex items-center gap-2.5 rounded-xl bg-[#151A15]/92 border border-white/12 px-3 py-2 text-xs font-mono-num text-[#DCE2D7] shadow-lg">
-            <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
-            <span className="text-white/25">·</span>
-            <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
-            </span>
-            <span className="text-white/25">·</span>
-            <span className="text-amber-300 font-semibold">{pollenGrams}g</span>
-          </div>
+          {remotePlayersList.length > 0 && (
+            <div
+              className="flex items-center gap-1.5 rounded-xl bg-[#13251B]/95 border border-emerald-400/45 px-2.5 h-10 text-xs font-bold text-emerald-200 shadow-lg"
+              title={remotePlayersList.map((p) => p.nickname).join(', ')}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>{remotePlayersList.length + 1}</span>
+            </div>
+          )}
+          {!readOnly && (
+            <div className="hidden md:flex items-center gap-2.5 rounded-xl bg-[#151A15]/92 border border-white/12 px-3 py-2 text-xs font-mono-num text-[#DCE2D7] shadow-lg">
+              <span>{wallet.balance.toLocaleString('es-ES')} GZC</span>
+              <span className="text-white/25">·</span>
+              <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {Number(wallet.vaultBalance ?? 0).toLocaleString('es-ES')}
+              </span>
+              <span className="text-white/25">·</span>
+              <span className="text-amber-300 font-semibold">{pollenGrams}g</span>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -623,7 +795,8 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
         <button
           type="button"
           onClick={() => handleInteractRef.current(interactHint.id)}
-          className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:bottom-30 z-20 flex items-center gap-3 rounded-2xl bg-[#161E16]/95 hover:bg-[#202B20] border border-emerald-400/60 px-4 py-2.5 text-left shadow-2xl transition max-w-[92vw]"
+          style={{ bottom: `${dockHeight + 14}px` }}
+          className="absolute right-3 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-20 flex items-center gap-3 rounded-2xl bg-[#161E16]/95 hover:bg-[#202B20] border border-emerald-400/60 px-4 py-2.5 text-left shadow-2xl transition max-w-[calc(100vw-160px)] sm:max-w-[92vw]"
         >
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500 text-xs font-black text-[#0E160E]">
             E
@@ -635,68 +808,155 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
         </button>
       )}
 
-      {/* Mobile virtual joystick (only visible on small screens while exploring) */}
-      {!editMode && !paused && (
+      {/* Adaptive floating touchpad matching the normal map (works in Explore & Edit modes) */}
+      {!paused && (
         <div
-          onPointerDown={handleJoyStart}
-          onPointerMove={handleJoyMove}
-          onPointerUp={handleJoyEnd}
-          onPointerCancel={handleJoyEnd}
-          className="sm:hidden absolute left-4 bottom-24 z-20 flex h-20 w-20 items-center justify-center rounded-full bg-[#151A15]/75 border border-white/20 touch-none"
-          aria-label="Moverse por la casa"
+          className="absolute left-[max(0.25rem,env(safe-area-inset-left))] z-20 transition-[bottom] duration-150"
+          style={{
+            bottom: `${dockHeight + (showConfirmBar ? 74 : 4)}px`,
+          }}
         >
-          <div
-            className="h-8 w-8 rounded-full bg-[#D9F99D]/85 shadow-md"
-            style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
+          <VirtualJoystick
+            compact={dockOpen || editMode}
+            onMove={(dx, dy) => engineRef.current?.setTouchMove(dx, -dy)}
           />
         </div>
       )}
 
       {/* Selected placed furniture quick-bar in Edit mode */}
       {editMode && selectedItem && !placingCatalogId && (
-        <div className="absolute top-18 left-3 sm:left-4 z-20 flex items-center gap-1.5 rounded-xl bg-[#151A15]/95 border border-amber-400/55 px-3 py-2 shadow-xl">
-          <span className="text-xs font-bold text-amber-300 mr-1">
+        <div className="absolute top-18 left-3 right-3 sm:right-auto sm:left-4 z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#151A15]/95 border border-amber-400/55 px-3 py-2 shadow-xl max-w-md">
+          <span className="text-xs font-bold text-amber-300 truncate max-w-[150px] sm:max-w-none">
             {DECOR_CATALOG_BY_ID.get(selectedItem.catalogId)?.name ?? 'Objeto'}
           </span>
-          <button
-            type="button"
-            onClick={handleMoveSelected}
-            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
-            title="Mover"
-          >
-            <Move className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRotateSelected}
-            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
-            title="Girar 90°"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleDeleteSelected}
-            className="p-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-200"
-            title="Quitar"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleMoveSelected}
+              className="flex items-center gap-1 px-2.5 min-h-[40px] rounded-xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/45 text-sky-100 text-[11px] font-bold"
+              title="Mover objeto"
+            >
+              <Move className="h-3.5 w-3.5" />
+              <span>Mover</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRotateSelected}
+              className="flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white"
+              title="Girar 90°"
+              aria-label="Girar 90°"
+            >
+              <RotateCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              className="flex items-center gap-1 px-2.5 min-h-[40px] rounded-xl bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11px] font-bold"
+              title="Quitar objeto"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Quitar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedInstanceId(null)}
+              className="flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/18 text-[#C4CEC0]"
+              title="Cerrar selección"
+              aria-label="Cerrar selección"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile-first Confirmation Bar (✓ put / ✕ cancel) for both Compra and Mover modes */}
+      {showConfirmBar && activePlacingDef && (
+        <div
+          className="absolute left-2 right-2 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-lg z-30 pointer-events-auto"
+          style={{ bottom: `${dockHeight + 8}px` }}
+        >
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#141914]/96 border border-white/18 px-3 py-2 shadow-2xl">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                    ghostPreview?.valid ? 'bg-emerald-400' : 'bg-rose-400'
+                  }`}
+                />
+                <span className="text-xs font-bold text-white truncate">
+                  {selectedInstanceId
+                    ? `Moviendo: ${activePlacingDef.name}`
+                    : `${activePlacingDef.name} · ${activePlacingDef.price.toLocaleString('es-ES')} GZC`}
+                </span>
+              </div>
+              <div
+                className={`text-[10.5px] truncate mt-0.5 ${
+                  ghostPreview?.valid === false ? 'text-rose-300' : 'text-[#A9B8A3]'
+                }`}
+              >
+                {ghostPreview?.valid === false
+                  ? ghostPreview.reason || 'Posición bloqueada · toca otra zona'
+                  : 'Toca el suelo para colocar · Pulsa ✓ para confirmar'}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.tap();
+                  setRotSteps((r) => ((r + 1) % 4) as 0 | 1 | 2 | 3);
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white active:scale-95 transition"
+                title="Girar 90°"
+                aria-label="Girar 90°"
+              >
+                <RotateCw className="h-4.5 w-4.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelPlacement}
+                className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white active:scale-95 transition shadow-md"
+                title="Quitar objeto a poner"
+                aria-label="Quitar objeto a poner"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                disabled={purchasing}
+                onClick={handleConfirmPlacement}
+                className={`flex h-11 min-w-[48px] px-3 items-center justify-center gap-1 rounded-xl font-bold text-xs active:scale-95 transition shadow-md disabled:opacity-50 ${
+                  ghostPreview?.valid
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-[#0A140A]'
+                    : 'bg-white/15 text-white/75'
+                }`}
+                title="Confirmar y poner aquí"
+                aria-label="Confirmar y poner aquí"
+              >
+                <Check className="h-5 w-5 stroke-[2.6]" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* Collapsible Unified Bottom Dock */}
       <div className="absolute bottom-2 left-2 right-2 sm:left-4 sm:right-4 z-20 flex flex-col items-center pointer-events-none pb-safe">
-        <div className="pointer-events-auto w-full max-w-4xl rounded-2xl bg-[#141914]/94 border border-white/14 shadow-2xl overflow-hidden">
+        <div ref={dockRef} className="pointer-events-auto w-full max-w-4xl rounded-2xl bg-[#141914]/94 border border-white/14 shadow-2xl overflow-hidden">
           {/* Tab header bar */}
-          <div className={`flex items-center justify-between gap-2 px-2.5 py-2 ${dockOpen ? 'border-b border-white/10' : ''}`}>
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {[
-                { id: 'explore' as DockTab, label: 'Explorar', icon: Compass },
-                { id: 'furniture' as DockTab, label: 'Muebles', icon: Sofa },
-                { id: 'paint' as DockTab, label: 'Pintura', icon: Paintbrush },
-                { id: 'expand' as DockTab, label: 'Ampliar', icon: Plus },
-              ].map((tab) => {
+          <div className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-2 ${dockOpen ? 'border-b border-white/10' : ''}`}>
+            <div className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar min-w-0">
+              {(readOnly
+                ? [{ id: 'explore' as DockTab, label: 'Explorar', icon: Compass }]
+                : [
+                    { id: 'explore' as DockTab, label: 'Explorar', icon: Compass },
+                    { id: 'furniture' as DockTab, label: 'Muebles', icon: Sofa },
+                    { id: 'paint' as DockTab, label: 'Pintura', icon: Paintbrush },
+                    { id: 'expand' as DockTab, label: 'Ampliar', icon: Plus },
+                  ]
+              ).map((tab) => {
                 const Icon = tab.icon;
                 const active = dockTab === tab.id;
                 return (
@@ -707,18 +967,18 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                       sfx.tap();
                       setDockTab(tab.id);
                       setDockOpen(true);
-                      if (tab.id === 'explore') {
+                      if (tab.id !== 'furniture') {
                         setPlacingCatalogId(null);
                         setSelectedInstanceId(null);
                       }
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition ${
                       active
                         ? 'bg-[#3F5A36] text-[#ECFCCB]'
                         : 'text-[#B7C2B0] hover:bg-white/8 hover:text-white'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
+                    <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -772,41 +1032,40 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    <div className="flex items-center gap-1 rounded-xl bg-black/30 p-0.5 border border-white/10">
-                      {[
-                        { id: 'warm' as SafehouseLightingMood, icon: Sunrise, title: 'Luz cálida' },
-                        { id: 'day' as SafehouseLightingMood, icon: Sun, title: 'Día natural' },
-                        { id: 'night' as SafehouseLightingMood, icon: Moon, title: 'Noche íntima' },
-                      ].map((m) => {
-                        const Icon = m.icon;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => handleSetMood(m.id)}
-                            title={m.title}
-                            className={`p-1.5 rounded-lg transition ${
-                              layout.lightingMood === m.id
-                                ? 'bg-amber-500/25 text-amber-200'
-                                : 'text-[#9BA696] hover:text-white'
-                            }`}
-                          >
-                            <Icon className="h-3.5 w-3.5" />
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="hidden lg:block text-[11px] text-[#8E9B88] whitespace-nowrap">
-                      WASD mover · Arrastrar mirar · Click en sala
-                    </div>
+                  <div className="hidden lg:block text-[11px] text-[#8E9B88] whitespace-nowrap shrink-0">
+                    WASD mover · Arrastrar mirar · Click en sala
                   </div>
                 </div>
               )}
 
-              {dockTab === 'furniture' && (
-                <div className="space-y-2.5">
+              {!readOnly && dockTab === 'furniture' && (
+                <div className="space-y-2">
+                  {/* Room jump chips so you can carry furniture directly to any unlocked room */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      {unlockedRooms.map((rid) => (
+                        <button
+                          key={rid}
+                          type="button"
+                          onClick={() => {
+                            sfx.tap();
+                            engineRef.current?.jumpToRoom(rid);
+                          }}
+                          className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold whitespace-nowrap border transition ${
+                            currentRoom === rid
+                              ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200'
+                              : 'bg-white/5 border-white/10 text-[#B4BFA9] hover:bg-white/10'
+                          }`}
+                        >
+                          {ROOM_DEFS[rid].shortName}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="hidden lg:inline text-[10px] text-[#8E9B88] whitespace-nowrap shrink-0">
+                      WASD mover · Clic der. desplazar · R girar
+                    </span>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                       {CATEGORY_LABELS.map((cat) => (
@@ -825,7 +1084,20 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditDragMode((m) => (m === 'orbit' ? 'pan' : 'orbit'))}
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                          editDragMode === 'pan'
+                            ? 'bg-sky-500/25 border-sky-400/55 text-sky-200'
+                            : 'bg-white/5 border-white/10 text-[#C4CEC0]'
+                        }`}
+                        title="Alternar arrastrar entre girar cámara o mover por la casa"
+                      >
+                        <Hand className="h-3 w-3" />
+                        <span>{editDragMode === 'pan' ? 'Mover' : 'Girar'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setGridSnap((g) => !g)}
@@ -846,18 +1118,6 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                         <RotateCw className="h-3 w-3" />
                         <span>{rotSteps * 90}°</span>
                       </button>
-                      {placingCatalogId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlacingCatalogId(null);
-                            setSelectedInstanceId(null);
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/25 text-rose-100"
-                        >
-                          Cancelar
-                        </button>
-                      )}
                     </div>
                   </div>
 
@@ -905,7 +1165,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                 </div>
               )}
 
-              {dockTab === 'paint' && (
+              {!readOnly && dockTab === 'paint' && (
                 <div className="space-y-2.5">
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                     {unlockedRooms.map((rid) => (
@@ -929,8 +1189,11 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <div className="text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">Paredes</div>
-                      <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
+                        <span>Paredes ({WALL_FINISHES.length})</span>
+                        <span className="normal-case tracking-normal text-[#7E8C79]">Desliza →</span>
+                      </div>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1.5">
                         {WALL_FINISHES.map((wf) => {
                           const active = layout.roomFinishes[paintRoom].wall === wf.id;
                           const owned = layout.ownedWallFinishes.includes(wf.id);
@@ -939,20 +1202,21 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                               key={wf.id}
                               type="button"
                               disabled={purchasing}
+                              title={wf.name}
                               onClick={() => handleApplyWallFinish(wf.id)}
-                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-20 transition disabled:opacity-55 ${
+                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
                                 active ? 'border-emerald-400 bg-white/10' : 'border-white/10 hover:bg-white/8'
                               }`}
                             >
                               <span
-                                className="h-6 w-14 rounded-md border border-white/20"
+                                className="h-6 w-16 rounded-md border border-white/20"
                                 style={{ backgroundColor: wf.baseColor }}
                               />
-                              <span className="text-[10px] text-white truncate w-full text-center">
-                                {wf.name.split(' ')[0]}
+                              <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
+                                {wf.name}
                               </span>
-                              <span className={`text-[9px] font-mono-num ${owned ? 'text-emerald-300' : 'text-amber-300'}`}>
-                                {owned ? 'Adquirido' : `${wf.price.toLocaleString('es-ES')}`}
+                              <span className={`text-[9px] font-mono-num ${wf.price === 0 ? 'text-[#96A290]' : owned ? 'text-emerald-300' : 'text-amber-300'}`}>
+                                {wf.price === 0 ? 'Base' : owned ? 'Adquirido' : `${wf.price.toLocaleString('es-ES')} GZC`}
                               </span>
                             </button>
                           );
@@ -961,8 +1225,11 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                     </div>
 
                     <div>
-                      <div className="text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">Suelos</div>
-                      <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
+                        <span>Suelos ({FLOOR_FINISHES.length})</span>
+                        <span className="normal-case tracking-normal text-[#7E8C79]">Desliza →</span>
+                      </div>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1.5">
                         {FLOOR_FINISHES.map((ff) => {
                           const active = layout.roomFinishes[paintRoom].floor === ff.id;
                           const owned = layout.ownedFloorFinishes.includes(ff.id);
@@ -971,20 +1238,21 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                               key={ff.id}
                               type="button"
                               disabled={purchasing}
+                              title={ff.name}
                               onClick={() => handleApplyFloorFinish(ff.id)}
-                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-20 transition disabled:opacity-55 ${
+                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
                                 active ? 'border-emerald-400 bg-white/10' : 'border-white/10 hover:bg-white/8'
                               }`}
                             >
                               <span
-                                className="h-6 w-14 rounded-md border border-white/20"
+                                className="h-6 w-16 rounded-md border border-white/20"
                                 style={{ backgroundColor: ff.baseColor }}
                               />
-                              <span className="text-[10px] text-white truncate w-full text-center">
-                                {ff.name.split(' ')[0]}
+                              <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
+                                {ff.name}
                               </span>
-                              <span className={`text-[9px] font-mono-num ${owned ? 'text-emerald-300' : 'text-amber-300'}`}>
-                                {owned ? 'Adquirido' : `${ff.price.toLocaleString('es-ES')}`}
+                              <span className={`text-[9px] font-mono-num ${ff.price === 0 ? 'text-[#96A290]' : owned ? 'text-emerald-300' : 'text-amber-300'}`}>
+                                {ff.price === 0 ? 'Base' : owned ? 'Adquirido' : `${ff.price.toLocaleString('es-ES')} GZC`}
                               </span>
                             </button>
                           );
@@ -995,22 +1263,22 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                 </div>
               )}
 
-              {dockTab === 'expand' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {!readOnly && dockTab === 'expand' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
                   {EXPANSION_WINGS.map((wing) => {
                     const unlocked = layout.unlockedExpansions.includes(wing.id);
                     const canAfford = totalWealth >= wing.price;
                     return (
                       <div
                         key={wing.id}
-                        className="flex items-center justify-between gap-3 rounded-xl bg-white/5 border border-white/10 p-3"
+                        className="flex items-center justify-between gap-2 rounded-xl bg-white/5 border border-white/10 px-2.5 py-2.5"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                            {!unlocked && <Lock className="h-3.5 w-3.5 text-amber-300 shrink-0" />}
+                          <div className="text-[11.5px] leading-snug font-bold text-white flex items-center gap-1">
+                            {!unlocked && <Lock className="h-3 w-3 text-amber-300 shrink-0" />}
                             <span className="truncate">{wing.name}</span>
                           </div>
-                          <div className="text-[11px] text-[#9BA896] mt-0.5 truncate">{wing.subtitle}</div>
+                          <div className="text-[10.5px] text-[#9BA896] mt-0.5 truncate">{wing.subtitle}</div>
                         </div>
                         {unlocked ? (
                           <button
@@ -1019,7 +1287,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                               setDockTab('explore');
                               engineRef.current?.jumpToRoom(wing.roomId);
                             }}
-                            className="shrink-0 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-200 text-xs font-bold"
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-200 text-[11px] font-bold"
                           >
                             Entrar
                           </button>
@@ -1028,7 +1296,7 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                             type="button"
                             onClick={() => handleUnlockExpansion(wing.id)}
                             disabled={!canAfford || purchasing}
-                            className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-[#17120A] text-xs font-bold font-mono-num"
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-[#17120A] text-[11px] font-bold font-mono-num"
                           >
                             {wing.price.toLocaleString('es-ES')} GZC
                           </button>

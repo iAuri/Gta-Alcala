@@ -22,6 +22,8 @@ import {
   EXPANSION_WINGS_BY_ID,
   FLOOR_FINISHES_BY_ID,
   WALL_FINISHES_BY_ID,
+  createDefaultSafehouseLayout,
+  normalizeSafehouseLayout,
   type SafehouseExpansionId,
 } from './src/shared/safehouseLayout.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
@@ -347,6 +349,7 @@ import {
 import { getLakeBoatSlotTransform } from './src/shared/fishingLake.ts';
 import type {
   FishingLakeRemotePlayer,
+  SafehouseRemotePlayer,
   HighwayLeaderboardEntry,
   LakeFishingPhase,
   MinePlayerStateInfo,
@@ -1350,6 +1353,32 @@ function broadcastFishingLake(payload: Record<string, unknown>, excludeUid?: str
   for (const [uid, client] of liveClients.entries()) {
     if (excludeUid && uid === excludeUid) continue;
     if (fishingLakePlayers.has(uid) && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data);
+    }
+  }
+}
+
+// Active multiplayer players (owners + guests) inside Safehouse 3D interiors
+const safehousePlayers = new Map<string, SafehouseRemotePlayer>();
+const SAFEHOUSE_ALLOWED_ROOMS = new Set([
+  'living',
+  'grow',
+  'vault',
+  'garage',
+  'lounge',
+  'studio',
+  'kitchen',
+  'bathroom',
+  'gym',
+  'cinema',
+]);
+
+function broadcastSafehouse(ownerUserId: number, payload: Record<string, unknown>, excludeUid?: string) {
+  const data = JSON.stringify(payload);
+  for (const [uid, client] of liveClients.entries()) {
+    if (excludeUid && uid === excludeUid) continue;
+    const sp = safehousePlayers.get(uid);
+    if (sp && sp.ownerUserId === ownerUserId && client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(data);
     }
   }
@@ -3494,6 +3523,154 @@ app.post('/api/safehouse/decor/purchase', requireAuth, async (req: AuthRequest, 
     res.json({ ok: true, spent: price, label, state });
   } catch (error) {
     handleError(res, error, 'No se pudo completar la compra de decoración.');
+  }
+});
+
+let safehouseLayoutsTableReady = false;
+
+async function ensureSafehouseLayoutsTable() {
+  if (safehouseLayoutsTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS safehouse_layouts (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        property_name TEXT,
+        layout_json JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    safehouseLayoutsTableReady = true;
+  } catch (err) {
+    console.warn('[Safehouse] ensureSafehouseLayoutsTable error:', err);
+  }
+}
+
+app.get('/api/safehouse/layout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    await ensureSafehouseLayoutsTable();
+    const result = await db.execute(
+      sql`SELECT layout_json FROM safehouse_layouts WHERE user_id = ${user.id} LIMIT 1`,
+    );
+    const rows = (result as unknown as { rows?: Array<{ layout_json?: unknown }> }).rows ?? [];
+    const layout = rows[0]?.layout_json
+      ? normalizeSafehouseLayout(rows[0].layout_json)
+      : createDefaultSafehouseLayout();
+    res.json({ layout });
+  } catch (error) {
+    handleError(res, error, 'No se pudo cargar el diseño de tu casa.');
+  }
+});
+
+app.put('/api/safehouse/layout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await loadAccount(req);
+    await ensureSafehouseLayoutsTable();
+    const normalized = normalizeSafehouseLayout(req.body?.layout);
+    const [prof] = await db
+      .select({ safehousePropertyId: profiles.safehousePropertyId })
+      .from(profiles)
+      .where(eq(profiles.userId, user.id))
+      .limit(1);
+    let propName: string | null = null;
+    if (prof?.safehousePropertyId) {
+      const [prop] = await db
+        .select({ name: properties.name })
+        .from(properties)
+        .where(eq(properties.id, prof.safehousePropertyId))
+        .limit(1);
+      propName = prop?.name ?? null;
+    }
+    const serialized = JSON.stringify(normalized);
+    await db.execute(sql`
+      INSERT INTO safehouse_layouts (user_id, property_name, layout_json, updated_at)
+      VALUES (${user.id}, ${propName}, ${serialized}::jsonb, NOW())
+      ON CONFLICT (user_id)
+      DO UPDATE SET
+        property_name = EXCLUDED.property_name,
+        layout_json = EXCLUDED.layout_json,
+        updated_at = NOW()
+    `);
+    res.json({ ok: true, layout: normalized });
+    // Live-sync renovations to any guests currently visiting this owner's house
+    broadcastSafehouse(user.id, {
+      type: 'safehouse:layout_updated',
+      ownerUserId: user.id,
+      layout: normalized,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo guardar el diseño de tu casa.');
+  }
+});
+
+app.get('/api/safehouse/visit/:userId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const targetUserId = Math.floor(Number(req.params.userId));
+    const requestedPropId = req.query.propertyId ? Math.floor(Number(req.query.propertyId)) : null;
+    if (!Number.isFinite(targetUserId) || targetUserId <= 0) {
+      res.status(400).json({ error: 'Jugador no válido.' });
+      return;
+    }
+    await ensureSafehouseLayoutsTable();
+    const [target] = await db
+      .select({
+        userId: profiles.userId,
+        nickname: profiles.nickname,
+        safehousePropertyId: profiles.safehousePropertyId,
+      })
+      .from(profiles)
+      .where(eq(profiles.userId, targetUserId))
+      .limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Jugador no encontrado.' });
+      return;
+    }
+    // Allow visiting from ANY owned property (not only safehousePropertyId)
+    let prop: { id: number; name: string } | undefined;
+    if (requestedPropId && Number.isFinite(requestedPropId) && requestedPropId > 0) {
+      const [reqProp] = await db
+        .select({ id: properties.id, name: properties.name })
+        .from(properties)
+        .where(and(eq(properties.id, requestedPropId), eq(properties.ownerUserId, target.userId)))
+        .limit(1);
+      prop = reqProp;
+    }
+    if (!prop && target.safehousePropertyId) {
+      const [mainProp] = await db
+        .select({ id: properties.id, name: properties.name })
+        .from(properties)
+        .where(eq(properties.id, target.safehousePropertyId))
+        .limit(1);
+      prop = mainProp;
+    }
+    if (!prop) {
+      const [anyProp] = await db
+        .select({ id: properties.id, name: properties.name })
+        .from(properties)
+        .where(eq(properties.ownerUserId, target.userId))
+        .limit(1);
+      prop = anyProp;
+    }
+    if (!prop) {
+      res.status(404).json({ error: 'Este jugador todavía no tiene propiedades compradas.' });
+      return;
+    }
+    const layoutRes = await db.execute(
+      sql`SELECT layout_json FROM safehouse_layouts WHERE user_id = ${target.userId} LIMIT 1`,
+    );
+    const rows = (layoutRes as unknown as { rows?: Array<{ layout_json?: unknown }> }).rows ?? [];
+    const layout = rows[0]?.layout_json
+      ? normalizeSafehouseLayout(rows[0].layout_json)
+      : createDefaultSafehouseLayout();
+    res.json({
+      ownerUserId: target.userId,
+      ownerName: target.nickname,
+      propertyId: prop.id,
+      propertyName: prop.name ?? 'Casa de Alcalá',
+      layout,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo visitar esta casa.');
   }
 });
 
@@ -9358,6 +9535,9 @@ app.get('/api/rankings', requireAuth, async (_req, res) => {
         vaultBalance: Number(row.vaultBalance ?? 0),
         incomePerHour: breakdown?.totalPerHour ?? 0,
         incomeBreakdown: breakdown,
+        hasSafehouse: Boolean(
+          row.profile.safehousePropertyId || (pCountMap.get(row.profile.userId)?.count ?? 0) > 0,
+        ),
       };
     };
 
@@ -13530,6 +13710,81 @@ wss.on('connection', (ws, request) => {
         return;
       }
 
+      // Live shared multiplayer presence inside player Safehouses (owners + guests see each other)
+      if (msg.type === 'safehouse:enter') {
+        const ownerUserId = Math.floor(Number(msg.ownerUserId));
+        if (!Number.isFinite(ownerUserId) || ownerUserId <= 0) return;
+        const prev = safehousePlayers.get(authedUid);
+        if (prev && prev.ownerUserId !== ownerUserId) {
+          safehousePlayers.delete(authedUid);
+          broadcastSafehouse(prev.ownerUserId, { type: 'safehouse:player_left', uid: authedUid }, authedUid);
+        }
+        const safePants =
+          typeof msg.pantsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(msg.pantsColor) ? msg.pantsColor : '#1E293B';
+        const sx =
+          typeof msg.x === 'number' && Number.isFinite(msg.x)
+            ? Math.max(-24, Math.min(24, Math.round(msg.x * 100) / 100))
+            : 0;
+        const sz =
+          typeof msg.z === 'number' && Number.isFinite(msg.z)
+            ? Math.max(-24, Math.min(24, Math.round(msg.z * 100) / 100))
+            : 2.8;
+        const roomId =
+          typeof msg.roomId === 'string' && SAFEHOUSE_ALLOWED_ROOMS.has(msg.roomId) ? msg.roomId : 'living';
+        const sp: SafehouseRemotePlayer = {
+          uid: authedUid,
+          userId: client.player.userId,
+          nickname: client.player.nickname,
+          shirtColor: client.player.shirtColor,
+          pantsColor: safePants,
+          hatStyle: client.player.hatStyle,
+          clanColor: client.player.clanColor ?? null,
+          isOwner: client.player.userId === ownerUserId,
+          ownerUserId,
+          roomId,
+          x: sx,
+          z: sz,
+          yaw: typeof msg.yaw === 'number' && Number.isFinite(msg.yaw) ? msg.yaw : 0,
+          moving: false,
+          updatedAt: Date.now(),
+        };
+        safehousePlayers.set(authedUid, sp);
+        ws.send(
+          JSON.stringify({
+            type: 'safehouse:presence_init',
+            ownerUserId,
+            players: [...safehousePlayers.values()].filter(
+              (p) => p.ownerUserId === ownerUserId && p.uid !== authedUid,
+            ),
+          }),
+        );
+        broadcastSafehouse(ownerUserId, { type: 'safehouse:player_joined', player: sp }, authedUid);
+        return;
+      }
+
+      if (msg.type === 'safehouse:leave') {
+        const sp = safehousePlayers.get(authedUid);
+        if (sp) {
+          safehousePlayers.delete(authedUid);
+          broadcastSafehouse(sp.ownerUserId, { type: 'safehouse:player_left', uid: authedUid }, authedUid);
+        }
+        return;
+      }
+
+      if (msg.type === 'safehouse:move' && typeof msg.x === 'number' && typeof msg.z === 'number') {
+        const sp = safehousePlayers.get(authedUid);
+        if (!sp) return;
+        if (!Number.isFinite(msg.x) || !Number.isFinite(msg.z)) return;
+        sp.x = Math.max(-24, Math.min(24, Math.round(msg.x * 100) / 100));
+        sp.z = Math.max(-24, Math.min(24, Math.round(msg.z * 100) / 100));
+        if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) sp.yaw = msg.yaw;
+        if (typeof msg.roomId === 'string' && SAFEHOUSE_ALLOWED_ROOMS.has(msg.roomId)) sp.roomId = msg.roomId;
+        sp.moving = Boolean(msg.moving);
+        sp.updatedAt = Date.now();
+        broadcastSafehouse(sp.ownerUserId, { type: 'safehouse:player_moved', player: sp }, authedUid);
+        return;
+      }
+
       if (msg.type === 'fishing:enter') {
         if (authedUid === DEMO_UID) {
           const selfSlot = getLakeBoatSlotTransform(0);
@@ -13918,6 +14173,11 @@ wss.on('connection', (ws, request) => {
       }
       if (fishingLakePlayers.delete(authedUid)) {
         broadcastFishingLake({ type: 'fishing:player_left', uid: authedUid }, authedUid);
+      }
+      const leftSafehouse = safehousePlayers.get(authedUid);
+      if (leftSafehouse) {
+        safehousePlayers.delete(authedUid);
+        broadcastSafehouse(leftSafehouse.ownerUserId, { type: 'safehouse:player_left', uid: authedUid }, authedUid);
       }
       if (existing) {
         liveClients.delete(authedUid);

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { detectSoftwareGl } from '../game/threeShared.ts';
+import { buildCannabisPlantGroup } from '../game/cannabisPlant3D.ts';
 import type { GrowPotInfo, GrowPotStage } from '../shared/types.ts';
 
 export interface GrowRoom3DProps {
@@ -75,64 +76,90 @@ function makeCanvasTexture(
   return tex;
 }
 
-function createFanLeafGeometry(length: number, width: number): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, 0);
-  shape.bezierCurveTo(-width * 0.45, length * 0.2, -width * 0.62, length * 0.55, -width * 0.3, length * 0.8);
-  shape.lineTo(0, length);
-  shape.lineTo(width * 0.3, length * 0.8);
-  shape.bezierCurveTo(width * 0.62, length * 0.55, width * 0.45, length * 0.2, 0, 0);
+function createSobelPbrMaps(
+  size: number,
+  drawHeight: (ctx: CanvasRenderingContext2D, s: number) => void,
+  strength: number,
+  minRoughness: number,
+  maxRoughness: number,
+  anisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const hCan = document.createElement('canvas');
+  hCan.width = size;
+  hCan.height = size;
+  const hCtx = hCan.getContext('2d')!;
+  drawHeight(hCtx, size);
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.008,
-    bevelEnabled: false,
-    curveSegments: 8,
-  });
-  // Orient leaf extending along +Z from pivot (0,0,0), slight arch
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const z = pos.getZ(i);
-    const t = Math.min(1, Math.max(0, Math.abs(z) / Math.max(0.01, length)));
-    const arch = Math.sin(t * Math.PI) * length * 0.09 - t * t * length * 0.14;
-    pos.setY(i, pos.getY(i) + arch);
+  const src = hCtx.getImageData(0, 0, size, size).data;
+  const nCan = document.createElement('canvas');
+  nCan.width = size;
+  nCan.height = size;
+  const nCtx = nCan.getContext('2d')!;
+  const nImg = nCtx.createImageData(size, size);
+
+  const rCan = document.createElement('canvas');
+  rCan.width = size;
+  rCan.height = size;
+  const rCtx = rCan.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  const mask = size - 1;
+  const kStr = strength / 255;
+  const rMinB = minRoughness * 255;
+  const rSpan = (maxRoughness - minRoughness) * 255;
+
+  for (let y = 0; y < size; y++) {
+    const ym1 = (y - 1) & mask;
+    const yp1 = (y + 1) & mask;
+    const rT = ym1 * size;
+    const rC = y * size;
+    const rB = yp1 * size;
+    for (let x = 0; x < size; x++) {
+      const xm1 = (x - 1) & mask;
+      const xp1 = (x + 1) & mask;
+      const tl = src[(rT + xm1) << 2];
+      const t = src[(rT + x) << 2];
+      const tr = src[(rT + xp1) << 2];
+      const l = src[(rC + xm1) << 2];
+      const c = src[(rC + x) << 2];
+      const r = src[(rC + xp1) << 2];
+      const bl = src[(rB + xm1) << 2];
+      const b = src[(rB + x) << 2];
+      const br = src[(rB + xp1) << 2];
+
+      const dx = -(tr + 2 * r + br - (tl + 2 * l + bl)) * kStr;
+      const dy = -(bl + 2 * b + br - (tl + 2 * t + tr)) * kStr;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const idx = (rC + x) << 2;
+      nImg.data[idx] = Math.max(0, Math.min(255, Math.round((dx * invLen * 0.5 + 0.5) * 255)));
+      nImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round((dy * invLen * 0.5 + 0.5) * 255)));
+      nImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round((invLen * 0.5 + 0.5) * 255)));
+      nImg.data[idx + 3] = 255;
+
+      const tRough = 1 - c / 255;
+      const rv = Math.max(0, Math.min(255, Math.round(rMinB + tRough * rSpan)));
+      rImg.data[idx] = rv;
+      rImg.data[idx + 1] = rv;
+      rImg.data[idx + 2] = rv;
+      rImg.data[idx + 3] = 255;
+    }
   }
-  geo.computeVertexNormals();
-  return geo;
-}
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
 
-function buildFanLeafCluster(
-  bladeGeoSmall: THREE.BufferGeometry,
-  bladeGeoMed: THREE.BufferGeometry,
-  bladeGeoBig: THREE.BufferGeometry,
-  matDark: THREE.Material,
-  matBright: THREE.Material,
-  scale = 1,
-  bladesCount = 7,
-): THREE.Group {
-  const g = new THREE.Group();
-  const angles =
-    bladesCount >= 7
-      ? [-1.22, -0.82, -0.4, 0, 0.4, 0.82, 1.22]
-      : bladesCount === 5
-        ? [-0.95, -0.46, 0, 0.46, 0.95]
-        : [-0.52, 0, 0.52];
-
-  angles.forEach((ang, i) => {
-    const distFromCenter = Math.abs(i - (angles.length - 1) / 2);
-    const bladeScale =
-      scale * (distFromCenter < 0.1 ? 1.08 : distFromCenter <= 1.1 ? 0.86 : distFromCenter <= 2.1 ? 0.68 : 0.48);
-    const geo = distFromCenter < 0.1 ? bladeGeoBig : distFromCenter <= 1.1 ? bladeGeoMed : bladeGeoSmall;
-    const mat = i % 2 === 0 ? matDark : matBright;
-    const m = new THREE.Mesh(geo, mat);
-    m.rotation.y = ang;
-    m.rotation.x = 0.08 + distFromCenter * 0.06;
-    m.scale.setScalar(bladeScale);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
-  });
-  return g;
+  const wrap = (can: HTMLCanvasElement) => {
+    const tex = new THREE.CanvasTexture(can);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = anisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  return { normalMap: wrap(nCan), roughnessMap: wrap(rCan) };
 }
 
 function createLightConeShaderMaterial(colorHex: string): THREE.ShaderMaterial {
@@ -176,7 +203,7 @@ function createLightConeShaderMaterial(colorHex: string): THREE.ShaderMaterial {
 function disposeSubtree(root: THREE.Object3D, skipGeos: Set<THREE.BufferGeometry>, skipMats: Set<THREE.Material>) {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry && !skipGeos.has(mesh.geometry)) {
+    if (mesh.geometry && !skipGeos.has(mesh.geometry) && !mesh.geometry.userData?.shared) {
       mesh.geometry.dispose();
     }
     if (mesh.material) {
@@ -377,22 +404,50 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
           ctx.fillStyle = '#9E4B2E';
           ctx.fillRect(0, 0, w, h);
           for (let y = 0; y < h; y++) {
-            const band = Math.sin(y * 0.08) * 8 + (makeSeededHash(y, 1, 7) - 0.5) * 14;
-            ctx.fillStyle = `rgba(${158 + band},${75 + band * 0.5},${46 + band * 0.35},0.35)`;
+            const band = Math.sin(y * 0.1) * 9 + (makeSeededHash(y, 1, 7) - 0.5) * 16;
+            ctx.fillStyle = `rgba(${158 + band},${75 + band * 0.5},${46 + band * 0.35},0.38)`;
             ctx.fillRect(0, y, w, 1);
           }
-          // subtle mineral lime bloom near rim/base
+          for (let p = 0; p < 700; p++) {
+            const x = makeSeededHash(p, 1, 13) * w;
+            const y = makeSeededHash(p, 2, 13) * h;
+            ctx.fillStyle = p % 3 === 0 ? 'rgba(232,208,184,0.16)' : 'rgba(54,22,12,0.16)';
+            ctx.fillRect(x, y, 2, 2);
+          }
           const grad = ctx.createLinearGradient(0, 0, 0, h);
-          grad.addColorStop(0, 'rgba(235,215,190,0.22)');
+          grad.addColorStop(0, 'rgba(235,215,190,0.24)');
           grad.addColorStop(0.25, 'rgba(0,0,0,0)');
-          grad.addColorStop(0.85, 'rgba(40,18,10,0.2)');
-          grad.addColorStop(1, 'rgba(220,200,180,0.18)');
+          grad.addColorStop(0.85, 'rgba(40,18,10,0.24)');
+          grad.addColorStop(1, 'rgba(220,200,180,0.2)');
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, w, h);
         },
         { repeatX: 1, repeatY: 1, anisotropy: maxAnisotropy },
       ),
     );
+    const terracottaPbr = createSobelPbrMaps(
+      256,
+      (ctx, s) => {
+        ctx.fillStyle = '#808080';
+        ctx.fillRect(0, 0, s, s);
+        for (let y = 0; y < s; y++) {
+          const v = Math.round(128 + Math.sin(y * 0.25) * 26);
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.fillRect(0, y, s, 1);
+        }
+        for (let p = 0; p < 900; p++) {
+          const x = makeSeededHash(p, 1, 19) * s;
+          const y = makeSeededHash(p, 2, 19) * s;
+          ctx.fillStyle = p % 2 === 0 ? '#5C5C5C' : '#A4A4A4';
+          ctx.fillRect(x, y, 2, 2);
+        }
+      },
+      1.85,
+      0.66,
+      0.92,
+      maxAnisotropy,
+    );
+    ownedTextures.push(terracottaPbr.normalMap, terracottaPbr.roughnessMap);
 
     const soilTex = registerTex(
       makeCanvasTexture(
@@ -405,23 +460,72 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
             const x = makeSeededHash(i, 1, 55) * w;
             const y = makeSeededHash(i, 2, 77) * h;
             const r = 1 + makeSeededHash(i, 3, 99) * 2.4;
-            const pick = i % 16;
+            const pick = i % 15;
             if (pick === 0) {
-              // perlite white fleck
-              ctx.fillStyle = 'rgba(224,218,204,0.85)';
+              ctx.fillStyle = 'rgba(224,218,204,0.88)';
             } else if (pick < 6) {
-              ctx.fillStyle = 'rgba(84,56,36,0.65)';
+              ctx.fillStyle = 'rgba(84,56,36,0.68)';
             } else {
-              ctx.fillStyle = 'rgba(28,18,12,0.58)';
+              ctx.fillStyle = 'rgba(28,18,12,0.62)';
             }
             ctx.beginPath();
             ctx.arc(x, y, r, 0, Math.PI * 2);
             ctx.fill();
           }
         },
-        { repeatX: 1, repeatY: 1 },
+        { repeatX: 1, repeatY: 1, anisotropy: maxAnisotropy },
       ),
     );
+    const soilPbr = createSobelPbrMaps(
+      128,
+      (ctx, s) => {
+        ctx.fillStyle = '#707070';
+        ctx.fillRect(0, 0, s, s);
+        for (let i = 0; i < 550; i++) {
+          const x = makeSeededHash(i, 1, 55) * s;
+          const y = makeSeededHash(i, 2, 77) * s;
+          const r = 1.2 + makeSeededHash(i, 3, 99) * 2.5;
+          ctx.fillStyle = i % 15 === 0 ? '#E4E4E4' : i % 2 === 0 ? '#4A4A4A' : '#A0A0A0';
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      2.2,
+      0.72,
+      0.98,
+      maxAnisotropy,
+    );
+    ownedTextures.push(soilPbr.normalMap, soilPbr.roughnessMap);
+
+    const mylarPbr = createSobelPbrMaps(
+      256,
+      (ctx, s) => {
+        ctx.fillStyle = '#686868';
+        ctx.fillRect(0, 0, s, s);
+        const cell = 16;
+        for (let y = 0; y < s; y += cell) {
+          for (let x = 0; x < s; x += cell) {
+            const bright = (Math.round(x / cell) + Math.round(y / cell)) % 2 === 0;
+            ctx.fillStyle = bright ? '#DCDCDC' : '#8A8A8A';
+            ctx.beginPath();
+            ctx.moveTo(x + cell / 2, y + 1);
+            ctx.lineTo(x + cell - 1, y + cell / 2);
+            ctx.lineTo(x + cell / 2, y + cell - 1);
+            ctx.lineTo(x + 1, y + cell / 2);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      },
+      1.7,
+      0.24,
+      0.46,
+      maxAnisotropy,
+      3.5,
+      2,
+    );
+    ownedTextures.push(mylarPbr.normalMap, mylarPbr.roughnessMap);
 
     const contactShadowTex = registerTex(
       makeCanvasTexture(128, 128, (ctx, w, h) => {
@@ -506,9 +610,12 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
 
     const mylarMat = new THREE.MeshStandardMaterial({
       map: mylarTex,
-      roughness: 0.34,
+      normalMap: mylarPbr.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: mylarPbr.roughnessMap,
+      roughness: 1,
       metalness: 0.86,
-      envMapIntensity: 0.9,
+      envMapIntensity: 0.95,
     });
     const darkCanvasMat = new THREE.MeshStandardMaterial({
       color: '#191F1C',
@@ -704,43 +811,43 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
     // Shared plant geometries & materials (kept alive for whole mount)
     const sharedGeos = new Set<THREE.BufferGeometry>();
     const sharedMats = new Set<THREE.Material>();
-    const regGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-      sharedGeos.add(g);
-      return g;
-    };
     const regMat = <T extends THREE.Material>(m: T): T => {
       sharedMats.add(m);
       return m;
     };
 
-    const bladeGeoSmall = regGeo(createFanLeafGeometry(0.24, 0.085));
-    const bladeGeoMed = regGeo(createFanLeafGeometry(0.36, 0.125));
-    const bladeGeoBig = regGeo(createFanLeafGeometry(0.46, 0.155));
-
     const stemMat = regMat(
       new THREE.MeshStandardMaterial({ color: '#456B24', roughness: 0.78, metalness: 0.02 }),
     );
     const leafDarkMat = regMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: '#2F6F1E',
         roughness: 0.56,
         metalness: 0.04,
+        sheen: 0.28,
+        sheenRoughness: 0.55,
+        sheenColor: new THREE.Color('#6BB844'),
         side: THREE.DoubleSide,
       }),
     );
     const leafBrightMat = regMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: '#4F9E2B',
-        roughness: 0.52,
+        roughness: 0.5,
         metalness: 0.04,
+        sheen: 0.32,
+        sheenRoughness: 0.5,
+        sheenColor: new THREE.Color('#97DC65'),
         side: THREE.DoubleSide,
       }),
     );
     const leafSproutMat = regMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: '#76C43B',
-        roughness: 0.48,
+        roughness: 0.46,
         metalness: 0.02,
+        sheen: 0.35,
+        sheenColor: new THREE.Color('#B5EE7A'),
         side: THREE.DoubleSide,
       }),
     );
@@ -767,210 +874,57 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
       }),
     );
     const trichomeMat = regMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: '#FEF9C3',
         emissive: '#FDE047',
-        emissiveIntensity: 0.75,
-        roughness: 0.25,
-        metalness: 0.3,
+        emissiveIntensity: 0.58,
+        roughness: 0.2,
+        metalness: 0.22,
+        clearcoat: 0.9,
       }),
     );
 
     const potTerracottaMat = regMat(
       new THREE.MeshStandardMaterial({
         map: terracottaTex,
-        roughness: 0.78,
+        normalMap: terracottaPbr.normalMap,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: terracottaPbr.roughnessMap,
+        roughness: 1,
         metalness: 0.04,
       }),
     );
     const saucerMat = regMat(
       new THREE.MeshStandardMaterial({
-        color: '#6D3520',
-        roughness: 0.75,
+        color: '#7D3B23',
+        normalMap: terracottaPbr.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: terracottaPbr.roughnessMap,
+        roughness: 1,
         metalness: 0.05,
       }),
     );
 
+    const plantPalette = {
+      stemMat,
+      leafDarkMat,
+      leafBrightMat,
+      leafSproutMat,
+      budBaseMat,
+      budBrightMat,
+      pistilMat,
+      trichomeMat,
+    };
+
     const buildPlantForStage = (stage: GrowPotStage, slotIndex: number): THREE.Group => {
-      const root = new THREE.Group();
-      root.position.y = 0.63; // Soil top level
-
-      if (stage === 'empty') {
-        return root;
-      }
-
-      if (stage === 'seed') {
-        const seedShell = new THREE.Mesh(
-          new THREE.SphereGeometry(0.042, 10, 8),
-          new THREE.MeshStandardMaterial({ color: '#A3825C', roughness: 0.75 }),
-        );
-        seedShell.scale.set(1.2, 0.85, 0.9);
-        seedShell.position.set(-0.025, 0.025, 0.01);
-        root.add(seedShell);
-
-        const curve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(-0.01, 0.01, 0),
-          new THREE.Vector3(0.01, 0.08, 0),
-          new THREE.Vector3(0.03, 0.14, 0.02),
-        ]);
-        const hook = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.014, 8, false), leafSproutMat);
-        hook.castShadow = true;
-        root.add(hook);
-
-        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), leafSproutMat);
-        tip.scale.set(1.4, 0.4, 0.9);
-        tip.position.set(0.045, 0.145, 0.025);
-        tip.rotation.z = -0.35;
-        root.add(tip);
-        return root;
-      }
-
-      if (stage === 'sprout') {
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.024, 0.28, 8), stemMat);
-        stem.position.y = 0.14;
-        stem.castShadow = true;
-        root.add(stem);
-
-        for (const side of [-1, 1]) {
-          const cot = new THREE.Mesh(bladeGeoSmall, leafSproutMat);
-          cot.position.set(0, 0.17, 0);
-          cot.rotation.y = side * Math.PI * 0.5;
-          cot.rotation.x = 0.35;
-          cot.scale.setScalar(0.65);
-          root.add(cot);
-        }
-        const fan = buildFanLeafCluster(bladeGeoSmall, bladeGeoMed, bladeGeoBig, leafDarkMat, leafSproutMat, 0.58, 3);
-        fan.position.y = 0.26;
-        fan.rotation.y = slotIndex * 0.9;
-        root.add(fan);
-        return root;
-      }
-
-      // veg | flowering | ready
-      const isFlowering = stage === 'flowering' || stage === 'ready';
-      const isReady = stage === 'ready';
-      const height = isReady ? 1.18 : isFlowering ? 0.98 : 0.72;
-
-      const mainStem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.02, 0.048, height, 10),
-        stemMat,
-      );
-      mainStem.position.y = height / 2;
-      mainStem.castShadow = true;
-      root.add(mainStem);
-
-      const branchCount = isReady ? 9 : isFlowering ? 7 : 5;
-      for (let i = 0; i < branchCount; i++) {
-        const frac = 0.24 + (i / branchCount) * 0.62;
-        const yPos = frac * height;
-        const yaw = i * 2.39996 + slotIndex * 0.85; // golden angle phyllotaxis
-        const brLen = (1 - frac * 0.48) * (isReady ? 0.46 : isFlowering ? 0.38 : 0.3);
-
-        const branch = new THREE.Group();
-        branch.position.y = yPos;
-        branch.rotation.y = yaw;
-
-        const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.017, brLen, 6), stemMat);
-        twig.rotation.z = -0.95;
-        twig.position.set(Math.sin(0.95) * (brLen / 2), Math.cos(0.95) * (brLen / 2), 0);
-        twig.castShadow = true;
-        branch.add(twig);
-
-        const leafTip = buildFanLeafCluster(
-          bladeGeoSmall,
-          bladeGeoMed,
-          bladeGeoBig,
-          leafDarkMat,
-          leafBrightMat,
-          (isReady ? 0.92 : isFlowering ? 0.84 : 0.74) * (1 - frac * 0.28),
-          frac > 0.55 ? 5 : 7,
-        );
-        leafTip.position.set(Math.sin(0.95) * brLen * 0.92, Math.cos(0.95) * brLen * 0.92, 0);
-        leafTip.rotation.y = Math.PI / 2;
-        leafTip.rotation.x = 0.16;
-        branch.add(leafTip);
-
-        // Side buds on flowering/ready
-        if (isFlowering && i >= 1) {
-          const budGroup = new THREE.Group();
-          budGroup.position.set(Math.sin(0.95) * brLen * 0.62, Math.cos(0.95) * brLen * 0.62 + 0.05, 0);
-          const bRad = isReady ? 0.072 : 0.052;
-          const bH = isReady ? 0.19 : 0.13;
-          const bud = new THREE.Mesh(new THREE.CapsuleGeometry(bRad, bH * 0.6, 5, 10), i % 2 === 0 ? budBaseMat : budBrightMat);
-          bud.castShadow = true;
-          budGroup.add(bud);
-
-          // Amber pistils & golden trichomes
-          const pistilCount = isReady ? 6 : 3;
-          for (let p = 0; p < pistilCount; p++) {
-            const pAng = (p / pistilCount) * Math.PI * 2;
-            const pist = new THREE.Mesh(
-              new THREE.SphereGeometry(isReady ? 0.015 : 0.011, 6, 6),
-              p % 2 === 0 ? pistilMat : trichomeMat,
-            );
-            pist.position.set(
-              Math.cos(pAng) * (bRad * 0.95),
-              (makeSeededHash(i, p, 41) - 0.5) * bH * 0.75,
-              Math.sin(pAng) * (bRad * 0.95),
-            );
-            budGroup.add(pist);
-          }
-          branch.add(budGroup);
-        }
-
-        root.add(branch);
-      }
-
-      // Main apical crown / cola
-      const topLeaf = buildFanLeafCluster(
-        bladeGeoSmall,
-        bladeGeoMed,
-        bladeGeoBig,
-        leafDarkMat,
-        leafBrightMat,
-        isReady ? 0.7 : 0.64,
-        5,
-      );
-      topLeaf.position.y = height - 0.16;
-      topLeaf.rotation.y = slotIndex * 1.1;
-      root.add(topLeaf);
-
-      if (isFlowering) {
-        const cola = new THREE.Group();
-        cola.position.y = height + (isReady ? 0.06 : 0.02);
-        const coreH = isReady ? 0.34 : 0.22;
-        const coreR = isReady ? 0.1 : 0.072;
-        for (let k = 0; k < 4; k++) {
-          const lobe = new THREE.Mesh(
-            new THREE.CapsuleGeometry(coreR * (1 - k * 0.14), coreH * 0.55, 6, 12),
-            k % 2 === 0 ? budBaseMat : budBrightMat,
-          );
-          lobe.position.set(
-            Math.cos(k * 1.7) * 0.022,
-            k * 0.065 - 0.05,
-            Math.sin(k * 1.7) * 0.022,
-          );
-          lobe.castShadow = true;
-          cola.add(lobe);
-        }
-        const speckCount = isReady ? 22 : 10;
-        for (let s = 0; s < speckCount; s++) {
-          const ang = s * 2.4;
-          const ry = (makeSeededHash(s, slotIndex, 77) - 0.3) * coreH;
-          const sp = new THREE.Mesh(
-            new THREE.OctahedronGeometry(isReady ? 0.017 : 0.012, 0),
-            s % 3 === 0 ? pistilMat : trichomeMat,
-          );
-          sp.position.set(
-            Math.cos(ang) * (coreR * 0.96),
-            ry,
-            Math.sin(ang) * (coreR * 0.96),
-          );
-          cola.add(sp);
-        }
-        root.add(cola);
-      }
-
+      const root = buildCannabisPlantGroup({
+        stage,
+        slotIndex,
+        palette: plantPalette,
+        castShadow: !isSoftwareGl,
+        maxScale: 1,
+      });
+      root.position.y = 0.635;
       return root;
     };
 
@@ -1012,35 +966,49 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
       selectionRing.position.y = 0.012;
       group.add(selectionRing);
 
-      // Ceramic saucer
-      const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.39, 0.06, 24), saucerMat);
+      // Ceramic saucer + rolled lip
+      const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.39, 0.06, 26), saucerMat);
       saucer.position.y = 0.03;
       saucer.receiveShadow = true;
       saucer.castShadow = true;
       group.add(saucer);
 
-      // Terracotta pot body + rim
+      const saucerLip = new THREE.Mesh(new THREE.TorusGeometry(0.43, 0.018, 8, 26), saucerMat);
+      saucerLip.rotation.x = Math.PI / 2;
+      saucerLip.position.y = 0.058;
+      group.add(saucerLip);
+
+      // Wheel-thrown terracotta pot body + rolled clay rim collar
       const potBody = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.27, 0.56, 28), potTerracottaMat);
       potBody.position.y = 0.34;
       potBody.castShadow = true;
       potBody.receiveShadow = true;
       group.add(potBody);
 
-      const potRim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.405, 0.09, 28), potTerracottaMat);
-      potRim.position.y = 0.62;
+      const potRim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.405, 0.08, 28), potTerracottaMat);
+      potRim.position.y = 0.615;
       potRim.castShadow = true;
       potRim.receiveShadow = true;
       group.add(potRim);
 
-      // Soil disc
+      const potLipTorus = new THREE.Mesh(new THREE.TorusGeometry(0.402, 0.034, 10, 28), potTerracottaMat);
+      potLipTorus.rotation.x = Math.PI / 2;
+      potLipTorus.position.y = 0.642;
+      potLipTorus.castShadow = true;
+      group.add(potLipTorus);
+
+      // Coco-perlite soil disc with normal/roughness PBR maps
       const soilMat = new THREE.MeshStandardMaterial({
         map: soilTex,
+        normalMap: soilPbr.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: soilPbr.roughnessMap,
         color: '#9C7D62',
-        roughness: 0.94,
+        roughness: 1,
         metalness: 0.02,
       });
       const soilMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.365, 0.36, 0.04, 24), soilMat);
-      soilMesh.position.y = 0.615;
+      soilMesh.position.y = 0.618;
       soilMesh.receiveShadow = true;
       group.add(soilMesh);
 
@@ -1459,7 +1427,7 @@ export const GrowRoom3D: React.FC<GrowRoom3DProps> = ({
       }
       scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.geometry && !mesh.geometry.userData?.shared) mesh.geometry.dispose();
         if (mesh.material) {
           const ms = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           ms.forEach((m) => m.dispose());

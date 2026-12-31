@@ -1,11 +1,10 @@
 /**
  * Sculpted multi-part PBR 3D builders for:
- *  1) All 28 catalog decor items (`buildDecorItem3D`) using beveled ExtrudeGeometry,
- *     LatheGeometry silhouettes, TubeGeometry curves, and custom CanvasTextures —
- *     inspired by The Sims 4, House Flipper, and My Dream Setup (zero boxy placeholders).
+ *  1) All 49 catalog decor items (`buildDecorItem3D`) using beveled ExtrudeGeometry,
+ *     LatheGeometry silhouettes, TubeGeometry curves, and normal/roughness/sheen
+ *     PBR materials from `SafehouseMaterialLibrary` (zero boxy placeholders).
  *  2) The 3 live functional room anchors (`buildGrowBayAnchor`, `buildVaultBayAnchor`,
- *     `buildGarageBayAnchor`) reusing `createPremiumCar3D()` from showroomCars3D.ts
- *     and mirroring the exact visual language of GrowRoom3D and VaultRoom3D.
+ *     `buildGarageBayAnchor`) reusing `createPremiumCar3D()` from showroomCars3D.ts.
  *
  * Every builder seats its bottom pivot cleanly at y = 0 (rugs at y = 0.024)
  * with soft contact shadows so nothing ever floats or Z-fights.
@@ -13,6 +12,7 @@
 import * as THREE from 'three';
 import { CAR_MODELS_BY_SLUG } from '../shared/constants.ts';
 import { createPremiumCar3D } from './showroomCars3D.ts';
+import { buildCannabisPlantGroup } from './cannabisPlant3D.ts';
 import type { SafehouseMaterialLibrary } from './safehouseMaterials3D.ts';
 import type { GrowPotInfo, PlayerCarInfo } from '../shared/types.ts';
 
@@ -245,6 +245,28 @@ function addTurnedLeg(
   return leg;
 }
 
+/** Creates a trapezoidal cast-gold ingot geometry with chamfered top bevels. */
+function createGoldIngotGeo(length = 0.24, height = 0.082, width = 0.11): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const topW = width * 0.34;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(hw, 0);
+  shape.lineTo(topW, height);
+  shape.lineTo(-topW, height);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: length,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.007,
+    bevelSegments: 2,
+  });
+  geo.rotateY(Math.PI / 2);
+  geo.center();
+  return geo;
+}
+
 /** Builds a detailed, sculpted multi-part PBR 3D mesh for any catalog furniture ID. */
 export function buildDecorItem3D(
   catalogId: string,
@@ -255,33 +277,18 @@ export function buildDecorItem3D(
   group.userData.catalogId = catalogId;
 
   switch (catalogId) {
-    /* ============================== ASIENTOS ============================== */
     case 'sofa_l': {
-      const boucle = new THREE.MeshStandardMaterial({
-        color: '#6E7F6B',
-        bumpMap: mats.boucleBumpTex,
-        bumpScale: 0.012,
-        roughness: 0.92,
-        metalness: 0.02,
-      });
-      const boucleLight = new THREE.MeshStandardMaterial({
-        color: '#81927D',
-        bumpMap: mats.boucleBumpTex,
-        bumpScale: 0.014,
-        roughness: 0.9,
-        metalness: 0.02,
-      });
-      const ochreThrow = new THREE.MeshStandardMaterial({
-        color: '#C79652',
-        bumpMap: mats.boucleBumpTex,
-        bumpScale: 0.01,
-        roughness: 0.88,
-      });
-      const creamPillow = new THREE.MeshStandardMaterial({
-        color: '#E7E0D3',
-        bumpMap: mats.boucleBumpTex,
-        bumpScale: 0.01,
-        roughness: 0.9,
+      const boucle = mats.boucleSageMat;
+      const boucleLight = mats.boucleCreamMat;
+      const ochreThrow = new THREE.MeshPhysicalMaterial({
+        color: '#BA7E3C',
+        normalMap: mats.boucleSageMat.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: mats.boucleSageMat.roughnessMap,
+        roughness: 1,
+        sheen: 0.65,
+        sheenRoughness: 0.72,
+        sheenColor: new THREE.Color('#E3B678'),
       });
       // Turned tapered walnut legs
       for (const [lx, lz] of [[-1.12, -0.58], [1.12, -0.58], [1.12, 0.12], [-1.12, 0.62], [-0.42, 0.62]]) {
@@ -295,17 +302,17 @@ export function buildDecorItem3D(
       addBeveledBox(group, 0.24, 0.42, 0.96, 0.12, 0.05, boucle, 1.16, 0.42, -0.2, 0, 0, 0, castShadow);
       addBeveledBox(group, 0.24, 0.42, 1.46, 0.12, 0.05, boucle, -1.16, 0.42, 0.02, 0, 0, 0, castShadow);
       // Soft pillowed seat cushions
-      addBeveledBox(group, 0.72, 0.2, 0.7, 0.11, 0.05, boucleLight, -0.74, 0.31, -0.14, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.74, 0.2, 0.7, 0.11, 0.05, boucleLight, 0.02, 0.31, -0.14, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.74, 0.2, 0.7, 0.11, 0.05, boucleLight, 0.78, 0.31, -0.14, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.72, 0.2, 0.7, 0.11, 0.05, boucle, -0.74, 0.31, -0.14, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.74, 0.2, 0.7, 0.11, 0.05, boucle, 0.02, 0.31, -0.14, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.74, 0.2, 0.7, 0.11, 0.05, boucle, 0.78, 0.31, -0.14, 0, 0, 0, castShadow);
       // Chaise rounded lounge cushion
-      addBeveledBox(group, 0.74, 0.2, 0.72, 0.12, 0.05, boucleLight, -0.74, 0.31, 0.42, 0, 0, 0, castShadow);
-      // Soft back pillows & draped ochre throw blanket
-      addBeveledBox(group, 0.66, 0.38, 0.16, 0.11, 0.045, boucleLight, -0.68, 0.56, -0.39, -0.22, 0.04, 0, false);
-      addBeveledBox(group, 0.66, 0.38, 0.16, 0.11, 0.045, boucleLight, 0.06, 0.56, -0.39, -0.2, -0.02, 0, false);
-      addBeveledBox(group, 0.66, 0.38, 0.16, 0.11, 0.045, boucleLight, 0.76, 0.56, -0.39, -0.22, -0.05, 0, false);
-      addBeveledBox(group, 0.4, 0.34, 0.14, 0.11, 0.04, ochreThrow, -0.84, 0.54, -0.28, -0.28, 0.22, 0.1, false);
-      addBeveledBox(group, 0.36, 0.32, 0.14, 0.1, 0.04, creamPillow, 0.88, 0.53, -0.26, -0.26, -0.28, -0.12, false);
+      addBeveledBox(group, 0.74, 0.2, 0.72, 0.12, 0.05, boucle, -0.74, 0.31, 0.42, 0, 0, 0, castShadow);
+      // Soft contrast back pillows & draped ochre throw blanket
+      addBeveledBox(group, 0.64, 0.38, 0.16, 0.11, 0.045, boucleLight, -0.68, 0.56, -0.39, -0.22, 0.04, 0, false);
+      addBeveledBox(group, 0.64, 0.38, 0.16, 0.11, 0.045, boucleLight, 0.06, 0.56, -0.39, -0.2, -0.02, 0, false);
+      addBeveledBox(group, 0.64, 0.38, 0.16, 0.11, 0.045, boucleLight, 0.76, 0.56, -0.39, -0.22, -0.05, 0, false);
+      addBeveledBox(group, 0.38, 0.33, 0.14, 0.11, 0.04, ochreThrow, -0.84, 0.54, -0.28, -0.28, 0.22, 0.1, false);
+      addBeveledBox(group, 0.34, 0.3, 0.14, 0.1, 0.04, mats.leatherCognacMat, 0.88, 0.53, -0.26, -0.26, -0.28, -0.12, false);
       // Woven blanket draped softly over the chaise edge
       addTube(
         group,
@@ -321,15 +328,8 @@ export function buildDecorItem3D(
     }
 
     case 'armchair_leather': {
-      const cognac = new THREE.MeshPhysicalMaterial({
-        color: '#8E4E27',
-        roughness: 0.36,
-        metalness: 0.06,
-        clearcoat: 0.28,
-        clearcoatRoughness: 0.42,
-      });
-      const cognacDark = new THREE.MeshStandardMaterial({ color: '#643419', roughness: 0.48, metalness: 0.06 });
-      // Splayed dark steel legs
+      const cognac = mats.leatherCognacMat;
+      // Splayed dark steel legs with brass ferrules
       for (const [lx, lz, tx, tz] of [
         [-0.33, -0.3, -0.1, -0.1],
         [0.33, -0.3, -0.1, 0.1],
@@ -337,19 +337,19 @@ export function buildDecorItem3D(
         [0.33, 0.3, 0.1, 0.1],
       ]) {
         addTurnedLeg(group, 0.22, 0.025, 0.016, mats.darkSteelMat, lx, lz, tx, tz);
+        addCyl(group, 0.019, 0.017, 0.055, 8, mats.brassMat, lx * 1.03, 0.03, lz * 1.03, false);
       }
-      addBeveledBox(group, 0.86, 0.16, 0.78, 0.1, 0.04, cognacDark, 0, 0.28, 0, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.7, 0.17, 0.66, 0.12, 0.045, cognac, 0, 0.42, 0.04, -0.05, 0, 0, castShadow);
+      addBeveledBox(group, 0.86, 0.15, 0.78, 0.1, 0.04, mats.walnutMat, 0, 0.27, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.7, 0.18, 0.66, 0.12, 0.045, cognac, 0, 0.42, 0.04, -0.05, 0, 0, castShadow);
       addBeveledBox(group, 0.76, 0.48, 0.2, 0.14, 0.05, cognac, 0, 0.66, -0.26, -0.18, 0, 0, castShadow);
-      // Curved tubular brass/leather armrests
-      addTube(group, [[-0.39, 0.32, -0.3], [-0.41, 0.56, -0.18], [-0.41, 0.54, 0.24], [-0.39, 0.3, 0.3]], 0.052, 16, cognacDark, 10, castShadow);
-      addTube(group, [[0.39, 0.32, -0.3], [0.41, 0.56, -0.18], [0.41, 0.54, 0.24], [0.39, 0.3, 0.3]], 0.052, 16, cognacDark, 10, castShadow);
+      // Curved stitched leather & walnut armrests
+      addTube(group, [[-0.39, 0.32, -0.3], [-0.41, 0.56, -0.18], [-0.41, 0.54, 0.24], [-0.39, 0.3, 0.3]], 0.052, 16, cognac, 10, castShadow);
+      addTube(group, [[0.39, 0.32, -0.3], [0.41, 0.56, -0.18], [0.41, 0.54, 0.24], [0.39, 0.3, 0.3]], 0.052, 16, cognac, 10, castShadow);
       group.add(mats.createContactShadow(1.0, 0.96, 0.44));
       break;
     }
 
     case 'lounge_chair': {
-      // Sculpted shell velvet armchair with golden brass ring base
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.018, 10, 28), mats.brassMat);
       ring.rotation.x = Math.PI / 2;
       ring.position.y = 0.025;
@@ -366,7 +366,6 @@ export function buildDecorItem3D(
           false,
         );
       }
-      // Plush rounded velvet seat drum
       addLathe(
         group,
         [[0.02, 0.24], [0.36, 0.24], [0.41, 0.3], [0.39, 0.4], [0.02, 0.41]],
@@ -377,7 +376,6 @@ export function buildDecorItem3D(
         0.02,
         castShadow,
       );
-      // Curved embracing shell backrest
       const shellGeo = new THREE.CylinderGeometry(0.41, 0.39, 0.46, 24, 1, true, Math.PI * 0.62, Math.PI * 1.15);
       const shellMat = mats.velvetBlueMat.clone();
       shellMat.side = THREE.DoubleSide;
@@ -385,7 +383,6 @@ export function buildDecorItem3D(
       shell.position.set(0, 0.56, -0.02);
       shell.castShadow = castShadow;
       group.add(shell);
-      // Thick rolled crest along top of backrest
       const crestPts: Array<[number, number, number]> = [];
       for (let i = 0; i <= 14; i++) {
         const ang = Math.PI * 0.62 + (i / 14) * Math.PI * 1.15;
@@ -397,12 +394,6 @@ export function buildDecorItem3D(
     }
 
     case 'pouf_knit': {
-      const knitMat = new THREE.MeshStandardMaterial({
-        color: '#CBB9A0',
-        bumpMap: mats.boucleBumpTex,
-        bumpScale: 0.026,
-        roughness: 0.96,
-      });
       addLathe(
         group,
         [
@@ -415,14 +406,13 @@ export function buildDecorItem3D(
           [0.02, 0.44],
         ],
         24,
-        knitMat,
+        mats.boucleCreamMat,
         0,
         0,
         0,
         castShadow,
       );
-      // Subtle stitched horizontal band accent
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.015, 8, 28), mats.trimWoodMat);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.015, 8, 28), mats.leatherCognacMat);
       band.rotation.x = Math.PI / 2;
       band.position.y = 0.22;
       group.add(band);
@@ -431,9 +421,7 @@ export function buildDecorItem3D(
     }
 
     case 'gaming_chair': {
-      const shellMat = new THREE.MeshStandardMaterial({ color: '#1A202C', roughness: 0.56, metalness: 0.12 });
-      const trimCyan = new THREE.MeshStandardMaterial({ color: '#0EA5E9', roughness: 0.45, metalness: 0.2 });
-      // 5-star caster base
+      const trimCyan = new THREE.MeshPhysicalMaterial({ color: '#0EA5E9', roughness: 0.42, sheen: 0.35 });
       addCyl(group, 0.04, 0.045, 0.36, 12, mats.chromeMat, 0, 0.22, 0, false);
       for (let i = 0; i < 5; i++) {
         const a = (i / 5) * Math.PI * 2;
@@ -442,19 +430,17 @@ export function buildDecorItem3D(
           [[0, 0.12, 0], [Math.cos(a) * 0.22, 0.09, Math.sin(a) * 0.22], [Math.cos(a) * 0.32, 0.05, Math.sin(a) * 0.32]],
           0.02,
           8,
-          mats.darkSteelMat,
+          mats.brushedSteelMat,
           8,
           false,
         );
         const w = addCyl(group, 0.03, 0.03, 0.025, 10, mats.rubberMat, Math.cos(a) * 0.32, 0.03, Math.sin(a) * 0.32, false);
         w.rotation.x = Math.PI / 2;
       }
-      // Sculpted bucket seat + winged backrest + lumbar & head pillows
-      addBeveledBox(group, 0.54, 0.11, 0.52, 0.1, 0.035, shellMat, 0, 0.44, 0.02, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.52, 0.72, 0.11, 0.14, 0.035, shellMat, 0, 0.84, -0.22, -0.14, 0, 0, castShadow);
+      addBeveledBox(group, 0.54, 0.11, 0.52, 0.1, 0.035, mats.leatherBlackMat, 0, 0.44, 0.02, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.52, 0.72, 0.11, 0.14, 0.035, mats.leatherBlackMat, 0, 0.84, -0.22, -0.14, 0, 0, castShadow);
       addBeveledBox(group, 0.32, 0.12, 0.09, 0.06, 0.025, trimCyan, 0, 0.62, -0.14, -0.14, 0, 0, false);
       addBeveledBox(group, 0.24, 0.12, 0.08, 0.06, 0.025, trimCyan, 0, 1.14, -0.22, -0.14, 0, 0, false);
-      // Curved armrests
       for (const sx of [-0.29, 0.29]) {
         addTube(group, [[sx * 0.82, 0.42, 0.0], [sx, 0.64, -0.02], [sx, 0.64, 0.18]], 0.024, 10, mats.darkSteelMat, 8, false);
       }
@@ -482,12 +468,13 @@ export function buildDecorItem3D(
       top.receiveShadow = true;
       group.add(top);
 
-      // Lower oval shelf
-      const shelfGeo = new THREE.ExtrudeGeometry(oval, { depth: 0.02, bevelEnabled: false, curveSegments: 20 });
+      // Lower oval walnut magazine shelf
+      const shelfGeo = new THREE.ExtrudeGeometry(oval, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.006, bevelSegments: 2, curveSegments: 20 });
       shelfGeo.rotateX(Math.PI / 2);
-      const shelf = new THREE.Mesh(shelfGeo, mats.darkSteelMat);
-      shelf.scale.set(0.82, 1, 0.78);
+      const shelf = new THREE.Mesh(shelfGeo, mats.walnutMat);
+      shelf.scale.set(0.8, 1, 0.76);
       shelf.position.y = 0.16;
+      shelf.receiveShadow = true;
       group.add(shelf);
 
       // Fluted tapered legs
@@ -541,33 +528,31 @@ export function buildDecorItem3D(
     }
 
     case 'tv_credenza': {
-      const oak = new THREE.MeshStandardMaterial({ color: '#8A5E3B', roughness: 0.52, metalness: 0.04 });
-      // Tapered mid-century legs
+      // Tapered mid-century steel legs with brass tips
       for (const [lx, lz] of [[-0.95, -0.18], [0.95, -0.18], [-0.95, 0.18], [0.95, 0.18]]) {
         addTurnedLeg(group, 0.18, 0.03, 0.018, mats.darkSteelMat, lx, lz);
       }
-      // Rounded credenza body with slatted oak front
+      // Rounded walnut credenza body with sculpted slatted oak front
       addBeveledBox(group, 2.16, 0.44, 0.48, 0.08, 0.025, mats.walnutMat, 0, 0.39, 0, 0, 0, 0, castShadow);
       for (let i = -9; i <= 9; i++) {
-        addBox(group, 0.052, 0.36, 0.025, oak, i * 0.102, 0.39, 0.235, false);
+        addBeveledBox(group, 0.056, 0.36, 0.032, 0.01, 0.005, mats.oakMat, i * 0.102, 0.39, 0.236, 0, 0, 0, false);
       }
-      // Marble countertop
+      // Calacatta marble countertop
       addBeveledBox(group, 2.18, 0.04, 0.5, 0.08, 0.012, mats.marbleTopMat, 0, 0.62, 0, 0, 0, 0, false);
-      // Curved soundbar
+      // Curved soundbar + brushed steel mesh
       addBeveledBox(group, 1.05, 0.07, 0.1, 0.03, 0.015, mats.darkSteelMat, 0, 0.675, 0.14, 0, 0, 0, false);
-      // Sleek 65" OLED TV on brushed brass neck stand
+      // Sleek 65" OLED TV on brushed steel pedestal
       addBeveledBox(group, 0.55, 0.02, 0.22, 0.02, 0.006, mats.darkSteelMat, 0, 0.65, -0.06, 0, 0, 0, false);
       addCyl(group, 0.025, 0.03, 0.22, 10, mats.brushedSteelMat, 0, 0.76, -0.06, false);
       addBeveledBox(group, 1.62, 0.94, 0.048, 0.035, 0.012, mats.darkSteelMat, 0, 1.15, -0.05, 0, 0, 0, castShadow);
       addDisplayPlane(group, 1.54, 0.86, mats.tvScreenTex, 0, 1.15, -0.02);
-      // Small ceramic vase beside TV
+      // Small glazed ceramic amphora beside TV
       addLathe(group, [[0.035, 0], [0.065, 0.08], [0.025, 0.22], [0.032, 0.26]], 14, mats.creamCeramicMat, -0.88, 0.64, 0.02, false);
       group.add(mats.createContactShadow(2.26, 0.62, 0.45));
       break;
     }
 
     case 'gaming_desk': {
-      // Sculpted walnut desk with metal frame, dual curved monitors, RGB PC tower & keyboard
       for (const sx of [-0.82, 0.82]) {
         addTube(
           group,
@@ -580,17 +565,14 @@ export function buildDecorItem3D(
         );
       }
       addBeveledBox(group, 1.78, 0.055, 0.76, 0.06, 0.015, mats.walnutMat, 0, 0.74, 0, 0, 0, 0, castShadow);
-      // Dual sleek monitors angled subtly inward
       for (const [mx, ry] of [[-0.42, 0.16], [0.16, -0.1]]) {
         addCyl(group, 0.018, 0.02, 0.28, 8, mats.darkSteelMat, mx, 0.9, -0.22, false);
         addBeveledBox(group, 0.56, 0.35, 0.03, 0.02, 0.008, mats.darkSteelMat, mx, 1.07, -0.18, 0, ry, 0, castShadow);
         addDisplayPlane(group, 0.52, 0.31, mats.monitorTex, mx + Math.sin(ry) * 0.018, 1.07, -0.18 + Math.cos(ry) * 0.018, 0, ry);
       }
-      // Mechanical keyboard + mouse pad + mouse
-      addBeveledBox(group, 0.76, 0.008, 0.32, 0.02, 0.002, new THREE.MeshStandardMaterial({ color: '#1F2937', roughness: 0.9 }), -0.16, 0.772, 0.14, 0, 0, 0, false);
+      addBeveledBox(group, 0.76, 0.008, 0.32, 0.02, 0.002, mats.leatherBlackMat, -0.16, 0.772, 0.14, 0, 0, 0, false);
       addBeveledBox(group, 0.38, 0.028, 0.14, 0.012, 0.005, new THREE.MeshStandardMaterial({ color: '#334155', emissive: '#0EA5E9', emissiveIntensity: 0.25, roughness: 0.4 }), -0.24, 0.785, 0.12, 0, 0, 0, false);
       addBeveledBox(group, 0.065, 0.032, 0.11, 0.028, 0.012, mats.darkSteelMat, 0.08, 0.785, 0.12, 0, 0, 0, false);
-      // Glass PC Tower with glowing cyan fan rings
       addBeveledBox(group, 0.24, 0.48, 0.46, 0.02, 0.008, mats.darkSteelMat, 0.68, 1.0, -0.04, 0, 0, 0, castShadow);
       for (const fy of [0.89, 1.05]) {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.009, 8, 18), new THREE.MeshBasicMaterial({ color: '#38BDF8' }));
@@ -602,22 +584,12 @@ export function buildDecorItem3D(
     }
 
     case 'bar_table': {
-      const darkMarble = new THREE.MeshPhysicalMaterial({
-        color: '#1C2024',
-        roughness: 0.2,
-        metalness: 0.14,
-        clearcoat: 0.7,
-      });
-      // Rounded fluted oak counter body
       addBeveledBox(group, 1.94, 0.96, 0.62, 0.24, 0.03, mats.walnutMat, 0, 0.48, 0, 0, 0, 0, castShadow);
       for (let i = -7; i <= 7; i++) {
-        addCyl(group, 0.036, 0.036, 0.9, 10, mats.trimWoodMat, i * 0.105, 0.48, 0.305, false);
+        addCyl(group, 0.036, 0.036, 0.9, 10, mats.oakMat, i * 0.105, 0.48, 0.305, false);
       }
-      // Overhanging curved dark marble slab
-      addBeveledBox(group, 2.06, 0.068, 0.76, 0.26, 0.018, darkMarble, 0, 0.995, 0.02, 0, 0, 0, castShadow);
-      // Curved brass footrail
+      addBeveledBox(group, 2.06, 0.068, 0.76, 0.26, 0.018, mats.darkMarbleMat, 0, 0.995, 0.02, 0, 0, 0, castShadow);
       addTube(group, [[-0.86, 0.2, 0.32], [-0.72, 0.2, 0.4], [0.72, 0.2, 0.4], [0.86, 0.2, 0.32]], 0.018, 18, mats.brassMat, 10, false);
-      // Sculpted glass liquor bottles via LatheGeometry
       ['#2D6A4F', '#B45309', '#1E3A5F'].forEach((col, idx) => {
         const bm = new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.12, metalness: 0.04, clearcoat: 1 });
         addLathe(
@@ -631,7 +603,6 @@ export function buildDecorItem3D(
           false,
         );
       });
-      // Coupe glasses
       for (const gx of [0.35, 0.56]) {
         addLathe(group, [[0.032, 0], [0.008, 0.01], [0.008, 0.11], [0.048, 0.15]], 12, mats.glassMat, gx, 1.03, 0.06, false);
       }
@@ -641,20 +612,19 @@ export function buildDecorItem3D(
 
     /* =========================== OCIO & TV =========================== */
     case 'smart_tv_stand': {
-      // Sculpted architectural easel stand + 75" panoramic OLED Cinema TV + subwoofer
       for (const [lx, lz, rx, rz] of [
-        [-0.58, -0.14, 0.12, -0.08],
-        [0.58, -0.14, 0.12, 0.08],
-        [0, 0.22, -0.22, 0],
+        [-0.58, -0.15, 0.11, -0.09],
+        [0.58, -0.15, 0.11, 0.09],
+        [0, -0.26, 0.2, 0],
       ]) {
-        const leg = addCyl(group, 0.022, 0.028, 1.18, 10, mats.walnutMat, lx, 0.56, lz, castShadow);
+        const leg = addCyl(group, 0.02, 0.026, 1.16, 10, mats.walnutMat, lx, 0.56, lz, castShadow);
         leg.rotation.set(rx, 0, rz);
       }
+      addBeveledBox(group, 1.18, 0.05, 0.05, 0.012, 0.008, mats.darkSteelMat, 0, 1.04, -0.07, 0, 0, 0, false);
       addBeveledBox(group, 1.98, 1.12, 0.052, 0.04, 0.014, mats.darkSteelMat, 0, 1.16, 0, 0, 0, 0, castShadow);
       addDisplayPlane(group, 1.9, 1.04, mats.tvScreenTex, 0, 1.16, 0.03);
-      // Floating curved soundbar mounted beneath frame
-      addBeveledBox(group, 1.32, 0.075, 0.1, 0.035, 0.015, mats.darkSteelMat, 0, 0.53, 0.06, 0, 0, 0, false);
-      // Rounded floor subwoofer drum beside stand
+      addBeveledBox(group, 0.08, 0.1, 0.05, 0.01, 0.005, mats.darkSteelMat, 0, 0.58, 0.0, 0, 0, 0, false);
+      addBeveledBox(group, 1.32, 0.075, 0.1, 0.035, 0.015, mats.darkSteelMat, 0, 0.53, 0.05, 0, 0, 0, false);
       addBeveledBox(group, 0.3, 0.36, 0.3, 0.08, 0.02, mats.darkSteelMat, 0.82, 0.18, 0.04, 0, 0, 0, castShadow);
       addCyl(group, 0.09, 0.09, 0.02, 16, mats.brushedSteelMat, 0.82, 0.18, 0.19, false).rotation.x = Math.PI / 2;
       group.add(mats.createContactShadow(2.15, 0.65, 0.45));
@@ -662,29 +632,51 @@ export function buildDecorItem3D(
     }
 
     case 'fireplace_modern': {
-      // Sculpted limestone hearth surround + recessed firebox + glowing logs & embers
-      const stone = new THREE.MeshStandardMaterial({ color: '#D4CCC0', roughness: 0.84, metalness: 0.02 });
-      const bark = new THREE.MeshStandardMaterial({ color: '#3E271A', roughness: 0.94 });
-      addBeveledBox(group, 1.66, 0.16, 0.58, 0.08, 0.025, stone, 0, 0.08, 0, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.34, 0.96, 0.52, 0.06, 0.02, stone, -0.62, 0.6, -0.02, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.34, 0.96, 0.52, 0.06, 0.02, stone, 0.62, 0.6, -0.02, 0, 0, 0, castShadow);
-      addBeveledBox(group, 1.56, 0.24, 0.52, 0.06, 0.02, stone, 0, 1.0, -0.02, 0, 0, 0, castShadow);
-      // Mantle slab in veined marble
-      addBeveledBox(group, 1.72, 0.075, 0.6, 0.08, 0.015, mats.marbleTopMat, 0, 1.15, 0, 0, 0, 0, castShadow);
-      // Recessed dark steel firebox
-      addBox(group, 0.98, 0.72, 0.34, mats.darkSteelMat, 0, 0.52, -0.08, false);
-      // Glowing ember bed + crossed birch logs + flame tongues
-      addBeveledBox(group, 0.78, 0.08, 0.24, 0.03, 0.01, new THREE.MeshBasicMaterial({ color: '#C2410C' }), 0, 0.22, -0.02, 0, 0, 0, false);
-      const log1 = addCyl(group, 0.048, 0.056, 0.54, 10, bark, -0.08, 0.31, 0, false);
+      // Sculpted textured limestone surround + veined marble hearth & mantle + cast-iron firebox + charred oak logs & glowing embers
+      const stone = mats.limestoneMat;
+      const bark = new THREE.MeshStandardMaterial({ color: '#3A2316', normalMap: mats.walnutMat.normalMap, roughness: 0.94 });
+      // Hearth base plinth + flanking columns + frieze lintel
+      addBeveledBox(group, 1.68, 0.16, 0.58, 0.06, 0.022, stone, 0, 0.08, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.34, 0.94, 0.5, 0.05, 0.018, stone, -0.62, 0.61, -0.02, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.34, 0.94, 0.5, 0.05, 0.018, stone, 0.62, 0.61, -0.02, 0, 0, 0, castShadow);
+      addBeveledBox(group, 1.56, 0.24, 0.5, 0.05, 0.018, stone, 0, 1.0, -0.02, 0, 0, 0, castShadow);
+      // Chamfered Calacatta marble mantle shelf
+      addBeveledBox(group, 1.74, 0.075, 0.6, 0.06, 0.015, mats.marbleTopMat, 0, 1.15, 0, 0, 0, 0, castShadow);
+      // Cast-iron firebox lining & beveled brass fire-screen trim
+      addBox(group, 0.98, 0.72, 0.36, mats.slateMat, 0, 0.52, -0.08, false);
+      addBox(group, 0.96, 0.03, 0.04, mats.brassMat, 0, 0.17, 0.12, false);
+      // Iron fire grate bars
+      for (let g = -3; g <= 3; g++) {
+        addCyl(group, 0.012, 0.012, 0.24, 6, mats.darkSteelMat, g * 0.11, 0.21, 0.0, false).rotation.x = Math.PI / 2;
+      }
+      // Glowing amber/crimson coal bed + stacked organic oak logs + layered flames
+      const emberMat = new THREE.MeshStandardMaterial({
+        color: '#9A3412',
+        emissive: '#EA580C',
+        emissiveIntensity: 1.4,
+        roughness: 0.75,
+      });
+      for (let c = 0; c < 7; c++) {
+        const ex = -0.3 + (c / 6) * 0.6;
+        const coal = new THREE.Mesh(new THREE.DodecahedronGeometry(0.055, 0), emberMat);
+        coal.position.set(ex, 0.22 + (c % 2) * 0.02, -0.02 + ((c % 3) - 1) * 0.04);
+        coal.scale.set(1.3, 0.6, 1.1);
+        group.add(coal);
+      }
+      const log1 = addCyl(group, 0.048, 0.056, 0.56, 10, bark, -0.08, 0.3, 0, false);
       log1.rotation.z = Math.PI / 2 - 0.14;
-      const log2 = addCyl(group, 0.042, 0.05, 0.48, 10, bark, 0.1, 0.34, -0.02, false);
+      const log2 = addCyl(group, 0.042, 0.05, 0.5, 10, bark, 0.1, 0.34, -0.02, false);
       log2.rotation.z = Math.PI / 2 + 0.22;
+      const log3 = addCyl(group, 0.036, 0.044, 0.38, 10, bark, 0.02, 0.38, 0.04, false);
+      log3.rotation.y = 0.6;
+      log3.rotation.z = Math.PI / 2 - 0.28;
       for (const [fx, fy, fh, col] of [
-        [-0.14, 0.42, 0.26, '#F97316'],
-        [0, 0.48, 0.34, '#FBBF24'],
-        [0.14, 0.41, 0.24, '#EA580C'],
+        [-0.14, 0.43, 0.26, '#F97316'],
+        [0, 0.49, 0.34, '#FDE047'],
+        [0.14, 0.42, 0.25, '#EA580C'],
+        [-0.06, 0.45, 0.22, '#FBBF24'],
       ] as Array<[number, number, number, string]>) {
-        addLathe(group, [[0.06, 0], [0.075, fh * 0.3], [0.025, fh * 0.85], [0.002, fh]], 10, new THREE.MeshBasicMaterial({ color: col }), fx, fy - fh / 2, 0, false);
+        addLathe(group, [[0.055, 0], [0.068, fh * 0.3], [0.022, fh * 0.82], [0.002, fh]], 10, new THREE.MeshBasicMaterial({ color: col }), fx, fy - fh / 2, 0.01, false);
       }
       group.add(mats.createContactShadow(1.76, 0.68, 0.48));
       break;
@@ -920,27 +912,63 @@ export function buildDecorItem3D(
 
     /* =========================== ALMACENAJE & ARTE =========================== */
     case 'bookshelf': {
-      const oak = new THREE.MeshStandardMaterial({ color: '#8A6340', roughness: 0.54, metalness: 0.04 });
-      // Sculpted arched oak backing silhouette
       addArchPanel(group, 1.62, 2.14, 0.06, mats.walnutMat, 0, 0.02, -0.17, castShadow);
-      // Curved side rails
-      addBeveledBox(group, 0.06, 1.38, 0.38, 0.02, 0.01, oak, -0.78, 0.72, 0, 0, 0, 0, castShadow);
-      addBeveledBox(group, 0.06, 1.38, 0.38, 0.02, 0.01, oak, 0.78, 0.72, 0, 0, 0, 0, castShadow);
-      const levels = [0.16, 0.62, 1.08, 1.54];
-      levels.forEach((y) => addBeveledBox(group, 1.54, 0.042, 0.36, 0.02, 0.008, oak, 0, y, 0.01, 0, 0, 0, castShadow));
-      // Books, amphora vases & trailing plant
-      const bookCols = ['#7C2D12', '#1E3A5F', '#365314', '#92400E', '#3F3F46', '#9F1239'];
-      levels.forEach((y, li) => {
-        for (let b = 0; b < 5; b++) {
-          const bh = 0.24 + ((b * 3 + li) % 3) * 0.035;
-          const bx = -0.56 + b * 0.1 + (li % 2) * 0.42;
-          addBeveledBox(group, 0.052, bh, 0.22, 0.008, 0.004, new THREE.MeshStandardMaterial({ color: bookCols[(b + li) % bookCols.length], roughness: 0.76 }), bx, y + 0.02 + bh / 2, 0.03, 0, 0, 0, false);
+      addBeveledBox(group, 0.055, 1.32, 0.36, 0.015, 0.008, mats.oakMat, -0.78, 0.68, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.055, 1.32, 0.36, 0.015, 0.008, mats.oakMat, 0.78, 0.68, 0, 0, 0, 0, castShadow);
+      const shelves: Array<{ y: number; w: number; d: number }> = [
+        { y: 0.16, w: 1.54, d: 0.34 },
+        { y: 0.62, w: 1.54, d: 0.34 },
+        { y: 1.08, w: 1.54, d: 0.34 },
+        { y: 1.54, w: 1.32, d: 0.3 },
+      ];
+      shelves.forEach(({ y, w, d }) =>
+        addBeveledBox(group, w, 0.04, d, 0.015, 0.006, mats.oakMat, 0, y, -0.01, 0, 0, 0, castShadow),
+      );
+      const bookCols = ['#6B3328', '#253D52', '#475A3A', '#8A673B', '#484B52', '#7A3E48'];
+      shelves.forEach(({ y }, li) => {
+        const count = li === 3 ? 4 : 5;
+        const baseX = li === 3 ? 0.12 : -0.54 + (li % 2) * 0.4;
+        for (let b = 0; b < count; b++) {
+          const bh = 0.23 + ((b * 3 + li) % 3) * 0.03;
+          const bx = baseX + b * 0.075;
+          const tilt = b === count - 1 && li < 3 ? -0.14 : 0;
+          addBeveledBox(
+            group,
+            0.048,
+            bh,
+            0.2,
+            0.006,
+            0.003,
+            new THREE.MeshStandardMaterial({ color: bookCols[(b + li) % bookCols.length], roughness: 0.78 }),
+            bx,
+            y + 0.02 + bh / 2,
+            0.01,
+            0,
+            0,
+            tilt,
+            false,
+          );
         }
       });
-      addLathe(group, [[0.048, 0], [0.092, 0.12], [0.04, 0.24], [0.05, 0.28]], 16, mats.creamCeramicMat, 0.48, 1.1, 0.02, false);
-      addLathe(group, [[0.06, 0], [0.075, 0.08], [0.045, 0.18]], 14, mats.terracottaMat, -0.45, 1.56, 0.02, false);
-      const trail = addTube(group, [[-0.42, 1.72, 0.12], [-0.46, 1.52, 0.21], [-0.4, 1.24, 0.2]], 0.015, 12, mats.leafMat, 8, false);
-      trail.receiveShadow = false;
+      addLathe(group, [[0.048, 0], [0.09, 0.12], [0.038, 0.24], [0.048, 0.28]], 16, mats.creamCeramicMat, 0.48, 1.1, 0.0, false);
+      addLathe(group, [[0.055, 0], [0.072, 0.08], [0.048, 0.16]], 14, mats.terracottaMat, -0.34, 1.56, 0.0, false);
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + 0.4;
+        const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), i % 2 === 0 ? mats.leafMat : mats.leafDarkMat);
+        leaf.scale.set(1.2, 0.55, 0.9);
+        leaf.position.set(-0.34 + Math.cos(a) * 0.055, 1.74 + (i % 2) * 0.025, 0.0 + Math.sin(a) * 0.045);
+        leaf.rotation.set(0.25, a, 0.15);
+        group.add(leaf);
+      }
+      addTube(
+        group,
+        [[-0.36, 1.72, 0.06], [-0.46, 1.62, 0.14], [-0.52, 1.44, 0.15]],
+        0.011,
+        10,
+        mats.leafMat,
+        6,
+        false,
+      );
       group.add(mats.createContactShadow(1.75, 0.52, 0.42));
       break;
     }
@@ -1098,30 +1126,21 @@ export function buildDecorItem3D(
     }
 
     case 'persian_rug': {
-      // Soft beveled rectangular Persian medallion rug elevated cleanly at y=0.024
-      const rug = new THREE.Mesh(
-        new THREE.BoxGeometry(3.08, 0.018, 2.08),
-        new THREE.MeshStandardMaterial({
-          map: mats.rugTex,
-          roughness: 0.96,
-          metalness: 0.0,
-        }),
-      );
-      rug.position.y = 0.024;
-      rug.receiveShadow = true;
-      group.add(rug);
+      // Soft beveled rectangular Persian medallion rug with full weave normal/roughness & woven end fringes
+      addBeveledBox(group, 3.08, 0.018, 2.08, 0.02, 0.005, mats.rugMat, 0, 0.022, 0, 0, 0, 0, false);
+      // Subtle cream end fringes
+      for (const sx of [-1.56, 1.56]) {
+        for (let f = -9; f <= 9; f++) {
+          addBox(group, 0.05, 0.008, 0.032, mats.boucleCreamMat, sx, 0.018, f * 0.1, false);
+        }
+      }
       break;
     }
 
     case 'round_jute_rug': {
-      // Circular braided jute spiral rug elevated cleanly to prevent Z-fighting
       const rug = new THREE.Mesh(
         new THREE.CylinderGeometry(1.14, 1.16, 0.02, 40),
-        new THREE.MeshStandardMaterial({
-          map: mats.juteRugTex,
-          roughness: 0.96,
-          metalness: 0.0,
-        }),
+        mats.juteRugMat,
       );
       rug.position.y = 0.024;
       rug.receiveShadow = true;
@@ -1131,15 +1150,9 @@ export function buildDecorItem3D(
 
     /* =========================== TALLER =========================== */
     case 'tool_cabinet': {
-      const red = new THREE.MeshPhysicalMaterial({
-        color: '#B91C1C',
-        roughness: 0.28,
-        metalness: 0.58,
-        clearcoat: 0.45,
-      });
+      const red = mats.redEnamelMat;
       addBeveledBox(group, 1.32, 1.22, 0.56, 0.05, 0.02, red, 0, 0.68, 0, 0, 0, 0, castShadow);
       addBeveledBox(group, 1.36, 0.05, 0.6, 0.04, 0.012, mats.walnutMat, 0, 1.31, 0, 0, 0, 0, castShadow);
-      // Curved side push handle
       addTube(group, [[0.66, 1.15, -0.18], [0.76, 1.15, -0.18], [0.76, 1.15, 0.18], [0.66, 1.15, 0.18]], 0.016, 12, mats.chromeMat, 8, false);
       for (const [cx, cz] of [[-0.56, -0.22], [0.56, -0.22], [-0.56, 0.22], [0.56, 0.22]]) {
         const wh = addCyl(group, 0.048, 0.048, 0.036, 12, mats.rubberMat, cx, 0.048, cz, false);
@@ -1155,16 +1168,393 @@ export function buildDecorItem3D(
     }
 
     case 'workshop_bench': {
-      const legMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.42, metalness: 0.72 });
       for (const sx of [-0.84, 0.84]) {
-        addTube(group, [[sx, 0, 0.28], [sx, 0.88, 0.28], [sx, 0.88, -0.28], [sx, 0, -0.28]], 0.03, 12, legMat, 8, castShadow);
+        addTube(group, [[sx, 0, 0.28], [sx, 0.88, 0.28], [sx, 0.88, -0.28], [sx, 0, -0.28]], 0.03, 12, mats.brushedSteelMat, 8, castShadow);
       }
       addBeveledBox(group, 1.74, 0.035, 0.54, 0.02, 0.008, mats.darkSteelMat, 0, 0.22, 0, 0, 0, 0, false);
       addBeveledBox(group, 1.9, 0.068, 0.7, 0.04, 0.014, mats.walnutMat, 0, 0.91, 0, 0, 0, 0, castShadow);
-      // Cast-iron bench vise + chrome lever handle
       addBeveledBox(group, 0.18, 0.13, 0.2, 0.02, 0.008, mats.darkSteelMat, 0.68, 1.0, 0.22, 0, 0, 0, false);
       addCyl(group, 0.014, 0.014, 0.24, 8, mats.chromeMat, 0.68, 0.99, 0.33, false).rotation.z = Math.PI / 2;
       group.add(mats.createContactShadow(1.98, 0.78, 0.45));
+      break;
+    }
+
+    /* =========================== COCINA MODERNA =========================== */
+    case 'kitchen_island': {
+      addBeveledBox(group, 2.18, 0.86, 0.94, 0.04, 0.015, mats.oakMat, 0, 0.44, 0, 0, 0, 0, castShadow);
+      for (let i = -9; i <= 9; i++) {
+        addCyl(group, 0.022, 0.022, 0.78, 8, mats.oakMat, i * 0.105, 0.44, 0.47, false);
+      }
+      addBeveledBox(group, 2.3, 0.075, 1.05, 0.03, 0.012, mats.marbleTopMat, 0, 0.9, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.075, 0.9, 1.04, 0.02, 0.01, mats.marbleTopMat, -1.11, 0.45, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.075, 0.9, 1.04, 0.02, 0.01, mats.marbleTopMat, 1.11, 0.45, 0, 0, 0, 0, castShadow);
+      // Recessed slate sink basin + stainless drain collar + brass gooseneck faucet
+      addBeveledBox(group, 0.6, 0.025, 0.46, 0.03, 0.006, mats.brushedSteelMat, -0.35, 0.942, -0.06, 0, 0, 0, false);
+      addBeveledBox(group, 0.54, 0.022, 0.4, 0.025, 0.005, mats.slateMat, -0.35, 0.946, -0.06, 0, 0, 0, false);
+      addCyl(group, 0.042, 0.042, 0.008, 12, mats.chromeMat, -0.35, 0.958, -0.06, false);
+      addTube(group, [[-0.35, 0.94, -0.32], [-0.35, 1.24, -0.32], [-0.35, 1.29, -0.18], [-0.35, 1.18, -0.1]], 0.018, 16, mats.brassMat, 10, false);
+      addLathe(group, [[0.01, 0], [0.1, 0.01], [0.18, 0.08], [0.2, 0.12]], 20, mats.creamCeramicMat, 0.52, 0.94, 0.06, false);
+      addCyl(group, 0.045, 0.045, 0.07, 10, new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.55 }), 0.49, 1.02, 0.05, false);
+      addCyl(group, 0.04, 0.04, 0.065, 10, new THREE.MeshStandardMaterial({ color: '#84CC16', roughness: 0.55 }), 0.57, 1.01, 0.08, false);
+      group.add(mats.createContactShadow(2.42, 1.18, 0.46));
+      break;
+    }
+
+    case 'kitchen_sink_cabinet': {
+      // Sculpted oak shaker base + toe-kick plinth + marble counter + undermount sink & faucet
+      addBox(group, 1.72, 0.1, 0.56, mats.darkSteelMat, 0, 0.05, -0.02, false);
+      addBeveledBox(group, 1.78, 0.76, 0.64, 0.03, 0.012, mats.walnutMat, 0, 0.47, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 1.82, 0.065, 0.68, 0.025, 0.01, mats.marbleTopMat, 0, 0.88, 0, 0, 0, 0, castShadow);
+      // Shaker-frame cabinet doors + vertical brass pulls
+      for (const sx of [-0.57, 0, 0.57]) {
+        addBeveledBox(group, 0.52, 0.68, 0.026, 0.018, 0.006, mats.oakMat, sx, 0.47, 0.324, 0, 0, 0, false);
+        addBeveledBox(group, 0.38, 0.54, 0.014, 0.01, 0.004, mats.walnutMat, sx, 0.47, 0.334, 0, 0, 0, false);
+        addCyl(group, 0.009, 0.009, 0.16, 8, mats.brassMat, sx + (sx > 0 ? -0.18 : 0.18), 0.62, 0.352, false);
+      }
+      // Realistic recessed stainless-rimmed slate sink + brass gooseneck tap + side mixer lever
+      addBeveledBox(group, 0.68, 0.022, 0.44, 0.03, 0.006, mats.brushedSteelMat, 0, 0.916, 0, 0, 0, 0, false);
+      addBeveledBox(group, 0.6, 0.02, 0.38, 0.025, 0.005, mats.slateMat, 0, 0.92, 0, 0, 0, 0, false);
+      addCyl(group, 0.04, 0.04, 0.008, 12, mats.chromeMat, 0, 0.931, 0, false);
+      addTube(group, [[0, 0.92, -0.24], [0, 1.24, -0.24], [0, 1.28, -0.08], [0, 1.17, -0.02]], 0.016, 16, mats.brassMat, 10, false);
+      addCyl(group, 0.022, 0.024, 0.04, 10, mats.brassMat, 0.11, 0.935, -0.23, false);
+      group.add(mats.createContactShadow(1.88, 0.76, 0.44));
+      break;
+    }
+
+    case 'fridge_french_door': {
+      addBeveledBox(group, 0.96, 1.88, 0.74, 0.045, 0.018, mats.brushedSteelMat, 0, 0.95, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.455, 1.16, 0.04, 0.02, 0.008, mats.brushedSteelMat, -0.24, 1.26, 0.37, 0, 0, 0, false);
+      addBeveledBox(group, 0.455, 1.16, 0.04, 0.02, 0.008, mats.brushedSteelMat, 0.24, 1.26, 0.37, 0, 0, 0, false);
+      addBeveledBox(group, 0.93, 0.58, 0.04, 0.02, 0.008, mats.brushedSteelMat, 0, 0.34, 0.37, 0, 0, 0, false);
+      addBox(group, 0.2, 0.28, 0.025, mats.darkSteelMat, -0.26, 1.24, 0.39, false);
+      addBox(group, 0.14, 0.05, 0.015, new THREE.MeshBasicMaterial({ color: '#38BDF8' }), -0.26, 1.4, 0.396, false);
+      addCyl(group, 0.014, 0.014, 0.66, 10, mats.chromeMat, -0.055, 1.24, 0.415, false);
+      addCyl(group, 0.014, 0.014, 0.66, 10, mats.chromeMat, 0.055, 1.24, 0.415, false);
+      addCyl(group, 0.014, 0.014, 0.58, 10, mats.chromeMat, 0, 0.56, 0.415, false).rotation.z = Math.PI / 2;
+      group.add(mats.createContactShadow(1.06, 0.84, 0.48));
+      break;
+    }
+
+    case 'oven_range': {
+      addBeveledBox(group, 0.9, 0.88, 0.66, 0.03, 0.012, mats.darkSteelMat, 0, 0.45, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.92, 0.04, 0.68, 0.02, 0.006, new THREE.MeshPhysicalMaterial({ color: '#101214', roughness: 0.08, clearcoat: 1 }), 0, 0.91, 0, 0, 0, 0, false);
+      const ringMat = new THREE.MeshBasicMaterial({ color: '#EF4444' });
+      for (const [rx, rz] of [[-0.22, -0.14], [0.22, -0.14], [-0.22, 0.14], [0.22, 0.14]]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.008, 8, 24), ringMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(rx, 0.935, rz);
+        group.add(ring);
+      }
+      addBeveledBox(group, 0.72, 0.44, 0.03, 0.02, 0.006, mats.glassMat, 0, 0.44, 0.34, 0, 0, 0, false);
+      addBox(group, 0.62, 0.28, 0.02, new THREE.MeshBasicMaterial({ color: '#5A3418' }), 0, 0.44, 0.31, false);
+      addCyl(group, 0.014, 0.014, 0.66, 10, mats.brassMat, 0, 0.69, 0.37, false).rotation.z = Math.PI / 2;
+      for (let k = -2; k <= 2; k++) {
+        const knob = addCyl(group, 0.026, 0.026, 0.032, 12, mats.brassMat, k * 0.15, 0.81, 0.345, false);
+        knob.rotation.x = Math.PI / 2;
+      }
+      group.add(mats.createContactShadow(0.98, 0.74, 0.46));
+      break;
+    }
+
+    case 'range_hood': {
+      addBeveledBox(group, 1.02, 0.28, 0.56, 0.04, 0.014, mats.darkSteelMat, 0, 1.62, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 1.04, 0.045, 0.58, 0.02, 0.008, mats.brassMat, 0, 1.47, 0, 0, 0, 0, false);
+      addBeveledBox(group, 0.38, 0.95, 0.32, 0.02, 0.01, mats.darkSteelMat, 0, 2.22, -0.1, 0, 0, 0, false);
+      addBox(group, 0.74, 0.015, 0.18, new THREE.MeshBasicMaterial({ color: '#FFF3D1' }), 0, 1.45, 0.04, false);
+      group.add(mats.createContactShadow(0.95, 0.55, 0.14));
+      break;
+    }
+
+    case 'bar_stool': {
+      for (const [lx, lz] of [[-0.16, -0.16], [0.16, -0.16], [-0.16, 0.16], [0.16, 0.16]]) {
+        addTube(group, [[lx * 1.18, 0, lz * 1.18], [lx * 0.78, 0.68, lz * 0.78]], 0.016, 8, mats.darkSteelMat, 8, castShadow);
+      }
+      const footRing = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.011, 8, 24), mats.brassMat);
+      footRing.rotation.x = Math.PI / 2;
+      footRing.position.y = 0.28;
+      group.add(footRing);
+      addLathe(group, [[0.01, 0], [0.19, 0.01], [0.21, 0.06], [0.18, 0.1], [0.01, 0.1]], 20, mats.leatherCognacMat, 0, 0.66, 0, castShadow);
+      addBeveledBox(group, 0.38, 0.18, 0.075, 0.07, 0.02, mats.leatherCognacMat, 0, 0.84, -0.16, -0.15, 0, 0, castShadow);
+      group.add(mats.createContactShadow(0.54, 0.54, 0.38));
+      break;
+    }
+
+    case 'dining_table_6': {
+      addBeveledBox(group, 2.15, 0.065, 1.05, 0.06, 0.016, mats.walnutMat, 0, 0.74, 0, 0, 0, 0, castShadow);
+      for (const lx of [-0.72, 0.72]) {
+        addLathe(group, [[0.2, 0], [0.14, 0.12], [0.09, 0.42], [0.15, 0.72]], 18, mats.walnutMat, lx, 0, 0, castShadow);
+      }
+      for (const sx of [-0.66, 0, 0.66]) {
+        for (const sz of [-0.52, 0.52]) {
+          const rotY = sz < 0 ? 0 : Math.PI;
+          const ch = new THREE.Group();
+          ch.position.set(sx, 0, sz);
+          ch.rotation.y = rotY;
+          addBeveledBox(ch, 0.46, 0.07, 0.44, 0.05, 0.015, mats.boucleCreamMat, 0, 0.46, 0, 0, 0, 0, false);
+          addBeveledBox(ch, 0.44, 0.34, 0.06, 0.05, 0.016, mats.boucleCreamMat, 0, 0.68, -0.19, -0.12, 0, 0, false);
+          for (const [cx, cz] of [[-0.18, -0.16], [0.18, -0.16], [-0.18, 0.16], [0.18, 0.16]]) {
+            addCyl(ch, 0.016, 0.012, 0.45, 8, mats.walnutMat, cx, 0.225, cz, false);
+          }
+          group.add(ch);
+        }
+      }
+      addLathe(group, [[0.01, 0], [0.08, 0.01], [0.11, 0.11], [0.06, 0.24], [0.08, 0.28]], 18, mats.creamCeramicMat, 0, 0.775, 0, false);
+      group.add(mats.createContactShadow(2.45, 1.48, 0.46));
+      break;
+    }
+
+    /* =========================== BAÑO SPA =========================== */
+    case 'freestanding_tub': {
+      // Sculpted oval ceramic soaking tub with brass floor-mounted filler faucet
+      const tubGrp = new THREE.Group();
+      const outer = addLathe(
+        tubGrp,
+        [[0.02, 0], [0.4, 0], [0.46, 0.1], [0.5, 0.38], [0.52, 0.6], [0.46, 0.62], [0.42, 0.56], [0.37, 0.14], [0.02, 0.1]],
+        32,
+        mats.creamCeramicMat,
+        0,
+        0,
+        0,
+        castShadow,
+      );
+      outer.scale.set(1.68, 1, 0.84);
+      // Shimmering water plane
+      const water = new THREE.Mesh(
+        new THREE.CircleGeometry(0.41, 28),
+        new THREE.MeshPhysicalMaterial({ color: '#7DD3FC', roughness: 0.06, metalness: 0.05, clearcoat: 1, transparent: true, opacity: 0.78 }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      water.scale.set(1.64, 0.82, 1);
+      water.position.y = 0.49;
+      tubGrp.add(water);
+      // Freestanding brass spout
+      addTube(group, [[0.84, 0, 0.18], [0.84, 0.86, 0.18], [0.84, 0.94, 0.04], [0.68, 0.84, 0.02]], 0.02, 16, mats.brassMat, 10, castShadow);
+      group.add(tubGrp);
+      group.add(mats.createContactShadow(1.92, 0.98, 0.46));
+      break;
+    }
+
+    case 'double_vanity': {
+      addBeveledBox(group, 1.62, 0.56, 0.54, 0.035, 0.014, mats.walnutMat, 0, 0.56, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 1.65, 0.06, 0.58, 0.025, 0.01, mats.marbleTopMat, 0, 0.86, 0, 0, 0, 0, castShadow);
+      // Twin ceramic vessel basins + brass faucets
+      for (const bx of [-0.42, 0.42]) {
+        addLathe(group, [[0.01, 0], [0.16, 0], [0.21, 0.08], [0.22, 0.13], [0.19, 0.13], [0.16, 0.04]], 24, mats.creamCeramicMat, bx, 0.89, 0.04, false);
+        addTube(group, [[bx, 0.89, -0.18], [bx, 1.12, -0.18], [bx, 1.16, -0.05], [bx, 1.08, 0.0]], 0.014, 14, mats.brassMat, 8, false);
+      }
+      // Wall-mounted backlit LED mirror
+      addBeveledBox(group, 1.48, 0.86, 0.045, 0.05, 0.01, mats.darkSteelMat, 0, 1.56, -0.25, 0, 0, 0, false);
+      const mir = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.38, 0.76),
+        new THREE.MeshBasicMaterial({ map: mats.ledMirrorTex }),
+      );
+      mir.position.set(0, 1.56, -0.222);
+      group.add(mir);
+      group.add(mats.createContactShadow(1.68, 0.62, 0.34));
+      break;
+    }
+
+    case 'rain_shower': {
+      addBeveledBox(group, 1.24, 0.065, 1.04, 0.025, 0.008, mats.slateMat, 0, 0.032, 0, 0, 0, 0, false);
+      const panelFront = new THREE.Mesh(new THREE.BoxGeometry(1.22, 2.12, 0.022), mats.showerGlassMat);
+      panelFront.position.set(0, 1.12, 0.51);
+      group.add(panelFront);
+      const panelSide = new THREE.Mesh(new THREE.BoxGeometry(0.022, 2.12, 1.02), mats.showerGlassMat);
+      panelSide.position.set(0.61, 1.12, 0);
+      group.add(panelSide);
+      addBox(group, 1.25, 0.032, 0.035, mats.darkSteelMat, 0, 2.18, 0.51, false);
+      addBox(group, 0.035, 2.15, 0.035, mats.darkSteelMat, 0.61, 1.12, 0.51, false);
+      addTube(group, [[0, 0.95, -0.45], [0, 2.15, -0.45], [0, 2.18, -0.08]], 0.018, 16, mats.brassMat, 10, false);
+      addCyl(group, 0.18, 0.18, 0.024, 24, mats.brassMat, 0, 2.14, -0.08, false);
+      group.add(mats.createContactShadow(1.32, 1.12, 0.36));
+      break;
+    }
+
+    case 'smart_toilet': {
+      addBeveledBox(group, 0.44, 0.38, 0.16, 0.03, 0.01, mats.slateMat, 0, 0.56, -0.26, 0, 0, 0, false);
+      const bowl = addLathe(group, [[0.01, 0], [0.16, 0.02], [0.22, 0.22], [0.23, 0.36], [0.19, 0.36]], 22, mats.creamCeramicMat, 0, 0.14, 0.04, castShadow);
+      bowl.scale.set(0.88, 1, 1.22);
+      addBeveledBox(group, 0.38, 0.04, 0.46, 0.12, 0.012, mats.creamCeramicMat, 0, 0.52, 0.04, 0, 0, 0, false);
+      addBox(group, 0.14, 0.08, 0.015, mats.brassMat, 0, 0.66, -0.175, false);
+      group.add(mats.createContactShadow(0.56, 0.72, 0.32));
+      break;
+    }
+
+    case 'towel_ladder': {
+      for (const sx of [-0.24, 0.24]) {
+        addTube(group, [[sx, 0, 0.12], [sx, 1.68, -0.12]], 0.02, 8, mats.oakMat, 8, castShadow);
+      }
+      for (let i = 0; i < 4; i++) {
+        const y = 0.38 + i * 0.34;
+        const z = 0.12 - (i / 4) * 0.2;
+        addCyl(group, 0.015, 0.015, 0.48, 8, mats.oakMat, 0, y, z, false).rotation.z = Math.PI / 2;
+        if (i === 1 || i === 2) {
+          addBeveledBox(
+            group,
+            0.34,
+            0.28,
+            0.055,
+            0.02,
+            0.01,
+            i === 1 ? mats.boucleCreamMat : mats.boucleSageMat,
+            0,
+            y - 0.11,
+            z + 0.015,
+            0,
+            0,
+            0,
+            false,
+          );
+        }
+      }
+      group.add(mats.createContactShadow(0.62, 0.42, 0.3));
+      break;
+    }
+
+    /* =========================== GYM PRO =========================== */
+    case 'treadmill_pro': {
+      addBeveledBox(group, 0.86, 0.18, 1.88, 0.05, 0.016, mats.darkSteelMat, 0, 0.1, 0, 0, 0, 0, castShadow);
+      addBox(group, 0.64, 0.02, 1.62, mats.rubberMat, 0, 0.2, 0.04, false);
+      for (const sx of [-0.36, 0.36]) {
+        addTube(group, [[sx, 0.18, -0.78], [sx, 1.18, -0.58], [sx, 1.18, -0.18]], 0.032, 14, mats.darkSteelMat, 10, castShadow);
+        addCyl(group, 0.022, 0.022, 0.36, 8, mats.chromeMat, sx, 1.18, -0.34, false).rotation.x = Math.PI / 2;
+      }
+      addBeveledBox(group, 0.78, 0.46, 0.1, 0.04, 0.012, mats.darkSteelMat, 0, 1.32, -0.62, -0.38, 0, 0, castShadow);
+      const scr = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.62, 0.34),
+        new THREE.MeshStandardMaterial({ map: mats.treadmillScreenTex, emissive: '#FFFFFF', emissiveMap: mats.treadmillScreenTex, emissiveIntensity: 0.55, roughness: 0.15 }),
+      );
+      scr.position.set(0, 1.34, -0.562);
+      scr.rotation.x = -0.38;
+      group.add(scr);
+      group.add(mats.createContactShadow(0.98, 2.02, 0.48));
+      break;
+    }
+
+    case 'dumbbell_rack': {
+      for (const sx of [-0.76, 0.76]) {
+        addBeveledBox(group, 0.07, 0.88, 0.58, 0.02, 0.008, mats.darkSteelMat, sx, 0.44, 0, 0, 0, 0, castShadow);
+      }
+      for (const [ry, rz] of [[0.42, 0.12], [0.78, -0.06]]) {
+        addBeveledBox(group, 1.56, 0.055, 0.24, 0.02, 0.006, mats.darkSteelMat, 0, ry, rz, 0.24, 0, 0, false);
+        for (let i = -3; i <= 3; i++) {
+          const dx = i * 0.21;
+          const weight = 0.055 + Math.abs(i + 4) * 0.005;
+          const db = new THREE.Group();
+          db.position.set(dx, ry + 0.07, rz);
+          addCyl(db, 0.015, 0.015, 0.2, 8, mats.chromeMat, 0, 0, 0, false).rotation.x = Math.PI / 2;
+          addCyl(db, weight, weight, 0.06, 6, mats.rubberMat, 0, 0, -0.1, false).rotation.x = Math.PI / 2;
+          addCyl(db, weight, weight, 0.06, 6, mats.rubberMat, 0, 0, 0.1, false).rotation.x = Math.PI / 2;
+          group.add(db);
+        }
+      }
+      group.add(mats.createContactShadow(1.74, 0.7, 0.46));
+      break;
+    }
+
+    case 'bench_barbell': {
+      for (const sx of [-0.58, 0.58]) {
+        addBeveledBox(group, 0.08, 1.28, 0.08, 0.02, 0.006, mats.darkSteelMat, sx, 0.64, -0.45, 0, 0, 0, castShadow);
+        addBeveledBox(group, 0.1, 0.05, 0.56, 0.015, 0.006, mats.darkSteelMat, sx, 0.025, -0.4, 0, 0, 0, false);
+      }
+      addCyl(group, 0.018, 0.018, 1.84, 12, mats.chromeMat, 0, 1.06, -0.45, castShadow).rotation.z = Math.PI / 2;
+      for (const sx of [-0.74, 0.74]) {
+        addCyl(group, 0.21, 0.21, 0.055, 24, mats.redEnamelMat, sx, 1.06, -0.45, castShadow).rotation.z = Math.PI / 2;
+        addCyl(group, 0.17, 0.17, 0.045, 24, mats.rubberMat, sx + (sx > 0 ? 0.06 : -0.06), 1.06, -0.45, false).rotation.z = Math.PI / 2;
+      }
+      addBeveledBox(group, 0.34, 0.08, 1.22, 0.04, 0.014, mats.leatherBlackMat, 0, 0.48, 0.06, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.08, 0.42, 0.08, 0.02, 0.006, mats.darkSteelMat, 0, 0.22, -0.35, 0, 0, 0, false);
+      addBeveledBox(group, 0.08, 0.42, 0.08, 0.02, 0.006, mats.darkSteelMat, 0, 0.22, 0.45, 0, 0, 0, false);
+      group.add(mats.createContactShadow(1.88, 1.44, 0.46));
+      break;
+    }
+
+    case 'fitness_mirror': {
+      addBeveledBox(group, 0.84, 1.92, 0.06, 0.04, 0.012, mats.darkSteelMat, 0, 0.98, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.78, 0.06, 0.4, 0.02, 0.01, mats.darkSteelMat, 0, 0.03, 0, 0, 0, 0, false);
+      const mir = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.74, 1.78),
+        new THREE.MeshStandardMaterial({ map: mats.ledMirrorTex, emissive: '#E0F2FE', emissiveMap: mats.ledMirrorTex, emissiveIntensity: 0.35, roughness: 0.08, metalness: 0.65 }),
+      );
+      mir.position.set(0, 0.98, 0.035);
+      group.add(mir);
+      group.add(mats.createContactShadow(0.92, 0.48, 0.42));
+      break;
+    }
+
+    case 'kettlebell_rack': {
+      addBeveledBox(group, 1.1, 0.06, 0.52, 0.02, 0.008, mats.darkSteelMat, 0, 0.48, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 1.1, 0.06, 0.52, 0.02, 0.008, mats.darkSteelMat, 0, 0.14, 0, 0, 0, 0, false);
+      for (const sx of [-0.52, 0.52]) {
+        addBeveledBox(group, 0.06, 0.92, 0.5, 0.015, 0.006, mats.darkSteelMat, sx, 0.46, 0, 0, 0, 0, castShadow);
+      }
+      const colors = ['#10B981', '#38BDF8', '#F59E0B', '#EF4444'];
+      colors.forEach((col, idx) => {
+        const kx = -0.36 + idx * 0.24;
+        const km = new THREE.MeshStandardMaterial({ color: col, roughness: 0.42, metalness: 0.45 });
+        const ball = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 14), km);
+        ball.position.set(kx, 0.58, 0);
+        group.add(ball);
+        const hdl = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.014, 8, 16, Math.PI), mats.darkSteelMat);
+        hdl.position.set(kx, 0.65, 0);
+        group.add(hdl);
+        const mat = addCyl(group, 0.062, 0.062, 0.46, 14, km, kx, 0.23, 0, false);
+        mat.rotation.x = Math.PI / 2;
+      });
+      group.add(mats.createContactShadow(1.2, 0.62, 0.4));
+      break;
+    }
+
+    case 'plyo_box': {
+      addBeveledBox(group, 0.76, 0.5, 0.6, 0.035, 0.014, mats.oakMat, 0, 0.25, 0, 0, 0, 0, castShadow);
+      for (const sx of [-0.382, 0.382]) {
+        addBeveledBox(group, 0.02, 0.08, 0.22, 0.03, 0.004, mats.darkSteelMat, sx, 0.32, 0, 0, 0, 0, false);
+      }
+      group.add(mats.createContactShadow(0.84, 0.68, 0.42));
+      break;
+    }
+
+    /* =========================== CINE PRIVADO =========================== */
+    case 'cinema_screen': {
+      addBeveledBox(group, 2.9, 0.42, 0.46, 0.04, 0.012, mats.darkSteelMat, 0, 0.21, 0, 0, 0, 0, castShadow);
+      addBeveledBox(group, 2.86, 1.56, 0.06, 0.025, 0.01, mats.slateMat, 0, 1.24, -0.1, 0, 0, 0, castShadow);
+      addDisplayPlane(group, 2.72, 1.42, mats.cinemaScreenTex, 0, 1.24, -0.066);
+      addBeveledBox(group, 1.52, 0.1, 0.12, 0.02, 0.006, mats.darkSteelMat, 0, 0.46, 0.12, 0, 0, 0, false);
+      for (const sx of [-1.22, 1.22]) {
+        addBox(group, 0.12, 0.12, 0.02, mats.brassMat, sx, 0.22, 0.23, false);
+      }
+      group.add(mats.createContactShadow(3.0, 0.62, 0.5));
+      break;
+    }
+
+    case 'cinema_recliner': {
+      addBeveledBox(group, 0.98, 0.42, 0.96, 0.08, 0.025, mats.leatherBurgundyMat, 0, 0.26, 0.04, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.72, 0.62, 0.28, 0.09, 0.028, mats.leatherBurgundyMat, 0, 0.72, -0.34, -0.22, 0, 0, castShadow);
+      addBeveledBox(group, 0.22, 0.24, 0.86, 0.06, 0.02, mats.leatherBurgundyMat, -0.44, 0.56, 0.02, 0, 0, 0, castShadow);
+      addBeveledBox(group, 0.22, 0.24, 0.86, 0.06, 0.02, mats.leatherBurgundyMat, 0.44, 0.56, 0.02, 0, 0, 0, castShadow);
+      for (const sx of [-0.44, 0.44]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.008, 8, 18), new THREE.MeshBasicMaterial({ color: '#38BDF8' }));
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(sx, 0.685, 0.34);
+        group.add(ring);
+      }
+      group.add(mats.createContactShadow(1.12, 1.18, 0.48));
+      break;
+    }
+
+    case 'popcorn_machine': {
+      addBeveledBox(group, 0.56, 0.76, 0.5, 0.03, 0.01, mats.redEnamelMat, 0, 0.44, 0, 0, 0, 0, castShadow);
+      for (const sx of [-0.31, 0.31]) {
+        const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.02, 8, 22), mats.brassMat);
+        wheel.rotation.y = Math.PI / 2;
+        wheel.position.set(sx, 0.19, -0.05);
+        group.add(wheel);
+      }
+      addBox(group, 0.52, 0.66, 0.46, mats.glassMat, 0, 1.16, 0, false);
+      addCyl(group, 0.11, 0.09, 0.12, 14, mats.chromeMat, 0, 1.24, 0, false);
+      addBeveledBox(group, 0.62, 0.18, 0.56, 0.04, 0.012, mats.redEnamelMat, 0, 1.56, 0, 0, 0, 0, castShadow);
+      addBox(group, 0.46, 0.08, 0.02, new THREE.MeshBasicMaterial({ color: '#FDE047' }), 0, 1.56, 0.285, false);
+      group.add(mats.createContactShadow(0.72, 0.64, 0.42));
       break;
     }
 
@@ -1201,103 +1591,168 @@ export function buildGrowBayAnchor(
   }
   const topBar = addCyl(bay, 0.028, 0.028, 5.6, 8, mats.brushedSteelMat, 0, 2.95, -0.1, false);
   topBar.rotation.z = Math.PI / 2;
-  const filter = addCyl(bay, 0.22, 0.22, 1.25, 16, mats.brushedSteelMat, -1.55, 2.75, -0.78, false);
+  const topBarBack = addCyl(bay, 0.024, 0.024, 5.6, 8, mats.brushedSteelMat, 0, 2.88, -1.12, false);
+  topBarBack.rotation.z = Math.PI / 2;
+
+  // Carbon scrubber filter + ribbed metallic exhaust ducting
+  const filter = addCyl(bay, 0.22, 0.22, 1.25, 16, mats.darkSteelMat, -1.55, 2.74, -0.82, false);
   filter.rotation.z = Math.PI / 2;
-  const duct = addCyl(bay, 0.14, 0.14, 2.2, 12, mats.darkSteelMat, 0.1, 2.75, -0.78, false);
+  const collar = addCyl(bay, 0.235, 0.235, 0.12, 16, mats.brushedSteelMat, -0.92, 2.74, -0.82, false);
+  collar.rotation.z = Math.PI / 2;
+  const duct = addCyl(bay, 0.14, 0.14, 2.35, 14, mats.brushedSteelMat, 0.3, 2.74, -0.82, false);
   duct.rotation.z = Math.PI / 2;
+  for (let rx = -0.75; rx <= 1.35; rx += 0.16) {
+    const rib = new THREE.Mesh(new THREE.TorusGeometry(0.143, 0.012, 6, 14), mats.chromeMat);
+    rib.rotation.y = Math.PI / 2;
+    rib.position.set(rx, 2.74, -0.82);
+    bay.add(rib);
+  }
+
+  // CO2 pressurized cylinder + brass dual-gauge regulator
+  const co2Mat = new THREE.MeshPhysicalMaterial({ color: '#1F4D36', roughness: 0.32, metalness: 0.65, clearcoat: 0.55 });
+  addCyl(bay, 0.15, 0.15, 0.92, 14, co2Mat, -2.35, 0.46, -0.72, !isSoftwareGl);
+  const co2Dome = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), co2Mat);
+  co2Dome.position.set(-2.35, 0.92, -0.72);
+  bay.add(co2Dome);
+  addCyl(bay, 0.025, 0.032, 0.11, 8, mats.brassMat, -2.35, 1.09, -0.72, false);
+  addCyl(bay, 0.042, 0.042, 0.025, 10, mats.brassMat, -2.28, 1.12, -0.68, false).rotation.x = Math.PI / 2;
+
+  // Clip-on oscillating circulation fan on left front pole
+  const fanGroup = new THREE.Group();
+  fanGroup.position.set(-2.65, 1.85, 0.98);
+  fanGroup.rotation.y = 0.68;
+  addBox(fanGroup, 0.14, 0.14, 0.12, mats.darkSteelMat, -0.1, 0, 0, false);
+  const fanMotor = addCyl(fanGroup, 0.075, 0.09, 0.16, 12, mats.darkSteelMat, 0.02, 0, 0, false);
+  fanMotor.rotation.x = Math.PI / 2;
+  const fanRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.014, 8, 20), mats.brushedSteelMat);
+  fanRing.position.set(0.02, 0, 0.12);
+  fanGroup.add(fanRing);
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + 0.35;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.17, 0.008), mats.darkSteelMat);
+    blade.position.set(0.02 + Math.cos(ang) * 0.1, Math.sin(ang) * 0.1, 0.11);
+    blade.rotation.z = ang + Math.PI / 2;
+    blade.rotation.y = 0.28;
+    fanGroup.add(blade);
+  }
+  bay.add(fanGroup);
 
   const hygro = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.42, 0.06),
+    new THREE.BoxGeometry(0.46, 0.44, 0.06),
     new THREE.MeshBasicMaterial({ map: mats.hygrometerTex }),
   );
-  hygro.position.set(2.8, 1.72, -0.82);
+  hygro.position.set(2.76, 1.72, -0.82);
   hygro.rotation.y = -0.35;
   bay.add(hygro);
 
-  addBox(bay, 5.2, 0.08, 1.65, mats.darkSteelMat, 0, 0.12, 0, !isSoftwareGl);
-  addBox(bay, 4.95, 0.05, 1.45, new THREE.MeshStandardMaterial({ color: '#141918', roughness: 0.3, metalness: 0.4 }), 0, 0.175, 0, false);
+  // Heavy waterproof drip tray liner + drainage channels
+  addBox(bay, 5.28, 0.08, 1.72, mats.darkSteelMat, 0, 0.12, 0, !isSoftwareGl);
+  addBox(bay, 5.0, 0.05, 1.5, mats.rubberMat, 0, 0.175, 0, false);
+  for (let gx = -2.2; gx <= 2.2; gx += 0.44) {
+    addBox(bay, 0.03, 0.015, 1.42, mats.darkSteelMat, gx, 0.205, 0, false);
+  }
 
+  // Quantum board full-spectrum LED grow lights with heatsink fins & diode array
   const ledFrameMat = mats.darkSteelMat;
-  const ledEmitMat = new THREE.MeshBasicMaterial({ color: '#FFF6D8' });
+  const ledEmitMat = new THREE.MeshBasicMaterial({ color: '#FFF7DF' });
+  const redDiodeMat = new THREE.MeshBasicMaterial({ color: '#FB7185' });
   const coneMat = new THREE.MeshBasicMaterial({
     color: '#FFE9A8',
     transparent: true,
-    opacity: 0.085,
+    opacity: 0.075,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
   for (const lx of [-1.45, 0, 1.45]) {
-    addBox(bay, 0.92, 0.055, 0.56, ledFrameMat, lx, 2.38, 0, false);
+    addBox(bay, 0.94, 0.05, 0.58, ledFrameMat, lx, 2.38, 0, false);
     addBox(bay, 0.84, 0.02, 0.48, ledEmitMat, lx, 2.345, 0, false);
-    for (const [cx, cz] of [[-0.38, -0.2], [0.38, -0.2]]) {
-      addCyl(bay, 0.008, 0.008, 0.58, 6, mats.brushedSteelMat, lx + cx, 2.66, cz, false);
+    for (const dz of [-0.14, 0.14]) {
+      addBox(bay, 0.78, 0.008, 0.022, redDiodeMat, lx, 2.333, dz, false);
     }
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.92, 2.05, 16, 1, true), coneMat);
+    for (const [cx, cz] of [[-0.38, -0.2], [0.38, -0.2], [-0.38, 0.2], [0.38, 0.2]]) {
+      addCyl(bay, 0.007, 0.007, 0.58, 6, mats.brushedSteelMat, lx + cx, 2.66, cz, false);
+    }
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.92, 2.02, 16, 1, true), coneMat);
     cone.position.set(lx, 1.32, 0);
     bay.add(cone);
   }
 
-  const canMat = new THREE.MeshStandardMaterial({ color: '#2F7D4E', roughness: 0.42, metalness: 0.12 });
-  addCyl(bay, 0.14, 0.16, 0.3, 12, canMat, 2.25, 0.35, 0.42, false);
-  const spout = addCyl(bay, 0.018, 0.032, 0.34, 8, canMat, 2.04, 0.42, 0.42, false);
+  // Detailed metal watering can with handle & brass sprinkler rose
+  const canMat = new THREE.MeshPhysicalMaterial({ color: '#1E6F5C', roughness: 0.34, metalness: 0.45, clearcoat: 0.35 });
+  addCyl(bay, 0.14, 0.17, 0.32, 14, canMat, 2.25, 0.36, 0.42, !isSoftwareGl);
+  const spout = addCyl(bay, 0.016, 0.032, 0.36, 8, canMat, 2.03, 0.44, 0.42, false);
   spout.rotation.z = 0.82;
+  const rose = addCyl(bay, 0.044, 0.018, 0.045, 10, mats.brassMat, 1.9, 0.56, 0.42, false);
+  rose.rotation.z = 0.82;
+  const canHandle = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.016, 8, 16, Math.PI * 1.1), canMat);
+  canHandle.position.set(2.38, 0.4, 0.42);
+  canHandle.rotation.z = -Math.PI * 0.55;
+  bay.add(canHandle);
+
+  // Shared botanical palette for realistic serrated cannabis plants
+  const plantPalette = {
+    stemMat: new THREE.MeshStandardMaterial({ color: '#4B6F28', roughness: 0.78, metalness: 0.02 }),
+    leafDarkMat: mats.leafDarkMat,
+    leafBrightMat: mats.leafMat,
+    leafSproutMat: new THREE.MeshPhysicalMaterial({
+      color: '#79C73E',
+      roughness: 0.48,
+      metalness: 0.02,
+      sheen: 0.35,
+      sheenColor: new THREE.Color('#B5EE7A'),
+      side: THREE.DoubleSide,
+    }),
+    budBaseMat: new THREE.MeshStandardMaterial({ color: '#6BB03A', roughness: 0.64, metalness: 0.04 }),
+    budBrightMat: new THREE.MeshStandardMaterial({ color: '#9ADE54', roughness: 0.56, metalness: 0.05 }),
+    pistilMat: new THREE.MeshStandardMaterial({
+      color: '#EA580C',
+      emissive: '#9A3412',
+      emissiveIntensity: 0.32,
+      roughness: 0.55,
+    }),
+    trichomeMat: new THREE.MeshPhysicalMaterial({
+      color: '#FEF9C3',
+      emissive: '#FACC15',
+      emissiveIntensity: 0.48,
+      roughness: 0.22,
+      metalness: 0.15,
+      clearcoat: 0.9,
+    }),
+  };
 
   const potSlots = [-1.45, 0, 1.45];
   potSlots.forEach((px, idx) => {
     const pot = pots.find((p) => p.slotIndex === idx);
     const potGrp = new THREE.Group();
     potGrp.position.set(px, 0.2, 0);
-    addCyl(potGrp, 0.34, 0.24, 0.5, 16, mats.terracottaMat, 0, 0.25, 0, !isSoftwareGl);
+
+    // Ceramic drainage saucer + rolled terracotta pot + turned collar lip
+    addCyl(potGrp, 0.4, 0.36, 0.055, 22, mats.terracottaMat, 0, 0.028, 0, !isSoftwareGl);
+    addCyl(potGrp, 0.345, 0.245, 0.5, 22, mats.terracottaMat, 0, 0.28, 0, !isSoftwareGl);
     const rimMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.335, 0.042, 10, 22),
+      new THREE.TorusGeometry(0.342, 0.045, 10, 24),
       mats.terracottaMat,
     );
     rimMesh.rotation.x = Math.PI / 2;
-    rimMesh.position.set(0, 0.505, 0);
+    rimMesh.position.set(0, 0.525, 0);
+    rimMesh.castShadow = !isSoftwareGl;
     potGrp.add(rimMesh);
 
     const isWet = pot ? pot.stage !== 'empty' && pot.waterLevelPct > 35 : false;
-    addCyl(potGrp, 0.305, 0.305, 0.03, 16, isWet ? mats.soilWetMat : mats.soilDryMat, 0, 0.512, 0, false);
+    addCyl(potGrp, 0.312, 0.308, 0.032, 20, isWet ? mats.soilWetMat : mats.soilDryMat, 0, 0.532, 0, false);
 
     if (pot && pot.stage !== 'empty') {
-      const progress = Math.max(0.18, Math.min(1, pot.progressPct / 100));
-      const stemH = 0.22 + progress * 0.86;
-      const stemMat = new THREE.MeshStandardMaterial({ color: '#3F6A2B', roughness: 0.78 });
-      addCyl(potGrp, 0.016 + progress * 0.012, 0.028 + progress * 0.014, stemH, 8, stemMat, 0, 0.52 + stemH / 2, 0, false);
-
-      const tierCount = Math.max(2, Math.floor(2 + progress * 4));
-      for (let t = 0; t < tierCount; t++) {
-        const y = 0.62 + (t / tierCount) * (stemH - 0.12);
-        const radius = (0.14 + progress * 0.28) * (1 - t / (tierCount * 1.45));
-        const leafCount = 5;
-        for (let l = 0; l < leafCount; l++) {
-          const angle = (l / leafCount) * Math.PI * 2 + t * 0.65;
-          const blade = new THREE.Mesh(
-            new THREE.BoxGeometry(radius, 0.022, radius * 0.42),
-            t % 2 === 0 ? mats.leafMat : mats.leafDarkMat,
-          );
-          blade.position.set(
-            Math.cos(angle) * (radius * 0.52),
-            y,
-            Math.sin(angle) * (radius * 0.52),
-          );
-          blade.rotation.y = -angle;
-          blade.rotation.z = -0.25 + (t / tierCount) * 0.38;
-          potGrp.add(blade);
-        }
-      }
-
-      if (pot.readyToHarvest || pot.progressPct >= 82) {
-        const budMat = new THREE.MeshStandardMaterial({
-          color: '#A3E635',
-          emissive: pot.readyToHarvest ? '#65A30D' : '#365314',
-          emissiveIntensity: pot.readyToHarvest ? 0.55 : 0.18,
-          roughness: 0.65,
-        });
-        const bud = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11 * progress, 1), budMat);
-        bud.position.set(0, 0.58 + stemH, 0);
-        potGrp.add(bud);
-      }
+      const plant = buildCannabisPlantGroup({
+        stage: pot.stage,
+        progressPct: pot.progressPct,
+        readyToHarvest: pot.readyToHarvest,
+        slotIndex: idx,
+        palette: plantPalette,
+        castShadow: !isSoftwareGl,
+        maxScale: 0.92,
+      });
+      plant.position.y = 0.542;
+      potGrp.add(plant);
     }
 
     bay.add(potGrp);
@@ -1328,64 +1783,107 @@ export function buildVaultBayAnchor(
   vault.name = 'anchor_vault_bay';
   vault.userData.interactId = 'vault_bay';
 
-  addBox(vault, 1.0, 3.1, 4.4, mats.darkSteelMat, -0.5, 1.55, 0, !isSoftwareGl);
-  addBox(vault, 0.18, 2.65, 2.65, mats.brushedSteelMat, 0.04, 1.38, 0, false);
+  // Everything stays strictly inside x >= -0.76 (wall inner face is -0.795 relative to anchor)
+  // Recessed dark armored bulkhead framing an open illuminated vault throat
+  addBeveledBox(vault, 0.72, 3.04, 1.15, 0.03, 0.015, mats.darkSteelMat, -0.39, 1.52, -1.78, 0, 0, 0, !isSoftwareGl);
+  addBeveledBox(vault, 0.72, 3.04, 1.15, 0.03, 0.015, mats.darkSteelMat, -0.39, 1.52, 1.78, 0, 0, 0, !isSoftwareGl);
+  addBeveledBox(vault, 0.72, 0.66, 2.45, 0.03, 0.015, mats.darkSteelMat, -0.39, 2.71, 0, 0, 0, 0, !isSoftwareGl);
+  // Inner recessed back vault chamber wall (strictly inside west wall at -0.75)
+  addBox(vault, 0.08, 2.42, 2.45, mats.slateMat, -0.72, 1.21, 0, false);
+  // Warm gold interior light strip inside the open throat
+  addBox(vault, 0.14, 0.04, 1.65, new THREE.MeshBasicMaterial({ color: '#FDE68A' }), -0.42, 2.34, 0, false);
+  // Interior steel threshold plate
+  addBox(vault, 0.86, 0.025, 2.52, mats.brushedSteelMat, -0.32, 0.012, 0, false);
 
+  // Heavy circular brushed-steel collar ring on bulkhead face (x = 0.01)
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.11, 14, 36), mats.darkSteelMat);
+  collar.rotation.y = Math.PI / 2;
+  collar.position.set(0.01, 1.32, 0);
+  vault.add(collar);
+  const collarBevel = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.042, 12, 36), mats.brushedSteelMat);
+  collarBevel.rotation.y = Math.PI / 2;
+  collarBevel.position.set(0.04, 1.32, 0);
+  vault.add(collarBevel);
+
+  // Hinged circular armored vault door swinging cleanly open into the bay
   const hingePivot = new THREE.Group();
-  hingePivot.position.set(0.14, 1.38, -1.05);
-  hingePivot.rotation.y = 0.42;
-  const doorDrum = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.06, 0.24, 28), mats.brushedSteelMat);
+  hingePivot.position.set(0.12, 1.32, -1.06);
+  hingePivot.rotation.y = 0.62;
+  for (const hy of [-0.48, 0.48]) {
+    addCyl(hingePivot, 0.065, 0.065, 0.22, 12, mats.brassMat, 0, hy, 0, false);
+    addBeveledBox(hingePivot, 0.06, 0.09, 0.48, 0.015, 0.006, mats.brushedSteelMat, 0.06, hy, 0.24, 0, 0, 0, false);
+  }
+  const doorDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.96, 0.2, 36), mats.darkSteelMat);
   doorDrum.rotation.z = Math.PI / 2;
-  doorDrum.position.set(0.08, 0, 1.05);
+  doorDrum.position.set(0.08, 0, 1.06);
   doorDrum.castShadow = !isSoftwareGl;
   hingePivot.add(doorDrum);
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.28, 8), mats.chromeMat);
+  const doorRimRing = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.045, 10, 36), mats.brushedSteelMat);
+  doorRimRing.rotation.y = Math.PI / 2;
+  doorRimRing.position.set(0.18, 0, 1.06);
+  hingePivot.add(doorRimRing);
+  const doorBoss = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.66, 0.05, 28), mats.slateMat);
+  doorBoss.rotation.z = Math.PI / 2;
+  doorBoss.position.set(0.19, 0, 1.06);
+  hingePivot.add(doorBoss);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.24, 8), mats.chromeMat);
     bolt.rotation.x = Math.PI / 2 + a;
-    bolt.position.set(0.08, Math.sin(a) * 1.02, 1.05 + Math.cos(a) * 1.02);
+    bolt.position.set(0.08, Math.sin(a) * 0.92, 1.06 + Math.cos(a) * 0.92);
     hingePivot.add(bolt);
   }
+  const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.05, 16), mats.brassMat);
+  dial.rotation.z = Math.PI / 2;
+  dial.position.set(0.23, 0.34, 1.06);
+  hingePivot.add(dial);
   const wheelGrp = new THREE.Group();
-  wheelGrp.position.set(0.28, 0, 1.05);
+  wheelGrp.position.set(0.27, -0.05, 1.06);
   wheelGrp.rotation.y = Math.PI / 2;
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.14, 12), mats.brassMat);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.12, 12), mats.brassMat);
   hub.rotation.x = Math.PI / 2;
-  hub.position.z = -0.05;
+  hub.position.z = -0.04;
   wheelGrp.add(hub);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.032, 10, 24), mats.brassMat);
-  wheelGrp.add(rim);
+  wheelGrp.add(new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.028, 10, 24), mats.brassMat));
   for (let s = 0; s < 6; s++) {
-    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 8), mats.brassMat);
+    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.64, 8), mats.brassMat);
     spoke.rotation.z = (s / 6) * Math.PI;
     wheelGrp.add(spoke);
   }
   hingePivot.add(wheelGrp);
   vault.add(hingePivot);
 
+  // Security LED status beacon above bulkhead collar
   const beaconMat = new THREE.MeshBasicMaterial({ color: vaultBalance > 0 ? '#10B981' : '#F59E0B' });
-  addBox(vault, 0.14, 0.12, 0.44, mats.darkSteelMat, 0.12, 2.86, 0, false);
-  addBox(vault, 0.16, 0.06, 0.26, beaconMat, 0.14, 2.86, 0, false);
+  addBeveledBox(vault, 0.14, 0.12, 0.42, 0.02, 0.008, mats.darkSteelMat, 0.02, 2.74, 0, 0, 0, 0, false);
+  addBox(vault, 0.06, 0.05, 0.28, beaconMat, 0.09, 2.74, 0, false);
 
-  for (const sz of [-1.75, 1.75]) {
-    addBox(vault, 0.48, 2.1, 0.76, mats.darkSteelMat, 0.28, 1.05, sz, false);
+  // Safety deposit locker columns flanking the bulkhead with brass keyhole tumblers
+  for (const sz of [-1.78, 1.78]) {
+    addBeveledBox(vault, 0.42, 2.12, 0.88, 0.02, 0.01, mats.darkSteelMat, 0.18, 1.06, sz, 0, 0, 0, !isSoftwareGl);
     for (let r = 0; r < 5; r++) {
-      addBox(vault, 0.03, 0.34, 0.62, mats.brushedSteelMat, 0.53, 0.28 + r * 0.4, sz, false);
+      for (const cOff of [-0.21, 0.21]) {
+        addBeveledBox(vault, 0.03, 0.34, 0.38, 0.01, 0.004, mats.brushedSteelMat, 0.39, 0.28 + r * 0.4, sz + cOff, 0, 0, 0, false);
+        addCyl(vault, 0.018, 0.018, 0.02, 8, mats.brassMat, 0.41, 0.28 + r * 0.4, sz + cOff + 0.11, false).rotation.z = Math.PI / 2;
+      }
     }
   }
 
-  addBox(vault, 1.15, 0.14, 1.05, mats.darkSteelMat, 1.35, 0.07, -1.25, false);
-  const goldCount = Math.min(20, Math.max(2, Math.floor(vaultBalance / 2500) + 1));
-  const barGeo = new THREE.BoxGeometry(0.24, 0.085, 0.11);
+  // Steel reserve pallet with beveled trapezoidal cast-gold ingots
+  addBeveledBox(vault, 1.15, 0.14, 1.05, 0.03, 0.012, mats.darkSteelMat, 1.28, 0.07, -1.25, 0, 0, 0, !isSoftwareGl);
+  const goldCount = Math.min(24, Math.max(2, Math.floor(vaultBalance / 2500) + 1));
+  const barGeo = createGoldIngotGeo(0.24, 0.082, 0.11);
   let placedBars = 0;
   for (let layer = 0; layer < 4 && placedBars < goldCount; layer++) {
     const perRow = Math.max(1, 3 - layer);
     for (let r = 0; r < perRow && placedBars < goldCount; r++) {
       for (let c = 0; c < 2 && placedBars < goldCount; c++) {
         const bar = new THREE.Mesh(barGeo, mats.goldMat);
+        bar.castShadow = !isSoftwareGl;
+        bar.receiveShadow = true;
         bar.position.set(
-          1.18 + c * 0.32 + layer * 0.04,
-          0.18 + layer * 0.088,
+          1.12 + c * 0.32 + layer * 0.04,
+          0.185 + layer * 0.086,
           -1.48 + r * 0.22 + layer * 0.08,
         );
         vault.add(bar);
@@ -1394,26 +1892,39 @@ export function buildVaultBayAnchor(
     }
   }
 
-  addBox(vault, 0.95, 0.06, 1.75, mats.trimWoodMat, 1.55, 0.78, 1.15, !isSoftwareGl);
-  for (const [lx, lz] of [[1.15, 0.38], [1.95, 0.38], [1.15, 1.92], [1.95, 1.92]]) {
-    addBox(vault, 0.06, 0.76, 0.06, mats.darkSteelMat, lx, 0.38, lz, false);
+  // Sculpted walnut & dark-steel counting desk + leather desk blotter + brass banker's lamp + GZC banknote bundles
+  addBeveledBox(vault, 0.96, 0.06, 1.72, 0.04, 0.014, mats.walnutMat, 1.56, 0.77, 1.18, 0, 0, 0, !isSoftwareGl);
+  for (const [lx, lz] of [[1.16, 0.42], [1.96, 0.42], [1.16, 1.94], [1.96, 1.94]]) {
+    addCyl(vault, 0.028, 0.022, 0.75, 10, mats.darkSteelMat, lx, 0.375, lz, false);
   }
+  addBeveledBox(vault, 0.54, 0.01, 0.88, 0.02, 0.004, mats.leatherBlackMat, 1.52, 0.805, 1.18, 0, 0, 0, false);
+  // Classic banker's lamp on desk corner
+  addLathe(vault, [[0.08, 0], [0.06, 0.03], [0.015, 0.22], [0.02, 0.3]], 12, mats.brassMat, 1.32, 0.8, 1.82, false);
+  const lampShade = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.06, 0.18, 12, 1, false, 0, Math.PI),
+    new THREE.MeshPhysicalMaterial({ color: '#065F46', emissive: '#10B981', emissiveIntensity: 0.35, roughness: 0.14, clearcoat: 1 }),
+  );
+  lampShade.rotation.z = Math.PI / 2;
+  lampShade.position.set(1.36, 1.11, 1.82);
+  vault.add(lampShade);
+
   const cashStacks = Math.min(14, Math.max(1, Math.floor(cashBalance / 1500) + 1));
-  const noteMat = new THREE.MeshStandardMaterial({ map: mats.banknoteTex, roughness: 0.78 });
+  const noteMat = new THREE.MeshStandardMaterial({ map: mats.banknoteTex, roughness: 0.76 });
   const stackGeo = new THREE.BoxGeometry(0.18, 0.055, 0.1);
   for (let i = 0; i < cashStacks; i++) {
     const row = Math.floor(i / 4);
     const col = i % 4;
     const st = new THREE.Mesh(stackGeo, noteMat);
-    st.position.set(1.38 + (col % 2) * 0.26, 0.838 + Math.floor(row / 2) * 0.056, 0.65 + (row % 2) * 0.36 + (col > 1 ? 0.56 : 0));
+    st.castShadow = !isSoftwareGl;
+    st.position.set(1.38 + (col % 2) * 0.24, 0.835 + Math.floor(row / 2) * 0.056, 0.72 + (row % 2) * 0.3 + (col > 1 ? 0.5 : 0));
     vault.add(st);
   }
 
   const hit = new THREE.Mesh(
-    new THREE.BoxGeometry(3.2, 2.8, 4.4),
+    new THREE.BoxGeometry(3.1, 2.8, 4.4),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hit.position.set(1.0, 1.4, 0);
+  hit.position.set(0.95, 1.4, 0);
   hit.userData.interactId = 'vault_bay';
   vault.add(hit);
 
@@ -1422,8 +1933,9 @@ export function buildVaultBayAnchor(
 
 /**
  * Live 3D Car Workshop Bay anchor.
- * Reuses `createPremiumCar3D()` directly from `src/game/showroomCars3D.ts`
- * so the player sees their exact painted, tuned, and active vehicle parked inside!
+ * Reuses `createPremiumCar3D()` directly from `src/game/showroomCars3D.ts` with `showroom: true`
+ * (preventing outdoor road headlight floodlight cones inside the house) and mounts a full 2-post
+ * hydraulic lift with telescoping arms, rubber pads, power unit, tire rack, and tool chest.
  */
 export function buildGarageBayAnchor(
   mats: SafehouseMaterialLibrary,
@@ -1434,32 +1946,103 @@ export function buildGarageBayAnchor(
   garage.name = 'anchor_garage_bay';
   garage.userData.interactId = 'garage_bay';
 
-  const padMat = new THREE.MeshStandardMaterial({ color: '#1F2422', roughness: 0.28, metalness: 0.22 });
-  const hazardMat = new THREE.MeshStandardMaterial({ color: '#EAB308', roughness: 0.62, metalness: 0.05 });
-  addBox(garage, 5.2, 0.04, 3.2, padMat, 0, 0.02, 0, false);
-  addBox(garage, 5.32, 0.042, 0.14, hazardMat, 0, 0.021, -1.62, false);
-  addBox(garage, 5.32, 0.042, 0.14, hazardMat, 0, 0.021, 1.62, false);
-  addBox(garage, 0.14, 0.042, 3.38, hazardMat, -2.62, 0.021, 0, false);
-  addBox(garage, 0.14, 0.042, 3.38, hazardMat, 2.62, 0.021, 0, false);
+  // Non-overlapping recessed work mat + mitered yellow/black hazard stripe curbing (zero Z-fighting!)
+  addBox(garage, 5.04, 0.022, 3.16, mats.slateMat, 0, 0.011, 0, false);
+  addBox(garage, 5.28, 0.026, 0.12, mats.hazardStripeMat, 0, 0.013, -1.64, false);
+  addBox(garage, 5.28, 0.026, 0.12, mats.hazardStripeMat, 0, 0.013, 1.64, false);
+  addBox(garage, 0.12, 0.026, 3.16, mats.hazardStripeMat, -2.58, 0.013, 0, false);
+  addBox(garage, 0.12, 0.026, 3.16, mats.hazardStripeMat, 2.58, 0.013, 0, false);
+  // Stainless oil drip pan centered cleanly on floor under engine bay
+  addBeveledBox(garage, 1.15, 0.012, 0.78, 0.03, 0.004, mats.brushedSteelMat, -0.35, 0.026, 0, 0, 0, 0, false);
 
-  const liftMat = new THREE.MeshStandardMaterial({ color: '#1D4ED8', roughness: 0.38, metalness: 0.7 });
-  for (const lz of [-1.42, 1.42]) {
-    addBox(garage, 0.28, 2.85, 0.24, liftMat, 0.1, 1.425, lz, !isSoftwareGl);
-    addBox(garage, 0.48, 0.06, 0.44, mats.darkSteelMat, 0.1, 0.03, lz, false);
+  // Full 2-post asymmetrical hydraulic lift (H-columns, baseplates, pistons, 4 telescoping swing arms + rubber pads, pump motor, overhead arch)
+  for (const lz of [-1.52, 1.52]) {
+    const dirToCenter = lz < 0 ? 1 : -1;
+    // Heavy bolted steel baseplate
+    addBeveledBox(garage, 0.54, 0.04, 0.48, 0.02, 0.008, mats.darkSteelMat, 0.1, 0.02, lz, 0, 0, 0, false);
+    for (const [bx, bz] of [[-0.2, -0.17], [0.2, -0.17], [-0.2, 0.17], [0.2, 0.17]]) {
+      addCyl(garage, 0.016, 0.016, 0.052, 6, mats.chromeMat, 0.1 + bx, 0.026, lz + bz, false);
+    }
+    // Chamfered blue steel H-column + inner channel + chrome hydraulic cylinder rod
+    addBeveledBox(garage, 0.28, 2.94, 0.22, 0.02, 0.008, mats.liftBlueMat, 0.1, 1.5, lz, 0, 0, 0, !isSoftwareGl);
+    addBox(garage, 0.14, 2.86, 0.08, mats.darkSteelMat, 0.1, 1.48, lz + dirToCenter * 0.085, false);
+    addCyl(garage, 0.028, 0.028, 2.55, 10, mats.chromeMat, 0.1, 1.35, lz + dirToCenter * 0.095, false);
+    // Sliding steel carriage block
+    addBeveledBox(garage, 0.34, 0.44, 0.16, 0.02, 0.008, mats.darkSteelMat, 0.1, 0.34, lz + dirToCenter * 0.14, 0, 0, 0, !isSoftwareGl);
+    // Front & rear telescoping swing arms + rubber jacking pads tucked neatly around car
+    for (const ax of [-1.05, 1.05]) {
+      const armPivotZ = lz + dirToCenter * 0.2;
+      const padZ = lz + dirToCenter * 0.56;
+      const padX = 0.1 + ax * 0.92;
+      addTube(
+        garage,
+        [
+          [0.1 + ax * 0.12, 0.24, armPivotZ],
+          [0.1 + ax * 0.56, 0.22, (armPivotZ + padZ) * 0.5],
+          [padX, 0.14, padZ],
+        ],
+        0.042,
+        10,
+        mats.liftBlueMat,
+        6,
+        !isSoftwareGl,
+      );
+      addCyl(garage, 0.085, 0.09, 0.042, 14, mats.rubberMat, padX, 0.14, padZ, false);
+    }
   }
-  addBox(garage, 0.18, 0.14, 3.04, mats.darkSteelMat, 0.1, 2.86, 0, false);
+  // Hydraulic power unit motor + red oil reservoir + control box mounted on rear post (-1.52)
+  addCyl(garage, 0.095, 0.095, 0.42, 14, mats.redEnamelMat, 0.34, 1.32, -1.52, false);
+  addCyl(garage, 0.075, 0.075, 0.24, 12, mats.darkSteelMat, 0.34, 1.65, -1.52, false);
+  addBeveledBox(garage, 0.14, 0.24, 0.16, 0.015, 0.006, mats.darkSteelMat, 0.32, 1.08, -1.42, 0, 0, 0, false);
+  addBox(garage, 0.02, 0.04, 0.04, new THREE.MeshBasicMaterial({ color: '#22C55E' }), 0.39, 1.12, -1.42, false);
 
-  const tubeMat = new THREE.MeshBasicMaterial({ color: '#F1F5F9' });
+  // Overhead hydraulic equalizer crossbeam + padded shutoff bar
+  addBeveledBox(garage, 0.24, 0.16, 3.24, 0.02, 0.008, mats.liftBlueMat, 0.1, 2.98, 0, 0, 0, 0, !isSoftwareGl);
+  addCyl(garage, 0.02, 0.02, 2.86, 8, mats.rubberMat, 0.1, 2.87, 0, false).rotation.x = Math.PI / 2;
+
+  // Overhead workshop LED luminaire housings (clear beneath ceilingY = 4.05)
+  const tubeMat = new THREE.MeshBasicMaterial({ color: '#F8FAFC' });
   for (const tz of [-0.95, 0.95]) {
-    addBox(garage, 3.6, 0.08, 0.14, mats.darkSteelMat, 0, 3.35, tz, false);
-    addBox(garage, 3.45, 0.025, 0.09, tubeMat, 0, 3.305, tz, false);
+    addBeveledBox(garage, 3.6, 0.08, 0.16, 0.02, 0.006, mats.darkSteelMat, 0, 3.56, tz, 0, 0, 0, false);
+    addBox(garage, 3.45, 0.022, 0.1, tubeMat, 0, 3.515, tz, false);
   }
+
+  // Workshop equipment neatly stationed along north wall (z = -3.4, clear of gym & cinema doorways)
+  const bench = buildDecorItem3D('workshop_bench', mats, !isSoftwareGl);
+  bench.position.set(-1.35, 0, -3.45);
+  garage.add(bench);
 
   const chest = buildDecorItem3D('tool_cabinet', mats, !isSoftwareGl);
-  chest.position.set(1.5, 0, -2.55);
-  chest.rotation.y = 0;
+  chest.position.set(1.05, 0, -3.48);
   garage.add(chest);
 
+  // Performance spare tire rack + vertical compressor tank at north-east corner
+  const rackGrp = new THREE.Group();
+  rackGrp.position.set(2.85, 0, -3.38);
+  rackGrp.rotation.y = -0.22;
+  for (const rx of [-0.62, 0.62]) {
+    addBeveledBox(rackGrp, 0.06, 1.38, 0.48, 0.015, 0.005, mats.darkSteelMat, rx, 0.69, 0, 0, 0, 0, !isSoftwareGl);
+  }
+  addBox(rackGrp, 1.28, 0.05, 0.05, mats.darkSteelMat, 0, 0.48, -0.16, false);
+  addBox(rackGrp, 1.28, 0.05, 0.05, mats.darkSteelMat, 0, 0.48, 0.16, false);
+  for (let i = 0; i < 4; i++) {
+    const tx = -0.39 + i * 0.26;
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.08, 12, 22), mats.rubberMat);
+    tire.rotation.y = Math.PI / 2;
+    tire.position.set(tx, 0.74, 0);
+    rackGrp.add(tire);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.1, 14), mats.brushedSteelMat);
+    rim.rotation.z = Math.PI / 2;
+    rim.position.set(tx, 0.74, 0);
+    rackGrp.add(rim);
+  }
+  garage.add(rackGrp);
+
+  // Red industrial air compressor & brass oil drum beside bench
+  addCyl(garage, 0.24, 0.24, 0.84, 16, mats.redEnamelMat, -3.15, 0.46, -3.35, !isSoftwareGl);
+  addCyl(garage, 0.25, 0.25, 0.14, 14, mats.darkSteelMat, -3.15, 0.94, -3.35, false);
+
+  // Active player car centered cleanly inside lift bay — ALWAYS pass showroom:true so zero outdoor road headlight cones blast across floor!
   const carColor = activeCar?.paintColor ?? '#2E5A44';
   const modelMeta = activeCar ? CAR_MODELS_BY_SLUG.get(activeCar.modelSlug) : undefined;
   const car3D = createPremiumCar3D(carColor, {
@@ -1472,10 +2055,10 @@ export function buildGarageBayAnchor(
     tintLevel: activeCar?.tintLevel ?? 0,
     exhaustLevel: activeCar?.exhaustLevel ?? 1,
     suspensionLevel: activeCar?.suspensionLevel ?? 1,
-    showroom: !isSoftwareGl,
+    showroom: true,
   });
-  car3D.position.set(0.05, 0.04, 0);
-  car3D.rotation.y = Math.PI + 0.18;
+  car3D.position.set(0.05, 0.025, 0);
+  car3D.rotation.y = Math.PI + 0.14;
   garage.add(car3D);
 
   const hit = new THREE.Mesh(

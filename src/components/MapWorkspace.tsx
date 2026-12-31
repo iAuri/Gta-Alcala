@@ -188,6 +188,7 @@ interface Props {
     },
   ) => void;
   isActive?: boolean;
+  externalPaused?: boolean;
   activityLabel?: string | null;
   onModalActivityChange?: (activity: string | null) => void;
   onRegisterFlush?: (fn: (() => void) | null) => void;
@@ -227,6 +228,7 @@ interface Props {
   onUpgradeProperty: (id: number) => void;
   onSetSafehouse?: (id: number) => void;
   onEnterSafehouse?: (prop: PropertyInfo, initialView?: 'hub' | 'grow' | 'garage' | 'vault') => void;
+  onVisitHouse?: (userId: number, propertyId?: number) => void;
   onSellPollen?: (grams: number, npcId: number) => Promise<void>;
   onBuyCar?: (modelSlug: string) => Promise<void>;
   onSelectCar?: (carId: number) => Promise<void>;
@@ -534,6 +536,7 @@ export const MapWorkspace: React.FC<Props> = ({
   onFocusHandled,
   onMoveEmit,
   isActive = true,
+  externalPaused = false,
   activityLabel = null,
   onModalActivityChange,
   onRegisterFlush,
@@ -555,6 +558,7 @@ export const MapWorkspace: React.FC<Props> = ({
   onUpgradeProperty,
   onSetSafehouse,
   onEnterSafehouse,
+  onVisitHouse,
   onSellPollen,
   onBuyCar,
   onSelectCar,
@@ -825,7 +829,8 @@ export const MapWorkspace: React.FC<Props> = ({
       backdoomsOpen ||
       areaSurOpen ||
       rhythmOpen ||
-      worldMapOpen;
+      worldMapOpen ||
+      externalPaused;
     const modalOpen =
       fullscreenOpaqueModal ||
       chatOpen ||
@@ -836,6 +841,7 @@ export const MapWorkspace: React.FC<Props> = ({
     engineRef.current?.setRenderPaused(!isActive || fullscreenOpaqueModal);
   }, [
     isActive,
+    externalPaused,
     platformerOpen,
     fairgroundOpen,
     worldMapOpen,
@@ -2925,9 +2931,26 @@ export const MapWorkspace: React.FC<Props> = ({
                   </button>
                 </div>
               ) : isOtherOwned ? (
-                <span className="text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] px-4 py-2.5 rounded-xl">
-                  Ya tiene dueño
-                </span>
+                selectedProp.ownerUserId && onVisitHouse ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = selectedProp.ownerUserId!;
+                      const pid = selectedProp.id;
+                      setSelectedProp(null);
+                      sfx.tap();
+                      onVisitHouse(uid, pid);
+                    }}
+                    className="px-4 py-3 rounded-xl bg-[#2E4B3E] hover:bg-[#233A30] text-white text-xs font-bold transition flex items-center gap-1.5 min-h-[44px] whitespace-nowrap"
+                  >
+                    <Home className="w-4 h-4" />
+                    <span>Visitar casa</span>
+                  </button>
+                ) : (
+                  <span className="text-xs font-semibold text-[#6B5B45] bg-[#F7F3EB] px-4 py-2.5 rounded-xl">
+                    Ya tiene dueño
+                  </span>
+                )
               ) : (
                 <button
                   onClick={() => onBuyProperty(selectedProp.id)}

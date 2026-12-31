@@ -51,6 +51,7 @@ import type {
   PropertyInfo,
 } from './shared/types.ts';
 import type { RaceRoomSnapshot } from './shared/raceRooms.ts';
+import type { SafehouseLayoutState } from './shared/safehouseLayout.ts';
 import {
   COMBAT_KILL_REWARD_GZC,
   getDailyResetWindow,
@@ -156,14 +157,44 @@ export default function App() {
   const [onlineDropdownOpen, setOnlineDropdownOpen] = useState(false);
   const [safehouseProp, setSafehouseProp] = useState<PropertyInfo | null>(null);
   const [safehouseView, setSafehouseView] = useState<'hub' | 'grow' | 'garage' | 'vault'>('hub');
+  const [visitingHouse, setVisitingHouse] = useState<{
+    ownerUserId: number;
+    ownerName: string;
+    propertyId?: number | null;
+    propertyName: string;
+    layout: SafehouseLayoutState;
+  } | null>(null);
 
   const handleEnterSafehouse = useCallback(
     (prop: PropertyInfo, initialView: 'hub' | 'grow' | 'garage' | 'vault' = 'hub') => {
+      setVisitingHouse(null);
       setSafehouseView(initialView);
       setSafehouseProp(prop);
     },
     [],
   );
+
+  const handleVisitHouse = useCallback(async (userId: number, propertyId?: number) => {
+    try {
+      const qs = propertyId && propertyId > 0 ? `?propertyId=${propertyId}` : '';
+      const res = await authFetch(`/api/safehouse/visit/${userId}${qs}`);
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo entrar en esa casa.', 'err');
+        return;
+      }
+      setSafehouseProp(null);
+      setVisitingHouse({
+        ownerUserId: Number(data.ownerUserId),
+        ownerName: String(data.ownerName ?? 'Vecino'),
+        propertyId: typeof data.propertyId === 'number' ? data.propertyId : null,
+        propertyName: String(data.propertyName ?? 'Casa de Alcalá'),
+        layout: data.layout as SafehouseLayoutState,
+      });
+    } catch {
+      showToast('Error al conectar con esa casa.', 'err');
+    }
+  }, []);
   const [showUpdateTab, setShowUpdateTab] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
 
@@ -190,6 +221,7 @@ export default function App() {
   const fishingListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const raceListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const sharkListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
+  const safehouseListenersRef = useRef<Set<(msg: Record<string, unknown>) => void>>(new Set());
   const [raceInviteNotice, setRaceInviteNotice] = useState<{
     id: number;
     room: RaceRoomSnapshot;
@@ -638,6 +670,10 @@ export default function App() {
               for (const cb of fishingListenersRef.current) {
                 cb(msg);
               }
+            } else if (typeof msg.type === 'string' && msg.type.startsWith('safehouse:')) {
+              for (const cb of safehouseListenersRef.current) {
+                cb(msg);
+              }
             } else if (typeof msg.type === 'string' && msg.type.startsWith('race:')) {
               if (msg.type === 'race:invite' && msg.room && typeof msg.room === 'object') {
                 const room = msg.room as RaceRoomSnapshot;
@@ -1039,6 +1075,13 @@ export default function App() {
     fishingListenersRef.current.add(cb);
     return () => {
       fishingListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const subscribeSafehouseMessages = useCallback((cb: (msg: Record<string, unknown>) => void) => {
+    safehouseListenersRef.current.add(cb);
+    return () => {
+      safehouseListenersRef.current.delete(cb);
     };
   }, []);
 
@@ -2169,6 +2212,7 @@ export default function App() {
             focusTarget={focusTarget}
             onFocusTargetHandled={() => setFocusTarget(null)}
             isActive={tab === 'mapa'}
+            externalPaused={Boolean(safehouseProp || visitingHouse)}
             activityLabel={currentActivity}
             onModalActivityChange={setModalActivity}
             onRegisterFlush={(fn) => {
@@ -2193,6 +2237,7 @@ export default function App() {
             onUpgradeProperty={(id) => void handleUpgradeProperty(id)}
             onSetSafehouse={(id) => void handleSetSafehouse(id)}
             onEnterSafehouse={handleEnterSafehouse}
+            onVisitHouse={(uid, pid) => void handleVisitHouse(uid, pid)}
             onSellPollen={handleSellPollen}
             onBuyCar={handleBuyCar}
             onSelectCar={handleSelectCar}
@@ -2275,6 +2320,7 @@ export default function App() {
                   }}
                   onSetSafehouse={(id) => void handleSetSafehouse(id)}
                   onEnterSafehouse={handleEnterSafehouse}
+                  onVisitHouse={(uid, pid) => void handleVisitHouse(uid, pid)}
                   onNotify={(text) => showToast(text, 'info')}
                 />
               )}
@@ -2332,6 +2378,7 @@ export default function App() {
                   onSendMessage={handleSendMessage}
                   onJoinRoom={handleJoinRoom}
                   onCreateRoom={handleCreateRoom}
+                  onVisitHouse={(uid) => void handleVisitHouse(uid)}
                 />
               )}
 
@@ -2404,6 +2451,59 @@ export default function App() {
           onWithdrawVault={handleWithdrawVault}
           onPurchaseDecor={handlePurchaseSafehouseDecor}
           onRenameProperty={handleRenameProperty}
+          myUid={activeUid}
+          onSendWs={sendCoopMessage}
+          onSubscribeSafehouse={subscribeSafehouseMessages}
+        />
+      )}
+
+      {/* Fullscreen Read-Only Guest Visit Safehouse Modal */}
+      {Boolean(visitingHouse) && visitingHouse && (
+        <SafehouseModal
+          open={Boolean(visitingHouse)}
+          readOnly
+          guestOwnerName={visitingHouse.ownerName}
+          guestLayout={visitingHouse.layout}
+          property={{
+            id: visitingHouse.propertyId ?? -visitingHouse.ownerUserId,
+            slug: `guest-${visitingHouse.ownerUserId}`,
+            name: visitingHouse.propertyName,
+            zone: 'centro',
+            category: 'Vivienda',
+            description: 'Casa visitada como invitado',
+            humorTag: '',
+            basePrice: 0,
+            effectivePrice: 0,
+            baseIncomePerHour: 0,
+            currentIncomePerHour: 0,
+            prestigeReward: 0,
+            unlockLevel: 1,
+            imageKey: 'casa',
+            mapX: 0,
+            mapY: 0,
+            width: 0,
+            height: 0,
+            ownerUserId: visitingHouse.ownerUserId,
+            ownerName: visitingHouse.ownerName,
+            ownerClanSlug: null,
+            ownerClanColor: null,
+            level: 1,
+            totalInvested: 0,
+            upgradeCost: null,
+          }}
+          initialView="hub"
+          profile={gameState.profile}
+          wallet={gameState.wallet}
+          growPots={[]}
+          cars={[]}
+          busyKey={null}
+          onClose={() => setVisitingHouse(null)}
+          onPlantPot={async () => {}}
+          onWaterPot={async () => {}}
+          onHarvestPot={async () => null}
+          myUid={activeUid}
+          onSendWs={sendCoopMessage}
+          onSubscribeSafehouse={subscribeSafehouseMessages}
         />
       )}
 

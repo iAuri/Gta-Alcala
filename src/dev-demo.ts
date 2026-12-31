@@ -135,7 +135,10 @@ import {
   EXPANSION_WINGS_BY_ID,
   FLOOR_FINISHES_BY_ID,
   WALL_FINISHES_BY_ID,
+  createDefaultSafehouseLayout,
+  normalizeSafehouseLayout,
   type SafehouseExpansionId,
+  type SafehouseLayoutState,
 } from './shared/safehouseLayout.ts';
 import {
   FEED_PURCHASE_PACKAGES,
@@ -442,33 +445,41 @@ function createInitialDemoState(): DemoState {
     };
   });
 
-  const properties: PropertyInfo[] = SEED_PROPERTIES.map((p, idx) => ({
-    id: idx + 1,
-    slug: p.slug,
-    name: p.name,
-    zone: p.zone,
-    description: p.description,
-    humorTag: p.humorTag,
-    category: p.category,
-    basePrice: p.basePrice,
-    effectivePrice: p.basePrice,
-    baseIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
-    currentIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
-    upgradeCost: propertyUpgradeCost(p.basePrice, 1),
-    prestigeReward: p.prestigeReward,
-    unlockLevel: p.unlockLevel,
-    mapX: p.mapX,
-    mapY: p.mapY,
-    width: p.width,
-    height: p.height,
-    imageKey: p.imageKey,
-    ownerUserId: null,
-    ownerName: null,
-    ownerClanSlug: null,
-    ownerClanColor: null,
-    level: 1,
-    totalInvested: 0,
-  }));
+  const properties: PropertyInfo[] = SEED_PROPERTIES.map((p, idx) => {
+    const neighborOwner =
+      p.slug === 'casa-de-auri'
+        ? { userId: 901, name: 'Marisol de la Sierra', clanSlug: 'alcornoques', clanColor: '#2E6F40' }
+        : p.slug === 'casa-de-fran'
+          ? { userId: 902, name: 'Curro El Corzo', clanSlug: 'corzos', clanColor: '#8B5A2B' }
+          : null;
+    return {
+      id: idx + 1,
+      slug: p.slug,
+      name: p.name,
+      zone: p.zone,
+      description: p.description,
+      humorTag: p.humorTag,
+      category: p.category,
+      basePrice: p.basePrice,
+      effectivePrice: p.basePrice,
+      baseIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
+      currentIncomePerHour: balancedPropertyIncomeForPrice(p.basePrice),
+      upgradeCost: propertyUpgradeCost(p.basePrice, 1),
+      prestigeReward: p.prestigeReward,
+      unlockLevel: p.unlockLevel,
+      mapX: p.mapX,
+      mapY: p.mapY,
+      width: p.width,
+      height: p.height,
+      imageKey: p.imageKey,
+      ownerUserId: neighborOwner?.userId ?? null,
+      ownerName: neighborOwner?.name ?? null,
+      ownerClanSlug: neighborOwner?.clanSlug ?? null,
+      ownerClanColor: neighborOwner?.clanColor ?? null,
+      level: neighborOwner ? 2 : 1,
+      totalInvested: neighborOwner ? p.basePrice : 0,
+    };
+  });
 
   const passiveItems: PassiveItemInfo[] = SEED_PASSIVE_ITEMS.map((item, idx) => ({
     id: idx + 1,
@@ -1449,6 +1460,118 @@ export function createDevDemoRouter(
       createdAt: new Date().toISOString(),
     });
     res.json({ ok: true, spent: price, label, state: buildBootstrap() });
+  });
+
+  let demoSafehouseLayout: SafehouseLayoutState = createDefaultSafehouseLayout();
+
+  const demoNeighborHouses: Array<{
+    ownerUserId: number;
+    ownerName: string;
+    propertyName: string;
+    clanSlug: string | null;
+    clanColor: string | null;
+    title: string;
+    cashBalance: number;
+    vaultBalance: number;
+    layout: SafehouseLayoutState;
+  }> = [
+    {
+      ownerUserId: 901,
+      ownerName: 'Marisol de la Sierra',
+      propertyName: 'Villa Los Alcornoques',
+      clanSlug: 'alcornoques',
+      clanColor: '#2E6F40',
+      title: 'Arquitecta del Pueblo',
+      cashBalance: 245000,
+      vaultBalance: 680000,
+      layout: normalizeSafehouseLayout({
+        version: 2,
+        unlockedExpansions: ['lounge', 'kitchen', 'bathroom'],
+        roomFinishes: {
+          living: { wall: 'warm_plaster', floor: 'herringbone_oak' },
+          lounge: { wall: 'walnut_wainscot', floor: 'walnut_floor' },
+          kitchen: { wall: 'zellige_white', floor: 'checker_tile' },
+          bathroom: { wall: 'calacatta_marble', floor: 'travertine_marble' },
+        },
+        placedItems: [
+          { instanceId: 'n1_sofa', catalogId: 'sofa_l', x: -2.4, z: -0.5, rotSteps: 1, roomId: 'living' },
+          { instanceId: 'n1_rug', catalogId: 'persian_rug', x: -1.8, z: -0.5, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n1_coffee', catalogId: 'coffee_table', x: -1.2, z: -0.5, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n1_tv', catalogId: 'smart_tv_stand', x: 1.9, z: -0.5, rotSteps: 3, roomId: 'living' },
+          { instanceId: 'n1_plant', catalogId: 'monstera_pot', x: -4.2, z: 2.5, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n1_lamp', catalogId: 'floor_lamp', x: -4.0, z: -2.8, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n1_island', catalogId: 'kitchen_island', x: -7.8, z: -7.2, rotSteps: 0, roomId: 'kitchen' },
+          { instanceId: 'n1_fridge', catalogId: 'fridge_french_door', x: -10.5, z: -9.6, rotSteps: 0, roomId: 'kitchen' },
+          { instanceId: 'n1_oven', catalogId: 'oven_range', x: -8.6, z: -9.7, rotSteps: 0, roomId: 'kitchen' },
+          { instanceId: 'n1_tub', catalogId: 'freestanding_tub', x: 8.6, z: -8.5, rotSteps: 0, roomId: 'bathroom' },
+          { instanceId: 'n1_vanity', catalogId: 'double_vanity', x: 6.0, z: -9.8, rotSteps: 0, roomId: 'bathroom' },
+          { instanceId: 'n1_shower', catalogId: 'rain_shower', x: 10.2, z: -5.6, rotSteps: 0, roomId: 'bathroom' },
+          { instanceId: 'n1_pool', catalogId: 'pool_table', x: -3.4, z: 7.7, rotSteps: 0, roomId: 'lounge' },
+        ],
+      }),
+    },
+    {
+      ownerUserId: 902,
+      ownerName: 'Curro El Corzo',
+      propertyName: 'Ático Cine & Gym',
+      clanSlug: 'corzos',
+      clanColor: '#8B5A2B',
+      title: 'Magnate de Gazul',
+      cashBalance: 180000,
+      vaultBalance: 920000,
+      layout: normalizeSafehouseLayout({
+        version: 2,
+        unlockedExpansions: ['gym', 'cinema'],
+        roomFinishes: {
+          living: { wall: 'midnight_blue', floor: 'oak_parquet' },
+          gym: { wall: 'raw_concrete', floor: 'gym_rubber' },
+          cinema: { wall: 'cinema_acoustic', floor: 'cinema_carpet' },
+        },
+        placedItems: [
+          { instanceId: 'n2_fp', catalogId: 'fireplace_modern', x: 0, z: -3.1, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n2_arm', catalogId: 'armchair_leather', x: -2.0, z: 0.4, rotSteps: 1, roomId: 'living' },
+          { instanceId: 'n2_table', catalogId: 'round_marble_table', x: 0, z: 0.4, rotSteps: 0, roomId: 'living' },
+          { instanceId: 'n2_tread', catalogId: 'treadmill_pro', x: 8.2, z: 8.8, rotSteps: 0, roomId: 'gym' },
+          { instanceId: 'n2_rack', catalogId: 'dumbbell_rack', x: 12.6, z: 9.8, rotSteps: 0, roomId: 'gym' },
+          { instanceId: 'n2_bench', catalogId: 'bench_barbell', x: 11.4, z: 6.4, rotSteps: 0, roomId: 'gym' },
+          { instanceId: 'n2_screen', catalogId: 'cinema_screen', x: 20.9, z: 0, rotSteps: 3, roomId: 'cinema' },
+          { instanceId: 'n2_rec1', catalogId: 'cinema_recliner', x: 16.5, z: -1.4, rotSteps: 1, roomId: 'cinema' },
+          { instanceId: 'n2_rec2', catalogId: 'cinema_recliner', x: 16.5, z: 1.4, rotSteps: 1, roomId: 'cinema' },
+          { instanceId: 'n2_pop', catalogId: 'popcorn_machine', x: 15.6, z: -3.4, rotSteps: 0, roomId: 'cinema' },
+        ],
+      }),
+    },
+  ];
+
+  router.get('/safehouse/layout', (_req, res) => {
+    res.json({ layout: demoSafehouseLayout });
+  });
+
+  router.put('/safehouse/layout', (req, res) => {
+    demoSafehouseLayout = normalizeSafehouseLayout(req.body?.layout);
+    res.json({ ok: true, layout: demoSafehouseLayout });
+  });
+
+  router.get('/safehouse/visit/:userId', (req, res) => {
+    const targetId = Math.floor(Number(req.params.userId));
+    const reqPropId = Math.floor(Number(req.query.propertyId));
+    const found = demoNeighborHouses.find((h) => h.ownerUserId === targetId);
+    if (!found) {
+      res.status(404).json({ error: 'Este jugador todavía no tiene casa disponible.' });
+      return;
+    }
+    const ownedProp =
+      (Number.isFinite(reqPropId) && reqPropId > 0
+        ? demoState.properties.find((p) => p.id === reqPropId && p.ownerUserId === targetId)
+        : undefined) ??
+      demoState.properties.find((p) => p.ownerUserId === targetId);
+    res.json({
+      ownerUserId: found.ownerUserId,
+      ownerName: found.ownerName,
+      propertyId: ownedProp?.id ?? null,
+      propertyName: ownedProp?.name ?? found.propertyName,
+      layout: found.layout,
+    });
   });
 
   router.post('/cars/buy', (req, res) => {
@@ -3616,6 +3739,20 @@ export function createDevDemoRouter(
       passiveItems: passivesList,
       clanCosmetics: cosmeticsList,
     };
+    const neighborRows = demoNeighborHouses.map((h, i) => ({
+      rank: i + 2,
+      userId: h.ownerUserId,
+      name: h.ownerName,
+      clanSlug: h.clanSlug,
+      clanColor: h.clanColor,
+      title: h.title,
+      value: h.cashBalance + h.vaultBalance,
+      extra: 'GZC',
+      cashBalance: h.cashBalance,
+      vaultBalance: h.vaultBalance,
+      incomePerHour: 120 + i * 65,
+      hasSafehouse: true,
+    }));
     const entry = (value: number, extra?: string) => [
       {
         rank: 1,
@@ -3630,7 +3767,9 @@ export function createDevDemoRouter(
         vaultBalance: demoState.vaultBalance,
         incomePerHour: wallet.effectiveTotalIncomePerHour,
         incomeBreakdown,
+        hasSafehouse: Boolean(demoState.profile.safehousePropertyId),
       },
+      ...neighborRows,
     ];
     res.json({
       richest: entry(demoState.balance + demoState.vaultBalance, 'GZC'),

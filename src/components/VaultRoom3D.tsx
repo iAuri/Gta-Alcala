@@ -49,6 +49,85 @@ function makeCanvasTexture(
   return tex;
 }
 
+function buildHeightDerivedMaps(
+  heightCanvas: HTMLCanvasElement,
+  normalStrength: number,
+  minRough: number,
+  maxRough: number,
+  repeatX: number,
+  repeatY: number,
+  anisotropy: number,
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = w;
+  nCanvas.height = h;
+  const nCtx = nCanvas.getContext('2d')!;
+  const nImg = nCtx.createImageData(w, h);
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = w;
+  rCanvas.height = h;
+  const rCtx = rCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(w, h);
+
+  const sample = (x: number, y: number) => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const c = sample(x, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+      let nx = -dX * normalStrength;
+      let ny = -dY * normalStrength;
+      let nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      const idx = (y * w + x) * 4;
+      nImg.data[idx] = clamp((nx * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = clamp((ny * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = clamp((nz * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
+      const rb = clamp((minRough + (1 - c) * (maxRough - minRough)) * 255);
+      rImg.data[idx] = rb;
+      rImg.data[idx + 1] = rb;
+      rImg.data[idx + 2] = rb;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  const normalMap = new THREE.CanvasTexture(nCanvas);
+  normalMap.colorSpace = THREE.NoColorSpace;
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(repeatX, repeatY);
+  normalMap.anisotropy = anisotropy;
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(repeatX, repeatY);
+  roughnessMap.anisotropy = anisotropy;
+  return { normalMap, roughnessMap };
+}
+
 export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
   vaultBalance,
   cashBalance,
@@ -126,7 +205,13 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
       return t;
     };
 
-    // Brushed steel procedural texture
+    const texSz = isSoftwareGl ? 256 : 512;
+
+    // Brushed steel procedural albedo + normal/roughness
+    const steelHCanvas = document.createElement('canvas');
+    steelHCanvas.width = 256;
+    steelHCanvas.height = 256;
+    const steelHCtx = steelHCanvas.getContext('2d')!;
     const brushedSteelTex = regTex(
       makeCanvasTexture(
         256,
@@ -134,13 +219,18 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
         (ctx, w, h) => {
           ctx.fillStyle = '#9BA4AA';
           ctx.fillRect(0, 0, w, h);
+          steelHCtx.fillStyle = '#808080';
+          steelHCtx.fillRect(0, 0, 256, 256);
           for (let y = 0; y < h; y++) {
             const j = makeSeededHash(y, 1, 71);
             const lum = Math.round(145 + (j - 0.5) * 40);
             ctx.fillStyle = `rgb(${lum},${lum + 4},${lum + 8})`;
             ctx.fillRect(0, y, w, 1);
+            const hl = Math.round(115 + j * 36);
+            steelHCtx.fillStyle = `rgb(${hl},${hl},${hl})`;
+            steelHCtx.fillRect(0, y, 256, 1);
           }
-          for (let i = 0; i < 120; i++) {
+          for (let i = 0; i < 140; i++) {
             const y = makeSeededHash(i, 2, 19) * h;
             ctx.fillStyle = 'rgba(255,255,255,0.08)';
             ctx.fillRect(0, y, w, 1);
@@ -149,15 +239,24 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
         { repeatX: 1, repeatY: 1, anisotropy: maxAnisotropy },
       ),
     );
+    const steelMaps = buildHeightDerivedMaps(steelHCanvas, 0.85, 0.18, 0.36, 1, 1, maxAnisotropy);
+    regTex(steelMaps.normalMap);
+    regTex(steelMaps.roughnessMap);
 
-    // Armored concrete panel texture
+    // Armored concrete panel albedo + normal/roughness
+    const concHCanvas = document.createElement('canvas');
+    concHCanvas.width = texSz;
+    concHCanvas.height = texSz;
+    const concHCtx = concHCanvas.getContext('2d')!;
     const concreteTex = regTex(
       makeCanvasTexture(
-        256,
-        256,
+        texSz,
+        texSz,
         (ctx, w, h) => {
           ctx.fillStyle = '#2A3134';
           ctx.fillRect(0, 0, w, h);
+          concHCtx.fillStyle = '#282828';
+          concHCtx.fillRect(0, 0, w, h);
           const step = w / 2;
           for (let r = 0; r < 2; r++) {
             for (let c = 0; c < 2; c++) {
@@ -165,11 +264,15 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
               const lum = Math.round(46 + (j - 0.5) * 12);
               ctx.fillStyle = `rgb(${lum},${lum + 5},${lum + 8})`;
               ctx.fillRect(c * step + 3, r * step + 3, step - 6, step - 6);
-              for (let k = 0; k < 120; k++) {
+              concHCtx.fillStyle = '#929292';
+              concHCtx.fillRect(c * step + 4, r * step + 4, step - 8, step - 8);
+              for (let k = 0; k < 220; k++) {
                 const px = c * step + 6 + makeSeededHash(k, c + r * 5, 13) * (step - 12);
                 const py = r * step + 6 + makeSeededHash(c * 11 + k, r, 53) * (step - 12);
-                ctx.fillStyle = k % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.08)';
+                ctx.fillStyle = k % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.09)';
                 ctx.fillRect(px, py, 2, 2);
+                concHCtx.fillStyle = k % 2 === 0 ? '#ACACAC' : '#707070';
+                concHCtx.fillRect(px, py, 2, 2);
               }
             }
           }
@@ -177,15 +280,24 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
         { repeatX: 3, repeatY: 2.5, anisotropy: maxAnisotropy },
       ),
     );
+    const concMaps = buildHeightDerivedMaps(concHCanvas, 1.4, 0.72, 0.92, 3, 2.5, maxAnisotropy);
+    regTex(concMaps.normalMap);
+    regTex(concMaps.roughnessMap);
 
-    // Floor diamond-plate metallic sheen
+    // Floor diamond-plate metallic sheen + normal/roughness
+    const flHCanvas = document.createElement('canvas');
+    flHCanvas.width = texSz;
+    flHCanvas.height = texSz;
+    const flHCtx = flHCanvas.getContext('2d')!;
     const floorTex = regTex(
       makeCanvasTexture(
-        256,
-        256,
+        texSz,
+        texSz,
         (ctx, w, h) => {
-          ctx.fillStyle = '#202628';
+          ctx.fillStyle = '#1E2427';
           ctx.fillRect(0, 0, w, h);
+          flHCtx.fillStyle = '#252525';
+          flHCtx.fillRect(0, 0, w, h);
           const step = w / 4;
           for (let r = 0; r < 4; r++) {
             for (let c = 0; c < 4; c++) {
@@ -193,8 +305,10 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
               const l = Math.round(35 + (j - 0.5) * 10);
               ctx.fillStyle = `rgb(${l},${l + 4},${l + 7})`;
               ctx.fillRect(c * step + 2, r * step + 2, step - 4, step - 4);
-              // subtle corner rivets
-              ctx.fillStyle = 'rgba(200,215,225,0.16)';
+              flHCtx.fillStyle = '#888888';
+              flHCtx.fillRect(c * step + 3, r * step + 3, step - 6, step - 6);
+              ctx.fillStyle = 'rgba(200,215,225,0.18)';
+              flHCtx.fillStyle = '#E0E0E0';
               for (const [rx, ry] of [
                 [8, 8],
                 [step - 8, 8],
@@ -202,8 +316,11 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
                 [step - 8, step - 8],
               ]) {
                 ctx.beginPath();
-                ctx.arc(c * step + rx, r * step + ry, 2, 0, Math.PI * 2);
+                ctx.arc(c * step + rx, r * step + ry, 2.2, 0, Math.PI * 2);
                 ctx.fill();
+                flHCtx.beginPath();
+                flHCtx.arc(c * step + rx, r * step + ry, 2.4, 0, Math.PI * 2);
+                flHCtx.fill();
               }
             }
           }
@@ -211,6 +328,9 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
         { repeatX: 3, repeatY: 2.5, anisotropy: maxAnisotropy },
       ),
     );
+    const flMaps = buildHeightDerivedMaps(flHCanvas, 1.3, 0.34, 0.58, 3, 2.5, maxAnisotropy);
+    regTex(flMaps.normalMap);
+    regTex(flMaps.roughnessMap);
 
     // Banknote texture for cash stacks
     const billTex = regTex(
@@ -261,43 +381,60 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
     accentWarmLight.position.set(1.65, 1.9, 1.35);
     scene.add(accentWarmLight);
 
-    // Shared Materials
+    // Shared Materials with synchronized Normal & Roughness maps
     const steelMat = new THREE.MeshStandardMaterial({
       map: brushedSteelTex,
+      normalMap: steelMaps.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: steelMaps.roughnessMap,
       color: '#B8C2C8',
-      roughness: 0.28,
+      roughness: 1,
       metalness: 0.92,
-      envMapIntensity: 1.15,
+      envMapIntensity: 1.32,
     });
     const darkSteelMat = new THREE.MeshStandardMaterial({
-      color: '#2A3338',
-      roughness: 0.36,
+      color: '#252E33',
+      normalMap: steelMaps.normalMap,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughnessMap: steelMaps.roughnessMap,
+      roughness: 1.15,
       metalness: 0.86,
-      envMapIntensity: 0.9,
+      envMapIntensity: 1.1,
     });
     const brassMat = new THREE.MeshStandardMaterial({
       color: '#D4AF37',
-      roughness: 0.22,
+      normalMap: steelMaps.normalMap,
+      normalScale: new THREE.Vector2(0.24, 0.24),
+      roughness: 0.2,
       metalness: 0.96,
-      envMapIntensity: 1.25,
+      envMapIntensity: 1.45,
     });
     const goldMat = new THREE.MeshStandardMaterial({
       color: '#F5C445',
-      roughness: 0.18,
+      normalMap: steelMaps.normalMap,
+      normalScale: new THREE.Vector2(0.16, 0.16),
+      roughness: 0.16,
       metalness: 0.98,
       emissive: '#784A00',
-      emissiveIntensity: 0.15,
-      envMapIntensity: 1.35,
+      emissiveIntensity: 0.14,
+      envMapIntensity: 1.55,
     });
     const concreteMat = new THREE.MeshStandardMaterial({
       map: concreteTex,
-      roughness: 0.84,
-      metalness: 0.12,
+      normalMap: concMaps.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: concMaps.roughnessMap,
+      roughness: 1,
+      metalness: 0.1,
     });
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
-      roughness: 0.48,
+      normalMap: flMaps.normalMap,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      roughnessMap: flMaps.roughnessMap,
+      roughness: 1,
       metalness: 0.45,
+      envMapIntensity: 1.0,
     });
 
     // Room floor & walls
@@ -378,7 +515,22 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
     pallet.receiveShadow = true;
     scene.add(pallet);
 
-    const goldBarGeo = new THREE.BoxGeometry(0.24, 0.1, 0.12);
+    // Beveled trapezoidal cast-gold ingot ExtrudeGeometry
+    const ingotShape = new THREE.Shape();
+    ingotShape.moveTo(-0.056, 0);
+    ingotShape.lineTo(0.056, 0);
+    ingotShape.lineTo(0.038, 0.088);
+    ingotShape.lineTo(-0.038, 0.088);
+    ingotShape.closePath();
+    const goldBarGeo = new THREE.ExtrudeGeometry(ingotShape, {
+      depth: 0.22,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.007,
+      bevelSegments: 2,
+    });
+    goldBarGeo.rotateY(Math.PI / 2);
+    goldBarGeo.center();
     const goldBars: THREE.Mesh[] = [];
     // Up to 45 gold bars arranged neatly in pyramid layers
     const layers: [number, number, number][] = [
@@ -505,20 +657,47 @@ export const VaultRoom3D: React.FC<VaultRoom3DProps> = ({
       wheel.add(spoke);
     }
 
-    // Foreground brushed steel counting table holding cash stacks (scaled to cashBalance)
+    // Foreground walnut + steel counting table holding cash stacks + leather desk blotter + banker lamp
     const tableGroup = new THREE.Group();
     tableGroup.position.set(1.55, 0, 1.38);
     tableGroup.rotation.y = -0.34;
     scene.add(tableGroup);
 
-    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.065, 0.68), darkSteelMat);
-    tableTop.position.y = 0.68;
-    tableTop.castShadow = true;
+    const walnutDeckMat = new THREE.MeshPhysicalMaterial({
+      color: '#5B3A23',
+      roughness: 0.36,
+      metalness: 0.05,
+      clearcoat: 0.38,
+      clearcoatRoughness: 0.24,
+    });
+    const tableTrim = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.055, 0.72), darkSteelMat);
+    tableTrim.position.y = 0.675;
+    tableTrim.castShadow = true;
+    tableTrim.receiveShadow = true;
+    tableGroup.add(tableTrim);
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.025, 0.64), walnutDeckMat);
+    tableTop.position.y = 0.708;
     tableTop.receiveShadow = true;
     tableGroup.add(tableTop);
-    for (const lx of [-0.5, 0.5]) {
-      for (const lz of [-0.26, 0.26]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.68, 8), steelMat);
+    const blotter = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.008, 0.44),
+      new THREE.MeshStandardMaterial({ color: '#171A1E', roughness: 0.56 }),
+    );
+    blotter.position.set(0.05, 0.724, 0.02);
+    tableGroup.add(blotter);
+    const lampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.045, 0.26, 10), brassMat);
+    lampStem.position.set(-0.46, 0.85, -0.18);
+    tableGroup.add(lampStem);
+    const lampShade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.16, 12, 1, false, 0, Math.PI),
+      new THREE.MeshPhysicalMaterial({ color: '#065F46', emissive: '#10B981', emissiveIntensity: 0.42, roughness: 0.14, clearcoat: 1 }),
+    );
+    lampShade.rotation.z = Math.PI / 2;
+    lampShade.position.set(-0.43, 0.99, -0.18);
+    tableGroup.add(lampShade);
+    for (const lx of [-0.52, 0.52]) {
+      for (const lz of [-0.28, 0.28]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.022, 0.68, 10), steelMat);
         leg.position.set(lx, 0.34, lz);
         tableGroup.add(leg);
       }

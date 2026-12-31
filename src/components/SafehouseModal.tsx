@@ -49,6 +49,7 @@ import {
 import {
   createDefaultSafehouseLayout,
   loadSafehouseLayoutLocal,
+  normalizeSafehouseLayout,
   saveSafehouseLayoutLocal,
   type SafehouseLayoutState,
 } from '../shared/safehouseLayout.ts';
@@ -89,6 +90,9 @@ interface Props {
   open: boolean;
   property: PropertyInfo | null;
   initialView?: 'hub' | 'grow' | 'garage' | 'vault';
+  readOnly?: boolean;
+  guestOwnerName?: string;
+  guestLayout?: SafehouseLayoutState;
   profile: PlayerProfile;
   wallet: WalletInfo;
   growPots: GrowPotInfo[];
@@ -112,6 +116,9 @@ interface Props {
     id: string,
   ) => Promise<{ ok: boolean; error?: string; spent?: number }>;
   onRenameProperty?: (propId: number, newName: string) => Promise<void>;
+  myUid?: string;
+  onSendWs?: (payload: Record<string, unknown>) => void;
+  onSubscribeSafehouse?: (cb: (msg: Record<string, unknown>) => void) => () => void;
 }
 
 function formatDuration(ms: number): string {
@@ -127,6 +134,9 @@ export const SafehouseModal: React.FC<Props> = ({
   open,
   property,
   initialView = 'hub',
+  readOnly = false,
+  guestOwnerName,
+  guestLayout,
   profile,
   wallet,
   growPots,
@@ -143,6 +153,9 @@ export const SafehouseModal: React.FC<Props> = ({
   onWithdrawVault,
   onPurchaseDecor,
   onRenameProperty,
+  myUid,
+  onSendWs,
+  onSubscribeSafehouse,
 }) => {
   const [view, setView] = useState<'hub' | 'grow' | 'garage' | 'vault'>(initialView);
   const [clockNow, setClockNow] = useState(() => Date.now());
@@ -169,16 +182,53 @@ export const SafehouseModal: React.FC<Props> = ({
   const isPollenCapDone = pollenRemaining <= 0;
   const isPollenPracticeMode = isPollenCapDone || pollenCapReady;
 
+  const saveLayoutTimerRef = React.useRef<number | null>(null);
+
   useEffect(() => {
     if (!open || !property) return;
-    setHouseLayout(loadSafehouseLayoutLocal(profile.userId, property.id));
-  }, [open, property?.id, profile.userId]);
+    if (readOnly) {
+      setHouseLayout(guestLayout ? normalizeSafehouseLayout(guestLayout) : createDefaultSafehouseLayout());
+      return;
+    }
+    const local = loadSafehouseLayoutLocal(profile.userId, property.id);
+    setHouseLayout(local);
+    let cancelled = false;
+    void authFetch('/api/safehouse/layout')
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { layout?: unknown };
+        if (!cancelled && data.layout) {
+          const normalized = normalizeSafehouseLayout(data.layout);
+          setHouseLayout(normalized);
+          saveSafehouseLayoutLocal(profile.userId, property.id, normalized);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (saveLayoutTimerRef.current !== null) {
+        window.clearTimeout(saveLayoutTimerRef.current);
+        saveLayoutTimerRef.current = null;
+      }
+    };
+  }, [open, property?.id, profile.userId, readOnly, guestLayout]);
 
   const handleLayoutChange = (next: SafehouseLayoutState) => {
+    if (readOnly) return;
     setHouseLayout(next);
     if (property) {
       saveSafehouseLayoutLocal(profile.userId, property.id, next);
     }
+    if (saveLayoutTimerRef.current !== null) {
+      window.clearTimeout(saveLayoutTimerRef.current);
+    }
+    saveLayoutTimerRef.current = window.setTimeout(() => {
+      saveLayoutTimerRef.current = null;
+      void authFetch('/api/safehouse/layout', {
+        method: 'PUT',
+        body: JSON.stringify({ layout: next }),
+      }).catch(() => {});
+    }, 400);
   };
 
   useEffect(() => {
@@ -227,7 +277,7 @@ export const SafehouseModal: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || readOnly) return;
     let cancelled = false;
     void authFetch('/api/safehouse/pollen/status')
       .then(async (res) => {
@@ -246,7 +296,7 @@ export const SafehouseModal: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, view, profile.pollenGrams]);
+  }, [open, readOnly, view, profile.pollenGrams]);
 
   useEffect(() => {
     if (cars.length === 0) {
@@ -311,9 +361,19 @@ export const SafehouseModal: React.FC<Props> = ({
         activeCar={activeCar}
         layout={houseLayout}
         paused={view !== 'hub' || isRenaming}
+        readOnly={readOnly}
+        guestOwnerName={guestOwnerName}
+        ownerUserId={readOnly ? (property.ownerUserId ?? 0) : profile.userId}
+        myUid={myUid}
+        onSendWs={onSendWs}
+        onSubscribeSafehouse={onSubscribeSafehouse}
+        onRemoteLayoutUpdate={(next) => {
+          setHouseLayout(normalizeSafehouseLayout(next));
+        }}
         onLayoutChange={handleLayoutChange}
-        onPurchaseDecor={onPurchaseDecor}
+        onPurchaseDecor={readOnly ? undefined : onPurchaseDecor}
         onOpenStation={(station) => {
+          if (readOnly) return;
           setDraft(null);
           if (station === 'vault') {
             setVaultInput('');
@@ -326,6 +386,7 @@ export const SafehouseModal: React.FC<Props> = ({
           onClose();
         }}
         onOpenRename={() => {
+          if (readOnly) return;
           setRenameInput(property.name);
           setRenameError(null);
           setIsRenaming(true);
