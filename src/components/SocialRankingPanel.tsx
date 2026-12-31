@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Banknote, ChevronDown, Gauge, Home, ReceiptText, Send, ShieldCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { CAR_MODELS_BY_SLUG, getWorldAreaActivityLabel } from '../shared/constants.ts';
+import { getClanDisplayName } from '../shared/clans.ts';
 import type {
   ChatMessage,
   ClanInfo,
@@ -224,7 +225,7 @@ export const SocialRankingPanel: React.FC<Props> = ({
                             title={modelDef?.name ?? row.carModelSlug}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#241E1A] flex items-center gap-2">
+                            <div className="text-sm font-bold text-[#241E1A] flex items-center gap-2 leading-tight">
                               <span className="truncate">{row.name}</span>
                               {row.userId === profile.userId && (
                                 <span className="text-[11px] font-medium text-[#3F5A36] shrink-0">
@@ -232,9 +233,16 @@ export const SocialRankingPanel: React.FC<Props> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-[#6B5B45] truncate">
+                            {row.clanSlug && (
+                              <div
+                                className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                                style={{ color: row.clanColor ?? '#6B5B45' }}
+                              >
+                                {getClanDisplayName(row.clanSlug)}
+                              </div>
+                            )}
+                            <div className="text-xs text-[#6B5B45] truncate mt-0.5">
                               {modelDef?.name ?? row.carModelSlug} · Punta {row.bestTopSpeedKmh} km/h
-                              {row.clanSlug ? ` · Clan ${row.clanSlug}` : ''}
                             </div>
                           </div>
                         </div>
@@ -271,15 +279,22 @@ export const SocialRankingPanel: React.FC<Props> = ({
                             #{row.rank}
                           </span>
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#241E1A] flex items-center gap-2">
+                            <div className="text-sm font-bold text-[#241E1A] flex items-center gap-2 leading-tight">
                               <span className="truncate">{row.name}</span>
                               {row.userId === profile.userId && (
                                 <span className="text-[11px] font-medium text-[#3F5A36] shrink-0">(Tú)</span>
                               )}
                             </div>
-                            <div className="text-xs text-[#6B5B45] truncate">
+                            {row.clanSlug && (
+                              <div
+                                className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                                style={{ color: row.clanColor ?? '#6B5B45' }}
+                              >
+                                {getClanDisplayName(row.clanSlug)}
+                              </div>
+                            )}
+                            <div className="text-xs text-[#6B5B45] truncate mt-0.5">
                               {row.title}
-                              {row.clanSlug ? ` · Clan ${row.clanSlug}` : ''}
                               {row.extra && rankTab === 'bestBusiness' ? ` · ${row.extra}` : ''}
                             </div>
                           </div>
@@ -572,20 +587,30 @@ export const SocialRankingPanel: React.FC<Props> = ({
                       key={op.uid}
                       className="flex items-center justify-between gap-2 text-sm py-1.5 border-b border-[#F0EAE0] last:border-0"
                     >
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span className="font-semibold text-[#241E1A] truncate">{op.nickname}</span>
-                        <span
-                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                            op.activity
-                              ? 'bg-[#FEF3C7] text-[#92400E] border border-[#E7D4A3]'
-                              : 'bg-[#EDF3EB] text-[#3F5A36]'
-                          }`}
-                        >
-                          {op.activity || getWorldAreaActivityLabel(op.posX, op.posY)}
-                        </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-[#241E1A] truncate">{op.nickname}</span>
+                          <span
+                            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                              op.activity
+                                ? 'bg-[#FEF3C7] text-[#92400E] border border-[#E7D4A3]'
+                                : 'bg-[#EDF3EB] text-[#3F5A36]'
+                            }`}
+                          >
+                            {op.activity || getWorldAreaActivityLabel(op.posX, op.posY)}
+                          </span>
+                        </div>
+                        {op.clanSlug && (
+                          <div
+                            className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                            style={{ color: op.clanColor ?? '#6B5B45' }}
+                          >
+                            {getClanDisplayName(op.clanSlug)}
+                          </div>
+                        )}
                       </div>
-                      <span className="text-xs text-[#6B5B45] capitalize shrink-0">
-                        {op.clanSlug ? `Clan ${op.clanSlug}` : 'Sin clan'} · Sala {op.roomCode}
+                      <span className="text-xs text-[#6B5B45] shrink-0">
+                        Sala {op.roomCode}
                       </span>
                     </div>
                   ))
@@ -609,14 +634,19 @@ export const SocialRankingPanel: React.FC<Props> = ({
               ) : (
                 chatMessages.map((m) => (
                   <div key={m.id} className="space-y-0.5">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-bold text-[#241E1A]">{m.senderName}</span>
-                      {m.clanSlug && (
-                        <span className="font-medium capitalize" style={{ color: m.clanColor ?? '#6B5B45' }}>
-                          {m.clanSlug}
-                        </span>
-                      )}
-                      <span className="text-[#9E9181] font-mono-num">
+                    <div className="flex items-start justify-between gap-2 text-xs">
+                      <div className="leading-tight">
+                        <div className="font-bold text-[#241E1A]">{m.senderName}</div>
+                        {m.clanSlug && (
+                          <div
+                            className="text-[10px] font-semibold mt-0.5"
+                            style={{ color: m.clanColor ?? '#6B5B45' }}
+                          >
+                            {getClanDisplayName(m.clanSlug)}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[#9E9181] font-mono-num shrink-0">
                         {new Date(m.createdAt).toLocaleTimeString('es-ES', {
                           hour: '2-digit',
                           minute: '2-digit',

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FISH_SPECIES_BY_SLUG, MEGALODON_SLUG } from '../shared/constants.ts';
+import { getClanDisplayName } from '../shared/clans.ts';
 import type { FishingLakeRemotePlayer } from '../shared/types.ts';
 import {
   createAvatarRig,
@@ -256,13 +257,16 @@ export function createRemoteLakeAnglersManager(
     avatarPivot.add(avatar.group);
 
     // Crisp name label sprite above head (NO pulsating dots!)
+    const clanName = getClanDisplayName(p.clanSlug);
     const nameSprite = createLabelSprite(p.nickname || 'Pescador', {
       bg: 'rgba(6, 24, 34, 0.90)',
       border: p.clanColor || 'rgba(103, 232, 249, 0.65)',
       color: '#FFFFFF',
+      subText: clanName || undefined,
+      subColor: '#FDE68A',
       scale: 0.0155,
     });
-    nameSprite.position.set(0, 2.38, 0);
+    nameSprite.position.set(0, clanName ? 2.52 : 2.38, 0);
     avatarPivot.add(nameSprite);
 
     // Tier-reactive PBR rod materials (cloned per player so each holds their own equipped rod & hook!)

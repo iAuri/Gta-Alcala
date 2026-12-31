@@ -157,6 +157,8 @@ interface Props {
   chests: ChestInfo[];
   clanChest: ClanChestInfo;
   clanCosmetics: PlayerClanCosmeticInfo[];
+  myClanName?: string | null;
+  myClanColor?: string | null;
   passiveItems: PassiveItemInfo[];
   fishInventory: PlayerFishEntry[];
   fishingGear?: PlayerFishingGearState;
@@ -519,6 +521,8 @@ export const MapWorkspace: React.FC<Props> = ({
   chests,
   clanChest,
   clanCosmetics,
+  myClanName = null,
+  myClanColor = null,
   passiveItems,
   fishInventory,
   fishingGear,
@@ -1970,13 +1974,15 @@ export const MapWorkspace: React.FC<Props> = ({
       wallet.pendingIncome > 0,
       myUid,
       shopItems,
+      myClanName,
+      myClanColor,
     );
     engineRef.current?.syncOwnedCars(cars);
     if (selectedProp) {
       const fresh = properties.find((p) => p.id === selectedProp.id);
       if (fresh) setSelectedProp(fresh);
     }
-  }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid, cars, shopItems]);
+  }, [profile, properties, chests, clanChest, remotePlayers, wallet.pendingIncome, myUid, cars, shopItems, myClanName, myClanColor]);
 
   const refreshLivestockSummaries = useCallback(async () => {
     try {

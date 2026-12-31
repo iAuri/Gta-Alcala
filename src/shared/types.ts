@@ -50,6 +50,23 @@ export interface WalletInfo {
   elapsedHours: number;
 }
 
+export interface ClanDonorEntry {
+  userId: number;
+  name: string;
+  totalDonated: number;
+  rank: number;
+  isCurrentMember: boolean;
+}
+
+export interface ClanMemberEntry {
+  userId: number;
+  name: string;
+  title: string;
+  level: number;
+  totalContributed: number;
+  joinedAt: string;
+}
+
 export interface ClanInfo {
   id: number;
   slug: string;
@@ -76,6 +93,9 @@ export interface ClanInfo {
   lossesCount: number;
   memberCount: number;
   territoriesCount: number;
+  topDonor?: ClanDonorEntry | null;
+  donors?: ClanDonorEntry[];
+  members?: ClanMemberEntry[];
 }
 
 export interface ClanMembershipInfo {
@@ -91,6 +111,7 @@ export interface ClanMembershipInfo {
   step: number;
   minDonation: number;
   maxSingleDonation: number;
+  leaveFeeGzc?: number;
   joinedAt: string;
 }
 
@@ -726,6 +747,7 @@ export interface FishingLakeRemotePlayer {
   nickname: string;
   shirtColor: string;
   hatStyle: string;
+  clanSlug?: string | null;
   clanColor: string | null;
   slotIndex: number;
   boatX: number;
@@ -761,6 +783,7 @@ export interface SafehouseRemotePlayer {
   shirtColor: string;
   pantsColor: string;
   hatStyle: string;
+  clanSlug?: string | null;
   clanColor: string | null;
   isOwner: boolean;
   ownerUserId: number;

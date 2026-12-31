@@ -21,6 +21,7 @@ import {
   type AreaSurRemotePlayer,
   type AreaSurScheduleInfo,
 } from '../shared/areaSur.ts';
+import { getClanDisplayName } from '../shared/clans.ts';
 import {
   createAreaSurTextureSet,
   drawBowlingScoreboard,
@@ -1306,15 +1307,19 @@ export class AreaSurEngine {
 
   private createRemoteLabelSprite(p: AreaSurRemotePlayer): THREE.Sprite {
     const sameFloor = p.floor === this.floor;
+    const clanName = getClanDisplayName(p.clanSlug);
+    const subParts: string[] = [];
+    if (clanName) subParts.push(clanName);
+    if (!sameFloor) subParts.push(`Planta ${p.floor}`);
     const sprite = createLabelSprite(p.nickname, {
       bg: 'rgba(15, 23, 42, 0.88)',
       border: p.clanColor || 'rgba(245, 158, 11, 0.85)',
       color: '#ffffff',
-      subText: sameFloor ? undefined : `Planta ${p.floor}`,
+      subText: subParts.length > 0 ? subParts.join(' · ') : undefined,
       subColor: '#fde68a',
       scale: 0.0115,
     });
-    sprite.position.set(0, 3.05, 0);
+    sprite.position.set(0, clanName ? 3.18 : 3.05, 0);
     return sprite;
   }
 
@@ -1333,7 +1338,7 @@ export class AreaSurEngine {
   }
 
   public upsertRemotePlayer(p: AreaSurRemotePlayer) {
-    const appKey = `${p.nickname}|${p.shirtColor}|${p.hatStyle}|${p.accessory}|${p.pantsColor}|${p.outfitStyle}|${p.clanColor ?? ''}`;
+    const appKey = `${p.nickname}|${p.shirtColor}|${p.hatStyle}|${p.accessory}|${p.pantsColor}|${p.outfitStyle}|${p.clanSlug ?? ''}|${p.clanColor ?? ''}`;
     const existing = this.remotePlayers.get(p.uid);
     if (existing) {
       existing.data = p;

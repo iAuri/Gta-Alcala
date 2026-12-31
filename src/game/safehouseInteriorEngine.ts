@@ -17,6 +17,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
+import { getClanDisplayName } from '../shared/clans.ts';
 import {
   DECOR_CATALOG_BY_ID,
   DOORWAY_DEFS,
@@ -1386,7 +1387,7 @@ export class SafehouseInteriorEngine {
   }
 
   public upsertRemotePlayer(p: SafehouseRemotePlayer): void {
-    const displayKey = `${p.nickname}|${p.isOwner ? '1' : '0'}|${p.clanColor ?? ''}`;
+    const displayKey = `${p.nickname}|${p.isOwner ? '1' : '0'}|${p.clanSlug ?? ''}|${p.clanColor ?? ''}`;
     let ref = this.remoteAvatars.get(p.uid);
     if (!ref || ref.displayKey !== displayKey) {
       if (ref) this.removeRemotePlayer(p.uid);
@@ -1490,16 +1491,17 @@ export class SafehouseInteriorEngine {
     }
 
     // Crisp floating name badge sprite
+    const clanName = getClanDisplayName(p.clanSlug);
     const canvas = document.createElement('canvas');
     canvas.width = 512;
-    canvas.height = 128;
+    canvas.height = clanName ? 156 : 128;
     const ctx = canvas.getContext('2d')!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const roleLabel = p.isOwner ? 'ANFITRIÓN' : 'INVITADO';
     const pillColor = p.isOwner ? 'rgba(245, 158, 11, 0.94)' : 'rgba(16, 185, 129, 0.92)';
     ctx.fillStyle = 'rgba(16, 22, 16, 0.88)';
     ctx.beginPath();
-    ctx.roundRect(24, 14, 464, 98, 22);
+    ctx.roundRect(24, 14, 464, clanName ? 128 : 98, 22);
     ctx.fill();
     ctx.strokeStyle = pillColor;
     ctx.lineWidth = 4;
@@ -1513,13 +1515,19 @@ export class SafehouseInteriorEngine {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 34px system-ui, -apple-system, sans-serif';
     const safeName = (p.nickname || 'Vecino').slice(0, 20);
-    ctx.fillText(safeName, 256, 90);
+    ctx.fillText(safeName, 256, 88);
+
+    if (clanName) {
+      ctx.fillStyle = '#FDE68A';
+      ctx.font = '600 21px system-ui, -apple-system, sans-serif';
+      ctx.fillText(clanName.slice(0, 32), 256, 122);
+    }
 
     const badgeTex = new THREE.CanvasTexture(canvas);
     badgeTex.colorSpace = THREE.SRGBColorSpace;
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex, depthTest: false, transparent: true }));
-    sprite.scale.set(1.72, 0.43, 1);
-    sprite.position.set(0, 2.02, 0);
+    sprite.scale.set(1.72, clanName ? 0.52 : 0.43, 1);
+    sprite.position.set(0, clanName ? 2.08 : 2.02, 0);
     sprite.renderOrder = 10;
     group.add(sprite);
 

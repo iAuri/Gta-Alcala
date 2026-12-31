@@ -8,9 +8,11 @@ import {
   CLAN_DAILY_CAP,
   CLAN_DONATION_STEP,
   CLAN_INCOME_PER_MEMBER_PER_HOUR,
+  CLAN_LEAVE_FEE_GZC,
   computeClanInvestmentIncomePerHour,
   computeClanMemberIncomeBreakdown,
   computeClanPassiveBreakdown,
+  getClanDisplayName,
   validateClanContributionAmount,
 } from './clans.ts';
 import {
@@ -285,4 +287,85 @@ test('Latecomer joining a pre-funded clan earns 0 from prior investments and onl
   assert.equal(contrib.state.clanMembership?.eligibleInvestedGzc, 500);
   assert.equal(contrib.state.clanMembership?.personalInvestmentIncomePerHour, 1);
   assert.equal(contrib.state.wallet.clanPassiveIncomePerHour, 16); // 15 members + 1 from post-join 500 GZC
+
+  // Donor & member lists include the player and highlight the top donor
+  assert.equal(contrib.state.clan?.topDonor?.totalDonated, 500);
+  assert.equal(contrib.state.clan?.donors?.length, 1);
+  assert.equal(contrib.state.clan?.donors?.[0]?.isCurrentMember, true);
+  assert.equal(contrib.state.clan?.members?.length, 1);
+  assert.equal(contrib.state.clan?.members?.[0]?.totalContributed, 500);
+  assert.equal(getClanDisplayName('lagarti'), 'Clan de los Corzos');
+  assert.equal(getClanDisplayName('pizarro'), 'Clan del Alcornoque');
+  assert.equal(CLAN_LEAVE_FEE_GZC, 5_000);
+});
+
+test('Leaving a clan costs 5,000 GZC, preserves prior clan donation history, and resets baseline on joining another clan', async (t) => {
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api',
+    createDevDemoRouter(undefined, {
+      resetForTest: true,
+      seedClans: [
+        { slug: 'lagarti', memberCount: 1, investedGzc: 0 },
+        { slug: 'pizarro', memberCount: 2, investedGzc: 20_000 },
+      ],
+    }),
+  );
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}/api`;
+
+  const bootRes = await fetch(`${baseUrl}/bootstrap`, { method: 'POST' });
+  const boot = (await bootRes.json()) as BootstrapResponse;
+  const corzos = boot.clans.find((c) => c.slug === 'lagarti')!;
+  const alcornoque = boot.clans.find((c) => c.slug === 'pizarro')!;
+
+  // Join Corzos and donate 500 GZC
+  const join1 = (await (await fetch(`${baseUrl}/clans/${corzos.id}/join`, { method: 'POST' })).json()) as {
+    state: BootstrapResponse;
+  };
+  assert.equal(join1.state.clan?.id, corzos.id);
+
+  // Wrong clan ID on leave fails cleanly with 403
+  const wrongLeave = await fetch(`${baseUrl}/clans/${alcornoque.id}/leave`, { method: 'POST' });
+  assert.equal(wrongLeave.status, 403);
+
+  const contrib = (await (
+    await fetch(`${baseUrl}/clans/${corzos.id}/contribute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 500 }),
+    })
+  ).json()) as { state: BootstrapResponse };
+
+  const fundsBeforeLeave = contrib.state.wallet.balance + contrib.state.wallet.vaultBalance;
+  const leaveRes = await fetch(`${baseUrl}/clans/${corzos.id}/leave`, { method: 'POST' });
+  assert.equal(leaveRes.status, 200);
+  const left = (await leaveRes.json()) as { feePaid: number; state: BootstrapResponse };
+  assert.equal(left.feePaid, 5_000);
+  assert.equal(left.state.clan, null);
+  assert.equal(left.state.clanMembership, null);
+  assert.equal(left.state.wallet.balance + left.state.wallet.vaultBalance, fundsBeforeLeave - 5_000);
+
+  // Prior clan still keeps the donation in its donor leaderboard marked as ex-member
+  const updatedCorzos = left.state.clans.find((c) => c.id === corzos.id)!;
+  assert.equal(updatedCorzos.topDonor?.totalDonated, 500);
+  assert.equal(updatedCorzos.topDonor?.isCurrentMember, false);
+  assert.equal(updatedCorzos.members?.length, 0);
+
+  // Can now join Alcornoque and baseline starts strictly at 20,000 GZC
+  const join2Res = await fetch(`${baseUrl}/clans/${alcornoque.id}/join`, { method: 'POST' });
+  assert.equal(join2Res.status, 200);
+  const join2 = (await join2Res.json()) as { state: BootstrapResponse };
+  assert.equal(join2.state.clan?.id, alcornoque.id);
+  assert.equal(join2.state.clanMembership?.joinedInvestedBaseline, 20_000);
+  assert.equal(join2.state.clanMembership?.eligibleInvestedGzc, 0);
+  assert.equal(join2.state.clanMembership?.totalContributed, 0);
+  assert.equal(join2.state.clan?.members?.length, 1);
 });

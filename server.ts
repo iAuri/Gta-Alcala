@@ -203,6 +203,7 @@ import {
 } from './src/shared/constants.ts';
 import {
   CLAN_DAILY_CAP,
+  CLAN_LEAVE_FEE_GZC,
   computeClanMemberIncomeBreakdown,
   computeClanPassiveBreakdown,
   validateClanContributionAmount,
@@ -1962,7 +1963,7 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
       if (currentProfile?.clanId !== null && currentProfile?.clanId !== undefined) {
         if (data.clanId !== currentProfile.clanId) {
           res.status(403).json({
-            error: 'Ya perteneces a un clan definitivo. Una vez dentro no puedes salir ni cambiar nunca más.',
+            error: `Ya perteneces a un clan. Para cambiar, primero sal de tu clan pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`,
           });
           return;
         }
@@ -1978,7 +1979,7 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
           if (lockedProfile?.clanId !== null && lockedProfile?.clanId !== undefined) {
             if (targetClanId !== lockedProfile.clanId) {
               throw Object.assign(
-                new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+                new Error(`Ya perteneces a un clan. Primero sal pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`),
                 { status: 403 },
               );
             }
@@ -2001,7 +2002,7 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
             .returning({ userId: profiles.userId });
           if (updated.length === 0) {
             throw Object.assign(
-              new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+              new Error(`Ya perteneces a un clan. Primero sal pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`),
               { status: 403 },
             );
           }
@@ -8993,7 +8994,7 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
     const user = await loadAccount(req);
     await ensureClanMembershipTable();
 
-    await db.transaction(async (tx) => {
+    const joinedClan = await db.transaction(async (tx) => {
       const [profile] = await tx
         .select()
         .from(profiles)
@@ -9004,7 +9005,7 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
       if (profile?.clanId !== null && profile?.clanId !== undefined) {
         throw Object.assign(
           new Error(
-            'Ya perteneces a un clan definitivo. Una vez dentro de un clan no puedes salir ni cambiar nunca más.',
+            `Ya perteneces a un clan. Para entrar en otro, primero sal pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`,
           ),
           { status: 403 },
         );
@@ -9028,7 +9029,7 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
 
       if (updated.length === 0) {
         throw Object.assign(
-          new Error('Ya perteneces a un clan definitivo. No puedes cambiar de clan.'),
+          new Error(`Ya perteneces a un clan. Primero sal pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`),
           { status: 403 },
         );
       }
@@ -9042,14 +9043,114 @@ app.post('/api/clans/:id/join', requireAuth, async (req: AuthRequest, res) => {
           totalContributed: 0,
           joinedAt: new Date(),
         })
-        .onConflictDoNothing({ target: playerClanMemberships.userId });
+        .onConflictDoUpdate({
+          target: playerClanMemberships.userId,
+          set: {
+            clanId: clan.id,
+            joinedInvestedBaseline: clan.xp,
+            totalContributed: 0,
+            joinedAt: new Date(),
+          },
+        });
+
+      return clan;
     });
+
+    const live = liveClients.get(user.uid);
+    if (live) {
+      live.player.clanSlug = joinedClan.slug;
+      live.player.clanColor = joinedClan.color;
+      broadcastToRoom(live.player.roomCode, { type: 'player:joined', player: live.player }, user.uid);
+    }
 
     await addXpAndPrestige(user.id, 25, 20);
     const state = await getBootstrapState(user.uid, user.email);
     res.json({ state });
   } catch (error) {
     handleError(res, error, 'No se pudo unir al clan.');
+  }
+});
+
+app.post('/api/clans/:id/leave', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const clanId = Number(req.params.id);
+    if (!Number.isInteger(clanId) || clanId <= 0) {
+      res.status(400).json({ error: 'ID de clan inválido.' });
+      return;
+    }
+    const user = await loadAccount(req);
+    await ensureClanMembershipTable();
+
+    const result = await db.transaction(async (tx) => {
+      const [profile] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, user.id))
+        .for('update')
+        .limit(1);
+
+      if (!profile?.clanId) {
+        throw Object.assign(new Error('No perteneces a ningún clan actualmente.'), { status: 400 });
+      }
+      if (profile.clanId !== clanId) {
+        throw Object.assign(new Error('Solo puedes salir de tu clan actual.'), { status: 403 });
+      }
+
+      const [clanRow] = await tx
+        .select()
+        .from(clans)
+        .where(eq(clans.id, clanId))
+        .for('update')
+        .limit(1);
+      if (!clanRow) {
+        throw Object.assign(new Error('Clan no encontrado.'), { status: 404 });
+      }
+
+      const w = await debitTotalFunds(tx, user.id, CLAN_LEAVE_FEE_GZC);
+      if (!w) {
+        throw Object.assign(
+          new Error(
+            `Necesitas ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC (entre efectivo y caja fuerte) para salir del clan.`,
+          ),
+          { status: 400 },
+        );
+      }
+
+      await tx
+        .update(profiles)
+        .set({ clanId: null })
+        .where(and(eq(profiles.userId, user.id), eq(profiles.clanId, clanId)));
+
+      await tx
+        .delete(playerClanMemberships)
+        .where(eq(playerClanMemberships.userId, user.id));
+
+      await tx.insert(transactions).values({
+        userId: user.id,
+        type: 'clan_leave',
+        amount: -CLAN_LEAVE_FEE_GZC,
+        balanceAfter: w.balance,
+        description: `Salida del ${clanRow.name}: -${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC`,
+      });
+
+      return { leftClanName: clanRow.name };
+    });
+
+    const live = liveClients.get(user.uid);
+    if (live) {
+      live.player.clanSlug = null;
+      live.player.clanColor = null;
+      broadcastToRoom(live.player.roomCode, { type: 'player:joined', player: live.player }, user.uid);
+    }
+
+    const state = await getBootstrapState(user.uid, user.email);
+    res.json({
+      leftClanName: result.leftClanName,
+      feePaid: CLAN_LEAVE_FEE_GZC,
+      state,
+    });
+  } catch (error) {
+    handleError(res, error, 'No se pudo salir del clan.');
   }
 });
 
@@ -13660,6 +13761,7 @@ wss.on('connection', (ws, request) => {
           accessory: safeAccessory || profileAccessory,
           pantsColor: safePants,
           outfitStyle: safeOutfit,
+          clanSlug: client.player.clanSlug ?? null,
           clanColor: client.player.clanColor ?? null,
           floor: startFloor,
           x: sx,
@@ -13738,6 +13840,7 @@ wss.on('connection', (ws, request) => {
           shirtColor: client.player.shirtColor,
           pantsColor: safePants,
           hatStyle: client.player.hatStyle,
+          clanSlug: client.player.clanSlug ?? null,
           clanColor: client.player.clanColor ?? null,
           isOwner: client.player.userId === ownerUserId,
           ownerUserId,
@@ -13796,6 +13899,7 @@ wss.on('connection', (ws, request) => {
                 nickname: client.player.nickname,
                 shirtColor: client.player.shirtColor,
                 hatStyle: client.player.hatStyle,
+                clanSlug: client.player.clanSlug ?? null,
                 clanColor: client.player.clanColor ?? null,
                 slotIndex: 0,
                 boatX: selfSlot.x,
@@ -13844,6 +13948,7 @@ wss.on('connection', (ws, request) => {
           nickname: client.player.nickname,
           shirtColor: client.player.shirtColor,
           hatStyle: client.player.hatStyle,
+          clanSlug: client.player.clanSlug ?? null,
           clanColor: client.player.clanColor ?? null,
           slotIndex,
           boatX: slot.x,

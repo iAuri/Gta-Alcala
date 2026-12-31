@@ -142,6 +142,11 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
   const [gridSnap, setGridSnap] = useState(true);
   const [editDragMode, setEditDragMode] = useState<'orbit' | 'pan'>('orbit');
   const [paintRoom, setPaintRoom] = useState<SafehouseRoomId>('living');
+  const [paintPreview, setPaintPreview] = useState<{
+    room: SafehouseRoomId;
+    wall?: string;
+    floor?: string;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<SafehouseLayoutState[]>([]);
   const [purchasing, setPurchasing] = useState(false);
@@ -328,16 +333,32 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  const displayLayout = useMemo<SafehouseLayoutState>(() => {
+    if (dockTab !== 'paint' || !paintPreview) return layout;
+    const base = layout.roomFinishes[paintPreview.room];
+    if (!base) return layout;
+    const nextWall = paintPreview.wall ?? base.wall;
+    const nextFloor = paintPreview.floor ?? base.floor;
+    if (nextWall === base.wall && nextFloor === base.floor) return layout;
+    return {
+      ...layout,
+      roomFinishes: {
+        ...layout.roomFinishes,
+        [paintPreview.room]: { wall: nextWall, floor: nextFloor },
+      },
+    };
+  }, [layout, dockTab, paintPreview]);
+
   // Sync live game state (grow pots, vault balance, cash, car, layout)
   useEffect(() => {
     engineRef.current?.updateState({
-      layout,
+      layout: displayLayout,
       pots,
       vaultBalance: Number(wallet.vaultBalance ?? 0),
       cashBalance: Number(wallet.balance ?? 0),
       activeCar,
     });
-  }, [layout, pots, wallet.vaultBalance, wallet.balance, activeCar]);
+  }, [displayLayout, pots, wallet.vaultBalance, wallet.balance, activeCar]);
 
   // Auto-drop furniture in hand whenever leaving the Muebles section
   useEffect(() => {
@@ -345,6 +366,9 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
       setPlacingCatalogId(null);
       setSelectedInstanceId(null);
       setGhostPreview(null);
+    }
+    if (dockTab !== 'paint') {
+      setPaintPreview(null);
     }
   }, [dockTab]);
 
@@ -541,23 +565,10 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
     });
   };
 
-  const handleApplyWallFinish = (finishId: string) => {
+  const buyWallFinish = (finishId: string) => {
     if (purchasingRef.current) return;
     const def = WALL_FINISHES.find((f) => f.id === finishId);
     if (!def) return;
-    const owned = layout.ownedWallFinishes.includes(finishId);
-    if (owned) {
-      sfx.tap();
-      commitLayout({
-        ...layout,
-        roomFinishes: {
-          ...layout.roomFinishes,
-          [paintRoom]: { ...layout.roomFinishes[paintRoom], wall: finishId },
-        },
-      });
-      showToast(`Pared de ${ROOM_DEFS[paintRoom].shortName}: ${def.name}`);
-      return;
-    }
     if (totalWealth < def.price) {
       sfx.lose();
       showToast(`Necesitas ${def.price.toLocaleString('es-ES')} GZC`);
@@ -587,6 +598,11 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
             [paintRoom]: { ...latest.roomFinishes[paintRoom], wall: finishId },
           },
         });
+        setPaintPreview((prev) => {
+          if (!prev || prev.room !== paintRoom) return prev;
+          const next = { ...prev, wall: undefined };
+          return next.floor ? next : null;
+        });
         showToast(`${def.name} comprado (-${def.price.toLocaleString('es-ES')} GZC)`);
       } finally {
         purchasingRef.current = false;
@@ -595,23 +611,48 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
     })();
   };
 
-  const handleApplyFloorFinish = (finishId: string) => {
+  const handleApplyWallFinish = (finishId: string) => {
     if (purchasingRef.current) return;
-    const def = FLOOR_FINISHES.find((f) => f.id === finishId);
+    const def = WALL_FINISHES.find((f) => f.id === finishId);
     if (!def) return;
-    const owned = layout.ownedFloorFinishes.includes(finishId);
+    const owned = layout.ownedWallFinishes.includes(finishId);
     if (owned) {
       sfx.tap();
+      setPaintPreview((prev) => {
+        if (!prev || prev.room !== paintRoom) return prev;
+        const next = { ...prev, wall: undefined };
+        return next.floor ? next : null;
+      });
       commitLayout({
         ...layout,
         roomFinishes: {
           ...layout.roomFinishes,
-          [paintRoom]: { ...layout.roomFinishes[paintRoom], floor: finishId },
+          [paintRoom]: { ...layout.roomFinishes[paintRoom], wall: finishId },
         },
       });
-      showToast(`Suelo de ${ROOM_DEFS[paintRoom].shortName}: ${def.name}`);
+      showToast(`Pared de ${ROOM_DEFS[paintRoom].shortName}: ${def.name}`);
       return;
     }
+    sfx.tap();
+    setPaintPreview((prev) => {
+      const sameRoom = prev && prev.room === paintRoom;
+      if (sameRoom && prev.wall === finishId) {
+        const next = { ...prev, wall: undefined };
+        return next.floor ? next : null;
+      }
+      return {
+        room: paintRoom,
+        wall: finishId,
+        floor: sameRoom ? prev.floor : undefined,
+      };
+    });
+    showToast(`Vista previa: ${def.name}`);
+  };
+
+  const buyFloorFinish = (finishId: string) => {
+    if (purchasingRef.current) return;
+    const def = FLOOR_FINISHES.find((f) => f.id === finishId);
+    if (!def) return;
     if (totalWealth < def.price) {
       sfx.lose();
       showToast(`Necesitas ${def.price.toLocaleString('es-ES')} GZC`);
@@ -641,12 +682,55 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
             [paintRoom]: { ...latest.roomFinishes[paintRoom], floor: finishId },
           },
         });
+        setPaintPreview((prev) => {
+          if (!prev || prev.room !== paintRoom) return prev;
+          const next = { ...prev, floor: undefined };
+          return next.wall ? next : null;
+        });
         showToast(`${def.name} comprado (-${def.price.toLocaleString('es-ES')} GZC)`);
       } finally {
         purchasingRef.current = false;
         setPurchasing(false);
       }
     })();
+  };
+
+  const handleApplyFloorFinish = (finishId: string) => {
+    if (purchasingRef.current) return;
+    const def = FLOOR_FINISHES.find((f) => f.id === finishId);
+    if (!def) return;
+    const owned = layout.ownedFloorFinishes.includes(finishId);
+    if (owned) {
+      sfx.tap();
+      setPaintPreview((prev) => {
+        if (!prev || prev.room !== paintRoom) return prev;
+        const next = { ...prev, floor: undefined };
+        return next.wall ? next : null;
+      });
+      commitLayout({
+        ...layout,
+        roomFinishes: {
+          ...layout.roomFinishes,
+          [paintRoom]: { ...layout.roomFinishes[paintRoom], floor: finishId },
+        },
+      });
+      showToast(`Suelo de ${ROOM_DEFS[paintRoom].shortName}: ${def.name}`);
+      return;
+    }
+    sfx.tap();
+    setPaintPreview((prev) => {
+      const sameRoom = prev && prev.room === paintRoom;
+      if (sameRoom && prev.floor === finishId) {
+        const next = { ...prev, floor: undefined };
+        return next.wall ? next : null;
+      }
+      return {
+        room: paintRoom,
+        wall: sameRoom ? prev.wall : undefined,
+        floor: finishId,
+      };
+    });
+    showToast(`Vista previa: ${def.name}`);
   };
 
   const handleUnlockExpansion = (expId: SafehouseExpansionId) => {
@@ -1165,103 +1249,211 @@ export const SafehouseInterior3D: React.FC<SafehouseInterior3DProps> = ({
                 </div>
               )}
 
-              {!readOnly && dockTab === 'paint' && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    {unlockedRooms.map((rid) => (
-                      <button
-                        key={rid}
-                        type="button"
-                        onClick={() => {
-                          setPaintRoom(rid);
-                          engineRef.current?.jumpToRoom(rid);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
-                          paintRoom === rid
-                            ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
-                            : 'bg-white/5 text-[#B4BFA9]'
-                        }`}
-                      >
-                        {ROOM_DEFS[rid].shortName}
-                      </button>
-                    ))}
-                  </div>
+              {!readOnly && dockTab === 'paint' && (() => {
+                const activePreviewWall =
+                  paintPreview?.room === paintRoom && paintPreview.wall
+                    ? WALL_FINISHES.find((f) => f.id === paintPreview.wall) ?? null
+                    : null;
+                const activePreviewFloor =
+                  paintPreview?.room === paintRoom && paintPreview.floor
+                    ? FLOOR_FINISHES.find((f) => f.id === paintPreview.floor) ?? null
+                    : null;
+                const hasPreview = Boolean(activePreviewWall || activePreviewFloor);
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
-                        <span>Paredes ({WALL_FINISHES.length})</span>
-                        <span className="normal-case tracking-normal text-[#7E8C79]">Desliza →</span>
-                      </div>
-                      <div className="flex gap-1.5 overflow-x-auto pb-1.5">
-                        {WALL_FINISHES.map((wf) => {
-                          const active = layout.roomFinishes[paintRoom].wall === wf.id;
-                          const owned = layout.ownedWallFinishes.includes(wf.id);
-                          return (
-                            <button
-                              key={wf.id}
-                              type="button"
-                              disabled={purchasing}
-                              title={wf.name}
-                              onClick={() => handleApplyWallFinish(wf.id)}
-                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
-                                active ? 'border-emerald-400 bg-white/10' : 'border-white/10 hover:bg-white/8'
-                              }`}
-                            >
-                              <span
-                                className="h-6 w-16 rounded-md border border-white/20"
-                                style={{ backgroundColor: wf.baseColor }}
-                              />
-                              <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
-                                {wf.name}
-                              </span>
-                              <span className={`text-[9px] font-mono-num ${wf.price === 0 ? 'text-[#96A290]' : owned ? 'text-emerald-300' : 'text-amber-300'}`}>
-                                {wf.price === 0 ? 'Base' : owned ? 'Adquirido' : `${wf.price.toLocaleString('es-ES')} GZC`}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {unlockedRooms.map((rid) => (
+                        <button
+                          key={rid}
+                          type="button"
+                          onClick={() => {
+                            setPaintRoom(rid);
+                            setPaintPreview(null);
+                            engineRef.current?.jumpToRoom(rid);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
+                            paintRoom === rid
+                              ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                              : 'bg-white/5 text-[#B4BFA9]'
+                          }`}
+                        >
+                          {ROOM_DEFS[rid].shortName}
+                        </button>
+                      ))}
                     </div>
 
-                    <div>
-                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
-                        <span>Suelos ({FLOOR_FINISHES.length})</span>
-                        <span className="normal-case tracking-normal text-[#7E8C79]">Desliza →</span>
-                      </div>
-                      <div className="flex gap-1.5 overflow-x-auto pb-1.5">
-                        {FLOOR_FINISHES.map((ff) => {
-                          const active = layout.roomFinishes[paintRoom].floor === ff.id;
-                          const owned = layout.ownedFloorFinishes.includes(ff.id);
-                          return (
+                    {hasPreview && (
+                      <div className="rounded-xl bg-amber-500/12 border border-amber-400/40 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                            Vista previa en {ROOM_DEFS[paintRoom].shortName}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-white font-semibold">
+                            {activePreviewWall && <span>Pared: {activePreviewWall.name}</span>}
+                            {activePreviewFloor && <span>Suelo: {activePreviewFloor.name}</span>}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {activePreviewWall && (
                             <button
-                              key={ff.id}
                               type="button"
-                              disabled={purchasing}
-                              title={ff.name}
-                              onClick={() => handleApplyFloorFinish(ff.id)}
-                              className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
-                                active ? 'border-emerald-400 bg-white/10' : 'border-white/10 hover:bg-white/8'
-                              }`}
+                              disabled={purchasing || totalWealth < activePreviewWall.price}
+                              onClick={() => buyWallFinish(activePreviewWall.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-400 text-[#1F1A14] text-[11px] font-extrabold hover:bg-amber-300 disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap"
                             >
-                              <span
-                                className="h-6 w-16 rounded-md border border-white/20"
-                                style={{ backgroundColor: ff.baseColor }}
-                              />
-                              <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
-                                {ff.name}
-                              </span>
-                              <span className={`text-[9px] font-mono-num ${ff.price === 0 ? 'text-[#96A290]' : owned ? 'text-emerald-300' : 'text-amber-300'}`}>
-                                {ff.price === 0 ? 'Base' : owned ? 'Adquirido' : `${ff.price.toLocaleString('es-ES')} GZC`}
-                              </span>
+                              {totalWealth < activePreviewWall.price
+                                ? `Faltan ${(activePreviewWall.price - totalWealth).toLocaleString('es-ES')} GZC`
+                                : `Comprar pared (${activePreviewWall.price.toLocaleString('es-ES')} GZC)`}
                             </button>
-                          );
-                        })}
+                          )}
+                          {activePreviewFloor && (
+                            <button
+                              type="button"
+                              disabled={purchasing || totalWealth < activePreviewFloor.price}
+                              onClick={() => buyFloorFinish(activePreviewFloor.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-400 text-[#1F1A14] text-[11px] font-extrabold hover:bg-amber-300 disabled:opacity-45 disabled:cursor-not-allowed transition whitespace-nowrap"
+                            >
+                              {totalWealth < activePreviewFloor.price
+                                ? `Faltan ${(activePreviewFloor.price - totalWealth).toLocaleString('es-ES')} GZC`
+                                : `Comprar suelo (${activePreviewFloor.price.toLocaleString('es-ES')} GZC)`}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={purchasing}
+                            onClick={() => {
+                              sfx.tap();
+                              setPaintPreview(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 text-stone-200 text-[11px] font-semibold hover:bg-white/20 transition whitespace-nowrap"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>Quitar</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
+                          <span>Paredes ({WALL_FINISHES.length})</span>
+                          <span className="normal-case tracking-normal text-[#7E8C79]">Toca para probar · Desliza →</span>
+                        </div>
+                        <div className="flex gap-1.5 overflow-x-auto pb-1.5">
+                          {WALL_FINISHES.map((wf) => {
+                            const active = layout.roomFinishes[paintRoom].wall === wf.id;
+                            const previewing = paintPreview?.room === paintRoom && paintPreview.wall === wf.id;
+                            const owned = layout.ownedWallFinishes.includes(wf.id);
+                            return (
+                              <button
+                                key={wf.id}
+                                type="button"
+                                disabled={purchasing}
+                                title={owned ? wf.name : `Probar ${wf.name}`}
+                                onClick={() => handleApplyWallFinish(wf.id)}
+                                className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
+                                  previewing
+                                    ? 'border-amber-400 bg-amber-500/20'
+                                    : active
+                                      ? 'border-emerald-400 bg-white/10'
+                                      : 'border-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                <span
+                                  className="h-6 w-16 rounded-md border border-white/20"
+                                  style={{ backgroundColor: wf.baseColor }}
+                                />
+                                <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
+                                  {wf.name}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-mono-num ${
+                                    previewing
+                                      ? 'text-amber-200 font-bold'
+                                      : wf.price === 0
+                                        ? 'text-[#96A290]'
+                                        : owned
+                                          ? 'text-emerald-300'
+                                          : 'text-amber-300'
+                                  }`}
+                                >
+                                  {previewing
+                                    ? 'Probando'
+                                    : wf.price === 0
+                                      ? 'Base'
+                                      : owned
+                                        ? 'Adquirido'
+                                        : `${wf.price.toLocaleString('es-ES')} GZC`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8F9D89] mb-1">
+                          <span>Suelos ({FLOOR_FINISHES.length})</span>
+                          <span className="normal-case tracking-normal text-[#7E8C79]">Toca para probar · Desliza →</span>
+                        </div>
+                        <div className="flex gap-1.5 overflow-x-auto pb-1.5">
+                          {FLOOR_FINISHES.map((ff) => {
+                            const active = layout.roomFinishes[paintRoom].floor === ff.id;
+                            const previewing = paintPreview?.room === paintRoom && paintPreview.floor === ff.id;
+                            const owned = layout.ownedFloorFinishes.includes(ff.id);
+                            return (
+                              <button
+                                key={ff.id}
+                                type="button"
+                                disabled={purchasing}
+                                title={owned ? ff.name : `Probar ${ff.name}`}
+                                onClick={() => handleApplyFloorFinish(ff.id)}
+                                className={`shrink-0 flex flex-col items-center gap-1 rounded-xl border p-1.5 w-24 transition disabled:opacity-55 ${
+                                  previewing
+                                    ? 'border-amber-400 bg-amber-500/20'
+                                    : active
+                                      ? 'border-emerald-400 bg-white/10'
+                                      : 'border-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                <span
+                                  className="h-6 w-16 rounded-md border border-white/20"
+                                  style={{ backgroundColor: ff.baseColor }}
+                                />
+                                <span className="text-[9.5px] leading-tight text-white truncate w-full text-center">
+                                  {ff.name}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-mono-num ${
+                                    previewing
+                                      ? 'text-amber-200 font-bold'
+                                      : ff.price === 0
+                                        ? 'text-[#96A290]'
+                                        : owned
+                                          ? 'text-emerald-300'
+                                          : 'text-amber-300'
+                                  }`}
+                                >
+                                  {previewing
+                                    ? 'Probando'
+                                    : ff.price === 0
+                                      ? 'Base'
+                                      : owned
+                                        ? 'Adquirido'
+                                        : `${ff.price.toLocaleString('es-ES')} GZC`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {!readOnly && dockTab === 'expand' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">

@@ -5,6 +5,35 @@ export const CLAN_CONTRIBUTION_MAX_GZC = 500;
 export const CLAN_DAILY_CAP = 10_000;
 export const CLAN_INVESTMENT_STEP_GZC = 500;
 export const CLAN_INCOME_PER_STEP_PER_HOUR = 1;
+export const CLAN_LEAVE_FEE_GZC = 5_000;
+
+export const CLAN_DISPLAY_NAME_BY_SLUG: Record<string, string> = {
+  lagarti: 'Clan de los Corzos',
+  pizarro: 'Clan del Alcornoque',
+  'sin-miedo': 'Clan del Buitre Leonado',
+  zapatones: 'Clan del Águila Imperial',
+  alpiste: 'Clan del Venado Berrea',
+  zanona: 'Clan de la Fuente Salada',
+  'los-pantoja': 'Clan del Castillo Gazuleño',
+};
+
+export function getClanDisplayName(
+  slug: string | null | undefined,
+  clans?: ReadonlyArray<{ slug: string; name: string }>,
+): string | null {
+  if (!slug) return null;
+  const fromList = clans?.find((c) => c.slug === slug)?.name;
+  if (fromList) return fromList;
+  return CLAN_DISPLAY_NAME_BY_SLUG[slug] ?? `Clan ${slug}`;
+}
+
+export function getClanNameById(
+  clanId: number | null | undefined,
+  clans?: ReadonlyArray<{ id: number; name: string }>,
+): string | null {
+  if (!clanId) return null;
+  return clans?.find((c) => c.id === clanId)?.name ?? null;
+}
 
 export interface ClanPassiveBreakdown {
   memberCount: number;

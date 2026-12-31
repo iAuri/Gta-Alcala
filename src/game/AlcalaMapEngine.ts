@@ -58,6 +58,7 @@ import {
   ACTIVITY_PROTECTION_MESSAGE,
   isProtectedMoneyActivity,
 } from '../shared/activityProtection.ts';
+import { getClanDisplayName } from '../shared/clans.ts';
 import type {
   ChestInfo,
   ClanChestInfo,
@@ -815,6 +816,8 @@ export class AlcalaMapEngine {
   private playerMaxHp = 100;
 
   private profile: PlayerProfile | null = null;
+  private myClanName: string | null = null;
+  private myClanColor: string | null = null;
   private myUid = '';
   private properties: PropertyInfo[] = [];
   private chests: ChestInfo[] = [];
@@ -2084,9 +2087,17 @@ export class AlcalaMapEngine {
     hasPendingIncome: boolean,
     myUid?: string,
     shopItems?: ShopItemInfo[],
+    myClanName?: string | null,
+    myClanColor?: string | null,
   ) {
     const isInitialSync = !this.profile;
     this.profile = profile;
+    if (myClanName !== undefined) {
+      this.myClanName = myClanName;
+    }
+    if (myClanColor !== undefined) {
+      this.myClanColor = myClanColor;
+    }
     if (shopItems) {
       this.shopItems = shopItems;
     }
@@ -2135,6 +2146,8 @@ export class AlcalaMapEngine {
     bg: string,
     scale: number,
     activity: string | null,
+    clanSubText?: string | null,
+    clanSubColor?: string | null,
   ) {
     let preservedBubble: THREE.Sprite | null = null;
     for (let i = labelSlot.children.length - 1; i >= 0; i--) {
@@ -2146,9 +2159,12 @@ export class AlcalaMapEngine {
       labelSlot.remove(ch);
       disposeObject3D(ch);
     }
+    const cleanClan = clanSubText?.trim() || null;
     const label = createLabelSprite(nameText, {
       bg,
       color: '#FFFFFF',
+      subText: cleanClan || undefined,
+      subColor: clanSubColor || '#FDE68A',
       scale,
     });
     labelSlot.add(label);
@@ -2161,13 +2177,17 @@ export class AlcalaMapEngine {
         color: '#FEF3C7',
         scale: scale * 0.74,
       });
-      statusSprite.position.set(0, 0.98, 0);
+      statusSprite.position.set(0, cleanClan ? 1.24 : 0.98, 0);
       statusSprite.renderOrder = 21;
       labelSlot.add(statusSprite);
     }
 
     if (preservedBubble) {
-      preservedBubble.position.set(0, cleanActivity ? 1.56 : 0.78, 0);
+      preservedBubble.position.set(
+        0,
+        cleanActivity ? (cleanClan ? 1.82 : 1.56) : cleanClan ? 1.02 : 0.78,
+        0,
+      );
     }
   }
 
@@ -2176,7 +2196,10 @@ export class AlcalaMapEngine {
     const equippedPants = this.shopItems.find((s) => s.effectType === 'pants' && s.equipped)?.effectValue ?? '';
     const equippedOutfit = this.shopItems.find((s) => s.effectType === 'outfit' && s.equipped)?.effectValue ?? 'default';
     const equippedAccessory = profile.accessory || 'ninguno';
-    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${equippedAccessory}|${equippedPants}|${equippedOutfit}|${profile.favoriteColor ?? ''}|${act}`;
+    const selfClanName =
+      this.myClanName ??
+      getClanDisplayName(this.remotePlayers.find((p) => p.userId === profile.userId)?.clanSlug);
+    const key = `${profile.nickname}|${profile.shirtColor}|${profile.hatStyle}|${equippedAccessory}|${equippedPants}|${equippedOutfit}|${profile.favoriteColor ?? ''}|${selfClanName ?? ''}|${this.myClanColor ?? ''}|${act}`;
     if (!this.selfAvatar) {
       this.selfAvatar = createAvatarRig({
         shirtColor: profile.shirtColor,
@@ -2203,6 +2226,8 @@ export class AlcalaMapEngine {
         profile.favoriteColor ?? '#241E1A',
         0.024,
         this.selfActivity,
+        selfClanName,
+        '#FDE68A',
       );
     }
   }
@@ -2782,7 +2807,8 @@ export class AlcalaMapEngine {
       if (rp.userId === myId) continue;
       activeIds.add(rp.userId);
       const rpActivity = rp.activity?.trim() || null;
-      const key = `${rp.nickname}|${rp.shirtColor}|${rp.hatStyle}|${rp.clanColor ?? ''}|${rpActivity ?? ''}`;
+      const rpClanName = getClanDisplayName(rp.clanSlug);
+      const key = `${rp.nickname}|${rp.shirtColor}|${rp.hatStyle}|${rp.clanSlug ?? ''}|${rp.clanColor ?? ''}|${rpActivity ?? ''}`;
       let entry = this.remoteAvatars.get(rp.userId);
       const isNew = !entry;
 
@@ -2842,6 +2868,8 @@ export class AlcalaMapEngine {
           rp.clanColor ?? '#3F5A36',
           0.023,
           entry.activity,
+          rpClanName,
+          '#FDE68A',
         );
       }
 
@@ -2986,8 +3014,17 @@ export class AlcalaMapEngine {
       const shirt = rp?.shirtColor ?? '#3F5A36';
       const hat = rp?.hatStyle ?? 'ninguno';
       const clanColor = rp?.clanColor ?? '#3F5A36';
-      entry.key = `${entry.nickname}|${shirt}|${hat}|${rp?.clanColor ?? ''}|${clean ?? ''}`;
-      this.renderAvatarLabel(entry.rig.labelSlot, entry.nickname, clanColor, 0.023, clean);
+      const rpClanName = getClanDisplayName(rp?.clanSlug);
+      entry.key = `${entry.nickname}|${shirt}|${hat}|${rp?.clanSlug ?? ''}|${rp?.clanColor ?? ''}|${clean ?? ''}`;
+      this.renderAvatarLabel(
+        entry.rig.labelSlot,
+        entry.nickname,
+        clanColor,
+        0.023,
+        clean,
+        rpClanName,
+        '#FDE68A',
+      );
       break;
     }
   }

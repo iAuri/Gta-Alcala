@@ -186,6 +186,7 @@ export interface AreaSurRemotePlayer {
   accessory: string;
   pantsColor: string;
   outfitStyle: string;
+  clanSlug?: string | null;
   clanColor: string | null;
   floor: AreaSurFloor;
   x: number;

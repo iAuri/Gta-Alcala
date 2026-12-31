@@ -1661,6 +1661,27 @@ export default function App() {
     }
   };
 
+  const handleLeaveClan = async (clanId: number): Promise<boolean> => {
+    setBusyKey(`leave-${clanId}`);
+    try {
+      const res = await authFetch(`/api/clans/${clanId}/leave`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error ?? 'No se pudo salir del clan.', 'err');
+        return false;
+      }
+      setGameState(data.state as BootstrapResponse);
+      sfx.coin();
+      showToast(
+        `Has salido de ${data.leftClanName ?? 'tu clan'} pagando ${Number(data.feePaid ?? 5000).toLocaleString('es-ES')} GZC.`,
+        'ok',
+      );
+      return true;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleClaimMission = async (missionId: number) => {
     setBusyKey(`miss-${missionId}`);
     try {
@@ -2195,6 +2216,8 @@ export default function App() {
             chests={gameState.chests}
             clanChest={gameState.clanChest}
             clanCosmetics={gameState.clanCosmetics}
+            myClanName={gameState.clan?.name ?? null}
+            myClanColor={gameState.clan?.color ?? null}
             passiveItems={gameState.passiveItems}
             fishInventory={gameState.fishInventory}
             fishingGear={gameState.fishingGear}
@@ -2340,8 +2363,10 @@ export default function App() {
                   myClan={gameState.clan}
                   clanMembership={gameState.clanMembership}
                   wallet={gameState.wallet}
+                  currentUserId={gameState.profile.userId}
                   busyKey={busyKey}
                   onJoinClan={(id) => void handleJoinClan(id)}
+                  onLeaveClan={handleLeaveClan}
                   onContributeClan={handleContributeClan}
                 />
               )}

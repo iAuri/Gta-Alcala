@@ -220,6 +220,7 @@ import {
   CLAN_CONTRIBUTION_MIN_GZC,
   CLAN_DAILY_CAP,
   CLAN_DONATION_STEP,
+  CLAN_LEAVE_FEE_GZC,
   computeClanMemberIncomeBreakdown,
   computeClanPassiveBreakdown,
   validateClanContributionAmount,
@@ -229,7 +230,9 @@ import type {
   ChatMessage,
   ChestInfo,
   ClanChestInfo,
+  ClanDonorEntry,
   ClanInfo,
+  ClanMemberEntry,
   ClanMembershipInfo,
   GameEventInfo,
   GameHistoryEntry,
@@ -353,6 +356,7 @@ interface DemoState {
   clanDonatedToday: number;
   clanDonatedDayKey: string;
   clanJoinedAt: string | null;
+  clanDonationsByClanId: Map<number, Map<number, { name: string; totalDonated: number }>>;
   clans: ClanInfo[];
   properties: PropertyInfo[];
   passiveItems: PassiveItemInfo[];
@@ -702,6 +706,7 @@ function createInitialDemoState(): DemoState {
     clanDonatedToday: 0,
     clanDonatedDayKey: getDailyResetWindow().dayKey,
     clanJoinedAt: null,
+    clanDonationsByClanId: new Map(),
     highwayBest: null,
     highwaySessions: new Map(),
     seaVessels: [
@@ -953,14 +958,67 @@ function computeDemoClanMembership(clan: ClanInfo | null): ClanMembershipInfo | 
     step: CLAN_DONATION_STEP,
     minDonation: CLAN_CONTRIBUTION_MIN_GZC,
     maxSingleDonation: CLAN_CONTRIBUTION_MAX_GZC,
+    leaveFeeGzc: CLAN_LEAVE_FEE_GZC,
     joinedAt: demoState.clanJoinedAt ?? new Date().toISOString(),
+  };
+}
+
+function recordDemoClanDonation(clanId: number, userId: number, name: string, amount: number) {
+  let inner = demoState.clanDonationsByClanId.get(clanId);
+  if (!inner) {
+    inner = new Map();
+    demoState.clanDonationsByClanId.set(clanId, inner);
+  }
+  const existing = inner.get(userId);
+  if (existing) {
+    existing.name = name;
+    existing.totalDonated += amount;
+  } else {
+    inner.set(userId, { name, totalDonated: amount });
+  }
+}
+
+function buildDemoEnrichedClan(c: ClanInfo): ClanInfo {
+  const rawDonors = demoState.clanDonationsByClanId.get(c.id);
+  const donors: ClanDonorEntry[] = rawDonors
+    ? [...rawDonors.entries()]
+        .map(([userId, d]) => ({
+          userId,
+          name: d.name,
+          totalDonated: d.totalDonated,
+          rank: 0,
+          isCurrentMember: userId === demoState.profile.userId && demoState.profile.clanId === c.id,
+        }))
+        .filter((d) => d.totalDonated > 0)
+        .sort((a, b) => b.totalDonated - a.totalDonated || a.userId - b.userId)
+        .map((d, idx) => ({ ...d, rank: idx + 1 }))
+    : [];
+
+  const members: ClanMemberEntry[] = [];
+  if (demoState.profile.clanId === c.id) {
+    members.push({
+      userId: demoState.profile.userId,
+      name: demoState.profile.nickname,
+      title: demoState.profile.title,
+      level: demoState.profile.level,
+      totalContributed: demoState.clanTotalContributed,
+      joinedAt: demoState.clanJoinedAt ?? new Date().toISOString(),
+    });
+  }
+
+  return {
+    ...c,
+    topDonor: donors[0] ?? null,
+    donors,
+    members,
   };
 }
 
 function buildBootstrap(): BootstrapResponse {
   syncDemoDailyResets();
-  const clan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
-  const clanMembership = computeDemoClanMembership(clan);
+  const rawClan = demoState.clans.find((c) => c.id === demoState.profile.clanId) ?? null;
+  const clan = rawClan ? buildDemoEnrichedClan(rawClan) : null;
+  const clanMembership = computeDemoClanMembership(rawClan);
   const now = Date.now();
   const { start: dailyStart } = getDailyResetWindow();
   const dailyStartMs = dailyStart.getTime();
@@ -1006,7 +1064,7 @@ function buildBootstrap(): BootstrapResponse {
     wallet: computeWallet(),
     clan,
     clanMembership,
-    clans: demoState.clans.map((c) => ({ ...c })),
+    clans: demoState.clans.map((c) => buildDemoEnrichedClan(c)),
     properties: demoState.properties.map((p) => ({
       ...p,
       name: formatLivestockParcelName(p.slug, p.name, p.ownerName),
@@ -1111,7 +1169,7 @@ export function createDevDemoRouter(
       if (existingClanId !== null) {
         if (body.clanId !== existingClanId) {
           res.status(403).json({
-            error: 'Ya perteneces a un clan definitivo. Una vez dentro no puedes salir ni cambiar nunca más.',
+            error: `Ya perteneces a un clan. Para cambiar, primero sal de tu clan pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`,
           });
           return;
         }
@@ -2029,6 +2087,7 @@ export function createDevDemoRouter(
       }
       demoState.clanDonatedToday += boostGzc;
       demoState.clanTotalContributed += boostGzc;
+      recordDemoClanDonation(myClan.id, demoState.profile.userId, demoState.profile.nickname, boostGzc);
       myClan.xp += boostGzc;
       const breakdown = computeClanPassiveBreakdown(myClan.memberCount, myClan.xp);
       myClan.investedGzc = breakdown.investedGzc;
@@ -2088,8 +2147,7 @@ export function createDevDemoRouter(
   router.post('/clans/:id/join', (req, res) => {
     if (demoState.profile.clanId !== null) {
       res.status(403).json({
-        error:
-          'Ya perteneces a un clan definitivo. Una vez dentro de un clan no puedes salir ni cambiar nunca más.',
+        error: `Ya perteneces a un clan. Para entrar en otro, primero sal pagando ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC.`,
       });
       return;
     }
@@ -2110,7 +2168,53 @@ export function createDevDemoRouter(
     clan.nextMilestoneRemainingGzc = b.nextMilestoneRemainingGzc;
     clan.level = b.level;
     demoState.profile.clanId = clan.id;
-    res.json({ clan, state: buildBootstrap() });
+    res.json({ clan: buildDemoEnrichedClan(clan), state: buildBootstrap() });
+  });
+
+  router.post('/clans/:id/leave', (req, res) => {
+    const clanId = Number(req.params.id);
+    if (!Number.isInteger(clanId) || clanId <= 0) {
+      res.status(400).json({ error: 'ID de clan inválido.' });
+      return;
+    }
+    if (demoState.profile.clanId === null) {
+      res.status(400).json({ error: 'No perteneces a ningún clan actualmente.' });
+      return;
+    }
+    if (demoState.profile.clanId !== clanId) {
+      res.status(403).json({ error: 'Solo puedes salir de tu clan actual.' });
+      return;
+    }
+    const clan = demoState.clans.find((c) => c.id === clanId);
+    if (!clan) {
+      res.status(404).json({ error: 'Clan no encontrado.' });
+      return;
+    }
+    if (!debitDemoTotal(CLAN_LEAVE_FEE_GZC)) {
+      res.status(400).json({
+        error: `Necesitas ${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC (entre efectivo y caja fuerte) para salir del clan.`,
+      });
+      return;
+    }
+    demoState.totalSpent += CLAN_LEAVE_FEE_GZC;
+    clan.memberCount = Math.max(0, clan.memberCount - 1);
+    const b = computeClanPassiveBreakdown(clan.memberCount, clan.xp);
+    clan.investedGzc = b.investedGzc;
+    clan.memberIncomePerHour = b.memberIncomePerHour;
+    clan.investmentIncomePerHour = b.investmentIncomePerHour;
+    clan.totalIncomePerHour = b.totalIncomePerHour;
+    clan.nextMilestoneRemainingGzc = b.nextMilestoneRemainingGzc;
+    clan.level = b.level;
+    demoState.profile.clanId = null;
+    demoState.clanJoinInvestedBaseline = 0;
+    demoState.clanTotalContributed = 0;
+    demoState.clanJoinedAt = null;
+    recordTx('clan_leave', -CLAN_LEAVE_FEE_GZC, `Salida del ${clan.name}: -${CLAN_LEAVE_FEE_GZC.toLocaleString('es-ES')} GZC`);
+    res.json({
+      leftClanName: clan.name,
+      feePaid: CLAN_LEAVE_FEE_GZC,
+      state: buildBootstrap(),
+    });
   });
 
   router.post('/clans/:id/contribute', (req, res) => {
@@ -2143,6 +2247,7 @@ export function createDevDemoRouter(
     demoState.totalSpent += check.amount;
     demoState.clanDonatedToday += check.amount;
     demoState.clanTotalContributed += check.amount;
+    recordDemoClanDonation(clan.id, demoState.profile.userId, demoState.profile.nickname, check.amount);
     clan.xp += check.amount;
     const breakdown = computeClanPassiveBreakdown(clan.memberCount, clan.xp);
     clan.investedGzc = breakdown.investedGzc;

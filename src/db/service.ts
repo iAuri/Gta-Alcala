@@ -98,6 +98,7 @@ import {
   CLAN_CONTRIBUTION_MIN_GZC,
   CLAN_DAILY_CAP,
   CLAN_DONATION_STEP,
+  CLAN_LEAVE_FEE_GZC,
   computeClanMemberIncomeBreakdown,
   computeClanPassiveBreakdown,
 } from '../shared/clans.ts';
@@ -118,7 +119,9 @@ import type {
   ChestInfo,
   ChurchDevoteeEntry,
   ClanChestInfo,
+  ClanDonorEntry,
   ClanInfo,
+  ClanMemberEntry,
   ClanMembershipInfo,
   EffectiveFishingDifficulty,
   FishRarity,
@@ -330,14 +333,45 @@ export async function addXpAndPrestige(userId: number, xpGain: number, prestigeG
 }
 
 export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
+  await ensureClanMembershipTable();
   const clanRows = await db.select().from(clans).orderBy(desc(clans.xp), asc(clans.id));
-  const memberCounts = await db
+  const clanNameToId = new Map<string, number>();
+  for (const c of clanRows) clanNameToId.set(c.name, c.id);
+
+  const memberRows = await db
     .select({
+      userId: profiles.userId,
       clanId: profiles.clanId,
-      count: sql<number>`count(*)::int`,
+      name: profiles.nickname,
+      title: profiles.title,
+      level: profiles.level,
     })
     .from(profiles)
-    .groupBy(profiles.clanId);
+    .where(sql`${profiles.clanId} IS NOT NULL`);
+
+  const membershipRows = await db
+    .select({
+      userId: playerClanMemberships.userId,
+      clanId: playerClanMemberships.clanId,
+      totalContributed: playerClanMemberships.totalContributed,
+      joinedAt: playerClanMemberships.joinedAt,
+      name: profiles.nickname,
+      currentClanId: profiles.clanId,
+    })
+    .from(playerClanMemberships)
+    .innerJoin(profiles, eq(playerClanMemberships.userId, profiles.userId));
+
+  const investTxRows = await db
+    .select({
+      userId: transactions.userId,
+      amount: transactions.amount,
+      description: transactions.description,
+      name: profiles.nickname,
+      currentClanId: profiles.clanId,
+    })
+    .from(transactions)
+    .innerJoin(profiles, eq(transactions.userId, profiles.userId))
+    .where(eq(transactions.type, 'clan_invest'));
 
   const territoryCounts = await db
     .select({
@@ -348,19 +382,117 @@ export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
     .innerJoin(profiles, eq(properties.ownerUserId, profiles.userId))
     .groupBy(profiles.clanId);
 
-  const mMap = new Map<number, number>();
-  for (const row of memberCounts) {
-    if (row.clanId !== null) mMap.set(row.clanId, row.count);
-  }
   const tMap = new Map<number, number>();
   for (const row of territoryCounts) {
     if (row.clanId !== null) tMap.set(row.clanId, row.count);
   }
 
+  const membershipByUserId = new Map<
+    number,
+    { clanId: number; totalContributed: number; joinedAt: Date; name: string; currentClanId: number | null }
+  >();
+  for (const mr of membershipRows) {
+    membershipByUserId.set(mr.userId, {
+      clanId: mr.clanId,
+      totalContributed: Math.max(0, Number(mr.totalContributed ?? 0)),
+      joinedAt: mr.joinedAt ?? new Date(),
+      name: mr.name,
+      currentClanId: mr.currentClanId,
+    });
+  }
+
+  // Merge donors per (clanId, userId) using max(membershipTotal, txSum) so there is zero
+  // double-counting while still showing pre-migration donations and ex-members' contributions.
+  const donorTotalsByClan = new Map<
+    number,
+    Map<number, { name: string; membershipTotal: number; txTotal: number; isCurrentMember: boolean }>
+  >();
+  const ensureDonorSlot = (
+    clanId: number,
+    userId: number,
+    name: string,
+    isCurrentMember: boolean,
+  ) => {
+    let inner = donorTotalsByClan.get(clanId);
+    if (!inner) {
+      inner = new Map();
+      donorTotalsByClan.set(clanId, inner);
+    }
+    let slot = inner.get(userId);
+    if (!slot) {
+      slot = { name, membershipTotal: 0, txTotal: 0, isCurrentMember };
+      inner.set(userId, slot);
+    } else {
+      slot.name = name || slot.name;
+      slot.isCurrentMember = slot.isCurrentMember || isCurrentMember;
+    }
+    return slot;
+  };
+
+  for (const mr of membershipRows) {
+    const amt = Math.max(0, Number(mr.totalContributed ?? 0));
+    if (amt <= 0) continue;
+    const slot = ensureDonorSlot(mr.clanId, mr.userId, mr.name, mr.currentClanId === mr.clanId);
+    slot.membershipTotal = Math.max(slot.membershipTotal, amt);
+  }
+
+  for (const tx of investTxRows) {
+    const amt = Math.max(0, Math.abs(Number(tx.amount ?? 0)));
+    if (amt <= 0 || !tx.description) continue;
+    const match = /^(?:Aportación|Estandarte) al ([^:]+):/.exec(tx.description);
+    const clanId = match ? clanNameToId.get(match[1].trim()) : undefined;
+    if (!clanId) continue;
+    const slot = ensureDonorSlot(clanId, tx.userId, tx.name, tx.currentClanId === clanId);
+    slot.txTotal += amt;
+  }
+
+  const membersByClan = new Map<number, ClanMemberEntry[]>();
+  for (const m of memberRows) {
+    if (m.clanId === null) continue;
+    const mr = membershipByUserId.get(m.userId);
+    const clanDonorSlot = donorTotalsByClan.get(m.clanId)?.get(m.userId);
+    const contributed = Math.max(
+      mr && mr.clanId === m.clanId ? mr.totalContributed : 0,
+      clanDonorSlot ? Math.max(clanDonorSlot.membershipTotal, clanDonorSlot.txTotal) : 0,
+    );
+    const entry: ClanMemberEntry = {
+      userId: m.userId,
+      name: m.name,
+      title: m.title,
+      level: m.level,
+      totalContributed: contributed,
+      joinedAt: (mr && mr.clanId === m.clanId ? mr.joinedAt : new Date()).toISOString(),
+    };
+    const arr = membersByClan.get(m.clanId);
+    if (arr) arr.push(entry);
+    else membersByClan.set(m.clanId, [entry]);
+  }
+
+  for (const arr of membersByClan.values()) {
+    arr.sort((a, b) => b.totalContributed - a.totalContributed || b.level - a.level || a.userId - b.userId);
+  }
+
   return clanRows
     .map((c) => {
-      const memberCount = mMap.get(c.id) ?? 0;
+      const members = membersByClan.get(c.id) ?? [];
+      const memberCount = members.length;
       const breakdown = computeClanPassiveBreakdown(memberCount, c.xp);
+
+      const rawDonors = donorTotalsByClan.get(c.id);
+      const donors: ClanDonorEntry[] = rawDonors
+        ? [...rawDonors.entries()]
+            .map(([userId, d]) => ({
+              userId,
+              name: d.name,
+              totalDonated: Math.max(d.membershipTotal, d.txTotal),
+              rank: 0,
+              isCurrentMember: d.isCurrentMember,
+            }))
+            .filter((d) => d.totalDonated > 0)
+            .sort((a, b) => b.totalDonated - a.totalDonated || a.userId - b.userId)
+            .map((d, idx) => ({ ...d, rank: idx + 1 }))
+        : [];
+
       return {
         id: c.id,
         slug: c.slug,
@@ -387,6 +519,9 @@ export async function fetchEnrichedClans(): Promise<ClanInfo[]> {
         lossesCount: c.lossesCount,
         memberCount,
         territoriesCount: tMap.get(c.id) ?? 0,
+        topDonor: donors[0] ?? null,
+        donors,
+        members,
       };
     })
     .sort((a, b) => b.totalIncomePerHour - a.totalIncomePerHour || b.investedGzc - a.investedGzc || a.id - b.id);
@@ -630,6 +765,7 @@ export async function fetchPlayerClanMembershipInfo(
     step: CLAN_DONATION_STEP,
     minDonation: CLAN_CONTRIBUTION_MIN_GZC,
     maxSingleDonation: CLAN_CONTRIBUTION_MAX_GZC,
+    leaveFeeGzc: CLAN_LEAVE_FEE_GZC,
     joinedAt: (row?.joinedAt ?? new Date()).toISOString(),
   };
 }
